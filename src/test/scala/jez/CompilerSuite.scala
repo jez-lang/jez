@@ -1,0 +1,114 @@
+package jez
+
+import java.nio.file.{Files, Path}
+
+import jez.core.*
+import jez.core.BinaryOp.*
+import jez.core.Expr.*
+import jez.llvm.Clang
+
+/** Compiles trees to native executables and runs them. The exit status carries
+  * the result, so expected values must be between 0 and 255.
+  */
+class CompilerSuite extends munit.FunSuite:
+
+  private val executable = FunFixture[Path](
+    setup = _ => Files.createTempFile("jez-test", ""),
+    teardown = path => Files.deleteIfExists(path): Unit
+  )
+
+  private def testResult(name: String, expected: Int)(functions: Function*)(using munit.Location): Unit =
+    executable.test(name) { path =>
+      assertEquals(Compiler().compile(Program(functions.toList, "start"), path), Right(()))
+      val process = ProcessBuilder(path.toString).start()
+      assertEquals(process.waitFor(), expected)
+    }
+
+  private def start(body: Expr) = Function("start", Nil, Type.Int64, body)
+  private def int(name: String) = Param(name, Type.Int64)
+  private def toInt(condition: Expr) = If(condition, IntConst(1), IntConst(0))
+
+  testResult("constant", 42)(start(IntConst(42)))
+
+  testResult("arithmetic", 17)(
+    start(Binary(WrappingSub, Binary(WrappingMul, IntConst(4), IntConst(5)), Binary(WrappingAdd, IntConst(1), IntConst(2))))
+  )
+
+  testResult("addition wraps on overflow", 1)(
+    start(toInt(Binary(Equal, Binary(WrappingAdd, IntConst(Long.MaxValue), IntConst(1)), IntConst(Long.MinValue))))
+  )
+
+  testResult("comparison is signed", 1)(
+    start(toInt(Binary(SignedLess, IntConst(-1), IntConst(0))))
+  )
+
+  testResult("an inner binding hides the outer one only in its body", 21)(
+    start(
+      Let(
+        "x",
+        IntConst(1),
+        Binary(WrappingAdd, Let("x", Binary(WrappingAdd, Local("x"), IntConst(19)), Local("x")), Local("x"))
+      )
+    )
+  )
+
+  testResult("nested conditions", 3)(
+    start(
+      If(
+        If(BoolConst(true), BoolConst(false), BoolConst(true)),
+        IntConst(1),
+        If(BoolConst(false), IntConst(2), IntConst(3))
+      )
+    )
+  )
+
+  testResult("only the selected branch runs", 7)(
+    Function("forever", Nil, Type.Int64, Call("forever", Nil)),
+    start(If(BoolConst(false), Call("forever", Nil), IntConst(7)))
+  )
+
+  testResult("recursion", 55)(
+    Function(
+      "fib",
+      List(int("n")),
+      Type.Int64,
+      If(
+        Binary(SignedLess, Local("n"), IntConst(2)),
+        Local("n"),
+        Binary(
+          WrappingAdd,
+          Call("fib", List(Binary(WrappingSub, Local("n"), IntConst(1)))),
+          Call("fib", List(Binary(WrappingSub, Local("n"), IntConst(2))))
+        )
+      )
+    ),
+    start(Call("fib", List(IntConst(10))))
+  )
+
+  testResult("arguments keep their order and types", 9)(
+    Function(
+      "choose",
+      List(Param("first", Type.Bool), int("a"), int("b")),
+      Type.Int64,
+      If(Local("first"), Local("a"), Local("b"))
+    ),
+    start(Call("choose", List(BoolConst(false), IntConst(8), IntConst(9))))
+  )
+
+  testResult("function names may clash with C or use any characters", 12)(
+    Function("main", Nil, Type.Int64, IntConst(3)),
+    Function("żółć \"+\\", Nil, Type.Int64, IntConst(9)),
+    start(Binary(WrappingAdd, Call("main", Nil), Call("żółć \"+\\", Nil)))
+  )
+
+  executable.test("a malformed tree is rejected before clang runs") { path =>
+    val compiler = Compiler(Clang("clang-that-does-not-exist"))
+    val result = compiler.compile(Program(List(start(Local("x"))), "start"), path)
+    assertEquals(result, Left("in function 'start': local 'x' is not defined"))
+  }
+
+  executable.test("a missing clang is reported") { path =>
+    val compiler = Compiler(Clang("clang-that-does-not-exist"))
+    val result = compiler.compile(Program(List(start(IntConst(0))), "start"), path)
+    assert(result.left.exists(_.startsWith("could not run clang-that-does-not-exist")), result)
+  }
