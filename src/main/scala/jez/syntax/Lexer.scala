@@ -216,14 +216,12 @@ private final class Lexer(source: String):
     offset += 3
     Text(join(withoutLayout(pieces.result())))
 
-  /** Reads one character or one inserted value. */
+  /** Reads one character or one inserted value. A backslash is special only before `$`. */
   private def piece(): Piece = peek() match
-    case '$'                      => TextPart.Code(insertedCode())
-    case '\\' if peek(1) == '$'   =>
+    case '$' => TextPart.Code(insertedCode())
+    case '\\' if peek(1) == '$' =>
       offset += 2
       '$'
-    case '\\' =>
-      undecided(s"'${source.slice(offset, offset + 2)}' between triple quotes", Span(offset, offset + 2))
     case c =>
       offset += 1
       c

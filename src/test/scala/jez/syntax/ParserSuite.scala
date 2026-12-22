@@ -425,6 +425,8 @@ class ParserSuite extends munit.FunSuite:
   testExpr("\"\"\"\n    $a\n      b\"\"\"", Text(List(TextPiece.Value(a), TextPiece.Characters("\n  b"))))
   testExpr("\"\"\"\"a\"\"\"\"", characters("\"a\""))
 
+  testExpr("\"\"\"C:\\new \\$a\\\"\"\"", characters("C:\\new $a\\"))
+
   // Positions
 
   test("nodes know where they are") {
@@ -488,7 +490,6 @@ class ParserSuite extends munit.FunSuite:
   testUndecided("fn f(a: Int)«(»b: Int): Int = 1", "a second list of parameters")
   testBodyUndecided("«super».a", "'super'")
   testBodyUndecided("f { a } «{» b }", "a second block after a call")
-  testBodyUndecided("\"\"\"a«\\n»\"\"\"", "'\\n' between triple quotes")
   testBodyUndecided("((«(»a, b)) => a)", "taking a function parameter apart")
   testBodyUndecided("«`»a`", "a name in backticks")
   testUndecided("enum E«(»a: Int) { case A }", "an enum with parameters")
