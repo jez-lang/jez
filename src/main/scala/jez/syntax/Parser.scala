@@ -8,7 +8,7 @@ import jez.syntax.TokenKind.{Identifier, Keyword, Symbol}
 object Parser:
 
   /** Returns the tree, or the first error. */
-  def parse(source: String): Either[SyntaxError, SourceFile] =
+  def parse(source: String): Either[SourceError, SourceFile] =
     try Right(Parser(Lexer.tokens(source)).sourceFile())
     catch case failure: SyntaxFailure => Left(failure.error)
 
@@ -759,7 +759,7 @@ private final class Parser(private var tokens: Vector[Token]):
   private def prefixExpr(): Expr = kind match
     case Symbol(operator) if prefixOperators(operator) =>
       val start = here
-      if startsNegativeNumber then postfixExpr(start, number())
+      if startsNegativeNumber && !isDecimalZero(peek(1)) then postfixExpr(start, number())
       else
         advance()
         val operand = prefixExpr()
@@ -772,6 +772,11 @@ private final class Parser(private var tokens: Vector[Token]):
       case _: TokenKind.WholeNumber | _: TokenKind.DecimalNumber => true
       case _                                                     => false
     )
+
+  /** A `BigDecimal` can't hold the sign of `-0.0`, so there the `-` stays an operator. */
+  private def isDecimalZero(token: TokenKind): Boolean = token match
+    case TokenKind.DecimalNumber(value, _) => value.signum == 0
+    case _                                 => false
 
   private def number(): Expr =
     val start = here

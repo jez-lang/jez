@@ -4,11 +4,21 @@ import java.nio.file.Path
 
 import jez.core.{Checker, Program}
 import jez.llvm.{Clang, Emitter}
+import jez.lower.{BuildMode, Lowering}
+import jez.syntax.Parser
+import jez.typed.Typer
 
-/** The path from a program tree to a native executable. */
+/** The path from source text to a native executable. */
 final class Compiler(clang: Clang = Clang()):
 
-  /** Writes the executable, or returns why it could not. */
+  /** Compiles a source file. `file` is its name in messages. Returns the errors as text if there are any. */
+  def compile(file: String, source: String, mode: BuildMode, executable: Path): Either[String, Unit] =
+    val checked = Parser.parse(source).left.map(List(_)).flatMap(Typer.check)
+    checked match
+      case Left(errors)   => Left(errors.map(_.render(file, source)).mkString("\n\n"))
+      case Right(program) => compile(Lowering.lower(program, mode, file, source), executable)
+
+  /** Compiles the internal tree. */
   def compile(program: Program, executable: Path): Either[String, Unit] =
     Checker.check(program) match
       case Nil      => clang.link(Emitter.emit(program), executable)
