@@ -19,6 +19,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Arrays](/library/arrays/) | All of it | |
 | [Strings and characters](/library/strings/) | Joining, comparing, slices, methods | `input` |
 | [Collections](/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, methods, slices | `xs.lazy`, merging the steps of a chain |
+| [Datasets](/library/datasets/) | Filters, groups, joins, sorting, windows, CSV files | Work on several processor cores |
 | [Files](/library/files/) | | All of it |
 | [Concurrency](/library/concurrency/) | | All of it |
 | [Time, random numbers and math](/library/time-random-math/) | | All of it |

@@ -4,7 +4,7 @@ A programming language. Work in progress.
 
 ## Status
 
-The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, characters, strings, arrays, ranges, `List`, `Vector`, `Map`, `Set` and their `Mt` versions, tuples, optional values, `Result`, `?`, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, `for`, and `print` and `printch`. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
+The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, characters, strings, arrays, ranges, `List`, `Vector`, `Map`, `Set` and their `Mt` versions, `Dataset`, tuples, optional values, `Result`, `?`, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, `for`, and `print` and `printch`. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
 
 A source file goes through these steps, joined together in `src/main/scala/jez/Compiler.scala`:
 
@@ -25,6 +25,8 @@ The compiler sees the whole program, so it knows every type behind a trait and e
 To count less, functions only borrow what they just read, and data that nothing else refers to is taken apart without counting. Small objects come from jez's own lists of free memory, which are reused but not given back to the system before the program ends.
 
 A `Vector` keeps its elements next to each other. `append` and `updated` change it in place if nothing else uses the old version, and copy it otherwise. Maps and sets work the same way. They keep their entries next to each other too, and a table of hashes tells where each one is. That table compares a part of the hash for 16 entries at once. Strings are hashed with [rapidhash](https://github.com/Nicoshev/rapidhash).
+
+A `Dataset` stores each field of its records in an array of its own. The steps of a chain are joined into loops that take 1,024 rows at a time and read only the columns they use.
 
 An index outside an array always stops the program, in release builds too. Loops over a range test their indexes once, before they start, where the compiler can see that this is enough.
 

@@ -150,6 +150,24 @@ print(1e10)
 
 Operators and their order are the same as in Scala, so `0 until n + 1` means `0 until (n + 1)`. The bit operators `&`, `|`, `^`, `~`, `<<`, `>>` and `>>>` work only on whole numbers.
 
+### Between
+
+`x between a and b` tests a number against two bounds, which are included. A `-` behind a bound leaves it out. A `+` in front says that it is included, which is the same as no mark.
+
+```jez
+vl low = 20
+vl age = 23
+print(age between 20 and 23)
+print(age between low and 23-)
+print(age between low- and +age)
+```
+
+```text title="Output"
+true
+false
+true
+```
+
 ## Printing
 
 `print` ends the line and `printch` doesn't. `print()` prints an empty line.

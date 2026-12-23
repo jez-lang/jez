@@ -212,12 +212,12 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     val args = written.filter(_.name.isEmpty).map(_.value)
     def one(use: syntax.Expr => Expr): Expr = args match
       case List(arg) if written.length == 1 => use(arg)
-      case _                                => wrongCount(name, "1 argument", written, span, scope)
-    if name != "sorted" && written.exists(_.name.isDefined) then ignore(written, scope)
+      case _                                => wrongCount(name, "1 argument", written, span)
+    if name != "sorted" && written.exists(_.name.isDefined) then Expr.Invalid
     else if data.tpe.known.asInstanceOf[Type.Data].definition eq DataType.Grouped then
       name match
         case "agg" => aggregate(data, args, span, scope)
-        case _     => none(name, args, span, scope)(method(data, "toMap", Nil, Nil, span))
+        case _     => none(name, args, span)(method(data, "toMap", Nil, Nil, span))
     else
       name match
         case "filter" | "where" => one(arg => overRows(data)((rows, names, prefix) => filter(rows, arg, names, prefix, span, scope)))
@@ -226,23 +226,21 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
             val count = bodies.check(arg, Type.Int, scope)
             overRows(data)((rows, _, _) => if count == Expr.Invalid then count else method(rows, "take", Nil, List(count), span))
           }
-        case "collect" => none(name, args, span, scope)(overRows(data)((rows, _, _) => method(rows, "collect", Nil, Nil, span)))
-        case "toMap"   => none(name, args, span, scope)(toMap(data, span))
+        case "collect" => none(name, args, span)(overRows(data)((rows, _, _) => method(rows, "collect", Nil, Nil, span)))
+        case "toMap"   => none(name, args, span)(toMap(data, span))
         case "map"     => one(map(data, _, hint, span, scope))
         case "groupBy" => groupBy(data, args, span, scope)
         case "join" | "leftJoin" =>
           args match
             case List(other, condition) => join(data, other, condition, isLeft = name == "leftJoin", span, scope)
-            case _                      => wrongCount(name, "a dataset and a condition", written, span, scope)
+            case _                      => wrongCount(name, "a dataset and a condition", written, span)
 
-  private def none(name: String, args: List[syntax.Expr], span: Span, scope: Scope)(result: => Expr): Expr =
-    if args.isEmpty then result else wrongCount(name, "no arguments", args.map(bare), span, scope)
+  private def none(name: String, args: List[syntax.Expr], span: Span)(result: => Expr): Expr =
+    if args.isEmpty then result else wrongCount(name, "no arguments", args.map(bare), span)
 
-  private def wrongCount(name: String, needed: String, args: List[syntax.Argument], span: Span, scope: Scope): Expr =
+  private def wrongCount(name: String, needed: String, args: List[syntax.Argument], span: Span): Expr =
     errors.report(s"'$name' takes $needed, not ${args.length}", span)
-    ignore(args, scope)
-
-  private def ignore(args: List[syntax.Argument], scope: Scope): Expr = Expr.Invalid
+    Expr.Invalid
 
   /** Runs an operation that keeps the rows as they are. The result of `agg`
     * keeps its keys, so `use` gets the pairs of keys and rows. It also gets the
