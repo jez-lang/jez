@@ -1,0 +1,68 @@
+// Inserts keys into a red-black tree that never changes: each insertion makes a new path.
+enum Color { case Red, Black }
+
+enum Tree {
+  case Leaf
+  case Node(color: Color, left: Tree, key: Int, right: Tree)
+}
+
+fn node(left: Tree, key: Int, right: Tree): Tree = Tree.Node(Color.Black, left, key, right)
+
+fn split(a: Tree, x: Int, b: Tree, y: Int, c: Tree, z: Int, d: Tree): Tree =
+  Tree.Node(Color.Red, node(a, x, b), y, node(c, z, d))
+
+fn balance(left: Tree, key: Int, right: Tree): Tree = left match {
+  case Tree.Node(Color.Red, Tree.Node(Color.Red, a, x, b), y, c) => split(a, x, b, y, c, key, right)
+  case Tree.Node(Color.Red, a, x, Tree.Node(Color.Red, b, y, c)) => split(a, x, b, y, c, key, right)
+  case _ => right match {
+    case Tree.Node(Color.Red, Tree.Node(Color.Red, b, y, c), z, d) => split(left, key, b, y, c, z, d)
+    case Tree.Node(Color.Red, b, y, Tree.Node(Color.Red, c, z, d)) => split(left, key, b, y, c, z, d)
+    case _ => node(left, key, right)
+  }
+}
+
+fn insertBelow(tree: Tree, key: Int): Tree = tree match {
+  case Tree.Leaf => Tree.Node(Color.Red, Tree.Leaf, key, Tree.Leaf)
+  case Tree.Node(color, left, k, right) =>
+    if (key < k) {
+      if (color == Color.Black) balance(insertBelow(left, key), k, right)
+      else Tree.Node(color, insertBelow(left, key), k, right)
+    } else if (key > k) {
+      if (color == Color.Black) balance(left, k, insertBelow(right, key))
+      else Tree.Node(color, left, k, insertBelow(right, key))
+    } else tree
+}
+
+fn insert(tree: Tree, key: Int): Tree = insertBelow(tree, key) match {
+  case Tree.Node(_, left, k, right) => node(left, k, right)
+  case Tree.Leaf                    => Tree.Leaf
+}
+
+fn height(tree: Tree): Int = tree match {
+  case Tree.Leaf => 0
+  case Tree.Node(_, left, _, right) => {
+    vl a = height(left)
+    vl b = height(right)
+    if (a > b) a + 1 else b + 1
+  }
+}
+
+fn round(): Long = {
+  mt tree = Tree.Leaf
+  mt key = 1L
+  mt i = 0
+  while (i < 50000) {
+    key = key * 1103515245 % 2147483647
+    tree = insert(tree, key.toInt)
+    i += 1
+  }
+  height(tree).toLong
+}
+
+fn main(): Unit = {
+  mt i = 0
+  while (i < 40) {
+    print(round())
+    i += 1
+  }
+}

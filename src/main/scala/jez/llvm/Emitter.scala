@@ -11,11 +11,12 @@ import jez.core.*
   */
 object Emitter:
 
-  def emit(program: Program): String =
+  /** With `checkMemory`, all memory goes through functions in `runtime.c` that find mistakes. */
+  def emit(program: Program, checkMemory: Boolean = false): String =
     val texts = Texts()
     val layouts = Layouts(program)
-    val functions = program.functions.map(f => FunctionEmitter(program, layouts, texts).emit(f))
-    val counting = if program.layouts.exists(_.boxed) then List(references, FunctionEmitter(program, layouts, texts).freeing) else Nil
+    val functions = program.functions.map(f => FunctionEmitter(program, layouts, texts, checkMemory).emit(f))
+    val counting = if program.layouts.exists(_.boxed) then List(references, freeLists, FunctionEmitter(program, layouts, texts, checkMemory).freeing) else Nil
     (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program), texts.definitions, declarations)).mkString("\n")
 
   /** The C `main` that the operating system starts. An `Int64` result of the
@@ -51,10 +52,17 @@ object Emitter:
       "declare void @jez_stop(ptr, i64) cold noreturn",
       "declare noalias nonnull ptr @jez_allocate(i64)",
       "declare void @jez_release(ptr)",
-      "declare void @jez_push_dead(ptr)",
-      "declare ptr @jez_pop_dead()"
+      "declare noalias nonnull ptr @jez_refill(i64) cold",
+      "declare void @jez_grow_dead() cold",
+      s"@jez_free_lists = external global [${largestClass + 1} x ptr]",
+      "@jez_dead_start = external global ptr",
+      "@jez_dead_top = external global ptr",
+      "@jez_dead_end = external global ptr"
     )
     (checked ++ toWhole ++ runtime).mkString("", "\n", "\n")
+
+  /** Objects of up to 256 bytes have a size class for every 16 bytes. `runtime.c` relies on this. */
+  private[llvm] val largestClass = 16
 
   /** Counts references. An odd address is no reference but a case without
     * fields, which needs no memory. `jez_give_up` is for references inside data
@@ -87,8 +95,51 @@ object Emitter:
     List(
       change("@jez_keep", 1, ""),
       change("@jez_drop", -1, "@jez_free"),
-      change("@jez_give_up", -1, "@jez_push_dead")
+      change("@jez_give_up", -1, "@jez_push_dead"),
+      """define internal void @jez_push_dead(ptr %data) alwaysinline {
+        |  %top = load ptr, ptr @jez_dead_top
+        |  %end = load ptr, ptr @jez_dead_end
+        |  %is_full = icmp eq ptr %top, %end
+        |  br i1 %is_full, label %grow, label %push
+        |grow:
+        |  call void @jez_grow_dead()
+        |  br label %push
+        |push:
+        |  %place = load ptr, ptr @jez_dead_top
+        |  store ptr %data, ptr %place
+        |  %next = getelementptr inbounds ptr, ptr %place, i64 1
+        |  store ptr %next, ptr @jez_dead_top
+        |  ret void
+        |}
+        |""".stripMargin
     ).mkString("\n")
+
+  /** Hands out and takes back the memory of small objects. Each size class has
+    * a list of free objects, linked through their first bytes.
+    */
+  private val freeLists: String =
+    """define internal ptr @jez_new(i64 %class) alwaysinline {
+      |  %list = getelementptr inbounds ptr, ptr @jez_free_lists, i64 %class
+      |  %first = load ptr, ptr %list
+      |  %is_empty = icmp eq ptr %first, null
+      |  br i1 %is_empty, label %refill, label %take
+      |refill:
+      |  %fresh = call ptr @jez_refill(i64 %class)
+      |  ret ptr %fresh
+      |take:
+      |  %next = load ptr, ptr %first
+      |  store ptr %next, ptr %list
+      |  ret ptr %first
+      |}
+      |
+      |define internal void @jez_recycle(ptr %data, i64 %class) alwaysinline {
+      |  %list = getelementptr inbounds ptr, ptr @jez_free_lists, i64 %class
+      |  %first = load ptr, ptr %list
+      |  store ptr %first, ptr %data
+      |  store ptr %data, ptr %list
+      |  ret void
+      |}
+      |""".stripMargin
 
   /** The prefix keeps program functions apart from `main` and the C library. */
   private[llvm] def symbol(name: String): String = s"@\"jez.${escaped(name)}\""
@@ -156,6 +207,29 @@ private final class Layouts(program: Program):
     InPlace(slots.toList, slotOf, hasIndex = layout.cases.length > 1)
   })
 
+  /** The size and the alignment in bytes, which are the same on all 64-bit systems that jez runs on. */
+  private def sizeOf(tpe: Type): (Int, Int) = tpe match
+    case Type.Unit                 => (0, 1)
+    case Type.Bool                 => (1, 1)
+    case Type.Int32 | Type.Float32 => (4, 4)
+    case Type.Int64 | Type.Float64 => (8, 8)
+    case Type.Data(_) =>
+      val data = layout(tpe)
+      if data.boxed then (8, 8)
+      else
+        val InPlace(slots, _, hasIndex) = inPlace(data)
+        structSize((if hasIndex then List((4, 4)) else Nil) ++ slots.map(sizeOf))
+
+  private def structSize(fields: List[(Int, Int)]): (Int, Int) =
+    def roundUp(size: Int, alignment: Int) = (size + alignment - 1) / alignment * alignment
+    val end = fields.foldLeft(0) { case (offset, (size, alignment)) => roundUp(offset, alignment) + size }
+    val alignment = fields.map(_._2).maxOption.getOrElse(1)
+    (roundUp(end, alignment), alignment)
+
+  /** The bytes that a case takes on the heap. */
+  def boxSize(layout: Layout, caseIndex: Int): Int =
+    structSize((4, 4) :: (4, 4) :: layout.cases(caseIndex).map(sizeOf))._1.max(16)
+
   /** A constant of this type that holds no references. */
   def blank(tpe: Type): String = tpe match
     case Type.Data(_) =>
@@ -197,7 +271,7 @@ private final class Texts:
       s"$name = private unnamed_addr constant [${text.getBytes(UTF_8).length} x i8] c\"${Emitter.escaped(text)}\"\n"
     }.mkString
 
-private final class FunctionEmitter(program: Program, layouts: Layouts, texts: Texts):
+private final class FunctionEmitter(program: Program, layouts: Layouts, texts: Texts, checkMemory: Boolean):
   import Emitter.symbol
   import layouts.typeName
 
@@ -342,6 +416,10 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       eachReference(expr(value, locals))(reference => line(s"call void @jez_drop(ptr $reference)"))
       unit
 
+    case Expr.Open(name, caseIndex, names, body) =>
+      val values = open(expr(Expr.Local(name), locals), caseIndex, names.map(_._2))
+      expr(body, locals ++ names.map(_._1).zip(values.map(Local.Fixed(_))))
+
     case Expr.Write(value) =>
       val written = expr(value, locals)
       written.tpe match
@@ -367,7 +445,11 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       if fields.isEmpty then Value(layouts.plainAddress(caseIndex), tpe)
       else
         val box = layouts.boxName(layout, caseIndex)
-        val data = register(tpe, s"call ptr @jez_allocate(i64 ptrtoint (ptr getelementptr ($box, ptr null, i32 1) to i64))")
+        val size = layouts.boxSize(layout, caseIndex)
+        val data = register(
+          tpe,
+          if isSmall(size) then s"call ptr @jez_new(i64 ${sizeClass(size)})" else s"call ptr @jez_allocate(i64 $size)"
+        )
         def store(value: String, position: Int): Unit =
           line(s"store $value, ptr ${register(tpe, s"getelementptr inbounds $box, ptr ${data.text}, i32 0, i32 $position").text}")
         store("i32 1", 0)
@@ -384,6 +466,42 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         // A box in this slot can have another type, but not another LLVM type.
         register(tpe, s"insertvalue ${data.typed}, ${value.typed}, ${slot + offset}")
       }
+
+  private def isSmall(size: Int): Boolean = !checkMemory && sizeClass(size) <= Emitter.largestClass
+
+  private def sizeClass(size: Int): Int = (size + 15) / 16
+
+  /** Gives back the memory of an object, but not what it refers to. */
+  private def release(address: String, layout: Layout, caseIndex: Int): Unit =
+    val size = layouts.boxSize(layout, caseIndex)
+    if isSmall(size) then line(s"call void @jez_recycle(ptr $address, i64 ${sizeClass(size)})")
+    else line(s"call void @jez_release(ptr $address)")
+
+  /** Returns the fields with the given indexes, which now belong to the caller, and gives up `data`. */
+  private def open(data: Value, caseIndex: Int, indexes: List[Int]): List[Value] =
+    val layout = layouts.layout(data.tpe)
+    val values = indexes.map(field(data, caseIndex, _))
+    val unused = layout.cases(caseIndex).indices.filter(i => !indexes.contains(i) && program.isCounted(layout.cases(caseIndex)(i)))
+    def dropUnused(): Unit =
+      for index <- unused do
+        eachReference(field(data, caseIndex, index))(reference => line(s"call void @jez_drop(ptr $reference)"))
+    if !layout.boxed then dropUnused()
+    else
+      val id = freshId()
+      val references = register(Type.Int32, s"load i32, ptr ${data.text}")
+      val isOnly = register(Type.Bool, s"icmp eq ${references.typed}, 1")
+      line(s"br ${isOnly.typed}, label %only$id, label %shared$id")
+      startBlock(s"only$id")
+      dropUnused()
+      release(data.text, layout, caseIndex)
+      line(s"br label %opened$id")
+      startBlock(s"shared$id")
+      for value <- values do eachReference(value)(reference => line(s"call void @jez_keep(ptr $reference)"))
+      val fewer = register(Type.Int32, s"sub ${references.typed}, 1")
+      line(s"store ${fewer.typed}, ptr ${data.text}")
+      line(s"br label %opened$id")
+      startBlock(s"opened$id")
+    values
 
   private def field(data: Value, caseIndex: Int, index: Int): Value =
     val layout = layouts.layout(data.tpe)
@@ -441,26 +559,34 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     val cases =
       for
         layout <- program.layouts if layout.boxed
-        (fields, index) <- layout.cases.zipWithIndex if fields.exists(program.isCounted)
+        (fields, index) <- layout.cases.zipWithIndex if fields.nonEmpty
       yield (layout, index, layouts.number(layout, index))
     for (layout, caseIndex, number) <- cases do
       startBlock(s"case$number")
       for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if program.isCounted(tpe) do
         eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void @jez_give_up(ptr $reference)"))
+      release("%data", layout, caseIndex)
       line("br label %next")
     s"""define internal void @jez_free(ptr %first) noinline {
        |entry:
        |  br label %loop
        |loop:
-       |  %data = phi ptr [ %first, %entry ], [ %other, %next ]
+       |  %data = phi ptr [ %first, %entry ], [ %other, %pop ]
        |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
        |  %number = load i32, ptr %position
-       |  switch i32 %number, label %next [ ${cases.map((_, _, number) => s"i32 $number, label %case$number").mkString(" ")} ]
+       |  switch i32 %number, label %impossible [ ${cases.map((_, _, number) => s"i32 $number, label %case$number").mkString(" ")} ]
+       |impossible:
+       |  unreachable
        |${out}next:
-       |  call void @jez_release(ptr %data)
-       |  %other = call ptr @jez_pop_dead()
-       |  %is_last = icmp eq ptr %other, null
-       |  br i1 %is_last, label %done, label %loop
+       |  %top = load ptr, ptr @jez_dead_top
+       |  %start = load ptr, ptr @jez_dead_start
+       |  %is_last = icmp eq ptr %top, %start
+       |  br i1 %is_last, label %done, label %pop
+       |pop:
+       |  %place = getelementptr inbounds ptr, ptr %top, i64 -1
+       |  %other = load ptr, ptr %place
+       |  store ptr %place, ptr @jez_dead_top
+       |  br label %loop
        |done:
        |  ret void
        |}

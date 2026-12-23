@@ -16,7 +16,7 @@ A source file goes through these steps, joined together in `src/main/scala/jez/C
 
 `src/main/resources/jez/runtime.c` is linked into every program. It prints numbers, hands out memory and stops the program on an error.
 
-Records and enum values are stored in place if they are small. Large ones, and types that contain themselves, live on the heap. The program counts the references to them and frees them as soon as nothing uses them.
+Records and enum values are stored in place if they are small. Large ones, and types that contain themselves, live on the heap. The program counts the references to them and frees them as soon as nothing uses them. To count less, functions only borrow what they just read, and data that nothing else refers to is taken apart without counting. Small objects come from jez's own lists of free memory, which are reused but not given back to the system before the program ends.
 
 ## Build
 
@@ -45,3 +45,7 @@ sbt "run tree fib.jez"              # print the syntax tree
 ```
 
 Without `--release`, a whole number that gets too big stops the program. With it, the number wraps around.
+
+## Speed
+
+`benchmarks` has the same programs in jez and Java. `python3 benchmarks/run.py` compares them. Java is timed after it has warmed up, and jez from the start of the program.

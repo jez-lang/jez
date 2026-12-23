@@ -2,7 +2,6 @@ package jez
 
 import java.nio.file.Files
 
-import jez.llvm.Clang
 import jez.lower.BuildMode
 
 /** Compiles jez programs to native executables and compares what they print. */
@@ -14,7 +13,7 @@ trait ProgramChecks extends munit.FunSuite:
     * report on the standard error if it doesn't.
     */
   private def compiler(mode: BuildMode): Compiler =
-    Compiler(Clang(options = if mode == BuildMode.Development then List("-DJEZ_CHECK_MEMORY") else Nil))
+    Compiler(checkMemory = mode == BuildMode.Development)
 
   protected def run(source: String, mode: BuildMode)(using munit.Location): Outcome =
     val folder = Files.createTempDirectory("jez-test")
