@@ -6,7 +6,21 @@ package jez.syntax
 sealed trait Node:
   def span: Span
 
-final case class SourceFile(statements: List[Statement])(using val span: Span) extends Node
+final case class SourceFile(statements: List[Statement])(using val span: Span) extends Node:
+
+  /** The names that other files can use, and whether they are private. Each file can have a `main` of its own. */
+  lazy val definitions: Map[String, Boolean] =
+    val found = statements.collect {
+      case Definition.Function(modifiers, name, _, _, _, _) if name != "main" => name -> modifiers
+      case Definition.Record(modifiers, name, _, _, _, _)                     => name -> modifiers
+      case Definition.Class(modifiers, name, _, _, _, _)                      => name -> modifiers
+      case Definition.Trait(modifiers, name, _, _, _)                         => name -> modifiers
+      case Definition.Enum(modifiers, name, _, _, _)                          => name -> modifiers
+      case Definition.Alias(modifiers, name, _, _)                            => name -> modifiers
+      case Definition.Object(modifiers, name, _, _)                           => name -> modifiers
+      case Definition.Value(modifiers, _, Pattern.Bind(name), _, _)           => name -> modifiers
+    }
+    found.map((name, modifiers) => name -> modifiers(Modifier.Private)).toMap
 
 /** What may stand on its own line: an `Import`, a `Definition` or an `Expr`. */
 sealed trait Statement extends Node

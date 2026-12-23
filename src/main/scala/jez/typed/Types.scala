@@ -107,8 +107,15 @@ enum DataKind:
 /** A record has one case, with its own name. So has a class, whose case holds
   * the parameters that create an object. A trait has none. The parts that can
   * refer to other definitions are filled in once all of them are known.
+  * `origin` is the name of its file, or empty in the main file.
   */
-final class DataType(val name: String, val typeParams: List[TypeParam], val kind: DataKind, val isLibrary: Boolean = false):
+final class DataType(
+    val name: String,
+    val typeParams: List[TypeParam],
+    val kind: DataKind,
+    val isLibrary: Boolean = false,
+    val origin: String = ""
+):
   var cases: List[DataCase] = Nil
   var methods: Map[String, Signature] = Map.empty
   var companion: Map[String, Signature] = Map.empty
@@ -278,7 +285,7 @@ enum Place:
   case Method(owner: DataType)
   case Companion(owner: DataType)
 
-/** `params` is empty for a function called without parentheses. */
+/** `params` is empty for a function called without parentheses. `origin` is as in `DataType`. */
 final class Signature(
     val name: String,
     val place: Place,
@@ -291,7 +298,8 @@ final class Signature(
 
     /** False for a method that a trait leaves to the types that extend it. */
     val isFinished: Boolean,
-    val isLibrary: Boolean = false
+    val isLibrary: Boolean = false,
+    val origin: String = ""
 ):
   /** `this`, in a method. */
   val self: Option[Variable] = place match

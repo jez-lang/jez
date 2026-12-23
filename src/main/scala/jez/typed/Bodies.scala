@@ -750,12 +750,15 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case _                                                => None
 
   private def undefined(name: String, hint: Option[Type], span: Span): Expr =
-    val cases = types.values.filter(data => data.isEnum && !data.isLibrary).flatMap(_.findCase(name)).map(one => s"'${one.fullName}'").toList.sorted
+    val cases = if typer.isAmbiguous(name) then Nil else types.values.filter(data => data.isEnum && !data.isLibrary).flatMap(_.findCase(name)).map(one => s"'${one.fullName}'").toList.sorted
     if cases.nonEmpty then
       // After an error, nothing is known about the type that is needed here.
       if hint.exists(_.known == Type.Unknown) then Expr.Invalid
       else invalid(s"'$name' needs the name of its enum here. Write ${cases.mkString(" or ")}", span)
-    else if Typer.laterNames(name) then notYet(s"'$name'", span) else invalid(s"'$name' is not defined", span)
+    else if Typer.laterNames(name) then notYet(s"'$name'", span)
+    else
+      typer.undefined(name, s"'$name' is not defined", span)
+      Expr.Invalid
 
   /** The name as the source has it. */
   private def nameOf(expr: syntax.Expr): String = expr match
@@ -1740,7 +1743,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
           errors.report(s"'${definition.name}' has no case '$single'", span)
         case (_, List(single)) => undefined(single, Some(matched), span): Unit
         case _ if Typer.laterNames(path.head) => errors.notYet(s"'$name'", span)
-        case _                                => errors.report(s"'$name' is not defined", span)
+        case _                                => typer.undefined(path.head, s"'$name' is not defined", span)
     found
 
   // Blocks and variables

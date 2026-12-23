@@ -25,35 +25,38 @@ class DocsSuite extends ProgramChecks:
     val blocks = codeBlocks(Files.readString(page))
     for (block, index) <- blocks.zipWithIndex if block.language == "jez" do
       test(s"${folder.relativize(page)}:${block.line}") {
-        check(block, blocks.lift(index + 1).filter(_.language == "text"))
+        // A file that the sample imports is only checked as a part of it.
+        if !isImported(block) then
+          val files = blocks.take(index).reverse.takeWhile(isImported).reverse
+          check(block, blocks.lift(index + 1).filter(_.language == "text"), inFolders(files))
       }
 
   test("there are samples to check") {
     assert(pages.exists(page => codeBlocks(Files.readString(page)).exists(_.language == "jez")))
   }
 
-  private def check(sample: Block, after: Option[Block]): Unit =
+  private def check(sample: Block, after: Option[Block], packages: Packages): Unit =
     val source = if definesMain(sample.code) then sample.code else s"fn main(): Unit = {\n${sample.code}\n}\n"
     if sample.title.contains(planned) then checkPlanned(source, sample.parses)
     else
       after match
-        case Some(Block(_, Some("Output"), expected, _, _))            => checkRun(source, 0, expected)
-        case Some(Block(_, Some("The program stops"), expected, _, _)) => checkRun(source, 1, expected)
+        case Some(Block(_, Some("Output"), expected, _, _))            => checkRun(source, 0, expected, packages)
+        case Some(Block(_, Some("The program stops"), expected, _, _)) => checkRun(source, 1, expected, packages)
         case Some(Block(_, Some("Compiler error"), expected, _, _))    =>
-          assertEquals(errorsOf(source).map(_ + "\n"), Some(expected))
+          assertEquals(errorsOf(source, packages).map(_ + "\n"), Some(expected))
         case _ =>
           for mode <- BuildMode.values do
-            val outcome = run(source, mode)
+            val outcome = run(source, mode, packages)
             assertEquals(outcome, Outcome(0, "", ""), s"$mode: a sample that prints needs a block with its output after it")
 
   /** Both kinds of build must print this. Hashes of objects differ each time, so
     * any hash fits. A program that stops early doesn't free its data.
     */
-  private def checkRun(source: String, status: Int, expected: String): Unit =
+  private def checkRun(source: String, status: Int, expected: String, packages: Packages): Unit =
     def withoutHashes(text: String) = text.replaceAll("@[0-9a-f]{8}", "@#")
     def withoutLeaks(errors: String) = if status == 0 then errors else errors.replaceAll("(?m)^\\d+ objects not freed\n", "")
     for mode <- BuildMode.values do
-      val outcome = run(source, mode)
+      val outcome = run(source, mode, packages)
       assertEquals((outcome.status, withoutHashes(outcome.output + withoutLeaks(outcome.errors))), (status, withoutHashes(expected)), mode)
 
   /** The compiler must reject the sample. As soon as it accepts it, the page has
@@ -67,9 +70,9 @@ class DocsSuite extends ProgramChecks:
       case _                     => ()
     if errorsOf(source).isEmpty then fail(s"this sample compiles now, so remove '$planned' and show its output")
 
-  private def errorsOf(source: String): Option[String] =
+  private def errorsOf(source: String, packages: Packages = Packages.none): Option[String] =
     val executable = Files.createTempFile("jez-docs", "")
-    try Compiler().compile("test.jez", source, BuildMode.Development, executable).left.toOption
+    try Compiler().compile("test.jez", source, BuildMode.Development, executable, packages).left.toOption
     finally Files.deleteIfExists(executable): Unit
 
 object DocsSuite:
@@ -93,5 +96,11 @@ object DocsSuite:
       case _ :: rest => from(rest)
       case Nil       => Nil
     from(page.linesIterator.zipWithIndex.toList)
+
+  /** Whether the title is a file in a folder, for the sample that comes next. */
+  private def isImported(block: Block): Boolean = block.language == "jez" && block.title.exists(_.matches(".+/.+\\.jez"))
+
+  private def inFolders(files: List[Block]): Packages = path =>
+    files.map(file => file.title.get -> file.code).filter((name, _) => name.split('/').init.toList == path)
 
   private def definesMain(code: String): Boolean = code.linesIterator.exists(_.startsWith("fn main("))

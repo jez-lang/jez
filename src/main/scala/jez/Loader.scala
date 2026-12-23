@@ -1,0 +1,136 @@
+package jez
+
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
+
+import scala.collection.mutable
+import scala.collection.mutable.ListBuffer
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+
+import jez.syntax.{Import, ImportSelector, Node, Parser, Source, SourceError, SourceFile, Sources, TextPiece}
+import jez.typed.{ProgramFile, UnreadFile}
+
+/** Where a program finds its other files. */
+trait Packages:
+  /** The names and texts of the source files in a package, without the main file. The main file's package has an empty path. */
+  def files(path: List[String]): List[(String, String)]
+
+object Packages:
+  /** For a program in a single file. */
+  val none: Packages = _ => Nil
+
+  /** The folder of the main file, and those below it. */
+  def around(main: Path): Packages = path =>
+    val root = Option(main.getParent).getOrElse(Path.of(""))
+    val folder = path.foldLeft(root)(_.resolve(_))
+    if !Files.isDirectory(folder) then Nil
+    else
+      val found = Using.resource(Files.list(folder))(_.iterator.asScala.toList)
+      found.filter(file => file.toString.endsWith(".jez") && Files.isRegularFile(file) && !Files.isSameFile(file, main)).sorted
+        // What isn't valid UTF-8 becomes a character that the lexer rejects, so such a file only matters if it is needed.
+        .map(file => file.toString -> String(Files.readAllBytes(file), UTF_8))
+
+/** The files of a program. The main one comes first. */
+final case class Loaded(sources: Sources, files: Either[List[SourceError], List[ProgramFile]])
+
+/** Finds the files that a program needs. From a package, it takes only those
+  * that define a name which the program mentions, so a folder can hold several
+  * programs that have nothing to do with each other.
+  */
+object Loader:
+  def load(name: String, text: String, packages: Packages): Loaded = Loader(packages).load(name, text)
+
+  /** Every name in a file, whatever it stands for. */
+  private def mentions(file: SourceFile): Set[String] =
+    val found = mutable.Set.empty[String]
+    def visit(part: Any): Unit = part match
+      case name: String            => found += name
+      case _: TextPiece.Characters => ()
+      case parts: Iterable[?]      => parts.foreach(visit)
+      case part: Product           => part.productIterator.foreach(visit)
+      case _                       => ()
+    visit(file)
+    found.toSet
+
+private final class Loader(packages: Packages):
+  import Loader.*
+
+  private final class File(val source: Source, val path: List[String]):
+    val tree: Either[SourceError, SourceFile] = Parser.parse(source.text, source.start)
+    val defined: Map[String, Boolean] = tree.fold(_ => Map.empty, _.definitions)
+
+    /** Whether code in the package `from` can use a definition with this name. */
+    def offers(name: String, from: List[String]): Boolean = defined.get(name).exists(isPrivate => !isPrivate || from == path)
+
+  private val sources = ListBuffer.empty[Source]
+  private val opened = mutable.Map.empty[List[String], List[File]]
+  private val errors = ListBuffer.empty[SourceError]
+
+  private def open(name: String, text: String, path: List[String]): File =
+    val source = Source(name, text, sources.lastOption.fold(0)(_.next))
+    sources += source
+    File(source, path)
+
+  /** The files of a package. */
+  private def filesIn(path: List[String]): List[File] =
+    opened.getOrElseUpdate(path, packages.files(path).map(open(_, _, path)))
+
+  private def load(name: String, text: String): Loaded =
+    val main = open(name, text, Nil)
+    opened(Nil) = main :: packages.files(Nil).map(open(_, _, Nil))
+    val needed = mutable.LinkedHashSet(main)
+    val waiting = mutable.Queue(main)
+    val result = ListBuffer.empty[ProgramFile]
+    while waiting.nonEmpty do
+      val file = waiting.dequeue()
+      file.tree match
+        case Left(error) => errors += error
+        case Right(tree) =>
+          val imports = tree.statements.collect { case one: Import => one }
+          val byName = imports.flatMap(imported(_, file.path))
+          val open = file.path :: imports.filter(_.selectors.exists(_.isInstanceOf[ImportSelector.All])).map(_.path)
+          val candidates = open.distinct.flatMap(filesIn).filter(_ ne file)
+          val names = mentions(tree) -- file.defined.keys
+          val byMention = candidates.filter(other => names.exists(other.offers(_, file.path)))
+          for other <- byName ++ byMention if needed.add(other) do waiting += other
+          val unread = candidates.flatMap(other => other.tree.left.toOption.map(UnreadFile(other.source.text, _)))
+          result += ProgramFile(tree, file.source.name, file.path, unread)
+    val found = errors.toList.distinct.sortBy(_.span.start)
+    Loaded(Sources(sources.toList), if found.isEmpty then Right(result.toList) else Left(found))
+
+  /** Returns the files with the definitions that an import names. Reports what doesn't exist. */
+  private def imported(one: Import, from: List[String]): List[File] =
+    val path = one.path
+    val shown = path.mkString(".")
+    def report(message: String, node: Node): Unit = errors += SourceError(message, node.span)
+    if path.head == "jez" then
+      report(s"the package '$shown' can't be compiled yet", one)
+      Nil
+    else if filesIn(path).isEmpty then
+      if filesIn(path.init).exists(_.offers(path.last, from)) then report(s"an import from '$shown', which is not a package, can't be compiled yet", one)
+      else report(s"there is no package '$shown'", one)
+      Nil
+    else
+      one.selectors.flatMap { selector =>
+        val name = selector match
+          case ImportSelector.Named(name)      => Some(name)
+          case ImportSelector.Renamed(name, _) => Some(name)
+          case ImportSelector.Hidden(name)     => Some(name)
+          case ImportSelector.All()            => None
+        name.toList.flatMap { name =>
+          val found = filesIn(path).filter(_.offers(name, from))
+          val unread = filesIn(path).flatMap(_.tree.left.toOption)
+          found match
+            case List(_) => ()
+            case _ :: _ =>
+              val files = found.map(file => s"'${file.source.name}'")
+              report(s"'$name' is defined in ${files.init.mkString(", ")} and ${files.last}, so it isn't clear which one is meant", selector)
+            case Nil if name == "main"                              => report("'main' can't be imported", selector)
+            case Nil if filesIn(path).exists(_.defined.contains(name)) => report(s"'$name' is private in the package '$shown'", selector)
+            case Nil if unread.nonEmpty                             => errors ++= unread // one of them may define it
+            case Nil if filesIn(path :+ name).nonEmpty              => report(s"an import of the package '$shown.$name' can't be compiled yet", selector)
+            case Nil                                                => report(s"the package '$shown' has no '$name'", selector)
+          if selector.isInstanceOf[ImportSelector.Hidden] then Nil else found
+        }
+      }
