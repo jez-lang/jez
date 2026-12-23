@@ -489,7 +489,6 @@ class ParserSuite extends munit.FunSuite:
     testBodyError(marked, s"$what: not part of jez yet")
 
   testUndecided("fn f(a: Int)«(»b: Int): Int = 1", "a second list of parameters")
-  testBodyUndecided("«super».a", "'super'")
   testBodyUndecided("f { a } «{» b }", "a second block after a call")
   testBodyUndecided("((«(»a, b)) => a)", "taking a function parameter apart")
   testBodyUndecided("«`»a`", "a name in backticks")

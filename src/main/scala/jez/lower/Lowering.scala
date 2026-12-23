@@ -18,24 +18,31 @@ enum BuildMode:
 /** Turns a type-checked program into the compiler's internal tree, which is
   * where jez's rules for numbers become machine operations. Each generic
   * definition becomes a copy for every list of types that it is used with.
+  *
+  * The compiler sees the whole program, so a function type and a trait become
+  * data with a case for everything that can be behind them. A function value is
+  * the case of its lambda, with the values that it uses from outside as fields. These
+  * are the values from when the lambda was created. A
+  * trait's case holds a value of a type that extends the trait. Calling either
+  * one looks at the case and then calls the right function directly.
   */
 object Lowering:
 
   /** `file` and `source` serve to say where a program stopped. Fails if the
-    * program needs endlessly many copies of a generic definition.
+    * program needs endlessly many copies of a generic definition, or if a
+    * generic definition compares or prints functions.
     */
   def lower(program: Program, mode: BuildMode, file: String, source: String): Either[String, core.Program] =
     try Right(Lowering(mode, file, Lines(source)).program(program.main))
-    catch case endless: EndlessTypes => Left(s"$file: ${endless.getMessage}")
+    catch case unsupported: Unsupported => Left(s"$file: ${unsupported.getMessage}")
 
   /** Types with more parts than this come from a definition that uses itself with ever larger types. */
   private val largestType = 300
 
-  private final class EndlessTypes(name: String)
-      extends Exception(s"'$name' uses itself with endlessly many different types", null, false, false)
+  private final class Unsupported(message: String) extends Exception(message, null, false, false)
 
 private final class Lowering(mode: BuildMode, file: String, lines: Lines):
-  import Lowering.{EndlessTypes, largestType}
+  import Lowering.{Unsupported, largestType}
 
   private val functions = List.newBuilder[core.Function]
   private val requested = mutable.Set.empty[String]
@@ -43,21 +50,57 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private val dataTypes = DataTypes()
   private var temporaries = 0
 
+  /** Functions that look at every case of a function type or a trait, so they
+    * can only be finished when all cases are known.
+    */
+  private val overCases = mutable.LinkedHashMap.empty[String, () => core.Function]
+
+  /** The types behind each trait, and the lambdas behind each function type, in the order of their cases. */
+  private val typesBehind = mutable.Map.empty[String, Vector[Type]]
+  private val lambdasBehind = mutable.Map.empty[String, Vector[String]]
+
+  /** The function that is being lowered. */
+  private var current = ""
+  private var lambdas = 0
+
   /** What the type parameters of the current copy stand for. */
   private var typeParams = Map.empty[TypeParam, Type]
   private val names = mutable.Map.empty[Variable, String]
+  private var named = 0
   private val mutableNames = mutable.Set.empty[String]
 
   def program(main: Signature): core.Program =
     val entry = request(main, Nil)
-    while waiting.nonEmpty do functions += waiting.dequeue()()
-    core.Program(functions.result(), entry, dataTypes.layouts)
+    // Going over the cases can ask for functions, and those can add cases.
+    var finished = List.empty[core.Function]
+    var before = -1
+    while waiting.nonEmpty || before != progress do
+      while waiting.nonEmpty do functions += waiting.dequeue()()
+      before = progress
+      finished = overCases.values.toList.map(_())
+    core.Program(functions.result() ++ finished, entry, dataTypes.layouts)
 
-  // Functions. Names in jez can't have dots or brackets in them, so the ones made here are free.
+  private def progress: Int =
+    requested.size + overCases.size + typesBehind.values.map(_.length).sum + lambdasBehind.values.map(_.length).sum
+
+  // Functions. Names in jez can't have dots, brackets or spaces in them, so the ones made here are free.
 
   /** Asks for a function once, and returns its name. */
   private def requestOnce(name: String)(make: => core.Function): String =
-    if requested.add(name) then waiting.enqueue(() => make)
+    if requested.add(name) then
+      waiting.enqueue { () =>
+        current = name
+        make
+      }
+    name
+
+  /** The same for a function that looks at every case of a function type or a trait. */
+  private def requestOver(name: String)(make: => core.Function): String =
+    if !overCases.contains(name) then
+      overCases(name) = { () =>
+        current = name
+        make
+      }
     name
 
   private def request(function: Signature, typeArgs: List[Type]): String =
@@ -77,9 +120,10 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   private def shown(types: List[Type], user: String): String =
     def size(tpe: Type): Int = tpe match
-      case Type.Data(_, args) => 1 + args.map(size).sum
-      case _                  => 1
-    if types.map(size).sum > largestType then throw EndlessTypes(user)
+      case Type.Data(_, args)            => 1 + args.map(size).sum
+      case Type.Function(params, result) => 1 + (result :: params).map(size).sum
+      case _                             => 1
+    if types.map(size).sum > largestType then throw Unsupported(s"'$user' uses itself with endlessly many different types")
     if types.isEmpty then "" else types.map(_.show).mkString("[", ", ", "]")
 
   /** Calls the function that evaluates a parameter's default. */
@@ -103,18 +147,58 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case Type.Boolean                     => core.Type.Bool
     case Type.Unit                        => core.Type.Unit
     case data: Type.Data                  => core.Type.Data(layoutOf(data))
+    case function: Type.Function          => core.Type.Data(layoutOf(function))
     case _: Type.Param | _: Type.Open | Type.Unknown => throw IllegalArgumentException(s"the type $tpe is not known")
 
   private def layoutOf(data: Type.Data): String =
     shown(List(data), data.definition.name)
-    dataTypes.add(data.show, data.definition.cases.map(_.fieldTypes(data.args).map(coreType)))
+    data.definition.kind match
+      case DataKind.Trait => dataTypes.addOpen(data.show)
+      case DataKind.Class =>
+        val types = data.definition.typeParams.zip(data.args).toMap
+        dataTypes.addShared(data.show, storedFields(data.definition).map(field => coreType(field.tpe.get.replace(types))))
+      case DataKind.Record | DataKind.Enum =>
+        dataTypes.add(data.show, data.definition.cases.map(_.fieldTypes(data.args).map(coreType)))
+
+  private def layoutOf(function: Type.Function): String =
+    shown(List(function), current)
+    dataTypes.addOpen(function.show)
+
+  private def storedFields(definition: DataType): List[ObjectField] = definition.fields.filter(_.isStored)
 
   // Expressions
 
   private def nameFor(variable: Variable): String =
-    val name = names.getOrElseUpdate(variable, s"${variable.name}.${names.size}")
+    val name = names.getOrElseUpdate(variable, {
+      named += 1
+      s"${variable.name}.$named"
+    })
     if variable.mutable then mutableNames += name
     name
+
+  /** The variables that a lambda uses from the code around it. */
+  private def captured(lambda: Expr.Lambda): List[Variable] =
+    val used = mutable.LinkedHashSet.empty[Variable]
+    val own = mutable.Set.from(lambda.params)
+    def visit(part: Any): Unit = part match
+      case Expr.Read(variable) => used += variable
+      case Expr.Assign(variable, value) =>
+        used += variable
+        visit(value)
+      case Statement.Define(variable, value) =>
+        own += variable
+        visit(value)
+      case Pattern.Bind(variable, pattern) =>
+        own += variable
+        visit(pattern)
+      case Expr.Lambda(params, body) =>
+        own ++= params
+        visit(body)
+      case parts: Iterable[?] => parts.foreach(visit)
+      case part: Product      => part.productIterator.foreach(visit)
+      case _                  => ()
+    visit(lambda.body)
+    used.toList.filterNot(own)
 
   private def expr(tree: Expr): Core = tree match
     case Expr.WholeNumber(value, tpe)   => whole(value, tpe)
@@ -124,12 +208,14 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case Expr.Read(variable)            => Core.Local(nameFor(variable))
     case Expr.Assign(variable, value)   => Core.Assign(nameFor(variable), expr(value))
 
-    case Expr.Call(function, typeArgs, receiver, args) =>
+    case Expr.Call(function, typeArgs, receiver, args, isExact) =>
       val types = typeArgs.map(actual)
-      val name = request(function, types)
+      val name = nameOf(function, types)
       val params = function.typeParams.zip(types).toMap
       def call(self: List[Core]): Core =
-        withArguments(function.parameters, args)(default(_, name, params))(values => Core.Call(name, self ++ values))
+        withArguments(function.parameters, args)(default(_, name, params)) { values =>
+          if isExact then Core.Call(request(function, types), self ++ values) else callFunction(function, types, self ++ values)
+        }
       receiver match
         case None                       => call(Nil)
         case Some(self) if args.isEmpty => call(List(expr(self)))
@@ -138,10 +224,10 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case Expr.Create(dataCase, typeArgs, args) =>
       val types = typeArgs.map(actual)
       val data = Type.Data(dataCase.definition, types)
-      val layout = layoutOf(data)
       val params = dataCase.definition.typeParams.zip(types).toMap
       withArguments(dataCase.parameters, args)(default(_, s"${data.show}.object.${dataCase.name}", params)) { values =>
-        Core.Make(layout, dataCase.index, values)
+        if data.definition.isClass then Core.Call(constructor(data), values)
+        else Core.Make(layoutOf(data), dataCase.index, values)
       }
 
     case Expr.Copy(original, dataCase, args) =>
@@ -152,10 +238,20 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
         }
       }
 
-    case Expr.Field(target, dataCase, index, _) =>
-      expr(target) match
-        case place: (Core.Local | Core.Field) => Core.Field(place, dataCase.index, index)
-        case value                            => once(value)(Core.Field(_, dataCase.index, index))
+    case Expr.Field(target, dataCase, index, _) => at(expr(target))(Core.Field(_, dataCase.index, index))
+    case Expr.ReadObject(target, field, _) =>
+      val index = storedFields(dataOf(target.tpe).definition).indexOf(field)
+      at(expr(target))(place => if field.mutable then Core.Load(place, 0, index) else Core.Field(place, 0, index))
+    case Expr.ChangeObject(target, field, value) =>
+      val index = storedFields(dataOf(target.tpe).definition).indexOf(field)
+      once(expr(target))(Core.Store(_, 0, index, expr(value)))
+
+    case lambda: Expr.Lambda => makeLambda(lambda)
+    case Expr.CallValue(function, args, _) =>
+      actual(function.tpe) match
+        case tpe: Type.Function => Core.Call(caller(tpe), expr(function) :: args.map(expr))
+        case other              => throw IllegalArgumentException(s"$other is not a function")
+    case Expr.AsTrait(value, tpe) => asTrait(actual(value.tpe), dataOf(tpe), expr(value))
 
     case negate @ Expr.Negate(operand) =>
       val value = expr(operand)
@@ -194,8 +290,15 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   /** Returns a function that puts the statement in front of the rest of its block. */
   private def statement(statement: Statement): Core => Core = statement match
     case Statement.Define(variable, value) =>
-      val initial = expr(value)
-      bind(variable, initial, _)
+      expr(value) match
+        // Another name for something that has one. Counting a second reference would be useless.
+        case Core.Local(name) if !variable.mutable && !mutableNames(name) =>
+          names(variable) = name
+          identity
+        case initial =>
+          // In another copy of a generic function, it can have had the name of something else.
+          names -= variable
+          bind(variable, initial, _)
     case Statement.Run(value) =>
       val first = expr(value)
       Core.Then(first, _)
@@ -231,6 +334,11 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       val name = nameTemporary()
       Core.Let(name, value, body(Core.Local(name)))
 
+  /** Lets `body` read a part of `value`, which can change while it has a name. */
+  private def at(value: Core)(body: Core => Core): Core = value match
+    case place: (Core.Local | Core.Field) => body(place)
+    case _                                => once(value)(body)
+
   /** Whether the value is a part of something that has a name and can't change. */
   private def isFixed(value: Core): Boolean = value match
     case Core.Local(name)       => !mutableNames(name)
@@ -245,6 +353,160 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       case Argument(parameter, value) :: more => once(expr(value))(read => evaluate(more, values.updated(parameter, read)))
       case Nil                                => build(params.map(p => values.getOrElse(p, otherwise(p))))
     if args.map(_.parameter) == params then build(args.map(arg => expr(arg.value))) else evaluate(args, Map.empty)
+
+  // Classes
+
+  /** The function that creates an object. */
+  private def constructor(data: Type.Data): String =
+    requestOnce(s"${data.show} (new)") {
+      val definition = data.definition
+      val constructor = definition.constructor.get
+      typeParams = definition.typeParams.zip(data.args).toMap
+      val params = definition.cases.head.parameters.map(_.variable)
+      val before = constructor.before.map(statement)
+      val values = storedFields(definition).map(field => expr(Expr.Read(constructor.values(field))))
+      val self = nameFor(constructor.self.get)
+      val after = constructor.after.map(statement)
+      val fields = if values.isEmpty then List(Core.UnitConst) else values
+      val made = Core.Let(self, Core.Make(layoutOf(data), 0, fields), after.foldRight(Core.Local(self): Core)(_(_)))
+      core.Function(
+        s"${data.show} (new)",
+        params.map(p => core.Param(nameFor(p), coreType(p.tpe))),
+        coreType(data),
+        before.foldRight(made: Core)(_(_))
+      )
+    }
+
+  // Function values and traits
+
+  private def makeLambda(lambda: Expr.Lambda): Core =
+    val tpe = actual(lambda.tpe).asInstanceOf[Type.Function]
+    val layout = layoutOf(tpe)
+    lambdas += 1
+    // Two variables can have one name here, if they are the same value.
+    val fields = captured(lambda).map(variable => core.Param(nameFor(variable), coreType(variable.tpe))).distinctBy(_.name)
+    val outerTypes = typeParams
+    val outerNames = captured(lambda).map(variable => variable -> nameFor(variable))
+    val name = requestOnce(s"$current (lambda $lambdas)") {
+      typeParams = outerTypes
+      names ++= outerNames
+      val params = lambda.params.map(p => core.Param(nameFor(p), coreType(p.tpe)))
+      core.Function(current, fields ++ params, coreType(lambda.body.tpe), expr(lambda.body))
+    }
+    lambdasBehind(layout) = lambdasBehind.getOrElse(layout, Vector.empty) :+ name
+    val index = dataTypes.addCase(layout, fields.map(_.tpe))
+    Core.Make(layout, index, fields.map(field => Core.Local(field.name)))
+
+  /** The function that calls a function value of this type. */
+  private def caller(tpe: Type.Function): String =
+    val layout = layoutOf(tpe)
+    val function = Core.Local("function")
+    val params = core.Param("function", core.Type.Data(layout)) :: numbered(tpe.params)
+    requestOver(s"$layout (call)") {
+      val calls = lambdasBehind.getOrElse(layout, Vector.empty).zipWithIndex.map { (lambda, index) =>
+        val fields = dataTypes.fieldsOf(layout, index).indices.map(Core.Field(function, index, _)).toList
+        Core.Call(lambda, fields ++ locals(params.tail))
+      }
+      core.Function(s"$layout (call)", params, coreType(tpe.result), choosing(function, calls, s"$layout (call)", params))
+    }
+
+  private def numbered(types: List[Type]): List[core.Param] =
+    types.zipWithIndex.map((tpe, index) => core.Param(s"input$index", coreType(tpe)))
+
+  private def locals(params: List[core.Param]): List[Core] = params.map(p => Core.Local(p.name))
+
+  /** Evaluates the choice for the case that the data at `place` has. `name` and `params` are those of the function around it. */
+  private def choosing(place: Core, choices: Seq[Core], name: String, params: List[core.Param]): Core =
+    if choices.isEmpty then
+      // Nothing creates such a value, so this is never reached. The call gives the result a type.
+      Core.Then(Core.Stop("this value can't exist"), Core.Call(name, locals(params)))
+    else
+      choices.zipWithIndex.init.foldRight(choices.last) { case ((choice, index), others) =>
+        Core.If(Core.Binary(BinaryOp.Equal, Core.CaseOf(place), Core.Int32Const(index)), choice, others)
+      }
+
+  private def behind(data: Type.Data): Vector[Type] = typesBehind.getOrElse(layoutOf(data), Vector.empty)
+
+  /** Turns a value into a trait that its type extends. */
+  private def asTrait(from: Type, to: Type.Data, value: Core): Core = from match
+    case same if same == to => value
+    case data: Type.Data if data.definition.isTrait =>
+      val name = requestOver(s"${data.show} as ${to.show}") {
+        val name = s"${data.show} as ${to.show}"
+        val value = Core.Local("value")
+        val params = List(core.Param("value", coreType(data)))
+        val choices = behind(data).zipWithIndex.map((tpe, index) => asTrait(tpe, to, Core.Field(value, index, 0)))
+        core.Function(name, params, coreType(to), choosing(value, choices, name, params))
+      }
+      Core.Call(name, List(value))
+    case _ =>
+      val layout = layoutOf(to)
+      val types = behind(to)
+      val index = types.indexOf(from) match
+        case -1 =>
+          typesBehind(layout) = types :+ from
+          dataTypes.addCase(layout, List(coreType(from)))
+        case found => found
+      Core.Make(layout, index, List(value))
+
+  /** Calls a function. For a trait's method, this finds the one that the type of the receiver has. */
+  private def callFunction(function: Signature, typeArgs: List[Type], args: List[Core]): Core =
+    function.place match
+      case Place.Method(owner) if owner.isTrait && !function.isPrivate =>
+        val receiver = dataOf(typeArgs.head)
+        val own = typeArgs.takeRight(function.ownTypeParams.length)
+        if receiver.definition.isTrait then
+          val name = s"${nameOf(function, typeArgs)} (any)"
+          requestOver(name) {
+            val types = function.typeParams.zip(typeArgs).toMap
+            val self = Core.Local("self")
+            val params = core.Param("self", coreType(receiver)) :: numbered(function.parameters.map(_.variable.tpe.replace(types)))
+            val choices = behind(receiver).zipWithIndex.map { (tpe, index) =>
+              callFunction(function, tpe :: typeArgs.tail, Core.Field(self, index, 0) :: locals(params.tail))
+            }
+            core.Function(name, params, coreType(function.result.replace(types)), choosing(self, choices, name, params))
+          }
+          Core.Call(name, args)
+        else
+          Members.fieldFor(receiver, function.name) match
+            case Some(field) => at(args.head)(readField(receiver.definition, field, _))
+            case None =>
+              val found = Members.method(receiver, function.name).get
+              val ofOwner = if found.owner.definition.isTrait then receiver :: found.owner.args else found.owner.args
+              Core.Call(request(found.signature, ofOwner ++ own), args)
+      case _ => Core.Call(request(function, typeArgs), args)
+
+  private def readField(definition: DataType, name: String, place: Core): Core =
+    if definition.isRecord then Core.Field(place, 0, definition.cases.head.parameters.indexWhere(_.name == name))
+    else
+      val fields = storedFields(definition)
+      val index = fields.indexWhere(_.name == name)
+      if fields(index).mutable then Core.Load(place, 0, index) else Core.Field(place, 0, index)
+
+  /** The function that tells whether a type is behind a trait. */
+  private def typeTest(data: Type.Data, tpe: Type.Data): String =
+    val name = s"${data.show} is ${tpe.show}"
+    requestOver(name) {
+      val params = List(core.Param("value", coreType(data)))
+      val choices = behind(data).map(found => Core.BoolConst(isA(found, tpe)))
+      core.Function(name, params, core.Type.Bool, choosing(Core.Local("value"), choices, name, params))
+    }
+
+  /** The function that takes a value out of a trait, once `typeTest` has found that it has the type. */
+  private def typeCast(data: Type.Data, tpe: Type.Data): String =
+    val name = s"${data.show} to ${tpe.show}"
+    requestOver(name) {
+      val value = Core.Local("value")
+      val params = List(core.Param("value", coreType(data)))
+      val never = choosing(value, Nil, name, params)
+      val choices = behind(data).zipWithIndex.map { (found, index) =>
+        val inside = Core.Field(value, index, 0)
+        if !isA(found, tpe) then never else if tpe.definition.isTrait then asTrait(found, tpe, inside) else inside
+      }
+      core.Function(name, params, coreType(tpe), choosing(value, choices, name, params))
+    }
+
+  private def isA(tpe: Type, general: Type.Data): Boolean = Members.as(tpe, general.definition).contains(general)
 
   // Matching
 
@@ -264,6 +526,11 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case Pattern.Anything       => Core.BoolConst(true)
     case Pattern.Bind(_, inner) => fits(inner, place)
     case Pattern.Is(value)      => equal(actual(value.tpe), place, expr(value))
+    case Pattern.HasType(outer, tpe, inner) =>
+      val (data, found) = (dataOf(outer), dataOf(tpe))
+      val name = typeTest(data, found)
+      if !hasTests(inner) then Core.Call(name, List(place))
+      else both(Core.Call(name, List(place)), once(Core.Call(typeCast(data, found), List(place)))(fits(inner, _)))
     case Pattern.OneOf(options) =>
       options.map(fits(_, place)).reduceRight((option, others) => Core.If(option, Core.BoolConst(true), others))
     case Pattern.Fits(dataCase, fields) =>
@@ -293,26 +560,41 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       }
       val inside = parts.foldRight(() => body) { case ((name, _, rest), next) => () => binding(rest, Core.Local(name), next()) }
       parts.foldRight(inside()) { case ((name, value, _), next) => Core.Let(name, value, next) }
+    case Pattern.HasType(outer, tpe, inner) =>
+      if hasNames(inner) then once(Core.Call(typeCast(dataOf(outer), dataOf(tpe)), List(place)))(binding(inner, _, body)) else body
     case Pattern.Anything | Pattern.Is(_) | Pattern.OneOf(_) => body
 
   private def hasNames(pattern: Pattern): Boolean = pattern match
     case Pattern.Bind(_, _)                                  => true
     case Pattern.Fits(_, fields)                             => fields.exists(hasNames)
+    case Pattern.HasType(_, _, inner)                        => hasNames(inner)
     case Pattern.Anything | Pattern.Is(_) | Pattern.OneOf(_) => false
+
+  /** Whether some values don't fit the pattern. */
+  private def hasTests(pattern: Pattern): Boolean = pattern match
+    case Pattern.Anything       => false
+    case Pattern.Bind(_, inner) => hasTests(inner)
+    case _                      => true
 
   // Comparing and printing data
 
-  /** Compares records and enums by content, unless their type defines its own `==`. */
+  /** Compares records and enums by content, and classes by whether they are
+    * the same object, unless their type defines its own `==`. For traits, the
+    * types behind them decide.
+    */
   private def equal(tpe: Type, left: Core, right: Core): Core = tpe match
     case Type.Data(definition, args) if definition.methods.contains("==") =>
       Core.Call(request(definition.methods("=="), args), List(left, right))
+    case Type.Data(definition, _) if definition.isClass => once(left)(first => once(right)(Core.Same(first, _)))
+    case data: Type.Data if data.definition.isTrait     => Core.Call(equalityBehind(data), List(left, right))
     case data: Type.Data             => Core.Call(equality(data), List(left, right))
+    case _: Type.Function            => throw Unsupported(s"'$current' compares functions, which is not possible")
     case Type.Float | Type.Double    => Core.Binary(BinaryOp.DecimalEqual, left, right)
     case Type.Unit                   => Core.Then(left, Core.Then(right, Core.BoolConst(true)))
     case _                           => Core.Binary(BinaryOp.Equal, left, right)
 
   private def equality(data: Type.Data): String =
-    val name = s"${data.show}.content.=="
+    val name = s"${data.show} (==)"
     requestOnce(name) {
       val tpe = coreType(data)
       val (left, right) = (Core.Local("left"), Core.Local("right"))
@@ -328,6 +610,16 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       core.Function(name, List(core.Param("left", tpe), core.Param("right", tpe)), core.Type.Bool, body)
     }
 
+  private def equalityBehind(data: Type.Data): String =
+    val name = s"${data.show} (==)"
+    requestOver(name) {
+      val (left, right) = (Core.Local("left"), Core.Local("right"))
+      val params = List(core.Param("left", coreType(data)), core.Param("right", coreType(data)))
+      val choices = behind(data).zipWithIndex.map((tpe, index) => equal(tpe, Core.Field(left, index, 0), Core.Field(right, index, 0)))
+      val sameType = Core.Binary(BinaryOp.Equal, Core.CaseOf(left), Core.CaseOf(right))
+      core.Function(name, params, core.Type.Bool, both(sameType, choosing(left, choices, name, params)))
+    }
+
   private def perCase(data: Type.Data, place: Core)(body: DataCase => Core): Core =
     data.definition.cases.map(one => one -> body(one)).reduceRight { case ((one, result), (last, others)) =>
       val test = Core.Binary(BinaryOp.Equal, Core.CaseOf(place), Core.Int32Const(one.index))
@@ -335,12 +627,16 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     }._2
 
   private def write(tpe: Type, value: Core): Core = tpe match
+    case Type.Data(definition, _) if definition.isClass =>
+      Core.Then(Core.WriteText(s"${definition.name}@"), at(value)(Core.WriteIdentity(_)))
+    case data: Type.Data if data.definition.isTrait     => Core.Call(writerBehind(data), List(value))
     case data: Type.Data => Core.Call(writer(data), List(value))
+    case _: Type.Function => throw Unsupported(s"'$current' prints a function, which is not possible")
     case Type.Unit       => Core.Then(value, Core.WriteText("()"))
     case _               => Core.Write(value)
 
   private def writer(data: Type.Data): String =
-    val name = s"${data.show}.write"
+    val name = s"${data.show} (write)"
     requestOnce(name) {
       val value = Core.Local("value")
       val body = perCase(data, value) { dataCase =>
@@ -350,6 +646,15 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
         inOrder(Core.WriteText(dataCase.name) :: parts)
       }
       core.Function(name, List(core.Param("value", coreType(data))), core.Type.Unit, body)
+    }
+
+  private def writerBehind(data: Type.Data): String =
+    val name = s"${data.show} (write)"
+    requestOver(name) {
+      val value = Core.Local("value")
+      val params = List(core.Param("value", coreType(data)))
+      val choices = behind(data).zipWithIndex.map((tpe, index) => write(tpe, Core.Field(value, index, 0)))
+      core.Function(name, params, core.Type.Unit, choosing(value, choices, name, params))
     }
 
   private def inOrder(parts: List[Core]): Core = parts.foldRight(Core.UnitConst: Core)(Core.Then(_, _))

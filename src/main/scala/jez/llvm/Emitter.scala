@@ -47,6 +47,7 @@ object Emitter:
       "declare void @jez_write_text(ptr, i64)",
       "declare void @jez_write_bool(i1 zeroext)",
       "declare void @jez_write_int64(i64)",
+      "declare void @jez_write_identity(ptr)",
       "declare void @jez_write_float32(float)",
       "declare void @jez_write_float64(double)",
       "declare void @jez_stop(ptr, i64) cold noreturn",
@@ -407,6 +408,19 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     case Expr.Field(place, caseIndex, index) => field(expr(place, locals), caseIndex, index)
     case Expr.CaseOf(place)                  => caseOf(expr(place, locals))
 
+    case Expr.Load(place, caseIndex, index) =>
+      val data = expr(place, locals)
+      loadField(data.text, layouts.layout(data.tpe), caseIndex, index)
+    case Expr.Store(place, caseIndex, index, value) =>
+      val stored = expr(value, locals)
+      val data = expr(place, locals)
+      line(s"store ${stored.typed}, ptr ${fieldAddress(data.text, layouts.layout(data.tpe), caseIndex, index)}")
+      unit
+    case Expr.Same(left, right) =>
+      val first = expr(left, locals)
+      val second = expr(right, locals)
+      register(Type.Bool, s"icmp eq ${first.typed}, ${second.text}")
+
     case Expr.Keep(value) =>
       val kept = expr(value, locals)
       eachReference(kept)(reference => line(s"call void @jez_keep(ptr $reference)"))
@@ -432,6 +446,10 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
     case Expr.WriteText(text) =>
       line(s"call void @jez_write_text(${texts.arguments(text)})")
+      unit
+
+    case Expr.WriteIdentity(place) =>
+      line(s"call void @jez_write_identity(${expr(place, locals).typed})")
       unit
 
     case Expr.Stop(message) =>
@@ -513,9 +531,12 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
   private def loadField(address: String, layout: Layout, caseIndex: Int, index: Int): Value =
     val tpe = layout.cases(caseIndex)(index)
+    register(tpe, s"load ${typeName(tpe)}, ptr ${fieldAddress(address, layout, caseIndex, index)}")
+
+  private def fieldAddress(address: String, layout: Layout, caseIndex: Int, index: Int): String =
     val position = s"%r${freshId()}"
     line(s"$position = getelementptr inbounds ${layouts.boxName(layout, caseIndex)}, ptr $address, i32 0, i32 ${index + 2}")
-    register(tpe, s"load ${typeName(tpe)}, ptr $position")
+    position
 
   private def caseOf(data: Value): Value =
     val layout = layouts.layout(data.tpe)

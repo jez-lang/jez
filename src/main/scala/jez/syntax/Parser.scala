@@ -862,7 +862,16 @@ private final class Parser(private var tokens: Vector[Token]):
   private def primary(): Expr =
     val start = here
     kind match
-      case Identifier("super") => undecided("'super'", current.span)
+      case Identifier("super") =>
+        advance()
+        val from =
+          if accept(Symbol("[")) then
+            val traitName = name("the name of a trait")
+            expect("]", "after the name of the trait")
+            Some(traitName)
+          else None
+        if !isSymbol(".") then fail("'super' needs a method after it, such as 'super.name()'", Span(start, previousEnd))
+        node(start)(Expr.Super(from))
       case Identifier(name) =>
         advance()
         node(start)(Expr.Name(name))

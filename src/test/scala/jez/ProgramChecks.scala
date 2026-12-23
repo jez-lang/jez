@@ -31,8 +31,10 @@ trait ProgramChecks extends munit.FunSuite:
 
   protected def lines(expected: Seq[String]): String = expected.map(_ + "\n").mkString
 
-  /** Runs both kinds of build, which must print the same. */
+  /** Runs both kinds of build, which must print the same. The hashes of objects become `@#`. */
   protected def testProgram(name: String, source: String)(expected: String*)(using munit.Location): Unit =
     test(name) {
-      for mode <- BuildMode.values do assertEquals(run(source, mode), Outcome(0, lines(expected), ""), mode)
+      for mode <- BuildMode.values do
+        val outcome = run(source, mode)
+        assertEquals(outcome.copy(output = outcome.output.replaceAll("@[0-9a-f]{8}", "@#")), Outcome(0, lines(expected), ""), mode)
     }

@@ -131,6 +131,9 @@ enum Expr extends Statement:
   /** `()`. */
   case UnitValue()(using val span: Span)
   case This()(using val span: Span)
+
+  /** `super`, or `super[Name]`, which picks one of several traits. It only stands before the `.` of a method. */
+  case Super(from: Option[String])(using val span: Span)
   case Name(name: String)(using val span: Span)
   case Select(target: Expr, name: String)(using val span: Span)
 

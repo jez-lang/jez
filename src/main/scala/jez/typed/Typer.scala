@@ -1,10 +1,13 @@
 package jez.typed
 
+import scala.collection.mutable
+import scala.collection.mutable.ListBuffer
+
 import jez.syntax
 import jez.syntax.{Definition, Modifier, ParamKind, SourceError, SourceFile, Span, Variance}
 
 /** Looks up names and checks types. It covers numbers, `Boolean`, functions,
-  * records, enums, generics, blocks, `if`, `while`, `match` and printing, and
+  * function values, records, enums, classes, traits, generics, blocks, `if`, `while`, `match` and printing, and
   * reports everything else that the parser accepts as "can't be compiled yet".
   */
 object Typer:
@@ -20,7 +23,8 @@ object Typer:
 
   /** Decided for jez, but without code to run them yet. */
   private val laterTypes = Set(
-    "Byte", "Short", "Char", "String", "Array", "List", "Vector", "Map", "Set", "MtList", "MtVector", "MtMap", "MtSet", "Result", "Future", "Shared"
+    "Byte", "Short", "Char", "String", "Array", "List", "Vector", "Map", "Set", "MtList", "MtVector", "MtMap", "MtSet", "Result", "Future", "Shared",
+    "Ordered", "Error"
   )
   private[typed] val laterNames = laterTypes ++ Set("Some", "None", "Ok", "Err", "Nil", "input")
 
@@ -32,6 +36,7 @@ object Typer:
   /** A type definition, with what the source says about it. */
   private final case class DataSource(
       data: DataType,
+      typeParams: List[syntax.TypeParam],
       cases: List[CaseSource],
       parents: List[syntax.Type],
       members: List[syntax.Statement],
@@ -47,6 +52,12 @@ private final class Typer(errors: Errors):
 
   /** What can only be checked once all definitions are known. */
   private val later = List.newBuilder[() => Unit]
+
+  /** What can only be checked once every open type is known. */
+  private val atEnd = ListBuffer.empty[() => Unit]
+
+  /** Checks the body of a class. Something else can need the type of a field earlier. */
+  private val constructors = mutable.LinkedHashMap.empty[DataType, () => Unit]
   private lazy val bodies = Bodies(this, errors, types, functions)
 
   def program(file: SourceFile): Option[Program] =
@@ -58,14 +69,25 @@ private final class Typer(errors: Errors):
       else types += name -> source.data
 
     val fileFunctions = file.statements.collect { case function: Definition.Function => function }
+    for source <- sources do
+      val typeNames = namesOf(source.data.typeParams)
+      require(source.typeParams, typeNames)
+      source.data.parents = source.parents.flatMap(parent(_, typeNames))
+    for source <- sources do
+      if Reach.from(source.data).contains(source.data) then
+        errors.report(s"'${source.data.name}' extends itself", source.span)
+        source.data.parents = Nil
     for source <- sources do fillIn(source)
     functions = signatures(fileFunctions, Place.File, Map.empty, types.keySet)
     for other <- file.statements do
       other match
-        case _: Definition.Function | _: Definition.Record | _: Definition.Enum => ()
+        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait => ()
         case _ => errors.notYet(Bodies.describe(other), other.span)
 
+    for source <- sources do checkTraits(source)
     for check <- later.result() do check()
+    for complete <- constructors.values.toList do complete()
+    for check <- atEnd do check()
     main(fileFunctions)
     functions.get("main").map(Program(_))
 
@@ -81,40 +103,90 @@ private final class Typer(errors: Errors):
         for signature <- functions.get("main") if signature.result != Type.Unit && signature.result != Type.Unknown do
           errors.report("'main' must have the result type 'Unit'", function.result.span)
 
-  // Records and enums
+  // Types that the file defines
 
-  private def dataSource(statement: syntax.Statement): Option[DataSource] = statement match
-    case Definition.Record(_, name, typeParams, params, parents, members) =>
-      val data = DataType(name, openTypeParams(typeParams), isRecord = true)
-      Some(DataSource(data, List(CaseSource(name, Some(params), statement.span)), parents, members, statement.span))
-    case Definition.Enum(_, name, typeParams, parents, members) =>
-      val data = DataType(name, openTypeParams(typeParams), isRecord = false)
-      val cases = members.collect { case one: Definition.EnumCase => CaseSource(one.name, one.params, one.span) }
-      Some(DataSource(data, cases, parents, members, statement.span))
-    case _ => None
+  private def dataSource(statement: syntax.Statement): Option[DataSource] =
+    def source(
+        kind: DataKind,
+        name: String,
+        typeParams: List[syntax.TypeParam],
+        cases: List[CaseSource],
+        parents: List[syntax.Type],
+        members: List[syntax.Statement]
+    ) = Some(DataSource(DataType(name, openTypeParams(typeParams), kind), typeParams, cases, parents, members, statement.span))
+
+    statement match
+      case Definition.Record(_, name, typeParams, params, parents, members) =>
+        source(DataKind.Record, name, typeParams, List(CaseSource(name, Some(params), statement.span)), parents, members)
+      case Definition.Class(_, name, typeParams, params, parents, members) =>
+        source(DataKind.Class, name, typeParams, List(CaseSource(name, Some(params), statement.span)), parents, members)
+      case Definition.Enum(_, name, typeParams, parents, members) =>
+        val cases = members.collect { case one: Definition.EnumCase => CaseSource(one.name, one.params, one.span) }
+        source(DataKind.Enum, name, typeParams, cases, parents, members)
+      case Definition.Trait(_, name, typeParams, parents, members) =>
+        source(DataKind.Trait, name, typeParams, Nil, parents, members)
+      case _ => None
 
   private def openTypeParams(params: List[syntax.TypeParam]): List[TypeParam] =
     for duplicate <- params.diff(params.distinctBy(_.name)) do
       errors.report(s"the type parameter '${duplicate.name}' is defined twice", duplicate.span)
-    params.map { param =>
-      for requirement <- param.requirement do errors.notYet("a requirement on a type parameter", requirement.span)
-      TypeParam(param.name, param.variance)
+    params.map(param => TypeParam(param.name, param.variance))
+
+  private def namesOf(params: List[TypeParam]): TypeNames = params.map(p => p.name -> p).toMap
+
+  /** Fills in the traits that type parameters require. `T: Same` means `T: Same[T]` if `Same` has a type parameter. */
+  private def require(params: List[syntax.TypeParam], typeNames: TypeNames): Unit =
+    for param <- params; written <- param.requirement do
+      val self = syntax.Type.Named(List(param.name), Nil)(using written.span)
+      val complete = written match
+        case syntax.Type.Named(List(name), Nil) if types.get(name).exists(_.typeParams.length == 1) =>
+          syntax.Type.Named(List(name), List(self))(using written.span)
+        case other => other
+      typeNames(param.name).requirement = traitOf(complete, typeNames)
+
+  private def parent(tpe: syntax.Type, typeNames: TypeNames): Option[Type.Data] =
+    checkVariance(tpe, typeNames, Variance.Out)
+    traitOf(tpe, typeNames)
+
+  private def traitOf(tpe: syntax.Type, typeNames: TypeNames): Option[Type.Data] = typeOf(tpe, typeNames) match
+    case data: Type.Data if data.definition.isTrait => Some(data)
+    case Type.Unknown                               => None
+    case other =>
+      errors.report(s"'${other.show}' is not a trait", tpe.span)
+      None
+
+  /** Reports later if a type doesn't extend the traits that the parameters require. */
+  def checkRequirements(params: List[TypeParam], args: List[Type], replacements: Map[TypeParam, Type], span: Span): Unit =
+    atEnd += { () =>
+      for (param, arg) <- params.zip(args); written <- param.requirement if arg.known != Type.Unknown do
+        val needed = written.replace(replacements)
+        if !Members.as(arg, written.definition).exists(Inference(errors).same(_, needed)) then
+          errors.report(s"${arg.show} doesn't extend ${needed.show}, which '${param.name}' requires", span)
+    }
+
+  /** The type of a field. If it isn't written, it is that of the field's value. */
+  def fieldType(owner: DataType, field: ObjectField, span: Span): Type =
+    if field.tpe.isEmpty then for complete <- constructors.get(owner) do complete()
+    field.tpe.getOrElse {
+      errors.report(s"the type of '${field.name}' depends on itself here. Write it after the name", span)
+      Type.Unknown
     }
 
   private def fillIn(source: DataSource): Unit =
     val data = source.data
-    val typeNames = data.typeParams.map(p => p.name -> p).toMap
-    for parent <- source.parents.headOption do errors.notYet("a type that extends a trait", parent.span)
+    val typeNames = namesOf(data.typeParams)
 
     for duplicate <- source.cases.diff(source.cases.distinctBy(_.name)) do
       errors.report(s"the case '${duplicate.name}' is defined twice", duplicate.span)
     data.cases = source.cases.zipWithIndex.map { (one, index) =>
       DataCase(data, one.name, index, one.params.map(parameters(_, typeNames, scopeFor(Place.File, typeNames))))
     }
-    for one <- source.cases; param <- one.params.getOrElse(Nil) do checkVariance(param.tpe, typeNames, Variance.Out)
+    for one <- source.cases; param <- one.params.getOrElse(Nil) if !data.isClass || param.field.isDefined do
+      checkVariance(param.tpe, typeNames, if param.field.exists(_.mutable) then Variance.Exact else Variance.Out)
+    if data.isClass then fillInClass(source, typeNames)
 
     val methods = source.members.collect { case function: Definition.Function => function }
-    val fieldNames = if data.isRecord then data.cases.flatMap(_.parameters.map(_.name)).toSet else Set.empty
+    val fieldNames = if data.isEnum then Set.empty else (data.cases.flatMap(_.parameters.map(_.name)) ++ data.fields.map(_.name)).toSet
     data.methods = signatures(methods, Place.Method(data), typeNames, fieldNames)
     for method <- methods do checkMethod(method, data, typeNames)
 
@@ -122,21 +194,123 @@ private final class Typer(errors: Errors):
       member match
         case Definition.Companion(members) =>
           val inside = members.collect { case function: Definition.Function => function }
-          val caseNames = if data.isRecord then Set.empty else data.cases.map(_.name).toSet
+          val caseNames = if data.isEnum then data.cases.map(_.name).toSet else Set.empty
           data.companion = signatures(inside, Place.Companion(data), Map.empty, caseNames)
           for other <- members if !other.isInstanceOf[Definition.Function] do
             errors.notYet(s"${Bodies.describe(other)} in a companion object", other.span)
         case _: Definition.Function | _: Definition.EnumCase => ()
+        case _: Definition.Value | _: syntax.Expr if data.isClass => ()
         case value: Definition.Value => errors.notYet("a 'vl' in a type", value.span)
         case other                   => errors.notYet(s"${Bodies.describe(other)} in a type", other.span)
+
+  private def fillInClass(source: DataSource, typeNames: TypeNames): Unit =
+    val data = source.data
+    val values = source.members.collect { case value @ Definition.Value(_, _, syntax.Pattern.Bind(_), _, _) => value }
+    val params = source.cases.flatMap(_.params.getOrElse(Nil)).zip(data.cases.head.parameters).map { (param, typed) =>
+      val access = param.field.fold(Access.Unmarked)(field => if field.isPrivate then Access.Private else Access.Public)
+      val field = ObjectField(param.name, param.field.exists(_.mutable), access)
+      field.tpe = Some(typed.variable.tpe)
+      field
+    }
+    val others = values.map { value =>
+      for tpe <- value.tpe do checkVariance(tpe, typeNames, if value.mutable then Variance.Exact else Variance.Out)
+      val access = if value.modifiers(Modifier.Private) then Access.Private else Access.Public
+      val field = ObjectField(value.target.asInstanceOf[syntax.Pattern.Bind].name, value.mutable, access)
+      field.tpe = value.tpe.map(typeOf(_, typeNames))
+      (field, value)
+    }
+    data.fields = params
+    for (field, value) <- others do
+      if data.fields.exists(_.name == field.name) then errors.report(s"'${field.name}' is defined twice", value.span)
+      else data.fields :+= field
+    var isStarted = false
+    constructors(data) = { () =>
+      if !isStarted then
+        isStarted = true
+        val code = source.members.collect { case statement: (Definition.Value | syntax.Expr) => statement }
+        bodies.construct(data, code, scopeFor(Place.Method(data), typeNames))
+    }
+
+  /** Checks that a type fits together with the traits that it extends. */
+  private def checkTraits(source: DataSource): Unit =
+    val data = source.data
+    val ancestors = Members.ancestors(data.self)
+    for definition <- ancestors.map(_.definition).distinct if ancestors.count(_.definition eq definition) > 1 do
+      errors.report(s"'${data.name}' extends '${definition.name}' with different types", source.span)
+    val names = ancestors.flatMap(_.definition.methods.values.filter(!_.isPrivate).map(_.name)).distinct
+    var missing = List.empty[Members.Method]
+
+    def check(name: String): Unit =
+      val inherited = Members.inherited(data.self, name)
+      val finished = inherited.filter(_.signature.isFinished)
+      def owner = finished.headOption.getOrElse(inherited.head).owner.definition.name
+      val shown = Bodies.shownName(name)
+      val span = source.members.collectFirst { case f: Definition.Function if internalName(f) == name => f.span }.getOrElse(source.span)
+      val field =
+        if data.isRecord then data.cases.head.parameters.find(_.name == name).map(p => (p.variable.tpe, Access.Public))
+        else
+          data.fields.find(f => f.name == name && f.access != Access.Unmarked).map(f => (fieldType(data, f, source.span), f.access))
+      (data.methods.get(name), field) match
+        case (Some(method), _) =>
+          if method.isPrivate then errors.report(s"'$shown' can't be private, because '$owner' has it", span)
+          if finished.nonEmpty && !method.isOverride then
+            errors.report(s"'$shown' replaces the one of '$owner', so it needs 'override'", span)
+          for one <- inherited.find(!agrees(method, _)) do
+            errors.report(s"'$shown' doesn't fit '${one.owner.definition.name}', which has '${Members.show(one)}'", span)
+          if method.parameters.exists(_.hasDefault) then errors.notYet("a default in a method that a trait already has", span)
+        case (None, Some((tpe, access))) =>
+          if access == Access.Private then errors.report(s"'$shown' can't be private, because '$owner' has it", span)
+          else if finished.nonEmpty then errors.report(s"'$owner' already defines '$shown', so a field can't have this name", span)
+          for one <- inherited.find(one => one.signature.params.isDefined || !Inference(errors).same(tpe, Members.result(one))) do
+            errors.report(s"'$shown' doesn't fit '${one.owner.definition.name}', which has '${Members.show(one)}'", span)
+        case (None, None) =>
+          finished match
+            case first :: second :: _ =>
+              errors.report(
+                s"'${first.owner.definition.name}' and '${second.owner.definition.name}' both define '$shown', so '${data.name}' needs its own",
+                span
+              )
+            case _ if inherited.length > 1 && inherited.exists(one => !agrees(inherited.head.signature, one, inherited.head.owner)) =>
+              errors.report(s"the traits of '${data.name}' have different versions of '$shown'", span)
+            case Nil if !data.isTrait => missing :+= inherited.head
+            case _                    => ()
+
+    names.foreach(check)
+    if missing.nonEmpty then
+      errors.report(s"'${data.name}' has to define ${missing.map(one => s"'${Members.show(one)}'").mkString(" and ")}", source.span)
+    for case function: Definition.Function <- source.members if function.modifiers(Modifier.Override) && !names.contains(internalName(function)) do
+      errors.report("there is nothing to override", function.span)
+
+  /** Whether a method can stand for one of a trait. */
+  private def agrees(method: Signature, inherited: Members.Method, owner: Type.Data): Boolean =
+    agrees(Members.Method(method, owner), inherited)
+
+  private def agrees(method: Signature, inherited: Members.Method): Boolean =
+    val owner = method.owner.get.self
+    agrees(Members.Method(method, owner), inherited)
+
+  private def agrees(first: Members.Method, second: Members.Method): Boolean =
+    val (a, b) = (first.signature, second.signature)
+    // The type parameters of the methods can have different names.
+    val renamed = b.ownTypeParams.zip(a.ownTypeParams.map(Type.Param(_))).toMap
+    def requirements(method: Members.Method) =
+      method.signature.ownTypeParams.map(_.requirement.map(r => Members.asSeen(r, method).replace(renamed)))
+    def types(method: Members.Method) =
+      (Members.result(method) :: Members.parameters(method)).map(_.replace(renamed))
+    a.params.isDefined == b.params.isDefined && a.parameters.length == b.parameters.length
+      && a.ownTypeParams.length == b.ownTypeParams.length && requirements(first) == requirements(second)
+      && types(first).zip(types(second)).forall(Inference(errors).same(_, _))
 
   private def checkMethod(method: Definition.Function, data: DataType, typeNames: TypeNames): Unit =
     // A method's own type parameter can hide one of the type.
     val visible = typeNames -- method.typeParams.map(_.name)
     for param <- method.params.getOrElse(Nil) do checkVariance(param.tpe, visible, Variance.In)
     checkVariance(method.result, visible, Variance.Out)
-    if method.modifiers(Modifier.Override) then errors.report("there is nothing to override", method.span)
-    if method.name == "==" then
+    if data.isTrait then
+      if method.body.isEmpty && method.modifiers(Modifier.Private) then
+        errors.report(s"'${method.name}' is private, so no other type can define it. It needs a body", method.span)
+      if method.name == "==" then errors.notYet("'==' in a trait", method.span)
+    if method.name == "==" && !data.isTrait then
       for signature <- data.methods.get("==") do
         val fits = signature.ownTypeParams.isEmpty && signature.result == Type.Boolean && signature.parameters.map(_.variable.tpe) == List(data.self)
         if !fits then errors.report(s"'==' must take one ${data.self.show} and return Boolean", method.span)
@@ -146,20 +320,27 @@ private final class Typer(errors: Errors):
   /** Checks that `in` parameters stand only where values go in, and `out` ones
     * where they come out. `place` is what the type stands for.
     */
-  private def checkVariance(tpe: syntax.Type, typeNames: TypeNames, place: Variance): Unit = tpe match
-    case syntax.Type.Named(List(name), Nil) =>
-      for param <- typeNames.get(name) if param.variance != Variance.Exact && param.variance != place do
-        val (mark, direction) = if param.variance == Variance.Out then ("out", "comes out") else ("in", "goes in")
-        errors.report(s"'$name' is marked '$mark', so it can only be the type of what $direction", tpe.span)
-    case syntax.Type.Named(List(name), args) =>
-      for data <- types.get(name); (param, arg) <- data.typeParams.zip(args) do
-        val inside = (param.variance, place) match
-          case (Variance.Out, _)            => place
-          case (Variance.In, Variance.Out)  => Variance.In
-          case (Variance.In, Variance.In)   => Variance.Out
-          case _                            => Variance.Exact
-        checkVariance(arg, typeNames, inside)
-    case _ => ()
+  private def checkVariance(tpe: syntax.Type, typeNames: TypeNames, place: Variance): Unit =
+    val opposite = place match
+      case Variance.In    => Variance.Out
+      case Variance.Out   => Variance.In
+      case Variance.Exact => Variance.Exact
+    tpe match
+      case syntax.Type.Named(List(name), Nil) =>
+        for param <- typeNames.get(name) if param.variance != Variance.Exact && param.variance != place do
+          val (mark, direction) = if param.variance == Variance.Out then ("out", "comes out") else ("in", "goes in")
+          errors.report(s"'$name' is marked '$mark', so it can only be the type of what $direction", tpe.span)
+      case syntax.Type.Named(List(name), args) =>
+        for data <- types.get(name); (param, arg) <- data.typeParams.zip(args) do
+          val inside = param.variance match
+            case Variance.Out   => place
+            case Variance.In    => opposite
+            case Variance.Exact => Variance.Exact
+          checkVariance(arg, typeNames, inside)
+      case syntax.Type.Function(params, result) =>
+        for param <- params do checkVariance(param, typeNames, opposite)
+        checkVariance(result, typeNames, place)
+      case _ => ()
 
   // Functions
 
@@ -179,9 +360,11 @@ private final class Typer(errors: Errors):
 
   private def signature(function: Definition.Function, place: Place, outerTypes: TypeNames): Signature =
     val typeParams = openTypeParams(function.typeParams)
-    val typeNames = outerTypes ++ typeParams.map(p => p.name -> p)
-    // `-v` and `a - b` can be defined next to each other.
-    val name = if function.name == "-" && function.params.contains(Nil) then Bodies.negation else function.name
+    val typeNames = outerTypes ++ namesOf(typeParams)
+    require(function.typeParams, typeNames)
+    val name = internalName(function)
+    if function.modifiers(Modifier.Override) && !place.isInstanceOf[Place.Method] then
+      errors.report("there is nothing to override", function.span)
     // Defaults see what the function sees, except for its parameters and `this`.
     val outside = place match
       case Place.Method(_) => Place.File
@@ -194,7 +377,9 @@ private final class Typer(errors: Errors):
       params,
       typeOf(function.result, typeNames),
       isPrivate = function.modifiers(Modifier.Private),
-      isInfix = function.modifiers(Modifier.Infix)
+      isInfix = function.modifiers(Modifier.Infix),
+      isOverride = function.modifiers(Modifier.Override),
+      isFinished = function.body.isDefined
     )
     later += { () =>
       val locals = signature.parameters.map(p => p.name -> Entry.Defined(p.variable)).toMap
@@ -202,6 +387,10 @@ private final class Typer(errors: Errors):
       for body <- function.body do signature.body = bodies.complete(body, signature.result, scope)
     }
     signature
+
+  /** `-v` and `a - b` can be defined next to each other. */
+  private def internalName(function: Definition.Function): String =
+    if function.name == "-" && function.params.contains(Nil) then Bodies.negation else function.name
 
   private def scopeFor(place: Place, typeNames: TypeNames): Scope = place match
     case Place.File                                      => Scope(Map.empty, typeNames, None, None)
@@ -231,7 +420,9 @@ private final class Typer(errors: Errors):
     case syntax.Type.Named(List(name), args) if types.contains(name) =>
       val data = types(name)
       val typeArgs = args.map(typeOf(_, typeNames))
-      if args.length == data.typeParams.length then Type.Data(data, typeArgs)
+      if args.length == data.typeParams.length then
+        checkRequirements(data.typeParams, typeArgs, data.typeParams.zip(typeArgs).toMap, tpe.span)
+        Type.Data(data, typeArgs)
       else
         errors.report(s"'$name' takes ${Bodies.count(data.typeParams.length, "type argument")}, not ${args.length}", tpe.span)
         Type.Unknown
@@ -246,9 +437,19 @@ private final class Typer(errors: Errors):
           else errors.report(s"there is no type '$name'", tpe.span)
           Type.Unknown
     case _: syntax.Type.Tuple    => unknownType("a tuple type", tpe.span)
-    case _: syntax.Type.Function => unknownType("a function type", tpe.span)
+    case syntax.Type.Function(params, result) =>
+      Type.Function(params.map(typeOf(_, typeNames)), typeOf(result, typeNames))
     case _: syntax.Type.Optional => unknownType("an optional type", tpe.span)
 
   private def unknownType(what: String, span: Span): Type =
     errors.notYet(what, span)
     Type.Unknown
+
+/** Follows `extends`, also in a circle. */
+private object Reach:
+  def from(data: DataType): Set[DataType] =
+    val found = mutable.Set.empty[DataType]
+    def visit(one: DataType): Unit =
+      for parent <- one.parents if found.add(parent.definition) do visit(parent.definition)
+    visit(data)
+    found.toSet

@@ -54,6 +54,14 @@ object Checker:
           None
       }
 
+    def boxedField(place: Expr, caseIndex: Int, index: Int, locals: Map[String, Local]): Option[Type] =
+      layoutAt(place, locals).flatMap { layout =>
+        if !layout.boxed then problems += s"'${layout.name}' is not on the heap"
+        val tpe = layout.cases.lift(caseIndex).flatMap(_.lift(index))
+        if tpe.isEmpty then problems += s"case $caseIndex of '${layout.name}' has no field $index"
+        tpe
+      }
+
     // None means that the problem is already reported, so callers stay quiet about it.
     def typeOf(expr: Expr, locals: Map[String, Local]): Option[Type] = expr match
       case Expr.UnitConst       => Some(Type.Unit)
@@ -127,6 +135,19 @@ object Checker:
           tpe
         }
 
+      case Expr.Load(place, caseIndex, index) => boxedField(place, caseIndex, index, locals)
+      case Expr.Store(place, caseIndex, index, value) =>
+        boxedField(place, caseIndex, index, locals) match
+          case Some(tpe) => expect(value, tpe, locals, s"new value of field $index")
+          case None      => typeOf(value, locals): Unit
+        Some(Type.Unit)
+
+      case Expr.Same(left, right) =>
+        for (first, second) <- layoutAt(left, locals).zip(layoutAt(right, locals)) do
+          if first != second then problems += s"'${first.name}' and '${second.name}' can't be the same data"
+          if !first.boxed then problems += s"'${first.name}' is not on the heap"
+        Some(Type.Bool)
+
       case Expr.CaseOf(place) =>
         layoutAt(place, locals): Unit
         Some(Type.Int32)
@@ -151,6 +172,10 @@ object Checker:
           tpe match
             case Type.Unit | Type.Data(_) => problems += s"$tpe can't be written"
             case _                        => ()
+        Some(Type.Unit)
+
+      case Expr.WriteIdentity(place) =>
+        for layout <- layoutAt(place, locals) if !layout.boxed do problems += s"'${layout.name}' is not on the heap"
         Some(Type.Unit)
 
       case Expr.WriteText(_) | Expr.Stop(_) => Some(Type.Unit)
