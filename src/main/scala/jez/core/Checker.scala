@@ -220,6 +220,10 @@ object Checker:
         expect(value, Type.Int32, locals, "operand")
         Some(Type.Int32)
 
+      case Expr.Bits(value) =>
+        expect(value, Type.Float64, locals, "operand")
+        Some(Type.Int64)
+
       case Expr.Element(place, index) =>
         expect(index, Type.Int32, locals, "index")
         elementAt(place, locals)

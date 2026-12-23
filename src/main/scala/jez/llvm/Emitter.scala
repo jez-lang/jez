@@ -566,6 +566,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       line(s"%bits$id = bitcast <16 x i1> %equal$id to i16")
       register(Type.Int32, s"zext i16 %bits$id to i32")
 
+    case Expr.Bits(value)          => register(Type.Int64, s"bitcast ${expr(value, locals).typed} to i64")
     case Expr.TrailingZeros(value) => register(Type.Int32, s"call i32 @llvm.cttz.i32(${expr(value, locals).typed}, i1 true)")
 
     case Expr.Element(place, index) =>

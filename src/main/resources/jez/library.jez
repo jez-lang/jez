@@ -321,21 +321,14 @@ trait _Collection[out T] {
 
   fn reversed: _Same[T] = {
     vl items = _fresh
-    mt first = 0
-    mt last = items.size - 1
-    while (first < last) {
-      vl moving = _take(items, first)
-      _put(items, first, _take(items, last))
-      _put(items, last, moving)
-      first += 1
-      last -= 1
-    }
+    _reverse(items)
     _from(items)
   }
 
   fn sorted: _Same[T] = {
     vl items = _fresh
-    _sort(items, (a, b) => _less(a, b))
+    if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), false, false)
+    else _sort(items, (a, b) => _less(a, b))
     _from(items)
   }
 
@@ -347,28 +340,32 @@ trait _Collection[out T] {
   fn _sortedAs(reverse: Boolean): _Same[T] =
     if (reverse) {
       vl items = _fresh
-      _sort(items, (a, b) => _less(b, a))
+      if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), true, false)
+      else _sort(items, (a, b) => _less(b, a))
       _from(items)
     }
     else sorted
 
   fn _sortedReversed(reverse: Boolean = false): _Same[T] = {
     vl items = _fresh
-    if (reverse) _sort(items, (a, b) => !_less(b, a))
+    if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), !reverse, true)
+    else if (reverse) _sort(items, (a, b) => !_less(b, a))
     else _sort(items, (a, b) => !_less(a, b))
     _from(items)
   }
 
   fn _sortedBy[K](key: T => K, reverse: Boolean = false): _Same[T] = {
     vl pairs = _withKeys(key)
-    if (reverse) _sort(pairs, (a, b) => _less(b[0], a[0]))
+    if (_hasRank[K]()) _sortNumbers(pairs, pair => _rank(pair[0]), reverse, false)
+    else if (reverse) _sort(pairs, (a, b) => _less(b[0], a[0]))
     else _sort(pairs, (a, b) => _less(a[0], b[0]))
     _from(_withoutKeys(pairs))
   }
 
   fn _sortedByReversed[K](key: T => K, reverse: Boolean = false): _Same[T] = {
     vl pairs = _withKeys(key)
-    if (reverse) _sort(pairs, (a, b) => !_less(b[0], a[0]))
+    if (_hasRank[K]()) _sortNumbers(pairs, pair => _rank(pair[0]), !reverse, true)
+    else if (reverse) _sort(pairs, (a, b) => !_less(b[0], a[0]))
     else _sort(pairs, (a, b) => !_less(a[0], b[0]))
     _from(_withoutKeys(pairs))
   }
@@ -608,6 +605,88 @@ fn _sort[T](items: Array[T], isBefore: (T, T) => Boolean): Unit = {
     if (isInOther) _move(other, items, 0, size, 0)
     // Its elements are all back in 'items'.
     _resize(other, 0)
+  }
+}
+
+fn _reverse[T](items: Array[T]): Unit = {
+  mt first = 0
+  mt last = items.size - 1
+  while (first < last) {
+    vl moving = _take(items, first)
+    _put(items, first, _take(items, last))
+    _put(items, last, moving)
+    first += 1
+    last -= 1
+  }
+}
+
+// Sorts an array by a number for each element (a radix sort). It rarely compares
+// two elements, but spreads them over 256 places by 8 bits of their numbers,
+// from the lowest bits to the highest. Equal numbers keep their order, or get
+// the opposite one if 'turnsEqual'.
+fn _sortNumbers[T](items: Array[T], rank: T => Long, isDescending: Boolean, turnsEqual: Boolean): Unit = {
+  vl size = items.size
+  if (size > 1) {
+    if (turnsEqual) _reverse(items)
+    // Flipping all bits of the numbers gives the opposite order.
+    vl flip = if (isDescending) -1L else 0L
+    vl first = rank(_get(items, 0)) ^ flip
+    mt before = first
+    mt isSorted = true
+    mt differences = 0L // the bits that are not the same in all numbers
+    for (i : 1 until size) {
+      vl number = rank(_get(items, i)) ^ flip
+      if (number < before) isSorted = false
+      differences = differences | number ^ first
+      before = number
+    }
+    if (!isSorted) {
+      mt rounds = 0
+      mt rest = differences
+      while (rest != 0L) {
+        if ((rest & 255L) != 0L) rounds += 1
+        rest = rest >>> 8
+      }
+      // Each round counts up to 256 places, which takes too long for a few elements.
+      if (size < 12 * rounds) _sort(items, (a, b) => (rank(a) ^ flip) < (rank(b) ^ flip))
+      else {
+        // The highest bit is the sign. Flipping it puts negative numbers first.
+        vl change = flip ^ 1L << 63
+        vl other = _room[T](size)
+        _resize(other, size)
+        mt isInOther = false
+        for (shift : 0 until 64 by 8) {
+          if ((differences >>> shift & 255L) != 0L) {
+            if (isInOther) _spread(other, items, rank, change, shift)
+            else _spread(items, other, rank, change, shift)
+            isInOther = !isInOther
+          }
+        }
+        if (isInOther) _move(other, items, 0, size, 0)
+        // Its elements are all back in 'items'.
+        _resize(other, 0)
+      }
+    }
+  }
+}
+
+fn _spread[T](from: Array[T], to: Array[T], rank: T => Long, change: Long, shift: Int): Unit = {
+  vl places = Array.fill(256, 0)
+  for (i : 0 until from.size) {
+    vl digit = ((rank(_get(from, i)) ^ change) >>> shift).toInt & 255
+    _put(places, digit, _get(places, digit) + 1)
+  }
+  mt start = 0
+  for (digit : 0 until 256) {
+    vl count = _get(places, digit)
+    _put(places, digit, start)
+    start += count
+  }
+  for (i : 0 until from.size) {
+    vl digit = ((rank(_get(from, i)) ^ change) >>> shift).toInt & 255
+    vl place = _get(places, digit)
+    _put(places, digit, place + 1)
+    _put(to, place, _take(from, i))
   }
 }
 
@@ -911,6 +990,230 @@ fn _mtListOf[T](items: Array[T]): MtList[T] = {
   vl result = MtList[T](None, None, 0)
   for (x : items) result.add(x)
   result
+}
+
+// Priority queues
+
+// A quick heap. The elements are in buckets, and no element comes before one in
+// a later bucket, so the first element is in the last bucket. Only that one is
+// ever split, once it is time to take an element out of it and it is large. That
+// is the idea of quicksort, but it sorts no more than it has to.
+class MtPriorityQueue[T](
+  _isBefore: (T, T) => Boolean,
+  mt _buckets: Array[_Bucket[T]],
+  mt _size: Int,
+  // Whether the first element of the last bucket comes before all others. In the
+  // other buckets, the first one always comes before the rest of the bucket.
+  mt _knowsHead: Boolean,
+  mt _random: Long
+) extends _Collection[T] {
+  fn size: Int = _size
+  fn _expected: Int = _size
+  fn isEmpty: Boolean = _size == 0
+
+  fn _toArray: Array[T] = _fresh
+  fn _fresh: Array[T] = {
+    mt result = _room[T](_size)
+    for (bucket : _buckets, x : bucket._items) _push(result, x)
+    result
+  }
+
+  fn add(value: T): Unit = {
+    vl isBefore = _isBefore
+    vl buckets = _buckets
+    vl last = buckets.size - 1
+    // The last bucket whose neighbor in front has only elements that come after the value.
+    mt low = 0
+    mt high = last
+    while (low < high) {
+      vl middle = (low + high + 1) / 2
+      if (isBefore(value, _get(_get(buckets, middle - 1)._items, 0))) low = middle else high = middle - 1
+    }
+    vl bucket = _get(buckets, low)
+    vl size = bucket._items.size
+    if (size == 0) _knowsHead = true
+    _push(bucket._items, value)
+    vl items = bucket._items
+    if (size > 0) {
+      if (isBefore(value, _get(items, 0))) {
+        // This can only be the last bucket.
+        if (_knowsHead) _swap(items, 0, size)
+      }
+      else if (bucket._isSorted) {
+        if (size <= 32) _insert(items, size, isBefore)
+        else if (isBefore(_get(items, size - 1), value)) bucket._isSorted = false
+      }
+    }
+    _size += 1
+  }
+
+  // Brings the element that comes before all others to the start of the last bucket.
+  fn _findHead(): Unit =
+    while (!_knowsHead) {
+      vl bucket = _get(_buckets, _buckets.size - 1)
+      if (bucket._items.size > 16) _split(bucket)
+      else {
+        vl items = bucket._items
+        vl isBefore = _isBefore
+        mt first = 0
+        for (i : 1 until items.size) if (isBefore(_get(items, i), _get(items, first))) first = i
+        _swap(items, 0, first)
+        for (size : 2 until items.size) _insert(items, size, isBefore)
+        bucket._isSorted = true
+        _knowsHead = true
+      }
+    }
+
+  // Moves what comes before one of the elements to a new bucket.
+  fn _split(bucket: _Bucket[T]): Unit = {
+    vl isBefore = _isBefore
+    vl items = bucket._items
+    vl size = items.size
+    _swap(items, 0, _middleOf(items, isBefore))
+    vl lower = _room[T](size)
+    _resize(lower, size)
+    vl count = _divide(items, lower, isBefore)
+    _resize(lower, count)
+    if (count > 0) _push(_buckets, _Bucket(lower, false))
+    else {
+      // The element at the start already comes first. Those equal to it stay
+      // together, so that many equal elements don't need to be split again.
+      vl equal = _room[T](size)
+      _resize(equal, size)
+      vl others = _divide(items, equal, (a, b) => !isBefore(b, a))
+      _resize(equal, others)
+      if (others == size - 1) {
+        vl moving = _take(items, 0)
+        _resize(items, 0)
+        bucket._items = equal
+        _push(bucket._items, moving)
+        bucket._isSorted = true
+        _knowsHead = true
+      }
+      else {
+        if (others > 0) _push(_buckets, _Bucket(equal, true))
+        _knowsHead = true
+      }
+    }
+  }
+
+  // The position of the middle one of three random elements.
+  fn _middleOf(items: Array[T], isBefore: (T, T) => Boolean): Int = {
+    vl a = _randomIn(items)
+    vl b = _randomIn(items)
+    vl c = _randomIn(items)
+    if (isBefore(_get(items, a), _get(items, b))) {
+      if (isBefore(_get(items, b), _get(items, c))) b
+      else if (isBefore(_get(items, a), _get(items, c))) c
+      else a
+    }
+    else if (isBefore(_get(items, a), _get(items, c))) a
+    else if (isBefore(_get(items, b), _get(items, c))) c
+    else b
+  }
+
+  fn _randomIn(items: Array[T]): Int = {
+    _random = _random * 48271L % 2147483647L
+    (_random % items.size.toLong).toInt
+  }
+
+  // The first element. The queue must not be empty.
+  fn _next: T = {
+    _findHead()
+    _get(_get(_buckets, _buckets.size - 1)._items, 0)
+  }
+
+  fn _takeNext: T = {
+    _findHead()
+    vl last = _buckets.size - 1
+    vl bucket = _get(_buckets, last)
+    vl items = bucket._items
+    vl end = items.size - 1
+    vl result = _take(items, 0)
+    if (end > 0) _put(items, 0, _take(items, end))
+    _resize(items, end)
+    _size -= 1
+    if (end > 0) _knowsHead = bucket._isSorted
+    else {
+      bucket._isSorted = true
+      if (last > 0) _removeFrom(_buckets, last)
+      // The first element of the bucket before it comes next. In an empty queue, there is nothing to find.
+      _knowsHead = true
+    }
+    result
+  }
+
+  fn head: T = if (_size == 0) _fail("'head' needs at least one element") else _next
+  fn headOption: T+ = if (_size == 0) None else Some(_next)
+  fn removeHead(): T = if (_size == 0) _fail("'removeHead' needs at least one element") else _takeNext
+  fn dequeue(): T = if (_size == 0) _fail("'dequeue' needs at least one element") else _takeNext
+  fn pop(): T = if (_size == 0) _fail("'pop' needs at least one element") else _takeNext
+  fn removeHeadOption(): T+ = if (_size == 0) None else Some(_takeNext)
+
+  fn clear(): Unit = {
+    _buckets = _firstBucket[T]()
+    _size = 0
+    _knowsHead = true
+  }
+}
+
+// In a sorted bucket, the first element comes before all others, and the others
+// are in the opposite order. So when the last one moves to the start in place of
+// the first, the bucket is still sorted. A bucket with only equal elements is too.
+class _Bucket[T](mt _items: Array[T], mt _isSorted: Boolean)
+
+fn _firstBucket[T](): Array[_Bucket[T]] = {
+  mt buckets = _room[_Bucket[T]](1)
+  _push(buckets, _Bucket(_room[T](0), true))
+  buckets
+}
+
+fn _queueOf[T](reverse: Boolean = false): MtPriorityQueue[T] =
+  if (reverse) MtPriorityQueue((a, b) => _less(b, a), _firstBucket[T](), 0, true, 1L)
+  else MtPriorityQueue((a, b) => _less(a, b), _firstBucket[T](), 0, true, 1L)
+
+fn _queueBy[T, K](key: T => K, reverse: Boolean = false): MtPriorityQueue[T] =
+  if (reverse) MtPriorityQueue((a, b) => _less(key(b), key(a)), _firstBucket[T](), 0, true, 1L)
+  else MtPriorityQueue((a, b) => _less(key(a), key(b)), _firstBucket[T](), 0, true, 1L)
+
+fn _swap[T](items: Array[T], first: Int, second: Int): Unit =
+  if (first != second) {
+    vl moving = _take(items, first)
+    _put(items, first, _take(items, second))
+    _put(items, second, moving)
+  }
+
+// Moves the element at an index to its place among those from 1 up to there,
+// which are in the opposite order.
+fn _insert[T](items: Array[T], index: Int, isBefore: (T, T) => Boolean): Unit = {
+  mt to = index
+  while (to > 1 && isBefore(_get(items, to - 1), _get(items, index))) to -= 1
+  if (to < index) {
+    vl moving = _take(items, index)
+    mt from = index
+    while (from > to) {
+      _put(items, from, _take(items, from - 1))
+      from -= 1
+    }
+    _put(items, to, moving)
+  }
+}
+
+// Moves all elements that come before the first one to the start of 'lower', and
+// returns how many. It writes each element to both arrays and then moves on in
+// only one of them, because the processor can't guess the way of a branch here.
+fn _divide[T](items: Array[T], lower: Array[T], isBefore: (T, T) => Boolean): Int = {
+  mt count = 0
+  mt kept = 1
+  for (i : 1 until items.size) {
+    vl step = if (isBefore(_get(items, i), _get(items, 0))) 1 else 0
+    _put(lower, count, _take(items, i))
+    _put(items, kept, _take(items, i))
+    count += step
+    kept += 1 - step
+  }
+  _resize(items, kept)
+  count
 }
 
 // Maps and sets
