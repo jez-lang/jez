@@ -875,6 +875,8 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         array match
           case Expr.Read(variable) if variable.mutable => Some(Expr.Collect(variable, added))
           case field                                   => Some(made(Operation.Push, Type.Unit, field, added))
+      case "_matches" => Some(made(Operation.Matches, Type.Int, value(0), checked(1, Type.Int), checked(2, Type.Int)))
+      case "_zeros"  => Some(made(Operation.Zeros, Type.Int, checked(0, Type.Int)))
       case "_isOnly" => Some(made(Operation.IsOnly, Type.Boolean, value(0)))
       case "_less"   => Some(made(Operation.Less, Type.Boolean, value(0), value(1)))
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))

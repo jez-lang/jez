@@ -90,6 +90,7 @@ object Emitter:
       for to <- List("i32", "i64"); (from, name) <- List("float" -> "f32", "double" -> "f64")
       yield s"declare $to @llvm.fptosi.sat.$to.$name($from)"
     val runtime = List(
+      "declare i32 @llvm.cttz.i32(i32, i1)",
       "declare void @jez_write_text(ptr, i64)",
       "declare void @jez_write_bool(i1 zeroext)",
       "declare void @jez_write_int64(i64)",
@@ -535,6 +536,21 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
     case Expr.AddressOf(place) => register(Type.Int64, s"ptrtoint ptr ${expr(place, locals).text} to i64")
     case Expr.Take(_, _) | Expr.Put(_, _, _) => throw IllegalArgumentException("references are not counted yet")
+
+    case Expr.MatchingBytes(place, index, byte) =>
+      val array = expr(place, locals)
+      val at = expr(index, locals)
+      val wanted = register(Type.Int32, s"and ${expr(byte, locals).typed}, 255")
+      val id = freshId()
+      line(s"%bytes$id = load <16 x i8>, ptr ${elementAddress(array, Type.Int64, at)}, align 8, ${elementTag(Type.Int64)}")
+      line(s"%byte$id = trunc ${wanted.typed} to i8")
+      line(s"%one$id = insertelement <16 x i8> poison, i8 %byte$id, i64 0")
+      line(s"%all$id = shufflevector <16 x i8> %one$id, <16 x i8> poison, <16 x i32> zeroinitializer")
+      line(s"%equal$id = icmp eq <16 x i8> %bytes$id, %all$id")
+      line(s"%bits$id = bitcast <16 x i1> %equal$id to i16")
+      register(Type.Int32, s"zext i16 %bits$id to i32")
+
+    case Expr.TrailingZeros(value) => register(Type.Int32, s"call i32 @llvm.cttz.i32(${expr(value, locals).typed}, i1 true)")
 
     case Expr.Element(place, index) =>
       val array = expr(place, locals)

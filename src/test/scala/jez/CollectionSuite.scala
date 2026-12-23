@@ -224,6 +224,39 @@ class CollectionSuite extends ProgramChecks:
       |print("${all.size} ${before.size} ${all.contains("key 999")} ${all.contains("key 5")} ${before.contains("key 5")}")""".stripMargin
   )("13333 false 1 399960001", "true", "999 1000 true false true")
 
+  // An array with a place for every possible key says what the maps must hold.
+  testBody(
+    "add and remove many keys",
+    """for (range : List(10, 200, 5000)) {
+      |  vl expected = Array.fill(range, -1)
+      |  vl numbers = MtMap[Int, Int]()
+      |  vl texts = MtMap[String, Int]()
+      |  mt next = 1L
+      |  mt wrong = 0
+      |  for (i : 0 until 60000) {
+      |    next = (next * 1103515245 + 12345) % 2147483648L
+      |    vl number = next.toInt
+      |    vl key = (number >>> 8) % range
+      |    // Most keys are added for a while, and then most are removed.
+      |    if ((number >>> 4) % 8 < (if (i / 10000 % 2 == 0) 6 else 2)) {
+      |      expected[key] = i
+      |      numbers[key] = i
+      |      texts["key $key"] = i
+      |    } else {
+      |      expected[key] = -1
+      |      numbers.remove(key)
+      |      texts.remove("key $key")
+      |    }
+      |    vl other = (number >>> 12) % range
+      |    vl found = expected[other]
+      |    vl wanted = if (found < 0) None else Some(found)
+      |    if (numbers.get(other) != wanted || texts.get("key $other") != wanted) wrong += 1
+      |  }
+      |  vl left = expected.count(_ >= 0)
+      |  print("$wrong ${numbers.size == left} ${texts.size == left} ${numbers.forall(pair => expected[pair[0]] == pair[1])}")
+      |}""".stripMargin
+  )("0 true true true", "0 true true true", "0 true true true")
+
   testBody(
     "optional values and tuples",
     """vl some: Int+ = Some(5)

@@ -223,6 +223,12 @@ enum Operation:
   case Fail
   case ToChar
 
+  /** Which of 16 bytes in an array of `Long`, from an index on, have a value. The first byte gives the lowest bit. */
+  case Matches
+
+  /** The number of zeros below the lowest 1 in a number that isn't 0. */
+  case Zeros
+
 enum ArithmeticOp:
   case Add, Subtract, Multiply, Divide, Remainder
   case And, Or, Xor

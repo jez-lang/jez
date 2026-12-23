@@ -23,7 +23,7 @@ private final class LoopChecks(program: Program, function: Function):
 
   /** What is known about the types of locals. */
   private val types = mutable.Map.from(function.params.map(p => p.name -> p.tpe))
-  private val results = (program.functions.map(f => f.name -> f.result) ++ program.externals.map(e => e.name -> e.result)).toMap
+  private val quickTypes = QuickTypes(program)
   private val externals = program.externals.map(_.name).toSet
 
   def simplify(): Expr = simplify(function.body)
@@ -190,34 +190,7 @@ private final class LoopChecks(program: Program, function: Function):
     case _                            => false
   }
 
-  /** The type of an expression, as far as this can tell without looking at everything. */
-  private def typeOf(expr: Expr): Option[Type] = expr match
-    case Expr.Local(name)             => types.get(name)
-    case Expr.UnitConst               => Some(Type.Unit)
-    case Expr.BoolConst(_)            => Some(Type.Bool)
-    case Expr.Int32Const(_)           => Some(Type.Int32)
-    case Expr.IntConst(_)             => Some(Type.Int64)
-    case Expr.Float32Const(_)         => Some(Type.Float32)
-    case Expr.Float64Const(_)         => Some(Type.Float64)
-    case Expr.TextConst(_)            => Some(Type.Text)
-    case Expr.Let(_, _, body)         => typeOf(body)
-    case Expr.LetMutable(_, _, body)  => typeOf(body)
-    case Expr.Then(_, second)         => typeOf(second)
-    case Expr.If(_, yes, no)          => typeOf(yes).orElse(typeOf(no))
-    case Expr.Binary(op, left, right) => if op.isComparison then Some(Type.Bool) else typeOf(left).orElse(typeOf(right))
-    case Expr.Checked(_, left, right, _) => typeOf(left).orElse(typeOf(right))
-    case Expr.Convert(_, to)          => Some(to)
-    case Expr.Call(name, _)           => results.get(name)
-    case Expr.Make(layout, _, _)      => Some(Type.Data(layout))
-    case Expr.NewArray(element, _, _) => Some(Type.Array(element))
-    case Expr.Field(place, caseIndex, index) => fieldOf(place, caseIndex, index)
-    case Expr.Load(place, caseIndex, index)  => fieldOf(place, caseIndex, index)
-    case Expr.Element(place, _)       => typeOf(place).collect { case Type.Array(element) => element }
-    case Expr.Length(_) | Expr.ByteLength(_) | Expr.ByteAt(_, _) | Expr.CaseOf(_) => Some(Type.Int32)
-    case _                            => None
-
-  private def fieldOf(place: Expr, caseIndex: Int, index: Int): Option[Type] =
-    typeOf(place).collect { case Type.Data(name) => program.layout(name).get.cases(caseIndex)(index) }
+  private def typeOf(expr: Expr): Option[Type] = quickTypes.of(expr, types.get)
 
   /** Adds `mark` to all names that the expression binds. */
   private def renamed(expr: Expr, mark: String): Expr =
