@@ -406,6 +406,10 @@ class ObjectSuite extends ProgramChecks:
       finally java.nio.file.Files.delete(folder)
     assertEquals(error("print(same(f, f))"), Left("test.jez: 'same[Int => Int]' compares functions, which is not possible"))
     assertEquals(error("show(f)"), Left("test.jez: 'show[Int => Int]' prints a function, which is not possible"))
+    assertEquals(
+      error("print(MtPriorityQueue[Int]() == MtPriorityQueue[Int]())"),
+      Left("test.jez: 'main' compares priority queues, which have no order that could be compared")
+    )
   }
 
   testProgram(

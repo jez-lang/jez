@@ -556,7 +556,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         if scope.self.isDefined || scope.unfinished.isDefined then None else scope.owner.flatMap(_.companion.get(name)).map(Meaning.Function(_, None, isExact = false))
       def function = functions.get(name).map(Meaning.Function(_, None, isExact = false))
       def record = types.get(name).filter(data => (data.isRecord || data.isClass) && data.isLibrary == typer.isLibrary).map(data => Meaning.Create(data.cases.head))
-      def collection = types.get(name).filter(data => DataType.creatable(data) && !typer.isLibrary).map(Meaning.NewCollection(_))
+      def collection = types.get(name).filter(data => (DataType.creatable(data) || (data eq DataType.MtPriorityQueue)) && !typer.isLibrary).map(Meaning.NewCollection(_))
       def isOwnCase = types.values.exists(data => data.isEnum && !data.isLibrary && data.findCase(name).isDefined)
       def libraryCase =
         if isOwnCase then None
@@ -851,6 +851,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         Expr.Copy(receiver, record, arguments("copy", record.parameters, record.fieldTypes(args), call.args, None, call.span, scope))
       case Meaning.Print(endsLine) => print(name, endsLine, call, scope)
       case Meaning.NewArray(function) => filledArray(function, typeArgs, call, hint, scope)
+      case Meaning.NewCollection(DataType.MtPriorityQueue) => newQueue(typeArgs, call, hint, scope)
       case Meaning.NewCollection(definition) => newCollection(definition, typeArgs, call, hint, scope)
       case Meaning.Value(value) =>
         def report(value: Expr): Unit =
@@ -931,6 +932,22 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     else
       val array = Expr.MakeArray(element, typed)
       if definition eq DataType.Array then array else Expr.FromArray(array, tpe)
+
+  /** A priority queue gets its order like `sorted`, and no elements. */
+  private def newQueue(written: Option[List[Type]], call: syntax.Expr.Call, hint: Option[Type], scope: Scope): Expr =
+    val definition = DataType.MtPriorityQueue
+    val List(element) = typeArguments(definition.name, definition.typeParams, written, call.span): @unchecked
+    useHint(Type.Data(definition, List(element)), hint)
+    def made(name: String, others: Signature => List[Type]): Expr =
+      val function = Library.standard.function(name)
+      invoke(function, None, isExact = false, Some(element :: others(function)), Some(call.args), call.span, None, scope)
+    if call.args.forall(_.name.contains("reverse")) then
+      typer.whenKnown {
+        if element.known != Type.Unknown && !isOrdered(element) then
+          errors.report(s"${element.show} doesn't extend Ordered[${element.show}]. Add a function that gives what to sort by", call.span)
+      }
+      made("_queueOf", _ => Nil)
+    else made("_queueBy", function => List(inference.open(function.ownTypeParams.last, call.span)))
 
   /** Types a call of something that only the library can do. */
   private def builtin(name: String, typeArgs: Option[List[Type]], call: syntax.Expr.Call, hint: Option[Type], scope: Scope): Option[Expr] =
@@ -1205,13 +1222,14 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     if !function.isLibrary then function.name
     else if function.name.startsWith("_sorted") then "sorted"
     else if function.name == "_joinedBy" then "join"
+    else if function.name.startsWith("_queue") then DataType.MtPriorityQueue.name
     else function.name
 
   private def collectionMethod(name: String): Signature = DataType.Collection.methods(name)
 
   /** Checks what a method of a collection needs from the elements. */
   private def checkLibraryCall(function: Signature, replacements: Map[TypeParam, Type], span: Span): Unit =
-    val sortsBy = function.name.startsWith("_sortedBy")
+    val sortsBy = function.name.startsWith("_sortedBy") || function.name == "_queueBy"
     val name = methodName(function)
     def wrong(reason: String) = errors.report(s"'$name' doesn't work here, because $reason", span)
     checkSame(function.result match
@@ -1219,11 +1237,11 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case other                         => other.replace(replacements)
     , span)
     typer.whenKnown {
-      val own = function.ownTypeParams.headOption.map(replacements)
+      val own = function.ownTypeParams.lastOption.map(replacements)
       val element = function.owner.filter(owner => (owner eq DataType.Collection) || (owner eq DataType.Option)).map(owner => replacements(owner.typeParams.head))
       for tpe <- if sortsBy then own else element if tpe.known != Type.Unknown do
         name match
-          case "sorted" | "min" | "max" | "minOption" | "maxOption" if !isOrdered(tpe) =>
+          case "sorted" | DataType.MtPriorityQueue.name | "min" | "max" | "minOption" | "maxOption" if !isOrdered(tpe) =>
             wrong(s"${tpe.show} doesn't extend Ordered[${tpe.show}]")
           case "sum" if !tpe.isNumber => wrong(s"${tpe.show} is not a number")
           case "toMap" if !Members.dataOf(tpe).exists(_.definition eq DataType.tuple(2)) => wrong(s"${tpe.show} is not a pair")

@@ -29,6 +29,12 @@ class TyperSuite extends munit.FunSuite:
 
   private val twoTypes = "Convert one of them, for example with '.toDouble'"
 
+  // Priority queues
+  testBodyError("vl x = «MtPriorityQueue[Int => Int]()", "Int => Int doesn't extend Ordered[Int => Int]. Add a function that gives what to sort by")
+  testBodyError("vl x = «MtPriorityQueue[Int](n => one(_))", "'MtPriorityQueue' doesn't work here, because Int => Int doesn't extend Ordered[Int => Int]")
+  testBodyError("vl x = MtPriorityQueue(«_.size)", "can't tell the type of this parameter. Write it, as in '(x: Int) => ...'")
+  testBodyError("vl x = MtPriorityQueue[Int](); print(«x.indexOf(1))", "MtPriorityQueue[Int] has no member 'indexOf'")
+
   // Names
   testBodyError("«x", "'x' is not defined")
   testBodyError("«x()", "'x' is not defined")

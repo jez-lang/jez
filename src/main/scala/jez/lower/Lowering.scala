@@ -799,6 +799,9 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
         }
       case Type.Data(DataType.Array | DataType.Vector | DataType.Items, _) =>
         once(values)(array => once(Core.Length(array))(size => upTo(size)(index => body(Core.Element(array, index)))))
+      case Type.Data(DataType.MtPriorityQueue, _) =>
+        // A copy, so the queue can change meanwhile.
+        once(callMethod(dataOf(tpe), "_toArray", values))(array => once(Core.Length(array))(size => upTo(size)(index => body(Core.Element(array, index)))))
       case Type.Data(DataType.MtVector, _) =>
         once(values)(vector => upTo(inField(vector, 0)(Core.Length(_)))(index => body(reading(vector, 0, index))))
       case Type.Data(DataType.Set | DataType.MtSet, _) =>
@@ -1280,6 +1283,8 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case Type.Data(DataType.List, args)      => callLibrary("_sameLists", args, left, right)
     case Type.Data(DataType.Map | DataType.MtMap, args)   => callLibrary("_sameTables", args, left, right)
     case Type.Data(DataType.Set | DataType.MtSet, args)   => callLibrary("_sameTables", args :+ Type.Unit, left, right)
+    case Type.Data(DataType.MtPriorityQueue, _) =>
+      throw Unsupported(s"'$current' compares priority queues, which have no order that could be compared")
     case data @ Type.Data(definition, _) if definition.isCollection =>
       val List(element) = Members.as(data, DataType.Collection).get.args: @unchecked
       def items(value: Core): Core = callMethod(data, "_toArray", value)

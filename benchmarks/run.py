@@ -28,6 +28,7 @@ PROGRAMS = {
     "numbers": "Numbers",
     "tables": "Tables",
     "sorting": "Sorting",
+    "queues": "Queues",
     "results": "Results",
 }
 ROUNDS = 40

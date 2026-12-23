@@ -60,7 +60,8 @@ object Type:
   /** The kind of collection that `container` is, but with other elements. This
     * is the result of methods such as `map`. A map stays a map only if the
     * elements are pairs, and a string stays a string only if they are
-    * characters. Those, and a range, become a `Vector` otherwise.
+    * characters. Those become a `Vector` otherwise, and so do a range and a
+    * priority queue, whose order doesn't fit other elements.
     */
   final case class Same(container: Type, element: Type) extends Type:
     def resolved: Type = container.known match
@@ -72,7 +73,7 @@ object Type:
         definition match
           case DataType.Map | DataType.MtMap => unless { case Data(pair, args) if pair eq DataType.tuple(2) => Data(definition, args) }
           case DataType.Text                 => unless { case Char => String }
-          case DataType.Range                => Data(DataType.Vector, List(element))
+          case DataType.Range | DataType.MtPriorityQueue => Data(DataType.Vector, List(element))
           case _                             => Data(definition, List(element))
       case String  => Same(Data(DataType.Text, Nil), element).resolved
       case Unknown => Unknown
@@ -168,6 +169,8 @@ object DataType:
   val MtMap: DataType = library("MtMap", DataKind.Record, "K" -> Exact, "V" -> Exact)
   val MtSet: DataType = library("MtSet", DataKind.Record, "T" -> Exact)
 
+  val MtPriorityQueue: DataType = library("MtPriorityQueue", DataKind.Class, "T" -> Exact)
+
   // The names of those that only the library itself can name start with `_`.
 
   /** The trait of all collections. */
@@ -180,24 +183,30 @@ object DataType:
   val Table: DataType = library("_Table", DataKind.Class, "K" -> Exact, "V" -> Exact)
   val Node: DataType = library("_Node", DataKind.Class, "T" -> Exact)
 
+  /** A part of a priority queue. */
+  val Bucket: DataType = library("_Bucket", DataKind.Class, "T" -> Exact)
+
   /** The methods of basic types. */
   val Text: DataType = library("_Text", DataKind.Record)
   val Character: DataType = library("_Character", DataKind.Record)
   val Whole: DataType = library("_Whole", DataKind.Record)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, Collection, Items, Table, Node, Text, Character, Whole
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, MtPriorityQueue, Collection, Items, Table, Node, Bucket, Text, Character, Whole
   )
 
   private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, Items, Text, Character, Whole)
   /** The collections whose elements have no positions. */
-  val unordered = scala.collection.immutable.Set(Map, Set, MtMap, MtSet)
+  val unordered = scala.collection.immutable.Set(Map, Set, MtMap, MtSet, MtPriorityQueue)
+
+  /** The collections that find their elements by content. */
+  val hashed = scala.collection.immutable.Set(Map, Set, MtMap, MtSet)
 
   /** The collections that can be written with their elements, as in `List(1, 2)`. */
   val creatable = scala.collection.immutable.Set(Array, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet)
 
   /** The collections whose content can change. */
-  val changeable = scala.collection.immutable.Set(Array, MtList, MtVector, MtMap, MtSet)
+  val changeable = scala.collection.immutable.Set(Array, MtList, MtVector, MtMap, MtSet, MtPriorityQueue)
 
   val largestTuple = 22
   private val tuples = (2 to largestTuple).map { size =>
