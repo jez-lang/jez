@@ -25,9 +25,9 @@ fn main(): Unit = {
 ann@example.com
 ```
 
-`?` will work here too. It takes the value out of a `Some`, and returns `None` early if there is none:
+`?` takes the value out of a `Some`. If there is none, it ends the function, which then returns `None`:
 
-```jez title="Doesn't run yet"
+```jez
 record Address(city: String)
 record User(name: String, address: Address+)
 
@@ -36,29 +36,108 @@ fn cityOf(user: User): String+ = {
   Some(address.city)
 }
 
-fn main(): Unit = print(cityOf(User("Ann", None)))
+fn main(): Unit = {
+  print(cityOf(User("Ann", Some(Address("Gdynia")))))
+  print(cityOf(User("Bob", None)))
+}
+```
+
+```text title="Output"
+Some(Gdynia)
+None
+```
+
+Optionals have these methods: `map`, `flatMap`, `filter`, `foreach`, `exists`, `forall`, `contains`, `isEmpty`, `nonEmpty`, `getOrElse` and `orElse`. There is no `get`. `getOrElse` and `orElse` evaluate their argument only if the value is missing.
+
+```jez
+print("42".toInt.map(_ + 1))
+print("forty".toInt.getOrElse(0))
+print("forty".toInt.orElse("40".toInt))
+```
+
+```text title="Output"
+Some(43)
+0
+Some(40)
 ```
 
 ## Results
 
-:::caution[Planned]
-`Result` and `?` don't run yet.
-:::
+A function that can fail returns a `Result`: `Ok` with the value, or `Err` with the error. `?` takes the value out of an `Ok`. For an `Err`, the function ends and returns that error.
 
-A function that can fail returns a `Result`: `Ok` with the value, or `Err` with the error. Error types extend the trait `Error`.
-
-```jez title="Doesn't run yet"
-import jez.io.File
-
-fn loadTitle(): Result[String, Error] = {
-  vl text = File("title.txt").read()?
-  Ok("Report: $text")
+```jez
+fn parseAge(text: String): Result[Int, String] = text.toInt match {
+  case Some(age) => Ok(age)
+  case None      => Err("'$text' is not a number")
 }
 
-fn main(): Unit = loadTitle() match {
-  case Ok(title) => print(title)
-  case Err(_)    => print("Report")
+fn total(texts: List[String]): Result[Int, String] = {
+  mt sum = 0
+  for (text : texts) sum += parseAge(text)?
+  Ok(sum)
+}
+
+fn main(): Unit = {
+  print(total(List("31", "25")))
+  print(total(List("31", "old")))
 }
 ```
 
-`?` takes the value out of an `Ok`. For an `Err`, the function returns that error right away. If a function returns `Result[..., Error]`, `?` accepts any type of error in it.
+```text title="Output"
+Ok(56)
+Err('old' is not a number)
+```
+
+Results have the methods `map`, `flatMap`, `mapErr`, `getOrElse`, `isOk`, `isErr` and `toOption`.
+
+## Error types
+
+An error can be any type. Those that extend the trait `Error` have a `message`. If a function returns `Result[..., Error]`, `?` accepts all of them:
+
+```jez
+record NotANumber(text: String) extends Error {
+  fn message: String = "'$text' is not a number"
+}
+
+record TooYoung(age: Int) extends Error {
+  fn message: String = "$age is too young"
+}
+
+fn parse(text: String): Result[Int, NotANumber] = text.toInt match {
+  case Some(n) => Ok(n)
+  case None    => Err(NotANumber(text))
+}
+
+fn check(age: Int): Result[Int, TooYoung] = if (age < 18) Err(TooYoung(age)) else Ok(age)
+
+fn read(text: String): Result[Int, Error] = {
+  vl age = parse(text)?
+  Ok(check(age)?)
+}
+
+fn main(): Unit =
+  for (text : List("31", "old", "7")) {
+    read(text) match {
+      case Ok(age)    => print("welcome at $age")
+      case Err(error) => print(error.message)
+    }
+  }
+```
+
+```text title="Output"
+welcome at 31
+'old' is not a number
+7 is too young
+```
+
+## In a lambda
+
+`?` ends only the lambda that it is in. The lambda then has to return an optional or a `Result` itself:
+
+```jez
+print(List("1", "two").map(text => Some(text.toInt? * 10)))
+```
+
+```text title="Output"
+List(Some(10), None)
+```

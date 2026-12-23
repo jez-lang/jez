@@ -28,6 +28,7 @@ PROGRAMS = {
     "numbers": "Numbers",
     "tables": "Tables",
     "sorting": "Sorting",
+    "results": "Results",
 }
 ROUNDS = 40
 REPEATS = 3

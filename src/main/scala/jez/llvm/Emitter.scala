@@ -211,7 +211,10 @@ object Emitter:
   * references, so that counting doesn't have to look at the case.
   *
   * Boxed data is an address of a struct with the reference count, the case's
-  * number and the fields. The number is unique in the program.
+  * number and the fields. The number is unique in the program. Observed data
+  * also has the address of its link at the end, once there is a weak reference
+  * to it. That is an object with the address of the data, or null when the data
+  * is freed. A weak reference is a reference to the link.
   */
 private final class Layouts(program: Program):
   import Emitter.escaped
@@ -235,6 +238,8 @@ private final class Layouts(program: Program):
   private val firstArray = program.layouts.filter(_.boxed).map(_.cases.length).sum + 1
   def arrayNumber(element: Type): Int = firstArray + program.arrays.indexOf(element)
 
+  val linkNumber: Int = firstArray + program.arrays.length
+
   def typeName(tpe: Type): String = tpe match
     case Type.Unit    => "{}"
     case Type.Bool    => "i1"
@@ -242,7 +247,7 @@ private final class Layouts(program: Program):
     case Type.Int64   => "i64"
     case Type.Float32 => "float"
     case Type.Float64 => "double"
-    case Type.Array(_) | Type.Text => "ptr"
+    case Type.Array(_) | Type.Text | Type.Weak(_) => "ptr"
     case Type.Data(name) => if layout(tpe).boxed then "ptr" else s"%\"jez.${escaped(name)}\""
 
   def boxName(layout: Layout, caseIndex: Int): String = s"%\"jez.${escaped(layout.name)}.$caseIndex\""
@@ -270,7 +275,7 @@ private final class Layouts(program: Program):
     case Type.Bool                 => (1, 1)
     case Type.Int32 | Type.Float32 => (4, 4)
     case Type.Int64 | Type.Float64 => (8, 8)
-    case Type.Array(_) | Type.Text => (8, 8)
+    case Type.Array(_) | Type.Text | Type.Weak(_) => (8, 8)
     case Type.Data(_) =>
       val data = layout(tpe)
       if data.boxed then (8, 8)
@@ -286,7 +291,7 @@ private final class Layouts(program: Program):
 
   /** The bytes that a case takes on the heap. */
   def boxSize(layout: Layout, caseIndex: Int): Int =
-    structSize((4, 4) :: (4, 4) :: layout.cases(caseIndex).map(sizeOf))._1.max(16)
+    structSize((4, 4) :: (4, 4) :: layout.cases(caseIndex).map(sizeOf) ++ Option.when(layout.isObserved)((8, 8)))._1.max(16)
 
   /** A constant of this type that holds no references. */
   def blank(tpe: Type): String = tpe match
@@ -297,7 +302,7 @@ private final class Layouts(program: Program):
         val InPlace(slots, _, hasIndex) = inPlace(data)
         val fields = slots.map(slot => s"${typeName(slot)} ${blank(slot)}")
         (if hasIndex then "i32 0" :: fields else fields).mkString("{ ", ", ", " }")
-    case Type.Array(_) | Type.Text => plainAddress(0)
+    case Type.Array(_) | Type.Text | Type.Weak(_) => plainAddress(0)
     case _                         => "zeroinitializer"
 
   /** What stands for a case without fields in boxed data. */
@@ -308,13 +313,13 @@ private final class Layouts(program: Program):
       if layout.boxed then
         layout.cases.zipWithIndex.collect {
           case (fields, index) if fields.nonEmpty =>
-            s"${boxName(layout, index)} = type { ${("i32" :: "i32" :: fields.map(typeName)).mkString(", ")} }\n"
+            s"${boxName(layout, index)} = type { ${("i32" :: "i32" :: fields.map(typeName) ++ Option.when(layout.isObserved)("ptr")).mkString(", ")} }\n"
         }
       else
         val InPlace(slots, _, hasIndex) = inPlace(layout)
         val fields = slots.map(typeName)
         List(s"${typeName(Type.Data(layout.name))} = type { ${(if hasIndex then "i32" :: fields else fields).mkString(", ")} }\n")
-    }.mkString
+    }.mkString + s"%jez_link = type { i32, i32, ptr }\n@jez_link_to_nothing = internal global %jez_link { i32 1, i32 $linkNumber, ptr null }, align 16\n"
 
 /** The constant texts of a program, each stored once. */
 private final class Texts:
@@ -505,6 +510,16 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       unit
     case Expr.TextConst(text) => Value(texts.constant(text), Type.Text)
 
+    case Expr.WeakTo(place)    => weakTo(expr(place, locals))
+    case Expr.WeakToNothing(layout) => Value("@jez_link_to_nothing", Type.Weak(layout))
+    case Expr.Exists(place) =>
+      val target = register(Type.Text, s"load ptr, ptr ${linkTarget(expr(place, locals).text)}")
+      register(Type.Bool, s"icmp ne ptr ${target.text}, null")
+    case Expr.Strong(place) =>
+      val link = expr(place, locals)
+      val Type.Weak(layout) = link.tpe: @unchecked
+      register(Type.Data(layout), s"load ptr, ptr ${linkTarget(link.text)}")
+
     case Expr.NewArray(element, capacity, isFull) =>
       val room = expr(capacity, locals)
       val size = convert(room, Type.Int64)
@@ -535,6 +550,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       register(Type.Bool, s"icmp eq ${references.typed}, 1")
 
     case Expr.AddressOf(place) => register(Type.Int64, s"ptrtoint ptr ${expr(place, locals).text} to i64")
+    case Expr.Return(_, _) => throw IllegalArgumentException("a function must end at its end")
     case Expr.Take(_, _) | Expr.Put(_, _, _) => throw IllegalArgumentException("references are not counted yet")
 
     case Expr.MatchingBytes(place, index, byte) =>
@@ -671,16 +687,13 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       if fields.isEmpty then Value(layouts.plainAddress(caseIndex), tpe)
       else
         val box = layouts.boxName(layout, caseIndex)
-        val size = layouts.boxSize(layout, caseIndex)
-        val data = register(
-          tpe,
-          if isSmall(size) then s"call ptr @jez_new(i64 ${sizeClass(size)})" else s"call ptr @jez_allocate(i64 $size)"
-        )
+        val data = Value(allocate(layouts.boxSize(layout, caseIndex)), tpe)
         def store(value: String, position: Int): Unit =
           line(s"store $value, ptr ${register(tpe, s"getelementptr inbounds $box, ptr ${data.text}, i32 0, i32 $position").text}")
         store("i32 1", 0)
         store(s"i32 ${layouts.number(layout, caseIndex)}", 1)
         for (value, index) <- fields.zipWithIndex do store(value.typed, index + 2)
+        if layout.isObserved then store("ptr null", fields.length + 2)
         data
     else
       val shape = layouts.inPlace(layout)
@@ -692,6 +705,57 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         // A box in this slot can have another type, but not another LLVM type.
         register(tpe, s"insertvalue ${data.typed}, ${value.typed}, ${slot + offset}")
       }
+
+  private def allocate(size: Int): String =
+    val address = s"%r${freshId()}"
+    line(s"$address = " + (if isSmall(size) then s"call ptr @jez_new(i64 ${sizeClass(size)})" else s"call ptr @jez_allocate(i64 $size)"))
+    address
+
+  /** Where the address of the link is in observed data. */
+  private def linkAddress(data: String, layout: Layout, caseIndex: Int): String =
+    fieldAddress(data, layout, caseIndex, layout.cases(caseIndex).length)
+
+  private def linkTarget(link: String): String =
+    val address = s"%r${freshId()}"
+    line(s"$address = getelementptr inbounds %jez_link, ptr $link, i32 0, i32 2")
+    address
+
+  /** Returns a new reference to the link of an object, which gets one if it has none. */
+  private def weakTo(data: Value): Value =
+    val layout = layouts.layout(data.tpe)
+    val tpe = Type.Weak(layout.name)
+    val id = freshId()
+    val place = linkAddress(data.text, layout, 0)
+    val found = register(tpe, s"load ptr, ptr $place")
+    val before = currentBlock
+    line(s"%unlinked$id = icmp eq ptr ${found.text}, null")
+    line(s"br i1 %unlinked$id, label %link$id, label %linked$id")
+    startBlock(s"link$id")
+    val made = allocate(linkSize)
+    line(s"store i32 1, ptr $made")
+    line(s"store i32 ${layouts.linkNumber}, ptr ${register(tpe, s"getelementptr inbounds %jez_link, ptr $made, i32 0, i32 1").text}")
+    line(s"store ptr ${data.text}, ptr ${linkTarget(made)}")
+    line(s"store ptr $made, ptr $place")
+    line(s"br label %linked$id")
+    startBlock(s"linked$id")
+    val link = register(tpe, s"phi ptr [ ${found.text}, %$before ], [ $made, %link$id ]")
+    line(s"call void @jez_keep(ptr ${link.text})")
+    link
+
+  /** Tells the weak references to an object that it is freed. `giveUp` is the function that drops the link. */
+  private def unlink(data: String, layout: Layout, caseIndex: Int, giveUp: String): Unit =
+    if layout.isObserved then
+      val id = freshId()
+      val link = register(Type.Text, s"load ptr, ptr ${linkAddress(data, layout, caseIndex)}").text
+      line(s"%unlinked$id = icmp eq ptr $link, null")
+      line(s"br i1 %unlinked$id, label %freed$id, label %unlink$id")
+      startBlock(s"unlink$id")
+      line(s"store ptr null, ptr ${linkTarget(link)}")
+      line(s"call void $giveUp(ptr $link)")
+      line(s"br label %freed$id")
+      startBlock(s"freed$id")
+
+  private val linkSize = 16
 
   private def isSmall(size: Int): Boolean = !checkMemory && sizeClass(size) <= Emitter.largestClass
 
@@ -719,6 +783,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       line(s"br ${isOnly.typed}, label %only$id, label %shared$id")
       startBlock(s"only$id")
       dropUnused()
+      unlink(data.text, layout, caseIndex, "@jez_drop")
       release(data.text, layout, caseIndex)
       line(s"br label %opened$id")
       startBlock(s"shared$id")
@@ -774,7 +839,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
   /** Calls `use` with each boxed reference that a value holds. */
   private def eachReference(value: Value)(use: String => Unit): Unit =
-    if value.tpe == Type.Text || value.tpe.isInstanceOf[Type.Array] then use(value.text)
+    if value.tpe == Type.Text || value.tpe.isInstanceOf[Type.Array | Type.Weak] then use(value.text)
     else if program.isCounted(value.tpe) then
       val layout = layouts.layout(value.tpe)
       if layout.boxed then use(value.text)
@@ -795,6 +860,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       startBlock(s"case$number")
       for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if program.isCounted(tpe) do
         eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void @jez_give_up(ptr $reference)"))
+      unlink("%data", layout, caseIndex, "@jez_give_up")
       release("%data", layout, caseIndex)
       line("br label %next")
     for element <- program.arrays do
@@ -825,7 +891,10 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     val textSize = register(Type.Int64, s"add ${convert(header(Value("%data", Type.Text), 2, Emitter.lengthTag), Type.Int64).typed}, ${Emitter.headerSize}")
     line(s"call void @jez_release_sized(ptr %data, ${textSize.typed})")
     line("br label %next")
-    val numbers = 0 :: cases.map(_._3) ++ program.arrays.map(layouts.arrayNumber)
+    startBlock(s"case${layouts.linkNumber}")
+    line(if isSmall(linkSize) then s"call void @jez_recycle(ptr %data, i64 ${sizeClass(linkSize)})" else "call void @jez_release(ptr %data)")
+    line("br label %next")
+    val numbers = 0 :: cases.map(_._3) ++ program.arrays.map(layouts.arrayNumber) :+ layouts.linkNumber
     s"""define internal void @jez_free(ptr %first) noinline {
        |entry:
        |  br label %loop

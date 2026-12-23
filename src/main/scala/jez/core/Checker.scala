@@ -67,6 +67,16 @@ object Checker:
           None
       }
 
+    /** Checks that the place holds a weak reference, and returns the type of what it refers to. */
+    def weakAt(place: Expr, locals: Map[String, Local]): Option[Type] =
+      checkPlace(place)
+      typeOf(place, locals).flatMap {
+        case Type.Weak(name) => Some(Type.Data(name))
+        case other =>
+          problems += s"$other is not a weak reference"
+          None
+      }
+
     def boxedField(place: Expr, caseIndex: Int, index: Int, locals: Map[String, Local]): Option[Type] =
       layoutAt(place, locals).flatMap { layout =>
         if !layout.boxed then problems += s"'${layout.name}' is not on the heap"
@@ -240,6 +250,17 @@ object Checker:
 
       case Expr.TextConst(_) => Some(Type.Text)
 
+      case Expr.WeakTo(place) =>
+        layoutAt(place, locals).map { layout =>
+          if !layout.boxed || !layout.isObserved then problems += s"'${layout.name}' can't have weak references"
+          Type.Weak(layout.name)
+        }
+      case Expr.WeakToNothing(layout) => Some(Type.Weak(layout))
+      case Expr.Exists(place) =>
+        weakAt(place, locals): Unit
+        Some(Type.Bool)
+      case Expr.Strong(place) => weakAt(place, locals)
+
       case Expr.Same(left, right) =>
         for (first, second) <- layoutAt(left, locals).zip(layoutAt(right, locals)) do
           if first != second then problems += s"'${first.name}' and '${second.name}' can't be the same data"
@@ -249,6 +270,10 @@ object Checker:
       case Expr.CaseOf(place) =>
         layoutAt(place, locals): Unit
         Some(Type.Int32)
+
+      case Expr.Return(value, tpe) =>
+        expect(value, function.result, locals, "returned value")
+        Some(tpe)
 
       case Expr.Keep(value) => typeOf(value, locals)
       case Expr.Drop(value) =>
@@ -268,7 +293,7 @@ object Checker:
       case Expr.Write(value) =>
         for tpe <- typeOf(value, locals) do
           tpe match
-            case Type.Unit | Type.Data(_) | Type.Array(_) | Type.Text => problems += s"$tpe can't be written"
+            case Type.Unit | Type.Data(_) | Type.Array(_) | Type.Text | Type.Weak(_) => problems += s"$tpe can't be written"
             case _ => ()
         Some(Type.Unit)
 

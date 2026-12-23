@@ -147,6 +147,12 @@ object Expr:
   final case class If(condition: Expr, thenBranch: Expr, elseBranch: Expr) extends Expr:
     def tpe = thenBranch.tpe
 
+  /** `value?`, on data of `dataCase`'s type. Gives the field of `dataCase`, or
+    * ends the function with the result `other` if the value has another case. If
+    * that case has a field too, `other` finds it in `error`.
+    */
+  final case class PassUp(value: Expr, dataCase: DataCase, error: Option[Variable], other: Expr, tpe: Type) extends Expr
+
   /** The cases cover every value. */
   final case class Match(value: Expr, cases: List[Branch]) extends Expr:
     def tpe = cases.head.body.tpe

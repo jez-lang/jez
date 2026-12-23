@@ -14,8 +14,11 @@ private final class Inference(errors: Errors):
 
   def open(param: TypeParam, span: Span): Type =
     val open = Type.Open(param)
-    unsolved += open -> span
+    mustSolve(open, span)
     open
+
+  /** Reports the type at the end of the current statement if it is still open. */
+  def mustSolve(open: Type.Open, span: Span): Unit = unsolved += open -> span
 
   /** Makes two types the same by solving what is open in them. Returns false and changes nothing if that is impossible. */
   def same(first: Type, second: Type): Boolean =

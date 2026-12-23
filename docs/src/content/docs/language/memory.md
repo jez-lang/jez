@@ -16,18 +16,39 @@ The compiler leaves out the counting where it can see that it isn't needed, for 
 
 Two objects that refer to each other keep each other alive, so they are never freed. Mark one direction with `weak`, which doesn't count as a use:
 
-```jez title="Doesn't run yet"
+```jez
 class Node(vl name: String) {
   weak mt parent: Node+ = None
+  mt children: List[Node] = Nil
+
+  fn add(child: Node): Unit = {
+    children = child :: children
+    child.parent = Some(this)
+  }
 }
 
-fn main(): Unit = {
+fn show(node: Node): Unit = print(node.parent.map(_.name))
+
+fn makeChild(): Node = {
   vl root = Node("root")
   vl child = Node("child")
-  child.parent = Some(root)
+  root.add(child)
+  show(child)
+  child
 }
+
+fn main(): Unit = show(makeChild())
 ```
 
+```text title="Output"
+Some(root)
+None
+```
+
+A `weak` field has an optional type, and is `None` once the object is gone. Here, nothing uses `root` any more after `makeChild`.
+
+An object lives at least until the end of the block of every variable that holds it, so a `weak` field can't become `None` before that.
+
 :::caution
-`weak` can't be compiled yet. Until then, objects that refer to each other in a circle stay in memory until the program ends.
+The type of a `weak` field has to be a class. A trait can't be compiled there yet.
 :::

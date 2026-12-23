@@ -407,3 +407,92 @@ class ObjectSuite extends ProgramChecks:
     assertEquals(error("print(same(f, f))"), Left("test.jez: 'same[Int => Int]' compares functions, which is not possible"))
     assertEquals(error("show(f)"), Left("test.jez: 'show[Int => Int]' prints a function, which is not possible"))
   }
+
+  testProgram(
+    "weak fields don't keep objects alive",
+    """class Node(vl name: String) {
+      |  weak mt parent: Node+ = None
+      |  mt children: List[Node] = Nil
+      |  fn add(child: Node): Unit = {
+      |    children = child :: children
+      |    child.parent = Some(this)
+      |  }
+      |  fn path: String = parent match {
+      |    case Some(p) => p.path + "/" + name
+      |    case None => name
+      |  }
+      |  fn root: Node = parent match {
+      |    case Some(p) => p.root
+      |    case None => this
+      |  }
+      |}
+      |
+      |class Box[T](vl content: T) {
+      |  weak vl twin: Box[T]+ = None
+      |  weak mt other: Box[T]+ = None
+      |}
+      |
+      |fn show(node: Node): Unit = node.parent match {
+      |  case Some(p) => print("${node.name} in ${p.name}")
+      |  case None => print("${node.name} alone")
+      |}
+      |
+      |fn grandparent(node: Node): String+ = Some(node.parent?.parent?.name)
+      |
+      |fn orphan(): Node = {
+      |  vl root = Node("root")
+      |  vl child = Node("child")
+      |  root.add(child)
+      |  show(child)
+      |  child
+      |}
+      |
+      |fn main(): Unit = {
+      |  vl root = Node("a")
+      |  vl b = Node("b")
+      |  root.add(b)
+      |  b.add(Node("c"))
+      |  vl c = b.children.head
+      |  print(c.path)
+      |  print(grandparent(c))
+      |  print(grandparent(b))
+      |  print(c.root == root)
+      |  show(orphan())
+      |
+      |  mt x = Node("x")
+      |  vl y = Node("y")
+      |  x.add(y)
+      |  show(y)
+      |  x = y
+      |  show(y)
+      |
+      |  vl last = Node("last")
+      |  vl holder = Node("holder")
+      |  last.parent = Some(holder)
+      |  show(last)
+      |  last.parent = Some(Node("temporary"))
+      |  show(last)
+      |
+      |  vl box = Box(5)
+      |  vl other = Box(6)
+      |  box.other = Some(other)
+      |  other.other = Some(box)
+      |  box.other match {
+      |    case Some(o) => print(o.content)
+      |    case None => print("gone")
+      |  }
+      |  print(box.twin == None)
+      |  vl kept = {
+      |    vl p = Node("p")
+      |    vl q = Node("q")
+      |    q.parent = Some(p)
+      |    show(q)
+      |    q
+      |  }
+      |  show(kept)
+      |}
+      |""".stripMargin
+  )(
+    "a/b/c", "Some(a)", "None", "true", "child in root", "child alone", "y in x", "y alone", "last in holder", "last alone", "6",
+    "true", "q in p", "q alone"
+  )

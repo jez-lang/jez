@@ -107,11 +107,12 @@ włóż
 
 ## Methods
 
-**On strings:** `toUpperCase`, `toLowerCase`, `trim`, `split`, `contains`, `startsWith`, `endsWith`, `indexOf`, `replace`, `take`, `drop`, `isEmpty`, `nonEmpty`, `toInt`, `toLong` and `toDouble`.
+**On strings:** `toUpperCase`, `toLowerCase`, `trim`, `split`, `contains`, `startsWith`, `endsWith`, `indexOf`, `replace`, `take`, `drop`, `isEmpty`, `nonEmpty`, `map`, `filter`, `toInt`, `toLong` and `toDouble`.
 
 - `split(",")` gives a `Vector`.
 - `"42".toInt` gives an `Int+`, because the text may not be a number.
 - `indexOf` gives an `Int+` too, which is `None` if the text isn't there.
+- `map` gives a `String` if the lambda returns a character, and a `Vector` otherwise.
 
 **On characters:** `isDigit`, `isLetter`, `isWhitespace`, `toUpper` and `toLower`. `65.toChar` turns a number into a character.
 
@@ -137,6 +138,18 @@ Some(42)
 None
 true
 A
+```
+
+```jez
+print("jez 1.0".filter(_.isDigit))
+print("jez".map(_.toUpper))
+print("abc".map(_.toInt))
+```
+
+```text title="Output"
+10
+JEZ
+Vector(97, 98, 99)
 ```
 
 ## Input
