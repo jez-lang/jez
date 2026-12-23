@@ -326,8 +326,21 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     atEnd += { () =>
       for (param, arg) <- params.zip(args); written <- param.requirement if arg.known != Type.Unknown do
         val needed = written.replace(replacements)
+        def numbers(fits: Boolean, needed: String): Option[String] = Option.when(!fits)(s"this needs $needed, not ${arg.show}")
         val isBasic = (written.definition eq DataType.Ordered) && arg.isOrdered
-        if !isBasic && !Members.as(arg, written.definition).exists(Inference(errors).same(_, needed)) then
+        val isRequired = arg.known match
+          case Type.Param(param) => param.requirement.exists(_.definition eq written.definition)
+          case _                 => false
+        val numberProblem = written.definition match
+          case _ if isRequired  => None
+          case DataType.Number  => numbers(arg.isNumber, "a number")
+          case DataType.Integer => numbers(arg.isWhole, "a whole number")
+          case DataType.Decimal =>
+            numbers(arg.isDecimal, "a Double or a Float").map(_ + (if arg.isWhole then ". Convert it with '.toDouble'" else ""))
+          case _ => None
+        val isForNumbers = Set(DataType.Number, DataType.Integer, DataType.Decimal)(written.definition)
+        for problem <- numberProblem do errors.report(problem, span)
+        if !isBasic && !isForNumbers && !Members.as(arg, written.definition).exists(Inference(errors).same(_, needed)) then
           errors.report(s"${arg.show} doesn't extend ${needed.show}, which '${param.name}' requires", span)
     }
 

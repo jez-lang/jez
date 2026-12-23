@@ -48,7 +48,7 @@ export default defineConfig({
             'library/datasets',
             'library/files',
             { slug: 'library/concurrency', badge: planned },
-            { slug: 'library/time-random-math', badge: planned },
+            'library/time-random-math',
           ],
         },
       ],

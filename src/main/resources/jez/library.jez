@@ -10,6 +10,11 @@ trait Ordered[in T] {
   fn compare(other: T): Int
 }
 
+// What 'jez.math' works with. Only the basic types extend these.
+trait _Number
+trait _Integer
+trait _Decimal
+
 enum Option[out T] {
   case Some(value: T)
   case None

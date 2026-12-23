@@ -456,6 +456,8 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
 
   /** Types a call of a function such as `max`, if the surroundings give it a meaning. */
   def functionCall(name: String, args: List[syntax.Argument], span: Span, scope: Scope): Option[Expr] = scope.rows match
+    // `jez.math` has a `max` too, but that takes two numbers.
+    case Some(_) if args.length == 2 && Set("min", "max")(name) && bodies.isFromLibrary(name, scope) => None
     case Some(RowScope.InAgg(aggregates)) if Datasets.aggregates(name)              => Some(aggregateCall(name, args, span, aggregates))
     case Some(RowScope.InAgg(_)) if windowOnly(name) && bodies.isFree(name, scope) => Some(bodies.invalid(s"'$name' needs a window, so it can't be used in 'agg'", span))
     case Some(RowScope.InMap(_)) if (Datasets.aggregates(name) || windowOnly(name)) && bodies.isFree(name, scope) =>

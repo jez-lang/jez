@@ -234,6 +234,12 @@ enum Operation:
   /** Whether `Rank` works for values of a type. This is known when a function is compiled. */
   case HasRank(tpe: Type)
 
+  /** Whether a type is `Float` or `Double`, which is known then too. */
+  case IsDecimal(tpe: Type)
+
+  /** Stops the program where the library was called, because a result doesn't fit in a type. Release builds go on. */
+  case TooBig(tpe: Type)
+
   /** A `Long` that has the same order as the number or character that it is made from. */
   case Rank
 

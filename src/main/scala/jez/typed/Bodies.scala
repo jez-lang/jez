@@ -694,9 +694,12 @@ private final class Bodies(
       case _ if scope.unfinished.isDefined => wrong("'super' can't be used before every field has a value")
       case _                               => wrong("'super' can only be used in a method")
 
-  /** Whether nothing in the program has this name. */
+  /** Whether nothing in the program has this name. What it imports from the library doesn't count. */
   private[typed] def isFree(name: String, scope: Scope): Boolean =
-    !scope.names.contains(name) && !functions.contains(name) && !values.contains(name) && !scope.self.exists(self => hasMember(self.tpe, name))
+    !scope.names.contains(name) && !functions.get(name).exists(_.isLibrary == typer.isLibrary) && !values.contains(name) && !scope.self.exists(self => hasMember(self.tpe, name))
+
+  /** Whether a name stands for a function that the program imports from the library. */
+  private[typed] def isFromLibrary(name: String, scope: Scope): Boolean = isFree(name, scope) && functions.contains(name)
 
   /** Whether a name from outside of functions stands for a function or a function value. */
   private[typed] def isFunctionName(name: String, span: Span): Boolean =
@@ -855,7 +858,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_isDecimal" | "_tooBig" | "_convert") if typer.isLibrary => true
     case syntax.Expr.Name(name) =>
       !scope.names.contains(name) && {
         def ownMethod = scope.self.flatMap(self => Members.dataOf(self.tpe)).flatMap(Members.method(_, name))
@@ -1067,6 +1070,9 @@ private final class Bodies(
       case "_less"   => Some(made(Operation.Less, Type.Boolean, value(0), value(1)))
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
       case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Boolean))
+      case "_isDecimal" => Some(made(Operation.IsDecimal(typeArgs.get.head), Type.Boolean))
+      case "_tooBig"    => Some(made(Operation.TooBig(typeArgs.get.head), Type.Unit))
+      case "_convert"   => Some(Expr.Convert(value(0), typeArgs.get.head)(call.span))
       case "_rank"   => Some(made(Operation.Rank, Type.Long, value(0)))
       case "_add"    => Some { val first = value(0); made(Operation.Add, first.tpe, first, checked(1, first.tpe)) }
       case "_zero"   => Some(made(Operation.Zero, typeArgs.get.head))
@@ -1415,7 +1421,10 @@ private final class Bodies(
       val tpe = paramTypes(index).known
       if tpe.isInstanceOf[Type.Open] then
         val numbers = waiting.collect { case (other, otherIndex) if paramTypes(otherIndex).known == tpe => other.value }
-        inference.same(tpe, writtenType(numbers, None)): Unit
+        val isDecimal = tpe match
+          case open: Type.Open => open.param.requirement.exists(_.definition eq DataType.Decimal)
+          case _               => false
+        inference.same(tpe, if isDecimal then Type.Double else writtenType(numbers, None)): Unit
     val withNumbers = targets.zip(early).map {
       case ((arg, Some(index)), None) if !needsTypes(arg.value) => Some(typed(arg, index))
       case (_, typed)                                           => typed

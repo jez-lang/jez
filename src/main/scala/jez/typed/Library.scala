@@ -34,7 +34,7 @@ final class Library private[typed] (
   val stopping: Set[String] =
     val found = mutable.Set.empty[String]
     def stops(part: Any): Boolean = part match
-      case Expr.Builtin(Operation.Stop | Operation.StopAt | Operation.Fail | Operation.Add, _, _) => true
+      case Expr.Builtin(Operation.Stop | Operation.StopAt | Operation.Fail | Operation.Add | Operation.TooBig(_), _, _) => true
       case call: Expr.Call    => found(call.function.name) || call.receiver.exists(stops) || call.args.exists(stops)
       case _: (DataType | Signature | DataCase | Variable | Type) => false
       case parts: Iterable[?] => parts.exists(stops)
@@ -47,7 +47,7 @@ final class Library private[typed] (
     found.toSet
 
 object Library:
-  private val files = List("library.jez" -> Nil, "io.jez" -> List("jez", "io"))
+  private val files = List("library.jez" -> Nil, "io.jez" -> List("jez", "io"), "math.jez" -> List("jez", "math"))
 
   lazy val standard: Library =
     val sources = files.map(_._1).foldLeft(List.empty[Source]) { (before, name) =>

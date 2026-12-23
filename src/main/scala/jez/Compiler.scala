@@ -24,5 +24,6 @@ final class Compiler(clang: Clang = Clang(), checkMemory: Boolean = false):
     Checker.check(program) match
       case Nil =>
         val options = if checkMemory then List("-DJEZ_CHECK_MEMORY") else Nil
-        clang.link(Emitter.emit(Counting.insert(Exits.remove(Loops.simplify(program))), checkMemory), executable, options)
+        val exact = program.externals.map(_.name).filter(_.startsWith(Lowering.exact)).map(_.stripPrefix(Lowering.exact))
+        clang.link(Emitter.emit(Counting.insert(Exits.remove(Loops.simplify(program))), checkMemory), executable, options, exact)
       case problems => Left(problems.mkString("\n"))
