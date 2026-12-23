@@ -7,12 +7,12 @@ import java.nio.file.{Files, Path}
 import scala.util.Using
 
 /** Runs `clang`, which optimizes LLVM text and links it into an executable
-  * together with `runtime.c`. `options` are added to the call.
+  * together with `runtime.c`.
   */
-final class Clang(command: String = "clang", options: List[String] = Nil):
+final class Clang(command: String = "clang"):
 
-  /** Returns clang's error output if it fails. */
-  def link(llvmText: String, executable: Path): Either[String, Unit] =
+  /** Returns clang's error output if it fails. `options` are added to the call. */
+  def link(llvmText: String, executable: Path, options: List[String] = Nil): Either[String, Unit] =
     val source = Files.createTempFile("jez", ".ll")
     val runtime = Files.createTempFile("jez", ".c")
     val log = Files.createTempFile("jez", ".log")

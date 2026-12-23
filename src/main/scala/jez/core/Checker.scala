@@ -136,6 +136,16 @@ object Checker:
         typeOf(value, locals): Unit
         Some(Type.Unit)
 
+      case Expr.Open(data, caseIndex, names, body) =>
+        layoutAt(Expr.Local(data), locals).flatMap { layout =>
+          val fields = names.flatMap { (name, index) =>
+            val tpe = layout.cases.lift(caseIndex).flatMap(_.lift(index))
+            if tpe.isEmpty then problems += s"case $caseIndex of '${layout.name}' has no field $index"
+            tpe.map(name -> Local(_, mutable = false))
+          }
+          typeOf(body, locals - data ++ fields)
+        }
+
       case Expr.Write(value) =>
         for tpe <- typeOf(value, locals) do
           tpe match

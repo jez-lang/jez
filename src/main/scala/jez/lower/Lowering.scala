@@ -46,6 +46,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   /** What the type parameters of the current copy stand for. */
   private var typeParams = Map.empty[TypeParam, Type]
   private val names = mutable.Map.empty[Variable, String]
+  private val mutableNames = mutable.Set.empty[String]
 
   def program(main: Signature): core.Program =
     val entry = request(main, Nil)
@@ -111,7 +112,9 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   // Expressions
 
   private def nameFor(variable: Variable): String =
-    names.getOrElseUpdate(variable, s"${variable.name}.${names.size}")
+    val name = names.getOrElseUpdate(variable, s"${variable.name}.${names.size}")
+    if variable.mutable then mutableNames += name
+    name
 
   private def expr(tree: Expr): Core = tree match
     case Expr.WholeNumber(value, tpe)   => whole(value, tpe)
@@ -203,6 +206,10 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private def bind(variable: Variable, value: Core, rest: Core): Core =
     if variable.mutable then Core.LetMutable(nameFor(variable), value, rest) else Core.Let(nameFor(variable), value, rest)
 
+  private def nameTemporary(): String =
+    temporaries += 1
+    s".$temporaries" // can't clash with a name in jez
+
   private def dataOf(tpe: Type): Type.Data = actual(tpe) match
     case data: Type.Data => data
     case other           => throw IllegalArgumentException(s"$other is not data")
@@ -219,9 +226,16 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   /** Evaluates `value` once and gives `body` a way to read it several times. */
   private def once(value: Core)(body: Core => Core): Core =
-    temporaries += 1
-    val name = s".$temporaries" // can't clash with a name in jez
-    Core.Let(name, value, body(Core.Local(name)))
+    if isFixed(value) then body(value)
+    else
+      val name = nameTemporary()
+      Core.Let(name, value, body(Core.Local(name)))
+
+  /** Whether the value is a part of something that has a name and can't change. */
+  private def isFixed(value: Core): Boolean = value match
+    case Core.Local(name)       => !mutableNames(name)
+    case Core.Field(place, _, _) => isFixed(place)
+    case _                      => false
 
   /** Evaluates the arguments in the order in which they are written, then what `otherwise` gives for the rest. */
   private def withArguments(params: List[Parameter], args: List[Argument])(otherwise: Parameter => Core)(
@@ -260,14 +274,31 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
         both(test, fits(field, Core.Field(place, dataCase.index, index)))
       }
 
-  /** Gives the pattern's names to the parts of the data at `place`, for use in `body`. */
-  private def binding(pattern: Pattern, place: Core, body: Core): Core = pattern match
-    case Pattern.Bind(variable, inner) => bind(variable, place, binding(inner, place, body))
+  /** Gives the pattern's names to the parts of the data at `place`, for use in
+    * `body`. All fields of a value are bound next to each other, before the
+    * parts inside them, because then `jez.core.Counting` can take the value apart.
+    */
+  private def binding(pattern: Pattern, place: Core, body: => Core): Core = pattern match
+    case Pattern.Bind(variable, inner) =>
+      if variable.mutable then
+        // The parts must not change together with the variable.
+        once(place)(value => bind(variable, value, binding(inner, value, body)))
+      else bind(variable, place, binding(inner, Core.Local(nameFor(variable)), body))
     case Pattern.Fits(dataCase, fields) =>
-      fields.zipWithIndex.foldRight(body) { case ((field, index), rest) =>
-        binding(field, Core.Field(place, dataCase.index, index), rest)
+      val parts = fields.zipWithIndex.filter((field, _) => hasNames(field)).map { (field, index) =>
+        val (name, rest) = field match
+          case Pattern.Bind(variable, inner) if !variable.mutable => (nameFor(variable), inner)
+          case _                                                  => (nameTemporary(), field)
+        (name, Core.Field(place, dataCase.index, index), rest)
       }
+      val inside = parts.foldRight(() => body) { case ((name, _, rest), next) => () => binding(rest, Core.Local(name), next()) }
+      parts.foldRight(inside()) { case ((name, value, _), next) => Core.Let(name, value, next) }
     case Pattern.Anything | Pattern.Is(_) | Pattern.OneOf(_) => body
+
+  private def hasNames(pattern: Pattern): Boolean = pattern match
+    case Pattern.Bind(_, _)                                  => true
+    case Pattern.Fits(_, fields)                             => fields.exists(hasNames)
+    case Pattern.Anything | Pattern.Is(_) | Pattern.OneOf(_) => false
 
   // Comparing and printing data
 

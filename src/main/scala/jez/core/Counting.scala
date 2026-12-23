@@ -4,42 +4,106 @@ import java.util.IdentityHashMap
 
 import scala.collection.mutable
 
-/** Makes a program count the references to its boxed data, by inserting `Keep`
-  * and `Drop`. Until then, reading a local simply copies the value.
+/** Makes a program count the references to its boxed data, by inserting `Keep`,
+  * `Drop` and `Open`. Until then, reading a local simply copies the value.
   *
-  * Each expression hands its result over to whoever uses it, and each function
-  * takes over its arguments. A local owns its value and hands it over at its
-  * last use, so data is freed as early as possible, and a value that is used
-  * once is never counted. `LetMutable` locals keep their value until they get
-  * another one or go out of scope.
+  * Each expression hands its result over to whoever uses it. A local owns its
+  * value and hands it over at its last use, so data is freed as early as
+  * possible, and a value that is used once is never counted. `LetMutable`
+  * locals keep their value until they get another one or go out of scope.
+  *
+  * A function takes over some of its arguments and only borrows the others.
+  * Borrowed data stays alive during the call, because the caller holds it, so
+  * the function and the names it gives to parts of the data don't count at all.
   *
   * Locals that hold references must have names that are unique in their function.
   */
 object Counting:
 
   def insert(program: Program): Program =
-    if program.layouts.exists(l => program.isCounted(Type.Data(l.name))) then
-      val results = program.functions.map(f => f.name -> f.result).toMap
-      program.copy(functions = program.functions.map(FunctionCounting(program, results).insert))
-    else program
+    if !program.layouts.exists(l => program.isCounted(Type.Data(l.name))) then program
+    else
+      val ownership = Ownership(program)
+      // A function that turns out to need an argument can make its callers need theirs.
+      var result = List.empty[Function]
+      var before = -1
+      while ownership.size != before do
+        before = ownership.size
+        result = program.functions.map(FunctionCounting(program, ownership, _).insert())
+      program.copy(functions = result)
 
-private final class FunctionCounting(program: Program, results: Map[String, Type]):
+/** Knows which parameters functions take over. All others are borrowed. */
+private final class Ownership(program: Program):
+  private val taken = mutable.Set.empty[(String, Int)]
+  private val byName = program.functions.map(f => f.name -> f).toMap
+  private val reachable = mutable.Map.empty[String, Set[String]]
 
-  /** `owned` holds the locals that the expression reads and that hand over their value at their last use. */
-  private case class Facts(tpe: Type, owned: Set[String])
+  def size: Int = taken.size
+  def takes(function: String, param: Int): Boolean = taken(function -> param)
+  def take(function: String, param: Int): Unit = taken += function -> param
+  def function(name: String): Function = byName(name)
+
+  /** Whether a call of `from` can lead to a call of `to`. */
+  def leadsTo(from: String, to: String): Boolean =
+    reachable.getOrElseUpdate(from, {
+      val found = mutable.Set.empty[String]
+      val waiting = mutable.Queue(from)
+      while waiting.nonEmpty do
+        for callee <- Ownership.callees(byName(waiting.dequeue()).body) if found.add(callee) do waiting.enqueue(callee)
+      found.toSet
+    })(to)
+
+private object Ownership:
+
+  /** The functions that an expression calls. */
+  def callees(expr: Expr): Set[String] =
+    val result = mutable.Set.empty[String]
+    def visit(part: Any): Unit = part match
+      case Expr.Call(name, args) =>
+        result += name
+        args.foreach(visit)
+      case expr: Expr     => expr.productIterator.foreach(visit)
+      case parts: List[?] => parts.foreach(visit)
+      case _              => ()
+    visit(expr)
+    result.toSet
+
+private final class FunctionCounting(program: Program, ownership: Ownership, function: Function):
+
+  /** `owned` holds the locals that the expression reads and that hand over
+    * their value at their last use. `changed` holds the locals that it assigns to.
+    */
+  private case class Facts(tpe: Type, owned: Set[String], changed: Set[String])
+
+  /** What a borrowed name stands for: a parameter, or a part of one. */
+  private case class Origin(param: Int, isPart: Boolean)
 
   private val known = IdentityHashMap[Expr, Facts]()
   private val localTypes = mutable.Map.empty[String, Type]
   private val mutableLocals = mutable.Set.empty[String]
+  private val borrowed = mutable.Map.empty[String, Origin]
+
+  /** The layouts of the data that the function creates. */
+  private val created = mutable.Set.empty[String]
   private var temporaries = 0
 
-  def insert(function: Function): Function =
-    for param <- function.params do localTypes(param.name) = param.tpe
+  /** Also finds out which parameters the function should have taken over. */
+  def insert(): Function =
+    for (param, index) <- function.params.zipWithIndex do
+      localTypes(param.name) = param.tpe
+      if program.isCounted(param.tpe) && !ownership.takes(function.name, index) then
+        borrowed(param.name) = Origin(index, isPart = false)
     val used = facts(function.body).owned
-    val unused = function.params.filter(p => program.isCounted(p.tpe) && !used(p.name)).map(_.name)
-    function.copy(body = dropping(unused, count(function.body, Set.empty)))
+    val unused = function.params.map(_.name).filter(name => isOwned(name) && !used(name))
+    function.copy(body = dropping(unused, count(function.body, Set.empty, isLast = true)))
 
   private def isCounted(expr: Expr): Boolean = program.isCounted(facts(expr).tpe)
+
+  /** Whether a local gives up its value at its last use. */
+  private def isOwned(name: String): Boolean =
+    program.isCounted(localTypes(name)) && !mutableLocals(name) && !borrowed.contains(name)
+
+  // Facts
 
   private def facts(expr: Expr): Facts =
     val found = known.get(expr)
@@ -50,76 +114,118 @@ private final class FunctionCounting(program: Program, results: Map[String, Type
       result
 
   private def findFacts(expr: Expr): Facts =
-    def owned(parts: Expr*): Set[String] = parts.foldLeft(Set.empty[String])((all, part) => all ++ facts(part).owned)
+    def all(tpe: Type, parts: Expr*): Facts =
+      parts.map(facts).foldLeft(Facts(tpe, Set.empty, Set.empty)) { (sofar, part) =>
+        Facts(tpe, sofar.owned ++ part.owned, sofar.changed ++ part.changed)
+      }
 
     expr match
-      case Expr.UnitConst       => Facts(Type.Unit, Set.empty)
-      case Expr.BoolConst(_)    => Facts(Type.Bool, Set.empty)
-      case Expr.Int32Const(_)   => Facts(Type.Int32, Set.empty)
-      case Expr.IntConst(_)     => Facts(Type.Int64, Set.empty)
-      case Expr.Float32Const(_) => Facts(Type.Float32, Set.empty)
-      case Expr.Float64Const(_) => Facts(Type.Float64, Set.empty)
+      case Expr.UnitConst       => all(Type.Unit)
+      case Expr.BoolConst(_)    => all(Type.Bool)
+      case Expr.Int32Const(_)   => all(Type.Int32)
+      case Expr.IntConst(_)     => all(Type.Int64)
+      case Expr.Float32Const(_) => all(Type.Float32)
+      case Expr.Float64Const(_) => all(Type.Float64)
       case Expr.Local(name) =>
-        val tpe = localTypes(name)
-        Facts(tpe, if program.isCounted(tpe) && !mutableLocals(name) then Set(name) else Set.empty)
+        Facts(localTypes(name), if isOwned(name) then Set(name) else Set.empty, Set.empty)
       case Expr.Let(name, value, body) =>
-        val before = facts(value)
-        localTypes(name) = before.tpe
-        val after = facts(body)
-        Facts(after.tpe, before.owned ++ (after.owned - name))
+        localTypes(name) = facts(value).tpe
+        for origin <- originOf(value) if isCounted(value) do borrowed(name) = origin
+        val result = all(facts(body).tpe, value, body)
+        result.copy(owned = facts(value).owned ++ (facts(body).owned - name))
       case Expr.LetMutable(name, value, body) =>
-        val before = facts(value)
-        localTypes(name) = before.tpe
+        localTypes(name) = facts(value).tpe
         mutableLocals += name
-        val after = facts(body)
-        Facts(after.tpe, before.owned ++ after.owned)
-      case Expr.Assign(_, value)            => Facts(Type.Unit, owned(value))
-      case Expr.Then(first, second)         => Facts(facts(second).tpe, owned(first, second))
-      case Expr.If(condition, yes, no)      => Facts(facts(yes).tpe, owned(condition, yes, no))
-      case Expr.While(condition, body)      => Facts(Type.Unit, owned(condition, body))
-      case Expr.Binary(op, left, right)     => Facts(if op.isComparison then Type.Bool else facts(left).tpe, owned(left, right))
-      case Expr.Checked(_, left, right, _)  => Facts(facts(left).tpe, owned(left, right))
-      case Expr.Convert(value, to)          => Facts(to, owned(value))
-      case Expr.Call(name, args)            => Facts(results(name), owned(args*))
-      case Expr.Make(name, _, fields)       => Facts(Type.Data(name), owned(fields*))
-      case Expr.CaseOf(place)               => Facts(Type.Int32, owned(place))
-      case Expr.Keep(value)                 => facts(value)
-      case Expr.Drop(value)                 => Facts(Type.Unit, owned(value))
-      case Expr.Write(value)                => Facts(Type.Unit, owned(value))
-      case Expr.WriteText(_) | Expr.Stop(_) => Facts(Type.Unit, Set.empty)
+        all(facts(body).tpe, value, body)
+      case Expr.Assign(name, value) =>
+        val result = all(Type.Unit, value)
+        result.copy(changed = result.changed + name)
+      case Expr.Then(first, second)         => all(facts(second).tpe, first, second)
+      case Expr.If(condition, yes, no)      => all(facts(yes).tpe, condition, yes, no)
+      case Expr.While(condition, body)      => all(Type.Unit, condition, body)
+      case Expr.Binary(op, left, right)     => all(if op.isComparison then Type.Bool else facts(left).tpe, left, right)
+      case Expr.Checked(_, left, right, _)  => all(facts(left).tpe, left, right)
+      case Expr.Convert(value, to)          => all(to, value)
+      case Expr.Call(name, args)            => all(ownership.function(name).result, args*)
+      case Expr.CaseOf(place)               => all(Type.Int32, place)
+      case Expr.Write(value)                => all(Type.Unit, value)
+      case Expr.WriteText(_) | Expr.Stop(_) => all(Type.Unit)
+      case Expr.Make(name, _, fields) =>
+        created += name
+        all(Type.Data(name), fields*)
       case Expr.Field(place, caseIndex, index) =>
         val tpe = facts(place).tpe match
           case Type.Data(name) => program.layout(name).get.cases(caseIndex)(index)
           case other           => throw IllegalArgumentException(s"$other has no fields")
-        Facts(tpe, owned(place))
+        all(tpe, place)
+      case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted
+
+  private def alreadyCounted: Nothing = throw IllegalArgumentException("references are already counted")
+
+  /** Where the value at a place is borrowed from, if it is. */
+  private def originOf(place: Expr): Option[Origin] = place match
+    case Expr.Local(name)        => borrowed.get(name)
+    case Expr.Field(inner, _, _) => originOf(inner).map(_.copy(isPart = true))
+    case _                       => None
+
+  private def isPlace(expr: Expr): Boolean = expr match
+    case Expr.Local(_) | Expr.Field(_, _, _) => true
+    case _                                   => false
+
+  // Counting
+
+  /** Borrowed data has to be kept when something wants to own it. */
+  private def keepBorrowed(place: Expr): Unit =
+    for origin <- originOf(place) do
+      // Taking a parameter over costs nothing then. For a part of it, it pays
+      // off when the function builds the same kind of data, since the old data
+      // is often not needed any more.
+      val isWorthTaking = !origin.isPart || (function.params(origin.param).tpe match
+        case Type.Data(name) => created(name)
+        case _               => false
+      )
+      if isWorthTaking then ownership.take(function.name, origin.param)
 
   /** `after` holds the locals that are still needed after the expression. The
-    * result gives up all others that the expression reads.
+    * result gives up all others that the expression reads. `isLast` is true if
+    * the function returns the expression's result right away.
     */
-  private def count(expr: Expr, after: Set[String]): Expr = expr match
+  private def count(expr: Expr, after: Set[String], isLast: Boolean = false): Expr = expr match
     case Expr.Local(name) =>
-      if isCounted(expr) && (mutableLocals(name) || after(name)) then Expr.Keep(expr) else expr
+      if !isCounted(expr) || isOwned(name) && !after(name) then expr
+      else
+        keepBorrowed(expr)
+        Expr.Keep(expr)
 
     case Expr.Field(_, _, _) | Expr.CaseOf(_) =>
-      val read = if isCounted(expr) then Expr.Keep(expr) else expr
       val finished = facts(expr).owned -- after
+      val read =
+        if isCounted(expr) then
+          keepBorrowed(expr)
+          Expr.Keep(expr)
+        else expr
       if finished.isEmpty then read
       else withTemporary(read)(result => dropping(finished, result))
 
-    // A field that a pattern names and nothing uses.
-    case Expr.Let(name, value @ (_: Expr.Local | _: Expr.Field), body) if isCounted(value) && !facts(body).owned(name) =>
-      dropping(facts(value).owned -- after -- facts(body).owned, count(body, after))
+    case Expr.Let(name, value, body) if borrowed.contains(name) => Expr.Let(name, value, count(body, after, isLast))
 
-    case Expr.Let(name, value, body) =>
-      val isUnused = isCounted(value) && !facts(body).owned(name)
-      Expr.Let(
-        name,
-        count(value, after ++ (facts(body).owned - name)),
-        dropping(if isUnused then Set(name) else Set.empty, count(body, after))
-      )
+    case let: Expr.Let =>
+      opening(let, after, isLast).orElse(later(let).map(count(_, after, isLast))).getOrElse {
+        val Expr.Let(name, value, body) = let
+        val isUnused = isCounted(value) && !facts(body).owned(name)
+        // A field that a pattern names and nothing uses.
+        if isUnused && isPlace(value) then
+          dropping(facts(value).owned -- after -- facts(body).owned, count(body, after, isLast))
+        else
+          Expr.Let(
+            name,
+            count(value, after ++ (facts(body).owned - name)),
+            dropping(if isUnused then Set(name) else Set.empty, count(body, after, isLast))
+          )
+      }
 
     case Expr.LetMutable(name, value, body) =>
-      val counted = count(body, after)
+      val counted = count(body, after, isLast && !isCounted(value))
       Expr.LetMutable(
         name,
         count(value, after ++ facts(body).owned),
@@ -127,8 +233,14 @@ private final class FunctionCounting(program: Program, results: Map[String, Type
       )
 
     case Expr.Assign(name, value) =>
-      val counted = count(value, after)
+      lazy val counted = count(value, after)
       if !isCounted(value) then Expr.Assign(name, counted)
+      else if reads(value, name) && !facts(value).changed(name) then
+        // The old value isn't needed after this, so the new one can use it up.
+        // In `tree = insert(tree, 1)`, that lets `insert` have the only reference.
+        val old = newTemporary()
+        localTypes(old) = localTypes(name)
+        Expr.Let(old, Expr.Local(name), Expr.Assign(name, count(reading(value, name, old), after)))
       else
         withTemporary(counted) { replacement =>
           withTemporary(Expr.Local(name))(old => Expr.Then(Expr.Assign(name, replacement), Expr.Drop(old)))
@@ -136,11 +248,11 @@ private final class FunctionCounting(program: Program, results: Map[String, Type
 
     case Expr.Then(first, second) =>
       val counted = count(first, after ++ facts(second).owned)
-      Expr.Then(if isCounted(first) then Expr.Drop(counted) else counted, count(second, after))
+      Expr.Then(if isCounted(first) then Expr.Drop(counted) else counted, count(second, after, isLast))
 
     case Expr.If(condition, yes, no) =>
       val both = facts(yes).owned ++ facts(no).owned
-      def branch(tree: Expr): Expr = dropping(both -- facts(tree).owned -- after, count(tree, after))
+      def branch(tree: Expr): Expr = dropping(both -- facts(tree).owned -- after, count(tree, after, isLast))
       Expr.If(count(condition, after ++ both), branch(yes), branch(no))
 
     case Expr.While(condition, body) =>
@@ -155,12 +267,48 @@ private final class FunctionCounting(program: Program, results: Map[String, Type
     case Expr.Checked(op, left, right, message) => two(left, right, after)(Expr.Checked(op, _, _, message))
     case Expr.Convert(value, to)                => Expr.Convert(count(value, after), to)
     case Expr.Write(value)                      => Expr.Write(count(value, after))
-    case Expr.Call(name, args)                  => Expr.Call(name, sequence(args, after))
+    case Expr.Call(name, args)                  => call(name, args, after, isLast)
     case Expr.Make(name, caseIndex, fields)     => Expr.Make(name, caseIndex, sequence(fields, after))
-    case Expr.Keep(_) | Expr.Drop(_)            => throw IllegalArgumentException("references are already counted")
+    case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted
     case Expr.UnitConst | Expr.BoolConst(_) | Expr.Int32Const(_) | Expr.IntConst(_) | Expr.Float32Const(_) |
         Expr.Float64Const(_) | Expr.WriteText(_) | Expr.Stop(_) =>
       expr
+
+  /** Turns names for the fields of a local, one after the other, into an `Open`
+    * if the local is not needed after them.
+    */
+  private def opening(let: Expr.Let, after: Set[String], isLast: Boolean): Option[Expr] = let.value match
+    case Expr.Field(Expr.Local(data), caseIndex, _) if isOwned(data) && !after(data) =>
+      def fields(expr: Expr): (List[(String, Int)], Expr) = expr match
+        case Expr.Let(name, Expr.Field(Expr.Local(`data`), `caseIndex`, index), body) =>
+          val (others, rest) = fields(body)
+          ((name, index) :: others, rest)
+        case rest => (Nil, rest)
+      val (names, body) = fields(let)
+      val isDistinct = names.map(_._2).distinct.length == names.length
+      Option.when(isDistinct && !facts(body).owned(data)) {
+        val used = names.filter((name, _) => !program.isCounted(localTypes(name)) || facts(body).owned(name))
+        Expr.Open(data, caseIndex, used, count(body, after, isLast))
+      }
+    case _ => None
+
+  /** Moves the name for a field into the branches that use it, if some other
+    * branch still needs the data as a whole. The branches that don't can then
+    * take the data apart. Reading the field later makes no difference, because
+    * neither the local nor its data can change.
+    */
+  private def later(let: Expr.Let): Option[Expr] =
+    def isUsedIn(expr: Expr): Boolean = facts(expr).owned(let.name)
+    def move(expr: Expr): Option[Expr] = expr match
+      case Expr.Let(name, value, body) if isPlace(value) && !isUsedIn(value) => move(body).map(Expr.Let(name, value, _))
+      case Expr.If(condition, yes, no) if !isUsedIn(condition) =>
+        def branch(tree: Expr): Expr = if isUsedIn(tree) then Expr.Let(let.name, let.value, tree) else tree
+        Some(Expr.If(condition, branch(yes), branch(no)))
+      case _ => None
+    let.value match
+      case Expr.Field(Expr.Local(data), _, _) if isCounted(let.value) && isOwned(data) && facts(let.body).owned(data) =>
+        move(let.body)
+      case _ => None
 
   private def two(left: Expr, right: Expr, after: Set[String])(build: (Expr, Expr) => Expr): Expr =
     build(count(left, after ++ facts(right).owned), count(right, after))
@@ -171,10 +319,79 @@ private final class FunctionCounting(program: Program, results: Map[String, Type
       (count(part, needed) :: counted, needed ++ facts(part).owned)
     }._1
 
+  private def call(name: String, args: List[Expr], after: Set[String], isLast: Boolean): Expr =
+    val lends = args.zipWithIndex.map((arg, index) => isCounted(arg) && !ownership.takes(name, index))
+    if !lends.contains(true) then Expr.Call(name, sequence(args, after))
+    else
+      /** Whether the argument can be read where it is, without keeping it for the call. */
+      def staysInPlace(index: Int): Boolean =
+        isPlace(args(index)) && !args.drop(index + 1).exists(later => facts(later).changed.exists(isRootOf(_, args(index))))
+
+      // What is lent has to live until the call is over.
+      val lentInPlace = args.indices.filter(i => lends(i) && staysInPlace(i))
+      val lentLocals = lentInPlace.flatMap(i => facts(args(i)).owned).toSet
+      val counted = args.indices.foldRight((List.empty[Expr], after ++ lentLocals)) { case (index, (counted, needed)) =>
+        val arg = args(index)
+        if lentInPlace.contains(index) then (arg :: counted, needed)
+        else (count(arg, needed) :: counted, needed ++ facts(arg).owned)
+      }._1
+      val names = args.map(_ => newTemporary())
+      val lentNames = names.zipWithIndex.collect { case (name, index) if lends(index) && !lentInPlace.contains(index) => name }
+      val finished = (lentLocals -- after) ++ lentNames
+
+      // Giving something up after the call would make a loop by recursion need more and more stack.
+      if isLast && finished.nonEmpty && ownership.leadsTo(name, function.name) then
+        for index <- args.indices if lends(index) do
+          if lentNames.contains(names(index)) || (facts(args(index)).owned -- after).nonEmpty then ownership.take(name, index)
+
+      val result = Expr.Call(name, names.map(Expr.Local(_)))
+      val complete = if finished.isEmpty then result else withTemporary(result)(value => dropping(finished, value))
+      names.zip(counted).foldRight(complete) { case ((name, arg), rest) => Expr.Let(name, arg, rest) }
+
+  private def reads(expr: Expr, name: String): Boolean =
+    def visit(part: Any): Boolean = part match
+      case Expr.Local(`name`) => true
+      case expr: Expr         => expr.productIterator.exists(visit)
+      case parts: List[?]     => parts.exists(visit)
+      case _                  => false
+    visit(expr)
+
+  /** Makes an expression read the local `to` instead of `from`. */
+  private def reading(expr: Expr, from: String, to: String): Expr =
+    def change(part: Expr): Expr = part match
+      case Expr.Local(name)                       => Expr.Local(if name == from then to else name)
+      case Expr.Let(name, value, body)            => Expr.Let(name, change(value), change(body))
+      case Expr.LetMutable(name, value, body)     => Expr.LetMutable(name, change(value), change(body))
+      case Expr.Assign(name, value)               => Expr.Assign(name, change(value))
+      case Expr.Then(first, second)               => Expr.Then(change(first), change(second))
+      case Expr.If(condition, yes, no)            => Expr.If(change(condition), change(yes), change(no))
+      case Expr.While(condition, body)            => Expr.While(change(condition), change(body))
+      case Expr.Binary(op, left, right)           => Expr.Binary(op, change(left), change(right))
+      case Expr.Checked(op, left, right, message) => Expr.Checked(op, change(left), change(right), message)
+      case Expr.Convert(value, to)                => Expr.Convert(change(value), to)
+      case Expr.Write(value)                      => Expr.Write(change(value))
+      case Expr.Call(name, args)                  => Expr.Call(name, args.map(change))
+      case Expr.Make(name, caseIndex, fields)     => Expr.Make(name, caseIndex, fields.map(change))
+      case Expr.Field(place, caseIndex, index)    => Expr.Field(change(place), caseIndex, index)
+      case Expr.CaseOf(place)                     => Expr.CaseOf(change(place))
+      case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted
+      case Expr.UnitConst | Expr.BoolConst(_) | Expr.Int32Const(_) | Expr.IntConst(_) | Expr.Float32Const(_) |
+          Expr.Float64Const(_) | Expr.WriteText(_) | Expr.Stop(_) =>
+        part
+    change(expr)
+
+  private def isRootOf(name: String, place: Expr): Boolean = place match
+    case Expr.Local(root)        => root == name
+    case Expr.Field(inner, _, _) => isRootOf(name, inner)
+    case _                       => false
+
   private def dropping(names: Iterable[String], result: Expr): Expr =
     names.toList.sorted.foldRight(result)((name, rest) => Expr.Then(Expr.Drop(Expr.Local(name)), rest))
 
   private def withTemporary(value: Expr)(body: Expr => Expr): Expr =
-    temporaries += 1
-    val name = s"..$temporaries" // no other name starts with two dots
+    val name = newTemporary()
     Expr.Let(name, value, body(Expr.Local(name)))
+
+  private def newTemporary(): String =
+    temporaries += 1
+    s"..$temporaries" // no other name starts with two dots

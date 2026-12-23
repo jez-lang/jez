@@ -106,12 +106,19 @@ enum Expr:
   case CaseOf(place: Expr)
 
   /** Evaluates `value` and adds one to the count of each reference in it.
-    * `jez.core.Counting` inserts this and `Drop`.
+    * `jez.core.Counting` inserts this, `Drop` and `Open`.
     */
   case Keep(value: Expr)
 
   /** Gives up the references in `value`, and frees the data that nothing refers to any more. */
   case Drop(value: Expr)
+
+  /** Gives up the data in the local `data`, which has the given case, and
+    * evaluates `body` with some of its fields bound to names. Each name comes
+    * with the index of its field. This saves counting: if nothing else refers
+    * to the data, its fields simply move to their names.
+    */
+  case Open(data: String, caseIndex: Int, names: List[(String, Int)], body: Expr)
 
   /** Writes a number or a `Bool` to the standard output, as text. */
   case Write(value: Expr)

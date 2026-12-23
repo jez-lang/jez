@@ -277,6 +277,85 @@ class DataSuite extends ProgramChecks:
   )
 
   testProgram(
+    "loops by recursion need no extra stack for the data that they pass on",
+    generic + tree +
+      """fn grow(t: Tree, n: Int): Tree = if (n == 0) t else grow(if (n % 1000 == 0) t.add(n % 7) else t, n - 1)
+        |fn read(t: Tree, n: Int): Int = if (n == 0) t.sum else read(Tree.Node(Tree.Leaf, n, Tree.Leaf), n - 1)
+        |fn even(t: Tree, n: Int): Boolean = if (n == 0) t == Tree.Leaf else odd(Tree.Node(Tree.Leaf, n, Tree.Leaf), n - 1)
+        |fn odd(t: Tree, n: Int): Boolean = if (n == 0) t == Tree.Leaf else even(Tree.Leaf, n - 1)
+        |fn main(): Unit = {
+        |  print(grow(Tree.Leaf, 1000000).sum)
+        |  print(read(Tree.Leaf, 1000000))
+        |  print(even(Tree.Leaf, 1000000))
+        |}
+        |""".stripMargin
+  )("21", "1", "true")
+
+  testProgram(
+    "a value that is replaced can be used up, but not if something else has it",
+    tree +
+      """fn main(): Unit = {
+        |  mt t = Tree.Leaf.add(5).add(3).add(8)
+        |  vl before = t
+        |  t = t.add(4)
+        |  t = t.add(9)
+        |  print(before)
+        |  print(t)
+        |  t = if (t.sum > 100) t else Tree.Node(t, 1, t)
+        |  t = t match { case Tree.Node(l, k, _) => Tree.Node(l, k, Tree.Leaf); case Tree.Leaf => t }
+        |  print(t.sum)
+        |  t = { t = t.add(50); t.add(60) }
+        |  print(t.sum)
+        |  print(before.sum)
+        |}
+        |""".stripMargin
+  )(
+    "Node(Node(Leaf, 3, Leaf), 5, Node(Leaf, 8, Leaf))",
+    "Node(Node(Leaf, 3, Node(Leaf, 4, Leaf)), 5, Node(Leaf, 8, Node(Leaf, 9, Leaf)))",
+    "30",
+    "140",
+    "16"
+  )
+
+  testProgram(
+    "a function can read data while a later argument replaces it",
+    tree +
+      """fn both(a: Tree, b: Int, c: Tree): Int = a.sum * 100 + b * 10 + c.sum
+        |fn main(): Unit = {
+        |  mt t = Tree.Leaf.add(1)
+        |  print(both(t, { t = Tree.Leaf.add(2); 3 }, t))
+        |  print(both(t.add(1), { t = Tree.Leaf; 4 }, Tree.Leaf.add(7)))
+        |}
+        |""".stripMargin
+  )("132", "347")
+
+  testProgram(
+    "taking data apart keeps the parts that are used",
+    tree +
+      """record Two(a: Tree, b: Tree, n: Int)
+        |enum Shape { case Of(two: Two, rest: Shape); case Nothing }
+        |fn left(s: Shape): Tree = s match {
+        |  case Shape.Of(Two(a, _, n), _) if n > 1 => a
+        |  case Shape.Of(Two(_, b, _), rest)       => if (rest == Shape.Nothing) b else left(rest)
+        |  case Shape.Nothing                      => Tree.Leaf
+        |}
+        |fn swap(s: Shape): Shape = s match {
+        |  case Shape.Of(Two(a, b, n), rest) => if (n == 3) s else Shape.Of(Two(b, a, n), swap(rest))
+        |  case Shape.Nothing                => s
+        |}
+        |fn main(): Unit = {
+        |  vl x = Tree.Leaf.add(1)
+        |  vl y = Tree.Leaf.add(2)
+        |  vl s = Shape.Of(Two(x, y, 1), Shape.Of(Two(y, x, 2), Shape.Of(Two(x, x, 3), Shape.Nothing)))
+        |  print(left(s))
+        |  print(left(swap(s)))
+        |  print(left(Shape.Of(Two(x, y, 0), Shape.Nothing)))
+        |  print(swap(swap(s)) == s)
+        |}
+        |""".stripMargin
+  )("Node(Leaf, 2, Leaf)", "Node(Leaf, 1, Leaf)", "Node(Leaf, 2, Leaf)", "true")
+
+  testProgram(
     "types that contain each other",
     """enum Opt[T] { case Some(value: T); case None }
       |record Person(id: Int, boss: Opt[Person], team: Team)

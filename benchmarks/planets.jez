@@ -1,0 +1,37 @@
+// Moves two bodies around each other, with small records for the vectors.
+record Vec(x: Double, y: Double, z: Double) {
+  fn +(other: Vec): Vec = Vec(x + other.x, y + other.y, z + other.z)
+  fn -(other: Vec): Vec = Vec(x - other.x, y - other.y, z - other.z)
+  fn *(by: Double): Vec = Vec(x * by, y * by, z * by)
+  fn dot(other: Vec): Double = x * other.x + y * other.y + z * other.z
+}
+
+record Body(place: Vec, speed: Vec, mass: Double)
+
+fn pulled(body: Body, by: Body, step: Double): Body = {
+  vl way = by.place - body.place
+  vl distance = way.dot(way) + 0.01
+  vl speed = body.speed + way * (by.mass * step / (distance * distance))
+  Body(body.place + speed * step, speed, body.mass)
+}
+
+fn round(): Double = {
+  mt a = Body(Vec(0, 0, 0), Vec(0, 0.1, 0), 5)
+  mt b = Body(Vec(1, 0.5, 0.2), Vec(0, -1, 0.3), 1)
+  mt i = 0
+  while (i < 2000000) {
+    vl next = pulled(a, b, 0.001)
+    b = pulled(b, a, 0.001)
+    a = next
+    i += 1
+  }
+  a.place.dot(b.place)
+}
+
+fn main(): Unit = {
+  mt i = 0
+  while (i < 40) {
+    print(round())
+    i += 1
+  }
+}

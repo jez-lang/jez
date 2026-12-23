@@ -8,8 +8,10 @@ import jez.lower.{BuildMode, Lowering}
 import jez.syntax.Parser
 import jez.typed.Typer
 
-/** The path from source text to a native executable. */
-final class Compiler(clang: Clang = Clang()):
+/** The path from source text to a native executable. With `checkMemory`, the
+  * program reports data that it didn't free when it ends.
+  */
+final class Compiler(clang: Clang = Clang(), checkMemory: Boolean = false):
 
   /** Compiles a source file. `file` is its name in messages. Returns the errors as text if there are any. */
   def compile(file: String, source: String, mode: BuildMode, executable: Path): Either[String, Unit] =
@@ -21,5 +23,7 @@ final class Compiler(clang: Clang = Clang()):
   /** Compiles the internal tree. */
   def compile(program: Program, executable: Path): Either[String, Unit] =
     Checker.check(program) match
-      case Nil      => clang.link(Emitter.emit(Counting.insert(program)), executable)
+      case Nil =>
+        val options = if checkMemory then List("-DJEZ_CHECK_MEMORY") else Nil
+        clang.link(Emitter.emit(Counting.insert(program), checkMemory), executable, options)
       case problems => Left(problems.mkString("\n"))

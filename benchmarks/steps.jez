@@ -1,0 +1,28 @@
+// Whole-number arithmetic: counts the steps of the Collatz sequences.
+fn steps(start: Long): Int = {
+  mt n = start
+  mt count = 0
+  while (n != 1) {
+    n = if (n % 2 == 0) n / 2 else 3 * n + 1
+    count += 1
+  }
+  count
+}
+
+fn round(): Long = {
+  mt total = 0L
+  mt i = 1L
+  while (i < 100000) {
+    total += steps(i).toLong
+    i += 1
+  }
+  total
+}
+
+fn main(): Unit = {
+  mt i = 0
+  while (i < 40) {
+    print(round())
+    i += 1
+  }
+}

@@ -114,8 +114,11 @@ _Noreturn void jez_stop(const char *message, int64_t length) {
   exit(1);
 }
 
-// Memory. A program that is compiled with JEZ_CHECK_MEMORY never reuses memory,
-// overwrites what it frees, and reports data that it did not free.
+static void out_of_memory(void) { jez_stop("out of memory", 13); }
+
+// Memory for objects that are too large for a size class, and for all objects
+// in a program that is compiled with JEZ_CHECK_MEMORY. Such a program never
+// reuses memory, overwrites what it frees, and reports what it did not free.
 
 #ifdef JEZ_CHECK_MEMORY
 static int64_t live_objects = 0;
@@ -125,11 +128,8 @@ __attribute__((destructor)) static void report_live_objects(void) {
 }
 #endif
 
-static void out_of_memory(void) { jez_stop("out of memory", 13); }
-
 void *jez_allocate(int64_t size) {
-  // The smallest objects have a field that takes no space.
-  void *data = malloc(size < 16 ? 16 : (size_t)size);
+  void *data = malloc((size_t)size);
   if (data == NULL) out_of_memory();
 #ifdef JEZ_CHECK_MEMORY
   live_objects++;
@@ -140,24 +140,48 @@ void *jez_allocate(int64_t size) {
 void jez_release(void *data) {
 #ifdef JEZ_CHECK_MEMORY
   live_objects--;
-  memset(data, 0xDD, 16);
+  memset(data, 0xDD, 16);  // no object is smaller
 #else
   free(data);
 #endif
 }
 
-// Objects that nothing refers to any more, but that are not freed yet.
-static void **dead = NULL;
-static size_t dead_count = 0;
-static size_t dead_capacity = 0;
+// Memory for small objects. Class n is for objects of up to n * 16 bytes. The
+// compiler's code takes objects from these lists and puts them back.
+void *jez_free_lists[17];
 
-void jez_push_dead(void *data) {
-  if (dead_count == dead_capacity) {
-    dead_capacity = dead_capacity == 0 ? 256 : dead_capacity * 2;
-    dead = realloc(dead, dead_capacity * sizeof *dead);
-    if (dead == NULL) out_of_memory();
+// Called when a list is empty. Returns one object and adds some more to the
+// list, but not too many, because that would touch memory before it is needed.
+void *jez_refill(int64_t size_class) {
+  static char *chunk = NULL;
+  static size_t chunk_left = 0;
+  size_t size = (size_t)size_class * 16;
+  size_t wanted = 4096 / size * size;
+  if (chunk_left < wanted) {
+    chunk_left = 1 << 20;
+    chunk = malloc(chunk_left);
+    if (chunk == NULL) out_of_memory();
   }
-  dead[dead_count++] = data;
+  char *first = chunk;
+  chunk += wanted;
+  chunk_left -= wanted;
+  for (char *object = first + size; object < chunk; object += size)
+    *(void **)object = object + size < chunk ? object + size : NULL;
+  jez_free_lists[size_class] = first + size;
+  return first;
 }
 
-void *jez_pop_dead(void) { return dead_count == 0 ? NULL : dead[--dead_count]; }
+// A stack of objects that nothing refers to any more, but that are not freed
+// yet. The compiler's code pushes and pops them.
+void **jez_dead_start = NULL;
+void **jez_dead_top = NULL;
+void **jez_dead_end = NULL;
+
+void jez_grow_dead(void) {
+  size_t used = (size_t)(jez_dead_top - jez_dead_start);
+  size_t capacity = used == 0 ? 256 : used * 2;
+  jez_dead_start = realloc(jez_dead_start, capacity * sizeof *jez_dead_start);
+  if (jez_dead_start == NULL) out_of_memory();
+  jez_dead_top = jez_dead_start + used;
+  jez_dead_end = jez_dead_start + capacity;
+}
