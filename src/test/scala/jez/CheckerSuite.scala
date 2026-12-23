@@ -17,7 +17,7 @@ class CheckerSuite extends munit.FunSuite:
   testProblems("missing entry", identity)("entry function 'start' is not defined")
 
   testProblems("entry with the wrong type", Function("start", Nil, Type.Bool, BoolConst(true)))(
-    "entry function 'start' must take no parameters and return Int64"
+    "entry function 'start' must take no parameters and return Int64 or Unit"
   )
 
   testProblems("duplicate function", identity, identity, start(IntConst(0)))(
@@ -35,7 +35,7 @@ class CheckerSuite extends munit.FunSuite:
   )
 
   testProblems("wrong operand type", start(Binary(WrappingAdd, BoolConst(true), IntConst(1))))(
-    "in function 'start': left operand of WrappingAdd has type Bool, expected Int64"
+    "in function 'start': left operand of WrappingAdd can't have type Bool"
   )
 
   testProblems("condition is not a Bool", start(If(IntConst(1), IntConst(1), IntConst(2))))(
@@ -60,4 +60,20 @@ class CheckerSuite extends munit.FunSuite:
 
   testProblems("a binding is not visible outside its body", start(Binary(WrappingAdd, Let("x", IntConst(1), Local("x")), Local("x"))))(
     "in function 'start': local 'x' is not defined"
+  )
+
+  testProblems("operands of different types", start(Binary(WrappingAdd, IntConst(1), Int32Const(1))))(
+    "in function 'start': right operand of WrappingAdd has type Int32, expected Int64"
+  )
+
+  testProblems("assigning to a fixed local", start(Let("x", IntConst(1), Then(Assign("x", IntConst(2)), Local("x")))))(
+    "in function 'start': local 'x' can't be assigned to"
+  )
+
+  testProblems("assigning the wrong type", start(LetMutable("x", IntConst(1), Then(Assign("x", BoolConst(true)), Local("x")))))(
+    "in function 'start': new value of 'x' has type Bool, expected Int64"
+  )
+
+  testProblems("converting a Bool", start(Convert(BoolConst(true), Type.Int64)))(
+    "in function 'start': Bool can't be converted to Int64"
   )

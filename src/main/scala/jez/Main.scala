@@ -1,0 +1,82 @@
+package jez
+
+import java.io.IOException
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
+
+import jez.lower.BuildMode
+import jez.syntax.Parser
+
+/** The command line. */
+object Main:
+
+  private val usage =
+    """Usage:
+      |  run [--release] file.jez     compile the program and run it
+      |  build [--release] file.jez   write the executable to the current folder
+      |  tree file.jez                print the syntax tree
+      |
+      |Without --release, whole numbers that get too big stop the program.
+      |With it, they wrap around.""".stripMargin
+
+  def main(args: Array[String]): Unit =
+    // Trees are walked by recursion, and long functions make deep trees.
+    var status = 0
+    val thread = Thread(null, () => status = command(args.toList), "jez", 1L << 29)
+    thread.start()
+    thread.join()
+    sys.exit(status)
+
+  private def command(args: List[String]): Int =
+    val mode = if args.contains("--release") then BuildMode.Release else BuildMode.Development
+    args.filterNot(_ == "--release") match
+      case List("run", file)                                     => withSource(file)(run(file, _, mode))
+      case List("build", file)                                   => withSource(file)(build(file, _, mode))
+      case List("tree", file) if mode == BuildMode.Development => withSource(file)(printTree(file, _))
+      case _                                                     => failure(usage)
+
+  private def failure(message: String): Int =
+    Console.err.println(message)
+    1
+
+  private def withSource(file: String)(action: String => Int): Int =
+    if !file.endsWith(".jez") then failure(s"$file: the name of a source file ends in .jez")
+    else
+      val source =
+        try Right(Files.readString(Path.of(file)))
+        catch case e: IOException => Left(s"could not read $file: $e")
+      source.fold(failure, action)
+
+  private def run(file: String, source: String, mode: BuildMode): Int =
+    val executable = Files.createTempFile("jez-run", "")
+    try
+      Compiler().compile(file, source, mode, executable) match
+        case Left(errors) => failure(errors)
+        case Right(())    => ProcessBuilder(executable.toString).inheritIO().start().waitFor()
+    finally Files.deleteIfExists(executable): Unit
+
+  private def build(file: String, source: String, mode: BuildMode): Int =
+    val executable = Path.of(Path.of(file).getFileName.toString.stripSuffix(".jez")).toAbsolutePath
+    Compiler().compile(file, source, mode, executable) match
+      case Left(errors) => failure(errors)
+      case Right(())    => 0
+
+  private def printTree(file: String, source: String): Int =
+    Parser.parse(source) match
+      case Left(error) => failure(error.render(file, source))
+      case Right(tree) =>
+        val text = indented(tree, "") + "\n"
+        System.out.write(text.getBytes(UTF_8))
+        System.out.flush()
+        0
+
+  /** Puts each part of a node on its own line, unless the node has no parts below it. */
+  private def indented(value: Any, margin: String): String =
+    def parts(name: String, items: Iterator[Any]): String =
+      items.map(item => s"\n$margin  ${indented(item, margin + "  ")}").mkString(name, "", "")
+    value match
+      case text: String                           => s"\"$text\""
+      case Nil                                    => "Nil"
+      case list: List[?]                          => parts("List", list.iterator)
+      case node: Product if node.productArity > 0 => parts(node.productPrefix, node.productIterator)
+      case other                                  => other.toString

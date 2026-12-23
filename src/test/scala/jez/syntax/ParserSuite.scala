@@ -47,7 +47,7 @@ class ParserSuite extends munit.FunSuite:
     test(s"error: $marked") {
       val source = marked.replace("«", "").replace("»", "")
       val span = Span(marked.indexOf('«'), marked.indexOf('»') - 1)
-      assertEquals(Parser.parse(source), Left(SyntaxError(message, span)))
+      assertEquals(Parser.parse(source), Left(SourceError(message, span)))
     }
 
   private def testBodyError(marked: String, message: String)(using munit.Location): Unit =
@@ -204,6 +204,7 @@ class ParserSuite extends munit.FunSuite:
   testExpr("0xFFL", WholeNumber(BigInt(255), true, true))
   testExpr("0x1f", WholeNumber(BigInt(31), true, false))
   testExpr("5L", WholeNumber(BigInt(5), false, true))
+  testExpr("-0.0", Prefix("-", DecimalNumber(BigDecimal(0), None)))
   testExpr("1.5f", DecimalNumber(BigDecimal("1.5"), Some(Precision.Single)))
   testExpr("1d", DecimalNumber(BigDecimal(1), Some(Precision.Double)))
   testExpr("1e9", DecimalNumber(BigDecimal("1e9"), None))
