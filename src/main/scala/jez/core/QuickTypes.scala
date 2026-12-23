@@ -24,6 +24,7 @@ private[core] final class QuickTypes(program: Program):
     case Expr.Checked(_, left, right, _) => of(left, locals).orElse(of(right, locals))
     case Expr.Convert(_, to)          => Some(to)
     case _: (Expr.MatchingBytes | Expr.TrailingZeros) => Some(Type.Int32)
+    case Expr.Bits(_)                 => Some(Type.Int64)
     case Expr.Call(name, _)           => results.get(name)
     case Expr.Make(layout, _, _)      => Some(Type.Data(layout))
     case Expr.NewArray(element, _, _) => Some(Type.Array(element))

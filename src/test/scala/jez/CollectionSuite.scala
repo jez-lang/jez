@@ -103,6 +103,46 @@ class CollectionSuite extends ProgramChecks:
     "List(1.5, 2.5, NaN)"
   )
 
+  // Sorting by a pair compares elements, while numbers alone are sorted by their bits. Both must give the same.
+  testProgram(
+    "sort numbers of all kinds",
+    """fn different[T: Ordered](xs: Vector[T]): Int = {
+      |  vl things = xs.zipWithIndex.map(p => (p[0], "n${p[1]}"))
+      |  vl up = things.sorted(p => (p[0], 0))
+      |  vl down = things.sorted(p => (p[0], 0), reverse = true)
+      |  mt result = 0
+      |  if ("${things.sorted(_[0])}" != "$up") result += 1
+      |  if ("${things.sorted(_[0], reverse = true)}" != "$down") result += 1
+      |  if ("${things.sorted(_[0]).reversed}" != "${up.reversed}") result += 1
+      |  if ("${things.sorted(_[0], reverse = true).reversed}" != "${down.reversed}") result += 1
+      |  if ("${xs.sorted}" != "${up.map(_[0])}") result += 1
+      |  if ("${xs.sorted(reverse = true)}" != "${down.map(_[0])}") result += 1
+      |  if ("${xs.sorted.reversed}" != "${up.map(_[0]).reversed}") result += 1
+      |  if ("${xs.sorted(reverse = true).reversed}" != "${down.map(_[0]).reversed}") result += 1
+      |  result
+      |}
+      |
+      |fn main(): Unit = {
+      |  mt numbers = Vector(0, -1, 2147483647, -2147483647 - 1)
+      |  mt next = 1L
+      |  for (_ : 0 until 700) {
+      |    next = next * 48271L % 2147483647L
+      |    numbers = numbers.append(next.toInt - 1073741824)
+      |  }
+      |  for (size : Vector(0, 1, 2, 11, 47, 48, 49, 95, 96, 97, 700)) {
+      |    vl some = numbers.take(size)
+      |    vl longs = some.map(n => n.toLong * 4000000000L)
+      |    vl doubles = some.map(n => if (n % 5 == 0) -0.0 else if (n % 7 == 0) 0.0 else if (n % 11 == 0) 0.0 / 0.0 else if (n % 13 == 0) n.toDouble / 0.0 else n.toDouble / 1000.0)
+      |    vl counts = Vector(different(some), different(some.map(_ % 10)), different(some.map(_ % 300)), different(longs), different(doubles), different(doubles.map(_.toFloat)), different(some.map(n => (n & 1023).toChar)))
+      |    if (counts.sum > 0) print("$size: $counts")
+      |  }
+      |  print("${numbers.sorted.take(2)} ${numbers.sorted[-1]}")
+      |  vl grown = MtVector[String]()
+      |  for (i : 0 until 20000) grown.add("$i")
+      |  print("${(0 until 20000).forall(i => grown[i] == i.toString)}")
+      |}""".stripMargin
+  )("Vector(-2147483648, -1073693553) 2147483647", "true")
+
   testBody(
     "indexes from the end and slices",
     """vl xs = Vector(0, 1, 2, 3, 4)

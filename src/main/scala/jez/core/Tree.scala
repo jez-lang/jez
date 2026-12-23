@@ -205,6 +205,9 @@ enum Expr:
   /** The data that the weak reference at `place` refers to, which must still exist. This is not a place. */
   case Strong(place: Expr)
 
+  /** The bits of a `Float64`, as an `Int64`. */
+  case Bits(value: Expr)
+
   /** The number of elements of an array, or of characters in a text, as an `Int32`. */
   case Length(place: Expr)
 
@@ -295,6 +298,7 @@ enum Expr:
     case WeakTo(place)                        => WeakTo(change(place))
     case Exists(place)                        => Exists(change(place))
     case Strong(place)                        => Strong(change(place))
+    case Bits(value)                          => Bits(change(value))
     case Length(place)                        => Length(change(place))
     case ByteLength(place)                    => ByteLength(change(place))
     case ByteAt(place, index)                 => ByteAt(change(place), change(index))

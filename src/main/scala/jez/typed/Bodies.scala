@@ -790,7 +790,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank") if typer.isLibrary => true
     case syntax.Expr.Name(name) =>
       !scope.names.contains(name) && {
         def ownMethod = scope.self.flatMap(self => Members.dataOf(self.tpe)).flatMap(Members.method(_, name))
@@ -963,6 +963,8 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case "_isOnly" => Some(made(Operation.IsOnly, Type.Boolean, value(0)))
       case "_less"   => Some(made(Operation.Less, Type.Boolean, value(0), value(1)))
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
+      case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Boolean))
+      case "_rank"   => Some(made(Operation.Rank, Type.Long, value(0)))
       case "_add"    => Some { val first = value(0); made(Operation.Add, first.tpe, first, checked(1, first.tpe)) }
       case "_zero"   => Some(made(Operation.Zero, typeArgs.get.head))
       case "_stop"   => Some(made(Operation.Stop, Type.Unit, checked(0, Type.String)))

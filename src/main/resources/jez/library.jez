@@ -321,21 +321,14 @@ trait _Collection[out T] {
 
   fn reversed: _Same[T] = {
     vl items = _fresh
-    mt first = 0
-    mt last = items.size - 1
-    while (first < last) {
-      vl moving = _take(items, first)
-      _put(items, first, _take(items, last))
-      _put(items, last, moving)
-      first += 1
-      last -= 1
-    }
+    _reverse(items)
     _from(items)
   }
 
   fn sorted: _Same[T] = {
     vl items = _fresh
-    _sort(items, (a, b) => _less(a, b))
+    if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), false, false)
+    else _sort(items, (a, b) => _less(a, b))
     _from(items)
   }
 
@@ -347,28 +340,32 @@ trait _Collection[out T] {
   fn _sortedAs(reverse: Boolean): _Same[T] =
     if (reverse) {
       vl items = _fresh
-      _sort(items, (a, b) => _less(b, a))
+      if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), true, false)
+      else _sort(items, (a, b) => _less(b, a))
       _from(items)
     }
     else sorted
 
   fn _sortedReversed(reverse: Boolean = false): _Same[T] = {
     vl items = _fresh
-    if (reverse) _sort(items, (a, b) => !_less(b, a))
+    if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), !reverse, true)
+    else if (reverse) _sort(items, (a, b) => !_less(b, a))
     else _sort(items, (a, b) => !_less(a, b))
     _from(items)
   }
 
   fn _sortedBy[K](key: T => K, reverse: Boolean = false): _Same[T] = {
     vl pairs = _withKeys(key)
-    if (reverse) _sort(pairs, (a, b) => _less(b[0], a[0]))
+    if (_hasRank[K]()) _sortNumbers(pairs, pair => _rank(pair[0]), reverse, false)
+    else if (reverse) _sort(pairs, (a, b) => _less(b[0], a[0]))
     else _sort(pairs, (a, b) => _less(a[0], b[0]))
     _from(_withoutKeys(pairs))
   }
 
   fn _sortedByReversed[K](key: T => K, reverse: Boolean = false): _Same[T] = {
     vl pairs = _withKeys(key)
-    if (reverse) _sort(pairs, (a, b) => !_less(b[0], a[0]))
+    if (_hasRank[K]()) _sortNumbers(pairs, pair => _rank(pair[0]), !reverse, true)
+    else if (reverse) _sort(pairs, (a, b) => !_less(b[0], a[0]))
     else _sort(pairs, (a, b) => !_less(a[0], b[0]))
     _from(_withoutKeys(pairs))
   }
@@ -608,6 +605,88 @@ fn _sort[T](items: Array[T], isBefore: (T, T) => Boolean): Unit = {
     if (isInOther) _move(other, items, 0, size, 0)
     // Its elements are all back in 'items'.
     _resize(other, 0)
+  }
+}
+
+fn _reverse[T](items: Array[T]): Unit = {
+  mt first = 0
+  mt last = items.size - 1
+  while (first < last) {
+    vl moving = _take(items, first)
+    _put(items, first, _take(items, last))
+    _put(items, last, moving)
+    first += 1
+    last -= 1
+  }
+}
+
+// Sorts an array by a number for each element (a radix sort). It rarely compares
+// two elements, but spreads them over 256 places by 8 bits of their numbers,
+// from the lowest bits to the highest. Equal numbers keep their order, or get
+// the opposite one if 'turnsEqual'.
+fn _sortNumbers[T](items: Array[T], rank: T => Long, isDescending: Boolean, turnsEqual: Boolean): Unit = {
+  vl size = items.size
+  if (size > 1) {
+    if (turnsEqual) _reverse(items)
+    // Flipping all bits of the numbers gives the opposite order.
+    vl flip = if (isDescending) -1L else 0L
+    vl first = rank(_get(items, 0)) ^ flip
+    mt before = first
+    mt isSorted = true
+    mt differences = 0L // the bits that are not the same in all numbers
+    for (i : 1 until size) {
+      vl number = rank(_get(items, i)) ^ flip
+      if (number < before) isSorted = false
+      differences = differences | number ^ first
+      before = number
+    }
+    if (!isSorted) {
+      mt rounds = 0
+      mt rest = differences
+      while (rest != 0L) {
+        if ((rest & 255L) != 0L) rounds += 1
+        rest = rest >>> 8
+      }
+      // Each round counts up to 256 places, which takes too long for a few elements.
+      if (size < 12 * rounds) _sort(items, (a, b) => (rank(a) ^ flip) < (rank(b) ^ flip))
+      else {
+        // The highest bit is the sign. Flipping it puts negative numbers first.
+        vl change = flip ^ 1L << 63
+        vl other = _room[T](size)
+        _resize(other, size)
+        mt isInOther = false
+        for (shift : 0 until 64 by 8) {
+          if ((differences >>> shift & 255L) != 0L) {
+            if (isInOther) _spread(other, items, rank, change, shift)
+            else _spread(items, other, rank, change, shift)
+            isInOther = !isInOther
+          }
+        }
+        if (isInOther) _move(other, items, 0, size, 0)
+        // Its elements are all back in 'items'.
+        _resize(other, 0)
+      }
+    }
+  }
+}
+
+fn _spread[T](from: Array[T], to: Array[T], rank: T => Long, change: Long, shift: Int): Unit = {
+  vl places = Array.fill(256, 0)
+  for (i : 0 until from.size) {
+    vl digit = ((rank(_get(from, i)) ^ change) >>> shift).toInt & 255
+    _put(places, digit, _get(places, digit) + 1)
+  }
+  mt start = 0
+  for (digit : 0 until 256) {
+    vl count = _get(places, digit)
+    _put(places, digit, start)
+    start += count
+  }
+  for (i : 0 until from.size) {
+    vl digit = ((rank(_get(from, i)) ^ change) >>> shift).toInt & 255
+    vl place = _get(places, digit)
+    _put(places, digit, place + 1)
+    _put(to, place, _take(from, i))
   }
 }
 

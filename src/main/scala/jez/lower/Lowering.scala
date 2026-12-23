@@ -451,6 +451,9 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       val parts = statements.map(statement) // in the order of the source
       parts.foldRight(expr(result))(_(_))
 
+    // Only one of the branches is compiled.
+    case Expr.If(Expr.Builtin(Operation.HasRank(tpe), _, _), thenBranch, elseBranch) =>
+      expr(if hasRank(actual(tpe)) then thenBranch else elseBranch)
     case Expr.If(condition, thenBranch, elseBranch) => Core.If(expr(condition), expr(thenBranch), expr(elseBranch))
     case pass: Expr.PassUp                          => passUp(pass)
     case Expr.Match(value, cases)                   => once(expr(value))(matching(_, cases))
@@ -918,6 +921,8 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
             Core.Let(name, value, Core.IsOnly(Core.Local(name)))
       case Operation.Less => once(expr(arg(0)))(left => once(expr(arg(1)))(right => isBefore(actual(arg(0).tpe), left, right)))
       case Operation.Hash => hash(actual(arg(0).tpe), expr(arg(0)))
+      case Operation.HasRank(tpe) => Core.BoolConst(hasRank(actual(tpe)))
+      case Operation.Rank         => rank(actual(arg(0).tpe), expr(arg(0)))
       case Operation.Add  => adding(actual(builtin.tpe), expr(arg(0)), expr(arg(1)))
       case Operation.Zero =>
         actual(builtin.tpe) match
@@ -1024,14 +1029,19 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private def functionOf(lambda: Expr.Lambda): KnownFunction =
     val tpe = actual(lambda.tpe).asInstanceOf[Type.Function]
     lambdas += 1
+    // A known function is known inside the lambda too, which then needs the values that the function uses.
+    val outerFunctions = knownFunctions.view.filterKeys(captured(lambda).toSet).toMap
     // Two variables can have one name here, if they are the same value.
-    val fields = captured(lambda).map(variable => core.Param(nameFor(variable), coreType(variable.tpe))).distinctBy(_.name)
+    val fields = captured(lambda).flatMap { variable =>
+      outerFunctions.get(variable).fold(List(core.Param(nameFor(variable), coreType(variable.tpe))))(_.fields)
+    }.distinctBy(_.name)
     val outerTypes = typeParams
     val outerNames = captured(lambda).map(variable => variable -> nameFor(variable))
     val outerIsLibrary = isInLibrary
     val name = requestOnce(s"$current (lambda $lambdas)") {
       typeParams = outerTypes
       isInLibrary = outerIsLibrary
+      knownFunctions = outerFunctions
       names ++= outerNames
       val params = lambda.params.map(p => core.Param(nameFor(p), coreType(p.tpe)))
       core.Function(current, fields ++ params, coreType(lambda.body.tpe), expr(lambda.body))
@@ -1302,6 +1312,26 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       def isNumber(value: Core): Core = Core.Binary(BinaryOp.DecimalEqual, value, value)
       Core.If(isLess, Core.BoolConst(true), both(isNumber(left), Core.If(isNumber(right), Core.BoolConst(false), Core.BoolConst(true))))
     else isLess
+
+  private def hasRank(tpe: Type): Boolean = tpe.isNumber || tpe == Type.Char
+
+  /** A whole number for each value of a type that has a rank. Of two values, one
+    * has a lower number exactly if `isBefore` puts it before the other.
+    */
+  private def rank(tpe: Type, value: Core): Core = tpe match
+    case Type.Long  => value
+    case Type.Float => rank(Type.Double, Core.Convert(value, core.Type.Float64))
+    case Type.Double =>
+      // Adding 0.0 turns -0.0 into 0.0, which is equal to it.
+      once(Core.Binary(BinaryOp.DecimalAdd, value, Core.Float64Const(0))) { value =>
+        val ofNumber = once(Core.Bits(value)) { bits =>
+          // The bits of negative numbers have the opposite order, apart from the sign.
+          val others = Core.Binary(BinaryOp.UnsignedShiftRight, Core.Binary(BinaryOp.SignedShiftRight, bits, Core.IntConst(63)), Core.IntConst(1))
+          Core.Binary(BinaryOp.Xor, bits, others)
+        }
+        Core.If(Core.Binary(BinaryOp.DecimalEqual, value, value), ofNumber, Core.IntConst(Long.MaxValue))
+      }
+    case _ => Core.Convert(value, core.Type.Int64)
 
   /** A number below 0, 0 or a number above 0. The operands can be read several times. */
   private def order(tpe: Type, left: Core, right: Core): Core = tpe match
