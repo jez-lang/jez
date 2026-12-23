@@ -8,12 +8,21 @@ import jez.syntax.Span
   */
 final case class Program(main: Signature)
 
+/** A value that a file defines outside of functions. `origin` is the file, as in
+  * `Signature`. It has a type and an expression once something has checked it.
+  */
+final class FileValue(val name: String, val origin: String, val isLibrary: Boolean, val span: Span):
+  var tpe: Option[Type] = None
+  var expr: Expr = Expr.Invalid
+
 sealed trait Expr:
   def tpe: Type
 
 object Expr:
   final case class WholeNumber(value: Long, tpe: Type) extends Expr
   final case class DecimalNumber(value: Double, tpe: Type) extends Expr
+  /** Reads a value that is defined outside of functions. */
+  final case class ReadValue(value: FileValue, tpe: Type) extends Expr
   final case class Bool(value: Boolean) extends Expr:
     def tpe = Type.Boolean
   final case class Character(codePoint: Int) extends Expr:

@@ -94,5 +94,5 @@ class CheckerSuite extends munit.FunSuite:
   )
 
   testDataProblems("reading a field of a new value", Field(Make("Pair", 0, List(IntConst(1), BoolConst(true))), 0, 0))(
-    "in function 'start': a field can only be read from a local or another field"
+    "in function 'start': a field can only be read from a local, a global or another field"
   )

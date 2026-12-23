@@ -140,7 +140,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       scope.names.get(name) match
         case Some(Entry.Defined(variable)) => variable.tpe.known.isInstanceOf[Type.Function]
         case Some(_)                       => false
-        case None                          => bodies.isFunctionName(name)
+        case None                          => bodies.isFunctionName(name, expr.span)
     case _ => false
 
   /** Types an argument that is evaluated for each row. It is an expression with columns, or a function of a row. */

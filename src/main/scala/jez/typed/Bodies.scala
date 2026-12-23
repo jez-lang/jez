@@ -127,7 +127,13 @@ private object Bodies:
     case _ => "this"
 
 /** Checks the code inside functions and defaults. */
-private final class Bodies(typer: Typer, errors: Errors, types: Map[String, DataType], functions: Map[String, Signature]):
+private final class Bodies(
+    typer: Typer,
+    errors: Errors,
+    types: Map[String, DataType],
+    functions: Map[String, Signature],
+    values: Map[String, FileValue]
+):
   import Bodies.*
 
   private val inference = Inference(errors)
@@ -164,6 +170,11 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
   def complete(expr: syntax.Expr, expected: Type, scope: Scope): Expr = expr match
     case syntax.Expr.Name("_native") if typer.isLibrary => Expr.Native(expected)
     case _ => inference.completing(check(expr, expected, scope))
+
+  /** Types a value that is defined outside of functions. */
+  def valueOf(expr: syntax.Expr, declared: Option[Type], scope: Scope): Expr =
+    if declared.isEmpty && isFree("Window", scope) && Datasets.window(expr).isDefined then notYet("a window outside a function", expr.span)
+    else inference.completing(define(expr, declared, scope))
 
   /** Types an expression in a place that needs `expected`. `Unit` accepts any
     * value and drops it, as in Scala.
@@ -582,6 +593,10 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       def ownCompanion =
         if scope.self.isDefined || scope.unfinished.isDefined then None else scope.owner.flatMap(_.companion.get(name)).map(Meaning.Function(_, None, isExact = false))
       def function = functions.get(name).map(Meaning.Function(_, None, isExact = false))
+      def fileValue = values.get(name).map { value =>
+        val tpe = typer.valueType(value, expr.span)
+        Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadValue(value, tpe))
+      }
       def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported)).map(data => Meaning.Create(data.cases.head))
       def collection = types.get(name).filter(data => (DataType.creatable(data) || (data eq DataType.MtPriorityQueue)) && !typer.isLibrary).map(Meaning.NewCollection(_))
       def isOwnCase = types.values.exists(data => data.isEnum && !data.isLibrary && data.findCase(name).isDefined)
@@ -595,7 +610,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         case Some(Entry.Column(value)) => Meaning.Value(value)
         case Some(entry) => Meaning.Value(variable(name, expr.span, entry).fold(Expr.Invalid)(Expr.Read(_)))
         case None =>
-          ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(record).orElse(collection).orElse(libraryCase).getOrElse {
+          ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(fileValue).orElse(record).orElse(collection).orElse(libraryCase).getOrElse {
             if name == "print" || name == "printch" then Meaning.Print(endsLine = name == "print")
             else if types.contains(name) then Meaning.Value(invalid(s"'$name' is a type, not a value", expr.span))
             else Meaning.Value(undefined(name, hint, expr.span))
@@ -681,13 +696,15 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
 
   /** Whether nothing in the program has this name. */
   private[typed] def isFree(name: String, scope: Scope): Boolean =
-    !scope.names.contains(name) && !functions.contains(name) && !scope.self.exists(self => hasMember(self.tpe, name))
+    !scope.names.contains(name) && !functions.contains(name) && !values.contains(name) && !scope.self.exists(self => hasMember(self.tpe, name))
 
-  private[typed] def isFunctionName(name: String): Boolean = functions.contains(name)
+  /** Whether a name from outside of functions stands for a function or a function value. */
+  private[typed] def isFunctionName(name: String, span: Span): Boolean =
+    functions.contains(name) || values.get(name).exists(typer.valueType(_, span).known.isInstanceOf[Type.Function])
 
   /** Whether a name refers to a type of the file, which something can hide. */
   private def isTypeName(name: String, scope: Scope): Boolean =
-    types.contains(name) && !scope.names.contains(name) && !functions.contains(name)
+    types.contains(name) && !scope.names.contains(name) && !functions.contains(name) && !values.contains(name)
       && !scope.self.exists(self => hasMember(self.tpe, name))
 
   private def hasMember(tpe: Type, name: String): Boolean = Members.dataOf(tpe).exists { data =>
@@ -846,7 +863,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
           case Some(_) => ownMethod.exists(_.signature.ownTypeParams.nonEmpty)
           case None =>
             val function = scope.owner.filter(_ => scope.self.isEmpty).flatMap(_.companion.get(name)).orElse(functions.get(name))
-            function.fold(types.contains(name) || hint.exists(caseOf(_, name).isDefined) || scope.owner.exists(_.findCase(name).isDefined))(f => f.params.isDefined || f.ownTypeParams.nonEmpty)
+            function.fold(!values.contains(name) && types.contains(name) || hint.exists(caseOf(_, name).isDefined) || scope.owner.exists(_.findCase(name).isDefined))(f => f.params.isDefined || f.ownTypeParams.nonEmpty)
       }
     case syntax.Expr.Select(syntax.Expr.Name(typeName), _) if isTypeName(typeName, scope) => true
     case syntax.Expr.Select(target, name) =>
@@ -1841,6 +1858,9 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case Expr.Field(_, dataCase, index, _) =>
       val name = dataCase.parameters(index).name
       errors.report(s"'$name' can't be changed, because it is a field of a record. Use 'copy'", target.span)
+      wrongTarget(assign, scope)
+    case Expr.ReadValue(value, _) =>
+      errors.report(s"'${value.name}' can't be changed, because it is defined outside a function", target.span)
       wrongTarget(assign, scope)
     case other =>
       if !isUnknown(other) then errors.report("this can't be assigned to", target.span)

@@ -9,6 +9,7 @@ private[core] final class QuickTypes(program: Program):
   /** The type of an expression, as far as this can tell without looking at everything. */
   def of(expr: Expr, locals: String => Option[Type]): Option[Type] = expr match
     case Expr.Local(name)             => locals(name)
+    case Expr.Global(_, tpe)          => Some(tpe)
     case Expr.UnitConst               => Some(Type.Unit)
     case Expr.BoolConst(_)            => Some(Type.Bool)
     case Expr.Int32Const(_)           => Some(Type.Int32)

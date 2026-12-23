@@ -3,7 +3,7 @@ title: Files and packages
 description: How code is split into files, and how one file uses another.
 ---
 
-Source files end in `.jez`. Functions can sit directly in a file, next to types.
+Source files end in `.jez`. Functions and values can sit directly in a file, next to types.
 
 The folder of a file decides its package, so there is no `package` line. Folders count from the one with the file that you compile. This file is in the package `shop.orders`:
 
@@ -47,7 +47,26 @@ The path always starts at the folder of the file that you compile, also in files
 
 Files in the same folder see each other's definitions without an import. If a name has several meanings, the file's own definition counts first, then an import by name, then one with `*`, then the rest of the folder, and the standard library last. If two files fit equally well, using the name is an error.
 
-Everything is public unless it is marked `private`. A private function or type can be used in all files of its package, but not outside it.
+Everything is public unless it is marked `private`. A private definition can be used in all files of its package, but not outside it.
+
+## Values outside functions
+
+A `vl` can stand outside functions, where the whole file can use it. Other files can import it like a function.
+
+```jez
+vl limit = 100
+vl small = List(20, 150, 90).filter(_ < limit)
+
+fn main(): Unit = print(small)
+```
+
+```text title="Output"
+List(20, 90)
+```
+
+Each value is worked out once, before `main` starts. They go from top to bottom, but a value that another one needs comes first, so their order in the file doesn't matter. A value that needs itself is an error. A value that the program never uses isn't worked out at all.
+
+There is no `mt` outside functions.
 
 ## Several programs in a folder
 
@@ -55,12 +74,10 @@ From other files, the compiler only takes those that define a name which the pro
 
 ## What needs no import
 
-Numbers, `String`, `Array`, the collections, `Result`, `Some`, `None`, `print`, `printch` and `input` are always there. Everything else in the standard library is imported, such as [`jez.io.File`](/jez/library/files/). `jez.math` doesn't run yet, and neither do values outside functions:
+Numbers, `String`, `Array`, the collections, `Result`, `Some`, `None`, `print`, `printch` and `input` are always there. Everything else in the standard library is imported, such as [`jez.io.File`](/jez/library/files/). `jez.math` doesn't run yet:
 
 ```jez title="Doesn't run yet"
 import jez.math.*
 
-vl limit = 100
-
-fn main(): Unit = print(sqrt(limit.toDouble))
+fn main(): Unit = print(sqrt(2.0))
 ```

@@ -11,7 +11,9 @@ final case class Program(
     layouts: List[Layout] = Nil,
     /** The types that arrays in the program have as their elements. */
     arrays: List[Type] = Nil,
-    externals: List[External] = Nil
+    externals: List[External] = Nil,
+    /** In the order in which they get their values, before `entry` starts. */
+    globals: List[Global] = Nil
 ):
 
   private val layoutsByName = layouts.map(l => l.name -> l).toMap
@@ -25,6 +27,11 @@ final case class Program(
       layout.boxed || layout.cases.exists(_.exists(isCounted))
     case Type.Array(_) | Type.Text | Type.Weak(_) => true
     case _                         => false
+
+/** A value that the whole program can read and that never changes. It is the
+  * result of the function `start`, which must only read globals before this one.
+  */
+final case class Global(name: String, tpe: Type, start: String)
 
 /** Data made of several values. Each case lists the types of its fields, and a
   * value holds the fields of one case. Data without a choice has one case.
@@ -90,6 +97,9 @@ enum Expr:
   /** Reads a parameter, or what `Let` or `LetMutable` bound. */
   case Local(name: String)
 
+  /** Reads one of the program's globals. This is a place, like a `Local`. */
+  case Global(name: String, tpe: Type)
+
   /** Evaluates `value`, then `body` with `name` bound to the result. */
   case Let(name: String, value: Expr, body: Expr)
 
@@ -127,8 +137,8 @@ enum Expr:
   /** Data holding the given fields, which are evaluated from first to last. */
   case Make(layout: String, caseIndex: Int, fields: List[Expr])
 
-  /** Reads a field of data that has the given case. `place` is a `Local` or
-    * another `Field`, so that a path of fields is read without counting the
+  /** Reads a field of data that has the given case. `place` is a `Local`, a
+    * `Global` or another `Field`, so that a path of fields is read without counting the
     * references along it.
     */
   case Field(place: Expr, caseIndex: Int, index: Int)
@@ -312,7 +322,7 @@ enum Expr:
     case WriteIdentity(place)                 => WriteIdentity(change(place))
     case StopAtIndex(message, index, size)    => StopAtIndex(message, change(index), change(size))
     case UnitConst | BoolConst(_) | Int32Const(_) | IntConst(_) | Float32Const(_) | Float64Const(_) | TextConst(_) | Local(_) |
-        WeakToNothing(_) | WriteText(_) | Stop(_) =>
+        _: Expr.Global | WeakToNothing(_) | WriteText(_) | Stop(_) =>
       this
 
 /** Operations on two values of the same type. The names spell out the exact

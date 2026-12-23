@@ -25,7 +25,7 @@ object Emitter:
         case other     => layouts.typeName(other)
       s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})${if external.stops then " cold noreturn" else ""}\n"
     }
-    (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program), texts.definitions, externals.mkString, declarations, metadata)).mkString("\n")
+    (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, FunctionEmitter(program, layouts, texts, checkMemory)), texts.definitions, externals.mkString, declarations, metadata)).mkString("\n")
 
   /** Tells LLVM that writing an element of an array never changes the length
     * of one, so that loops don't have to read the length again. The same goes
@@ -67,19 +67,22 @@ object Emitter:
 
   /** The C `main` that the operating system starts. An `Int64` result of the
     * entry function becomes the exit status, of which Unix keeps only the
-    * lowest 8 bits.
+    * lowest 8 bits. The globals get their values first, and give them up at the end.
     */
-  private def entryPoint(program: Program): String =
+  private def entryPoint(program: Program, layouts: Layouts, emitter: FunctionEmitter): String =
     val entry = symbol(program.entry)
+    val before = emitter.starting
+    val after = emitter.ending
     val body =
       if program.functions.exists(f => f.name == program.entry && f.result == Type.Unit) then
         s"""  %result = call {} $entry()
-           |  ret i32 0""".stripMargin
+           |${after}  ret i32 0""".stripMargin
       else
         s"""  %result = call i64 $entry()
            |  %status = trunc i64 %result to i32
-           |  ret i32 %status""".stripMargin
-    s"define i32 @main() {\nentry:\n$body\n}\n"
+           |${after}  ret i32 %status""".stripMargin
+    val globals = program.globals.map(g => s"${global(g.name)} = internal global ${layouts.typeName(g.tpe)} ${layouts.blank(g.tpe)}\n")
+    s"${globals.mkString}define i32 @main() {\nentry:\n$before$body\n}\n"
 
   /** LLVM's own functions, and those in `runtime.c`. */
   private val declarations: String =
@@ -195,6 +198,8 @@ object Emitter:
 
   /** The prefix keeps program functions apart from `main` and the C library. */
   private[llvm] def symbol(name: String): String = s"@\"jez.${escaped(name)}\""
+
+  private[llvm] def global(name: String): String = symbol(s"value $name")
 
   private[llvm] def escaped(text: String): String =
     text.getBytes(UTF_8).map { byte =>
@@ -376,6 +381,23 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     line(s"ret ${result.typed}")
     s"define internal ${typeName(function.result)} ${symbol(function.name)}($signature) {\nentry:\n$reservations$out}\n"
 
+  /** Gives the globals their values. */
+  def starting: String = part {
+    for global <- program.globals do
+      val value = expr(Expr.Call(global.start, Nil), Map.empty)
+      line(s"store ${value.typed}, ptr ${Emitter.global(global.name)}")
+  }
+
+  /** Gives up what the globals hold. */
+  def ending: String = part {
+    for global <- program.globals.reverse if program.isCounted(global.tpe) do expr(Expr.Drop(Expr.Global(global.name, global.tpe)), Map.empty)
+  }
+
+  private def part(emit: => Unit): String =
+    out.clear()
+    emit
+    out.toString
+
   private def expr(tree: Expr, locals: Locals): Value = tree match
     case Expr.UnitConst           => unit
     case Expr.BoolConst(value)    => Value(value.toString, Type.Bool)
@@ -388,6 +410,8 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       locals(name) match
         case Local.Fixed(value)          => value
         case Local.Mutable(address, tpe) => register(tpe, s"load ${typeName(tpe)}, ptr $address")
+
+    case Expr.Global(name, tpe) => register(tpe, s"load ${typeName(tpe)}, ptr ${Emitter.global(name)}")
 
     case Expr.Let(name, value, body) =>
       expr(body, locals.updated(name, Local.Fixed(expr(value, locals))))
@@ -932,6 +956,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
   /** Whether it takes no longer to calculate a number or a condition than to find out whether it is needed. */
   private def isCheap(expr: Expr, locals: Map[String, Local], operations: Int = 2): Boolean = expr match
     case _: (Expr.BoolConst | Expr.Int32Const | Expr.IntConst) => true
+    case Expr.Global(_, tpe) => isNumber(tpe)
     case Expr.Local(name) =>
       locals(name) match
         case Local.Fixed(value)    => isNumber(value.tpe)

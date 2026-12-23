@@ -68,6 +68,7 @@ private final class LoopChecks(program: Program, function: Function):
 
   private def isInt32(expr: Expr): Boolean = expr match
     case Expr.Int32Const(_) => true
+    case Expr.Global(_, tpe) => tpe == Type.Int32
     case Expr.Local(name)   => types.get(name).contains(Type.Int32)
     case _                  => false
 
@@ -117,11 +118,12 @@ private final class LoopChecks(program: Program, function: Function):
     def isFixedLocal(name: String): Boolean = before(name) || !changed(name)
     def isFixedPlace(place: Expr): Boolean = place match
       case Expr.Local(name)        => isFixedLocal(name)
+      case Expr.Global(_, _)       => true
       case Expr.Field(inner, _, _) => isFixedPlace(inner)
       case _                       => false
 
     def indexOf(expr: Expr): Option[Index] = expr match
-      case Expr.Int32Const(_)                                                     => Some(Index.Fixed(expr))
+      case Expr.Int32Const(_) | Expr.Global(_, Type.Int32)                        => Some(Index.Fixed(expr))
       case Expr.Local(name) if indexes.contains(name)                             => indexes.get(name)
       case Expr.Local(name) if !changed(name) && types.get(name).contains(Type.Int32) => Some(Index.Fixed(expr))
       case Expr.Length(place) if isFixedPlace(place)                              => Some(Index.Fixed(expr))
