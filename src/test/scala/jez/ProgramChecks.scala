@@ -2,10 +2,15 @@ package jez
 
 import java.nio.file.Files
 
+import scala.concurrent.duration.*
+
 import jez.lower.BuildMode
 
 /** Compiles jez programs to native executables and compares what they print. */
 trait ProgramChecks extends munit.FunSuite:
+
+  /** Some tests compile dozens of programs, which takes slow computers longer than the usual 30 seconds. */
+  override val munitTimeout: Duration = 5.minutes
 
   protected final case class Outcome(status: Int, output: String, errors: String)
 
