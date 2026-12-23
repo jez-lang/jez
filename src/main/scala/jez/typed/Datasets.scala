@@ -512,6 +512,62 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
               }
               helper("_distinctCount", List(tpe), List(found), span)
 
+  // Files
+
+  /** Types `Dataset.readCsv[T](...)`. */
+  def readCsv(typeArgs: Option[List[Type]], call: syntax.Expr.Call, hint: Option[Type], scope: Scope): Expr =
+    val function = Library.standard.function("_readCsv")
+    val options = function.parameters.takeWhile(_.name != "names")
+    val written = bodies.arguments("readCsv", options, options.map(_.variable.tpe), call.args, Some("readCsv"), call.span, scope)
+    val fromHint = hint.map(_.known).collect { case Type.Data(DataType.Result, List(data, _)) => data.known }.collect {
+      case Type.Data(DataType.Dataset, List(element)) if !element.known.isInstanceOf[Type.Open] => List(element)
+    }
+    typeArgs.orElse(fromHint) match
+      case Some(List(element)) if isRecord(element) =>
+        val Type.Data(definition, args) = element.known: @unchecked
+        val record = definition.cases.head
+        val places = Variable("places", Type.array(Type.Int), mutable = false)
+        val fields = record.parameters.zip(record.fieldTypes(args)).zipWithIndex.map { case ((field, tpe), index) =>
+          val place = Expr.Builtin(Operation.Get, List(Expr.Read(places), Expr.WholeNumber(index, Type.Int)), Type.Int)
+          field -> readField(tpe, place, call.span)
+        }
+        for case (field, None) <- fields do
+          errors.report(s"'readCsv' can't read the field '${field.name}' of ${element.show}. It can read numbers, Boolean, Char, String and optional ones of these", call.span)
+        if fields.exists(_._2.isEmpty) || record.parameters.isEmpty || written.exists(_.value == Expr.Invalid) then Expr.Invalid
+        else
+          def texts(values: List[String]) = Expr.MakeArray(Type.String, values.map(Expr.Text(_)))
+          def described(tpe: Type): String = tpe.known match
+            case Type.Data(DataType.Option, List(value)) => described(value)
+            case Type.Int                                => "an Int"
+            case other                                   => s"a ${other.show}"
+          val make = Expr.Lambda(List(places), Expr.Create(record, args, fields.map((field, value) => Argument(field, value.get))))
+          val others = List(texts(record.parameters.map(_.name)), texts(record.fieldTypes(args).map(described)), make)
+          Expr.Call(function, List(element), None, written ++ function.parameters.drop(options.length).zip(others).map(Argument(_, _)), isExact = false)(call.span)
+      case Some(List(element)) =>
+        if element.known == Type.Unknown then Expr.Invalid else bodies.invalid(s"'readCsv' needs a record for the rows, but ${element.show} isn't one", call.span)
+      case Some(several) => bodies.invalid(s"'readCsv' takes 1 type argument, not ${several.length}", call.span)
+      case None          => bodies.invalid("'readCsv' needs the type of the rows, as in 'Dataset.readCsv[Person](\"people.csv\")'", call.span)
+
+  /** Reads a value of the current row, or returns nothing if the type can't be in a file. */
+  private def readField(tpe: Type, place: Expr, span: Span): Option[Expr] =
+    def read(name: String, more: Expr*) = helper(name, Nil, place :: more.toList, span)
+    def bits(count: Int) = Expr.WholeNumber(count, Type.Int)
+    tpe.known match
+      case Type.String  => Some(read("_csv_text"))
+      case Type.Int     => Some(Expr.Convert(read("_csv_whole", bits(32)), Type.Int)(span))
+      case Type.Long    => Some(read("_csv_whole", bits(64)))
+      case Type.Double  => Some(read("_csv_decimal"))
+      case Type.Float   => Some(Expr.Convert(read("_csv_decimal"), Type.Float)(span))
+      case Type.Boolean => Some(read("_csv_boolean"))
+      case Type.Char    => Some(read("_csv_character"))
+      case Type.Data(DataType.Option, List(value)) if value.known != Type.Unknown && !value.known.isInstanceOf[Type.Data] =>
+        readField(value, place, span).map { found =>
+          val List(some, none) = DataType.Option.cases: @unchecked
+          val present = Expr.Create(some, List(value), List(Argument(some.parameters.head, found)))
+          Expr.If(read("_csv_is_null"), Expr.Create(none, List(value), Nil), present)
+        }
+      case _ => None
+
   // Windows
 
   /** Types `function(...).over(window)`. */

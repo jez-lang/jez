@@ -861,6 +861,9 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     val name = nameOf(target)
     val known = target match
       case syntax.Expr.Name(name) if scope.rows.isDefined && typeArgs.isEmpty => datasets.functionCall(name, call.args, call.span, scope)
+      case syntax.Expr.Select(syntax.Expr.Name(typeName @ DataType.Dataset.name), "readCsv")
+          if isTypeName(typeName, scope) && types(typeName).isLibrary && !typer.isLibrary =>
+        Some(datasets.readCsv(typeArgs, call, hint, scope))
       case syntax.Expr.Select(syntax.Expr.Call(syntax.Expr.Name(function), args), "over")
           if (Datasets.aggregates(function) || Datasets.windowOnly(function)) && isFree(function, scope) =>
         call.args match
@@ -1341,7 +1344,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
   /** Types the arguments of a call. `needsAll` is the name to use when one
     * without a default is missing, or empty if they can all be left out.
     */
-  private def arguments(
+  private[typed] def arguments(
       function: String,
       params: List[Parameter],
       paramTypes: List[Type],

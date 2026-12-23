@@ -1883,16 +1883,26 @@ fn _scanRows[T](columns: _Columns[T], rows: Array[Int], next: _Batch[T] => Boole
 
 // All rows of a chain.
 class _Gathered[T](mt _columns: _Columns[T], mt _size: Int, mt _capacity: Int) {
+  fn _makeRoom(size: Int): Unit = if (size > _capacity) {
+    vl capacity = if (size > _capacity * 2) size else _capacity * 2
+    vl larger = _columns[T](capacity)
+    _copyRows(_columns, 0, _size, larger, 0)
+    _resizeColumns(larger, _size)
+    _columns = larger
+    _capacity = capacity
+  }
+
+  fn _addRow(row: T): Unit = {
+    _makeRoom(_size + 1)
+    vl columns = _columns
+    _putRow(columns, _size, row)
+    _size += 1
+    _resizeColumns(columns, _size)
+  }
+
   fn _add(batch: _Batch[T]): Unit = {
     vl size = _size + batch._size
-    if (size > _capacity) {
-      vl capacity = if (size > _capacity * 2) size else _capacity * 2
-      vl larger = _columns[T](capacity)
-      _copyRows(_columns, 0, _size, larger, 0)
-      _resizeColumns(larger, _size)
-      _columns = larger
-      _capacity = capacity
-    }
+    _makeRoom(size)
     vl columns = _columns
     if (batch._isDense) _copyRows(batch._columns, batch._start, batch._size, columns, _size)
     else _copyRows(batch._columns, batch._rows, batch._start, batch._size, columns, _size)
@@ -1916,6 +1926,106 @@ fn _sortedRows[T, K](all: _Gathered[T], key: (_Columns[T], Int) => K, isBefore: 
   _sort(pairs, (a, b) => isBefore(a[0], b[0]))
   for (pair : pairs) yield pair[1]
 }
+
+// Reading CSV files
+
+record _CsvError(message: String) extends Error
+
+// Makes a dataset of a file. 'names' and 'types' describe the fields of 'T'.
+// 'make' reads the current row, and gets the place of each field in it.
+fn _readCsv[T](
+  path: String,
+  delimiter: String = ",",
+  header: Boolean = true,
+  nullValue: String = "",
+  ignoreInvalidRows: Boolean = false,
+  names: Array[String],
+  types: Array[String],
+  make: Array[Int] => T
+): Result[Dataset[T], Error] =
+  if (delimiter.isEmpty || delimiter.contains("\"") || delimiter.contains("\n") || delimiter.contains("\r"))
+    Err(_CsvError("the delimiter can't be empty or have quotes or line breaks in it"))
+  else {
+    vl problem = _csv_open(path, delimiter, nullValue)
+    if (problem.nonEmpty) Err(_CsvError("can't read '$path': $problem"))
+    else {
+      vl rows = _Gathered(_columns[T](0), 0, 0)
+      vl error = _readRows(path, header, ignoreInvalidRows, names, types, make, rows)
+      _csv_close()
+      if (error.nonEmpty) Err(_CsvError(error))
+      else {
+        vl columns = rows._columns
+        vl size = rows._size
+        Ok(Dataset(next => _scan(columns, size, next)))
+      }
+    }
+  }
+
+// Returns what is wrong, or an empty string.
+fn _readRows[T](
+  path: String,
+  header: Boolean,
+  ignoreInvalidRows: Boolean,
+  names: Array[String],
+  types: Array[String],
+  make: Array[Int] => T,
+  rows: _Gathered[T]
+): String = {
+  vl places = Array.tabulate(names.size) { i => i }
+  mt width = names.size
+  mt error = ""
+  if (header) {
+    width = _csv_next()
+    if (width == -1) error = "$path is empty, but needs a header"
+    else if (width < 0) error = "$path:${_csv_line()}: a quote is not closed or has text behind it"
+    else {
+      vl found = Array.tabulate(width) { i => _csv_text(i) }
+      for (i : 0 until names.size) {
+        vl place = found._positionOf(_get(names, i))
+        if (place < 0 && error.isEmpty) error = "$path:${_csv_line()}: the header has no column '${_get(names, i)}'"
+        _set(places, i, place)
+      }
+    }
+  }
+  mt goesOn = error.isEmpty
+  while (goesOn) {
+    vl count = _csv_next()
+    if (count == -1) goesOn = false
+    else {
+      mt problem = ""
+      if (count == -2) problem = "a quote is not closed or has text behind it"
+      else if (count != width) problem = "expected $width values, found $count"
+      else {
+        vl row = make(places)
+        vl failed = _csv_failed()
+        if (failed < 0) rows._addRow(row)
+        else {
+          vl field = places._positionOf(failed)
+          problem = "'${_csv_text(failed)}' in the column '${_get(names, field)}' is not ${_get(types, field)}"
+        }
+      }
+      if (problem.nonEmpty && !ignoreInvalidRows) {
+        error = "$path:${_csv_line()}: $problem"
+        goesOn = false
+      }
+    }
+  }
+  error
+}
+
+// Written in C, in 'csv.c'. They work on the file that is open.
+
+fn _csv_open(path: String, delimiter: String, nullValue: String): String = _native
+fn _csv_close(): Unit = _native
+fn _csv_next(): Int = _native
+fn _csv_line(): Int = _native
+fn _csv_failed(): Int = _native
+fn _csv_is_null(field: Int): Boolean = _native
+fn _csv_text(field: Int): String = _native
+fn _csv_whole(field: Int, bits: Int): Long = _native
+fn _csv_decimal(field: Int): Double = _native
+fn _csv_boolean(field: Int): Boolean = _native
+fn _csv_character(field: Int): Char = _native
 
 fn _datasetOf[T](items: Array[T]): Dataset[T] = {
   vl size = items.size
