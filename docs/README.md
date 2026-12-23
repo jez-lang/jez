@@ -8,6 +8,8 @@ npm run dev     # shows the site while you edit it
 npm run build   # writes it to `dist` and checks the links between pages
 ```
 
+Links between pages start with `/jez/`, as in `/jez/language/basics/`, because GitHub Pages serves the site from there. Every change to `main` that passes the tests is published at https://miloszszymczak.github.io/jez/.
+
 `src/jez.tmLanguage.json` is the grammar that colors jez code. VS Code can use the same format.
 
 ## Code samples

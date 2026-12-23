@@ -11,7 +11,7 @@ description: Lists, vectors, maps and sets.
 | `Vector` | `MtVector` | Fast `xs[i]`. An `MtVector` can also grow. |
 | `Map` | `MtMap` | Finding a value by its key |
 | `Set` | `MtSet` | Checking whether something is in it |
-| | [`Array`](/library/arrays/) | Fast `xs[i]`, with a fixed size |
+| | [`Array`](/jez/library/arrays/) | Fast `xs[i]`, with a fixed size |
 
 `Map` and `Set` promise no order. That lets them be as fast as possible.
 

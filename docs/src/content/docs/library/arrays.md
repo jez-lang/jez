@@ -74,7 +74,7 @@ true
 
 ## Methods and slices
 
-Arrays have the methods that all [collections](/library/collections/#methods) share, and [slices](/library/collections/#indexes-and-slices). Both give a new array.
+Arrays have the methods that all [collections](/jez/library/collections/#methods) share, and [slices](/jez/library/collections/#indexes-and-slices). Both give a new array.
 
 ```jez
 vl xs = Array(3, 1, 2)

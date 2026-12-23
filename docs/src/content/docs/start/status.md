@@ -7,20 +7,20 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 
 | Part | Works today | Decided, doesn't run yet |
 | --- | --- | --- |
-| [Basics](/language/basics/) | Numbers, `Boolean`, `vl`, `mt`, blocks, `if`, tuples | `Byte` and `Short`, values outside functions |
-| [Functions](/language/functions/) | Defaults, named arguments, lambdas, partly applied functions | Functions inside functions, `xs: Int*`, `body: => T`, `main` with arguments or a `Result` |
-| [Records and enums](/language/records-and-enums/) | `copy`, `==`, methods, companions, `match` | `vl` in a record body |
-| [Classes and traits](/language/classes-and-traits/) | Fields, methods, `override`, `super` | Extensions, standalone objects, `==` in a trait |
-| [Generics](/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out` | Using a `Box[Circle]` as a `Box[Shape]`, type aliases |
-| [Loops](/language/loops/) | `for`, `while`, ranges, `yield` | |
-| [Errors and missing values](/language/errors/) | `User+`, `Result`, `?`, their methods, `Error` | |
-| [Files and packages](/language/files-and-packages/) | Programs in one file | Imports and packages |
-| [Memory](/language/memory/) | Reference counting, `weak` fields with a class | `weak` fields with a trait |
-| [Arrays](/library/arrays/) | All of it | |
-| [Strings and characters](/library/strings/) | Joining, comparing, slices, methods | `input` |
-| [Collections](/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, methods, slices | `xs.lazy`, merging the steps of a chain |
-| [Files](/library/files/) | | All of it |
-| [Concurrency](/library/concurrency/) | | All of it |
-| [Time, random numbers and math](/library/time-random-math/) | | All of it |
+| [Basics](/jez/language/basics/) | Numbers, `Boolean`, `vl`, `mt`, blocks, `if`, tuples | `Byte` and `Short`, values outside functions |
+| [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, partly applied functions | Functions inside functions, `xs: Int*`, `body: => T`, `main` with arguments or a `Result` |
+| [Records and enums](/jez/language/records-and-enums/) | `copy`, `==`, methods, companions, `match` | `vl` in a record body |
+| [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super` | Extensions, standalone objects, `==` in a trait |
+| [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out` | Using a `Box[Circle]` as a `Box[Shape]`, type aliases |
+| [Loops](/jez/language/loops/) | `for`, `while`, ranges, `yield` | |
+| [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, their methods, `Error` | |
+| [Files and packages](/jez/language/files-and-packages/) | Programs in one file | Imports and packages |
+| [Memory](/jez/language/memory/) | Reference counting, `weak` fields with a class | `weak` fields with a trait |
+| [Arrays](/jez/library/arrays/) | All of it | |
+| [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods | `input` |
+| [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, methods, slices | `xs.lazy`, merging the steps of a chain |
+| [Files](/jez/library/files/) | | All of it |
+| [Concurrency](/jez/library/concurrency/) | | All of it |
+| [Time, random numbers and math](/jez/library/time-random-math/) | | All of it |
 
 JSON and HTTP are meant to come later, as separate libraries.

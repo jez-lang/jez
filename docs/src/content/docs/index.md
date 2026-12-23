@@ -42,6 +42,6 @@ jez is still being built. These pages describe the language as it has been decid
 - **A sample titled "Doesn't run yet"** shows decided syntax that the compiler still rejects.
 - **Pages marked "Planned"** in the menu are about parts that don't work yet.
 
-[What works today](/start/status/) has the whole list.
+[What works today](/jez/start/status/) has the whole list.
 
 Short samples leave out `main`. Put their code inside `fn main(): Unit = { ... }` to try them.

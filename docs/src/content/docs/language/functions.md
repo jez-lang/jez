@@ -181,7 +181,7 @@ fn main(): Unit = {
 }
 ```
 
-`main` can take the arguments of the program, or return a [`Result`](/language/errors/):
+`main` can take the arguments of the program, or return a [`Result`](/jez/language/errors/):
 
 ```jez title="Doesn't run yet"
 fn main(args: Array[String]): Unit = print("Got ${args.size} arguments")

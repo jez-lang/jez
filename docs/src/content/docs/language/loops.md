@@ -5,7 +5,7 @@ description: for, while, yield and ranges.
 
 ## `for`
 
-`for` goes through a range, a [collection](/library/collections/) or the characters of a string. `:` means "in".
+`for` goes through a range, a [collection](/jez/library/collections/) or the characters of a string. `:` means "in".
 
 ```jez
 for (i : 1 to 3) printch("$i ")
