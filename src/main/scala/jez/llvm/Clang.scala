@@ -7,7 +7,7 @@ import java.nio.file.{Files, Path}
 import scala.util.Using
 
 /** Runs `clang`, which optimizes LLVM text and links it into an executable
-  * together with `runtime.c`.
+  * together with the C files of jez.
   */
 final class Clang(command: String = "clang"):
 
@@ -39,5 +39,6 @@ final class Clang(command: String = "clang"):
       Files.deleteIfExists(log): Unit
 
 object Clang:
+  /** The part of every program that is written in C, as one file. */
   private lazy val runtime: Array[Byte] =
-    Using.resource(getClass.getResourceAsStream("/jez/runtime.c"))(_.readAllBytes())
+    List("characters.c", "rapidhash.c", "runtime.c").map(name => Using.resource(getClass.getResourceAsStream(s"/jez/$name"))(_.readAllBytes())).reduce(_ ++ _)

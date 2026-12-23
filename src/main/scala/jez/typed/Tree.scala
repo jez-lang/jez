@@ -39,7 +39,7 @@ object Expr:
       receiver: Option[Expr],
       args: List[Argument],
       isExact: Boolean
-  ) extends Expr:
+  )(val span: Span) extends Expr:
     def tpe = function.result.replace(function.typeParams.zip(typeArgs).toMap)
 
   /** Creates a record, an enum value or an object of a class. `args` are as in `Call`. */
@@ -97,17 +97,26 @@ object Expr:
   final case class MakeRange(start: Expr, end: Expr, includesEnd: Boolean, step: Option[Expr])(val span: Span) extends Expr:
     def tpe = Type.range
 
-  /** Evaluates `body` for each number of a range, element of an array or character of a string. */
-  final case class ForEach(variable: Variable, values: Expr, body: Expr) extends Expr:
+  /** Evaluates `body` for each number of a range, element of a collection or
+    * character of a string, as long as `goesOn` is true.
+    */
+  final case class ForEach(variable: Variable, values: Expr, body: Expr, goesOn: Option[Expr] = None) extends Expr:
     def tpe = Type.Unit
 
-  /** The array of the values that `Collect` adds to `result` in `body`.
-    * `size` is an array with the same number of elements, if there is one.
-    */
+  /** The array of the values that `Collect` adds to `result` in `body`. `size` is how many there may be. */
   final case class Collected(result: Variable, element: Type, size: Option[Expr], body: Expr) extends Expr:
     def tpe = result.tpe
   final case class Collect(result: Variable, value: Expr) extends Expr:
     def tpe = Type.Unit
+
+  /** The collection or string of type `tpe` with the elements of an array that nothing else uses. */
+  final case class FromArray(array: Expr, tpe: Type) extends Expr
+
+  /** Something that only the library can do. */
+  final case class Builtin(operation: Operation, args: List[Expr], tpe: Type) extends Expr
+
+  /** The body of a library function that is written in C. */
+  final case class Native(tpe: Type) extends Expr
 
   /** `-` on a number. */
   final case class Negate(operand: Expr)(val span: Span) extends Expr:
@@ -178,6 +187,41 @@ final case class Argument(parameter: Parameter, value: Expr)
 enum PrintPiece:
   case Characters(text: String)
   case Value(expr: Expr)
+
+/** What the library is made of. `array` and `index` are the first arguments, and the index must be in range. */
+enum Operation:
+  /** Reads or changes an element without a check of the index. */
+  case Get, Set
+
+  /** Like `Get` and `Set`, but the element moves out of the array and back in. */
+  case Take, Put
+
+  /** Sets the size of an array, without looking at the elements that this adds or cuts off. */
+  case Resize
+
+  /** An empty array with room for some elements. */
+  case Room
+
+  /** Adds a value to the array in a field. */
+  case Push
+
+  /** Whether nothing else refers to an array or an object. */
+  case IsOnly
+
+  /** Whether the first value comes before the second one. */
+  case Less
+  case Hash
+
+  /** `+` on numbers, which stops the program where the library was called if the result is too big. */
+  case Add
+  case Zero
+
+  /** Stops the program with a message, or because of an index and a size. */
+  case Stop, StopAt
+
+  /** Like `Stop`, in place of a value. */
+  case Fail
+  case ToChar
 
 enum ArithmeticOp:
   case Add, Subtract, Multiply, Divide, Remainder
