@@ -356,6 +356,43 @@ class DataSuite extends ProgramChecks:
   )("Node(Leaf, 2, Leaf)", "Node(Leaf, 1, Leaf)", "Node(Leaf, 2, Leaf)", "true")
 
   testProgram(
+    "cases without the name of their enum, where the type is known",
+    """enum Opt[T] {
+      |  case Some(value: T)
+      |  case None
+      |  fn or(other: T): T = this match { case Some(value) => value; case None => other }
+      |  fn color: Color = if (this == None) None else Green
+      |}
+      |enum Color { case Red, Green, None }
+      |record Circle(r: Int)
+      |enum Shape { case Circle(shape: Circle); case Many(first: Shape, second: Opt[Shape] = None); case Empty }
+      |fn find(n: Int): Opt[Int] = if (n > 0) Some(n) else None
+      |fn same[T](a: T, b: T): Boolean = a == b
+      |fn radius(s: Shape): Int = s match {
+      |  case Circle(Circle(r))               => r
+      |  case Many(first, Some(Circle(c)))    => radius(first) + c.r
+      |  case Many(first, None)               => radius(first)
+      |  case Many(_, Some(_)) | Empty        => 0
+      |}
+      |fn main(): Unit = {
+      |  vl x: Opt[Int] = None
+      |  vl y: Opt[Opt[Double]] = Some(Some(1))
+      |  vl z: Opt[Opt[Int]] = Some[Opt[Int]](None)
+      |  print("$x $y $z ${find(3).or(1)} ${find(0) == None}")
+      |  mt color: Color = Red
+      |  print(color == Green)
+      |  color = { print("change"); if (color == Red) Green else Red }
+      |  print("$color ${same(color, Red)} ${same(Color.Green, Green)}")
+      |  print("${x.color} ${find(1).color}")
+      |  print(radius(Many(Circle(Circle(2)), Some(Circle(Circle(3))))))
+      |  print(radius(Many(Circle(Circle(4)))) + radius(Many(Empty, Some(Empty))))
+      |  vl second = Shape.Many(Empty) match { case Many(_, s) => s; case _ => Opt.None }
+      |  print(second)
+      |}
+      |""".stripMargin
+  )("None Some(Some(1.0)) Some(None) 3 true", "false", "change", "Green false true", "None Green", "5", "4", "None")
+
+  testProgram(
     "types that contain each other",
     """enum Opt[T] { case Some(value: T); case None }
       |record Person(id: Int, boss: Opt[Person], team: Team)
