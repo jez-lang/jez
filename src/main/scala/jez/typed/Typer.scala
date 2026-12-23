@@ -27,8 +27,8 @@ object Typer:
     List(Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap
 
   /** Decided for jez, but without code to run them yet. */
-  private val laterTypes = Set("Byte", "Short", "Result", "Future", "Shared", "Error")
-  private[typed] val laterNames = laterTypes ++ Set("Ok", "Err", "input")
+  private val laterTypes = Set("Byte", "Short", "Future", "Shared")
+  private[typed] val laterNames = laterTypes ++ Set("input")
 
   /** The type parameters that can be named at some place. */
   private[typed] type TypeNames = Map[String, TypeParam]
@@ -238,7 +238,7 @@ private final class Typer(errors: Errors, standard: Option[Library]):
     val others = values.map { value =>
       for tpe <- value.tpe do checkVariance(tpe, typeNames, if value.mutable then Variance.Exact else Variance.Out)
       val access = if value.modifiers(Modifier.Private) then Access.Private else Access.Public
-      val field = ObjectField(value.target.asInstanceOf[syntax.Pattern.Bind].name, value.mutable, access)
+      val field = ObjectField(value.target.asInstanceOf[syntax.Pattern.Bind].name, value.mutable, access, isWeak = value.modifiers(Modifier.Weak))
       field.tpe = value.tpe.map(typeOf(_, typeNames))
       (field, value)
     }
@@ -410,7 +410,7 @@ private final class Typer(errors: Errors, standard: Option[Library]):
     )
     later += { () =>
       val locals = signature.parameters.map(p => p.name -> Entry.Defined(p.variable)).toMap
-      val scope = scopeFor(place, typeNames).copy(names = locals, self = signature.self)
+      val scope = scopeFor(place, typeNames).copy(names = locals, self = signature.self, ending = Some(Ending(Some(signature.result))))
       for body <- function.body do signature.body = bodies.complete(body, signature.result, scope)
     }
     signature
@@ -446,6 +446,7 @@ private final class Typer(errors: Errors, standard: Option[Library]):
       Type.Param(typeNames(name))
     case syntax.Type.Named(List("_Same"), List(element)) if isLibrary =>
       Type.Same(Type.Param(DataType.Collection.extender), typeOf(element, typeNames))
+    case syntax.Type.Named(List("_SameText"), List(element)) if isLibrary => Type.Same(Type.String, typeOf(element, typeNames))
     case syntax.Type.Named(List("_ToMap"), List(element)) if isLibrary =>
       Type.Same(Type.Data(DataType.Map, List(Type.Unit, Type.Unit)), typeOf(element, typeNames))
     case syntax.Type.Named(List(name), args) if types.contains(name) =>

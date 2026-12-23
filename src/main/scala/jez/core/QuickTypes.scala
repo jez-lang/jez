@@ -31,6 +31,14 @@ private[core] final class QuickTypes(program: Program):
     case Expr.Load(place, caseIndex, index)  => fieldOf(place, caseIndex, index, locals)
     case Expr.Element(place, _)       => of(place, locals).collect { case Type.Array(element) => element }
     case Expr.Length(_) | Expr.ByteLength(_) | Expr.ByteAt(_, _) | Expr.CaseOf(_) => Some(Type.Int32)
+    case _: (Expr.Same | Expr.IsOnly) => Some(Type.Bool)
+    case Expr.AddressOf(_)            => Some(Type.Int64)
+    case Expr.Take(place, _)          => of(place, locals).collect { case Type.Array(element) => element }
+    case Expr.WeakTo(place)           => of(place, locals).collect { case Type.Data(name) => Type.Weak(name) }
+    case Expr.WeakToNothing(layout)   => Some(Type.Weak(layout))
+    case Expr.Exists(_)               => Some(Type.Bool)
+    case Expr.Strong(place)           => of(place, locals).collect { case Type.Weak(name) => Type.Data(name) }
+    case Expr.Return(_, tpe)          => Some(tpe)
     case _                            => None
 
   private def fieldOf(place: Expr, caseIndex: Int, index: Int, locals: String => Option[Type]): Option[Type] =

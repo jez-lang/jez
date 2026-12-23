@@ -13,6 +13,101 @@ trait Ordered[in T] {
 enum Option[out T] {
   case Some(value: T)
   case None
+
+  fn isEmpty: Boolean = this match {
+    case Some(_) => false
+    case None    => true
+  }
+
+  fn nonEmpty: Boolean = !isEmpty
+
+  // The compiler evaluates the argument of these two, and of 'getOrElse' on
+  // 'Result', only if there is no value. That is 'lazily' in 'Bodies.scala'.
+  fn getOrElse(other: T): T = this match {
+    case Some(value) => value
+    case None        => other
+  }
+
+  fn orElse(other: T+): T+ = this match {
+    case Some(_) => this
+    case None    => other
+  }
+
+  fn map[B](f: T => B): B+ = this match {
+    case Some(value) => Some(f(value))
+    case None        => None
+  }
+
+  fn flatMap[B](f: T => B+): B+ = this match {
+    case Some(value) => f(value)
+    case None        => None
+  }
+
+  fn filter(f: T => Boolean): T+ = this match {
+    case Some(value) => if (f(value)) this else None
+    case None        => None
+  }
+
+  fn foreach(f: T => Unit): Unit = this match {
+    case Some(value) => f(value)
+    case None        => ()
+  }
+
+  fn exists(f: T => Boolean): Boolean = this match {
+    case Some(value) => f(value)
+    case None        => false
+  }
+
+  fn forall(f: T => Boolean): Boolean = this match {
+    case Some(value) => f(value)
+    case None        => true
+  }
+
+  fn contains(value: T): Boolean = this match {
+    case Some(found) => found == value
+    case None        => false
+  }
+}
+
+trait Error {
+  fn message: String
+}
+
+enum Result[out T, out E] {
+  case Ok(value: T)
+  case Err(error: E)
+
+  fn isOk: Boolean = this match {
+    case Ok(_)  => true
+    case Err(_) => false
+  }
+
+  fn isErr: Boolean = !isOk
+
+  fn getOrElse(other: T): T = this match {
+    case Ok(value) => value
+    case Err(_)    => other
+  }
+
+  fn toOption: T+ = this match {
+    case Ok(value) => Some(value)
+    case Err(_)    => None
+  }
+
+  fn map[B](f: T => B): Result[B, E] = this match {
+    case Ok(value)  => Ok(f(value))
+    case Err(error) => Err(error)
+  }
+
+  fn flatMap[B](f: T => Result[B, E]): Result[B, E] = this match {
+    case Ok(value)  => f(value)
+    case Err(error) => Err(error)
+  }
+
+  fn mapErr[F](f: E => F): Result[T, F] = this match {
+    case Ok(value)  => Ok(value)
+    case Err(error) => Err(f(error))
+  }
 }
 
 // Any kind of collection in a parameter, as an array.
@@ -1012,6 +1107,12 @@ fn _valueOf[K, V](table: _Table[K, V], key: K): V = {
   if (index < 0) _fail("there is no key '$key'") else _get(table._values, index)
 }
 
+fn _keySet[K, V](table: _Table[K, V]): Set[K] = {
+  mt values = _room[Unit](table._keys.size)
+  for (_ : table._keys) _push(values, ())
+  Set(_Table(_copy(table._groups), _copy(table._keys), values, table._lastGroup))
+}
+
 fn _valueIn[K, V](table: _Table[K, V], key: K): V+ = {
   vl index = table._find(key)
   if (index < 0) None else Some(_get(table._values, index))
@@ -1072,6 +1173,8 @@ record Map[K, out V](_table: _Table[K, V]) extends _Collection[(K, V)] {
   fn [](key: K): V = _valueOf(_table, key)
   fn get(key: K): V+ = _valueIn(_table, key)
   fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn keys: Set[K] = _keySet(_table)
+  fn values: Vector[V] = Vector(_copy(_table._values))
   fn _hash: Int = _hashOf(_table)
   fn _write(name: String): Unit = _writeEntries(_table, name)
 
@@ -1096,6 +1199,8 @@ record MtMap[K, V](_table: _Table[K, V]) extends _Collection[(K, V)] {
   fn []=(key: K, value: V): Unit = _table._put(key, value)
   fn get(key: K): V+ = _valueIn(_table, key)
   fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn keys: Set[K] = _keySet(_table)
+  fn values: Vector[V] = Vector(_copy(_table._values))
   fn _write(name: String): Unit = _writeEntries(_table, name)
   fn remove(key: K): Unit = _table._remove(key)
   fn clear(): Unit = _empty(_table)
@@ -1201,6 +1306,9 @@ record _Text(_text: String) {
   fn toInt: Int+ = if (_text_is_whole(_text, 32)) Some(_text_to_whole(_text).toInt) else None
   fn toLong: Long+ = if (_text_is_whole(_text, 64)) Some(_text_to_whole(_text)) else None
   fn toDouble: Double+ = if (_text_is_decimal(_text)) Some(_text_to_decimal(_text)) else None
+
+  fn map[B](f: Char => B): _SameText[B] = for (c : _text) yield f(c)
+  fn filter(f: Char => Boolean): String = for (c : _text if f(c)) yield c
 
   fn split(separator: String): Vector[String] = {
     mt parts = _room[String](0)

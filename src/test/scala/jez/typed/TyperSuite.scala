@@ -312,7 +312,9 @@ class TyperSuite extends munit.FunSuite:
   testDefinitionError("class X { «f(); vl b = 1; fn f(): Int = b }", "'f' can't be used before every field has a value")
   testDefinitionError("class X { vl a = «this }", "'this' can't be used before every field has a value")
   testDefinitionError("class X { mt a = 1; vl f = () => «a }", "'a' can change, so a function can't use it before every field has a value")
-  testDefinitionError("class X { «weak mt a = 1 }", "'weak' can't be compiled yet")
+  testDefinitionError("class X { «weak mt a = 1 }", "a 'weak' field needs an optional type, because the object can be gone. Use Int+")
+  testDefinitionError("class X { «weak mt a: Int+ = None }", "a 'weak' field needs an object of a class, but Int isn't one")
+  testDefinitionError("class X { «weak mt a: A+ = None }", "a 'weak' field with the type of a trait can't be compiled yet")
   testDefinitionError("class X { vl a = Y().b }\nclass Y { vl b = «X().a }", "the type of 'a' depends on itself here. Write it after the name")
   testDefinitionError("class X extends A, B { override fn f(x: Int): Int = «super.f(x) }", "several traits have a finished 'f'. Write 'super[A].f' or 'super[B].f'")
   testDefinitionError("class X extends C { fn g: Double = «super.g }", "no trait of 'X' has a finished 'g'")
@@ -326,3 +328,26 @@ class TyperSuite extends munit.FunSuite:
     val errors = Parser.parse(source).left.map(List(_)).flatMap(Typer.check).left.getOrElse(Nil)
     assertEquals(errors.map(_.message), List("'x' is not defined", "'y' is not defined"))
   }
+
+  // '?'
+
+  private def testPassUpError(marked: String, message: String)(using munit.Location): Unit =
+    testError(s"fn main(): Unit = ()\nfn some(n: Int): Int+ = Some(n)\nfn ok(n: Int): Result[Int, String] = Ok(n)\n$marked", message)
+
+  testPassUpError("fn f(): Int = «some(1)?", "'?' can end this function with None, but its result type is Int. It could be Int+")
+  testPassUpError(
+    "fn f(): Unit = print(«ok(1)?)",
+    "'?' can end this function with an error, but its result type is Unit. It could be Result[Unit, String]"
+  )
+  testPassUpError("fn f(): Int+ = Some(«1?)", "'?' needs a value that can be missing or an error, such as Int+ or Result[Int, String], but this is Int")
+  testPassUpError(
+    "fn f(): Result[Int, Int] = Ok(«ok(1)?)",
+    "'?' can end this function with the error String, but its errors are Int"
+  )
+  testPassUpError(
+    "fn f(): Int+ = Some(«ok(1)?)",
+    "'?' can end this function with an error, but its result type is Int+. It could be Result[Int+, String]"
+  )
+  testPassUpError("fn f(a: Int = «some(1)?): Int = a", "'?' can only be used in a function, because it can end it")
+  testPassUpError("fn f(xs: List[Int]): List[Int+] = xs.map(x => «some(x)? + 1)", "expected Int+, found Int")
+  testPassUpError("fn f(xs: List[Int]): List[Int] = xs.filter(x => «some(x)? > 1)", "'?' can end this function with None, but its result type is Boolean. It could be Boolean+")

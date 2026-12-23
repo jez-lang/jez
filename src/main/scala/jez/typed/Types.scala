@@ -157,6 +157,7 @@ object DataType:
   val Array: DataType = library("Array", DataKind.Array, "T" -> Exact)
   val Range: DataType = library("Range", DataKind.Record)
   val Option: DataType = library("Option", DataKind.Enum, "T" -> Out)
+  val Result: DataType = library("Result", DataKind.Enum, "T" -> Out, "E" -> Out)
   val Ordered: DataType = library("Ordered", DataKind.Trait, "T" -> In)
   val List: DataType = library("List", DataKind.Enum, "T" -> Out)
   val Vector: DataType = library("Vector", DataKind.Record, "T" -> Out)
@@ -185,7 +186,7 @@ object DataType:
   val Whole: DataType = library("_Whole", DataKind.Record)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, Collection, Items, Table, Node, Text, Character, Whole
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, Collection, Items, Table, Node, Text, Character, Whole
   )
 
   private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, Items, Text, Character, Whole)
@@ -214,7 +215,8 @@ enum Access:
   /** A class parameter without `vl` or `mt`. */
   case Unmarked
 
-final class ObjectField(val name: String, val mutable: Boolean, val access: Access):
+/** An object doesn't keep alive what a weak field refers to. Such a field is `None` once that is gone. */
+final class ObjectField(val name: String, val mutable: Boolean, val access: Access, val isWeak: Boolean = false):
   /** Empty until the value of a field without a written type is checked. */
   var tpe: Option[Type] = None
 

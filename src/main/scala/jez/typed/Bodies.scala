@@ -3,7 +3,7 @@ package jez.typed
 import scala.annotation.tailrec
 
 import jez.syntax
-import jez.syntax.{Definition, Modifier, Span, TextPiece, Variance}
+import jez.syntax.{Definition, Span, TextPiece, Variance}
 
 /** What a name in a block stands for. */
 private enum Entry:
@@ -18,12 +18,20 @@ private enum Entry:
   /** Its definition has an error. */
   case Broken
 
+/** The function or function value that `?` ends. The result type of a function
+  * value can be missing until a `?` in it says something about it.
+  */
+private final class Ending(var result: Option[Type]):
+  /** What the `?` left open, and where it is. */
+  var open: Option[(Type.Open, Span)] = None
+
 /** What code can name. `owner` is the type whose body the code is in, and
   * `self` is `this`, which only methods have. `placeholders` are the
   * parameters that `_` stands for. `unfinished` is set in a class body until
   * every field has a value, and holds the variables of the changeable fields.
   * `outside` holds the changeable variables around the closest function value,
-  * which can read them but not change them.
+  * which can read them but not change them. `ending` is empty outside of
+  * functions, such as in a default or the body of a class.
   */
 private final case class Scope(
     names: Map[String, Entry],
@@ -32,7 +40,8 @@ private final case class Scope(
     self: Option[Variable],
     placeholders: List[Variable] = Nil,
     unfinished: Option[Set[Variable]] = None,
-    outside: Set[Variable] = Set.empty
+    outside: Set[Variable] = Set.empty,
+    ending: Option[Ending] = None
 )
 
 private object Bodies:
@@ -92,7 +101,6 @@ private object Bodies:
     case _: syntax.Expr.Slice       => "a slice"
     case _: syntax.Expr.This        => "'this'"
     case _: syntax.Expr.Brackets    => "'[...]' after a value"
-    case _: syntax.Expr.PassUp      => "'?'"
     case _: syntax.Expr.Match       => "'match'"
     case _ => "this"
 
@@ -272,7 +280,57 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case _: syntax.Expr.Text                                             => format(expr, scope)
     case loop: syntax.Expr.For                                           => forLoop(loop, hint, scope)
     case syntax.Expr.Tuple(elements)                                     => tuple(elements, expr.span, hint, scope)
+    case pass: syntax.Expr.PassUp                                        => passUp(pass, hint, scope)
     case _ => notYet(describe(expr), expr.span)
+
+  /** Types `value?`. */
+  private def passUp(pass: syntax.Expr.PassUp, hint: Option[Type], scope: Scope): Expr =
+    val before = scope.ending.flatMap(_.result)
+    // A written number inside `Some(...)` can adapt to what the surroundings need.
+    val needed = hint.filter(_.known != Type.Unit).flatMap { tpe =>
+      before.flatMap(_.known match
+        case Type.Data(DataType.Option, _)              => Some(Type.option(tpe))
+        case Type.Data(DataType.Result, List(_, error)) => Some(Type.Data(DataType.Result, List(tpe, error)))
+        case _                                          => None
+      )
+    }
+    val value = infer(pass.expr, needed, scope)
+    value.tpe.known match
+      case Type.Unknown => Expr.Invalid
+      case Type.Data(definition @ (DataType.Option | DataType.Result), args) =>
+        scope.ending match
+          case None => invalid("'?' can only be used in a function, because it can end it", pass.span)
+          case Some(ending) =>
+            // The first `?` in a function value can tell what kind of result it has.
+            if ending.result.forall(_.known.isInstanceOf[Type.Open]) then
+              // Later statements can tell what this is, so it doesn't belong to the current one.
+              val unknown = Type.Open(definition.typeParams.head)
+              ending.open = Some(unknown -> pass.span)
+              val own = Type.Data(definition, unknown :: args.tail)
+              for result <- ending.result do inference.same(result, own): Unit
+              if ending.result.isEmpty then ending.result = Some(own)
+            endingWith(value, definition, args, ending.result.get, pass.span)
+      case other =>
+        invalid(s"'?' needs a value that can be missing or an error, such as Int+ or Result[Int, String], but this is ${other.show}", pass.expr.span)
+
+  /** `value` is a `T+` or a `Result`, and `result` is the type of the result of the function that `?` can end. */
+  private def endingWith(value: Expr, definition: DataType, args: List[Type], result: Type, span: Span): Expr =
+    val List(found, other) = definition.cases: @unchecked
+    result.known match
+      case Type.Unknown => Expr.Invalid
+      case Type.Data(`definition`, needed) =>
+        val error = Option.when(definition eq DataType.Result)(Variable("error", args.last, mutable = false))
+        val fields = other.parameters.zip(error).map { (parameter, variable) =>
+          val converted = convert(Expr.Read(variable), needed.last).getOrElse {
+            invalid(s"'?' can end this function with the error ${variable.tpe.show}, but its errors are ${needed.last.show}", span)
+          }
+          Argument(parameter, converted)
+        }
+        Expr.PassUp(value, found, error, Expr.Create(other, needed, fields), args.head)
+      case known =>
+        val (ends, example) =
+          if definition eq DataType.Option then ("None", Type.option(known)) else ("an error", Type.Data(definition, List(known, args.last)))
+        invalid(s"'?' can end this function with $ends, but its result type is ${known.show}. It could be ${example.show}", span)
 
   private def tuple(elements: List[syntax.Expr], span: Span, hint: Option[Type], scope: Scope): Expr =
     val size = elements.length
@@ -307,7 +365,12 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
   )(
       body: (List[Variable], Option[Type], Scope) => Expr
   ): Expr =
+    /** A function of a tuple can be written with a parameter for each value in it. */
+    def tupleInput: Option[Type.Data] = hint.map(_.known).collect { case Type.Function(List(input), _) if params.length > 1 => input.known }.collect {
+      case tuple @ Type.Data(definition, args) if definition.isTuple && args.length == params.length => tuple
+    }
     val (neededParams, neededResult) = hint.map(_.known) match
+      case Some(Type.Function(_, result)) if tupleInput.isDefined => (tupleInput.get.args.map(Some(_)), Some(result))
       case Some(Type.Function(inputs, result)) =>
         if inputs.length == params.length then (inputs.map(Some(_)), Some(result))
         else
@@ -334,12 +397,23 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     }
     val inner = named.map((name, variable, _) => name -> (if variable.tpe.known == Type.Unknown then Entry.Broken else Entry.Defined(variable)))
     val changeable = scope.names.values.collect { case Entry.Defined(variable) if variable.mutable => variable }.toSet
-    val result = body(variables, neededResult, scope.copy(names = outer ++ inner, outside = changeable))
-    if isUnknown(result) || variables.exists(_.tpe.known == Type.Unknown) then Expr.Invalid else Expr.Lambda(variables, result)
+    val ending = Ending(neededResult)
+    val result = body(variables, neededResult, scope.copy(names = outer ++ inner, outside = changeable, ending = Some(ending)))
+    for (open, place) <- ending.open do inference.mustSolve(open, place)
+    if isUnknown(result) || variables.exists(_.tpe.known == Type.Unknown) then Expr.Invalid
+    else
+      tupleInput.fold(Expr.Lambda(variables, result)) { tuple =>
+        val whole = Variable("tuple", tuple, mutable = false)
+        val parts = Pattern.Fits(tuple.definition.cases.head, variables.map(Pattern.Bind(_, Pattern.Anything)))
+        Expr.Lambda(List(whole), Expr.Block(List(Statement.TakeApart(parts, Expr.Read(whole))), result))
+      }
 
   private def lambdaBody(body: syntax.Expr, needed: Option[Type], scope: Scope): Expr = needed match
     case Some(tpe) => check(body, tpe, scope)
-    case None      => infer(body, None, scope)
+    case None =>
+      val typed = infer(body, None, scope)
+      // A `?` in the body can have found out what the result must be.
+      scope.ending.flatMap(_.result).fold(typed)(conform(typed, _, body))
 
   /** Whether an argument is a function value whose parameters get their types from the call. */
   private def needsTypes(expr: syntax.Expr): Boolean = expr match
@@ -486,7 +560,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       def isOwnCase = types.values.exists(data => data.isEnum && !data.isLibrary && data.findCase(name).isDefined)
       def libraryCase =
         if isOwnCase then None
-        else DataType.Option.findCase(name).orElse(DataType.List.findCase(name).filter(_ => name == "Nil")).map(Meaning.Create(_))
+        else DataType.Option.findCase(name).orElse(DataType.Result.findCase(name)).orElse(DataType.List.findCase(name).filter(_ => name == "Nil")).map(Meaning.Create(_))
       def tooEarly = scope.unfinished.flatMap(_ => scope.owner).flatMap(owner => Members.method(owner.self, name)).map { _ =>
         Meaning.Value(invalid(s"'$name' can't be used before every field has a value", expr.span))
       }
@@ -811,7 +885,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     params.flatMap(param => args.find(_.parameter eq param)).map(_.value) match
       case List(size, value) if isUnknown(size) || isUnknown(value) => Expr.Invalid
       case List(size, value) if name == "fill"                      => Expr.FillArray(element, size, index, value)
-      case List(size, Expr.Lambda(List(param), body))               => Expr.FillArray(element, size, param, body)
+      case List(size, Expr.Lambda(List(param), body)) if !canEnd(body) => Expr.FillArray(element, size, param, body)
       case List(size, function) =>
         // The function comes from an expression, which must run only once and after the size.
         val (setup, read) = named(function)
@@ -819,6 +893,15 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         val position = index
         Expr.Block(sizeSetup ++ setup, Expr.FillArray(element, readSize, position, Expr.CallValue(read, List(Expr.Read(position)), element)))
       case _ => Expr.Invalid
+
+  /** Whether there is a `?` in code that ends the function value around it. */
+  private def canEnd(code: Any): Boolean = code match
+    case _: Expr.PassUp     => true
+    case _: Expr.Lambda     => false
+    case _: (Type | Signature | DataCase | Parameter | Variable) => false
+    case parts: Iterable[?] => parts.exists(canEnd)
+    case part: Product      => part.productIterator.exists(canEnd)
+    case _                  => false
 
   /** `List(1, 2)` and the like. */
   private def newCollection(
@@ -981,7 +1064,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       var element: Type = Type.Unknown
       var result = Variable("result", Type.Unknown, mutable = true)
       val body = loops(loop.sources, Some(through), scope) { inner =>
-        val value = lambdaBody(loop.body, neededElement, inner)
+        val value = neededElement.fold(infer(loop.body, None, inner))(check(loop.body, _, inner))
         element = neededElement.getOrElse(value.tpe)
         if element.known == Type.Unit then errors.report("this has no value to collect", loop.body.span)
         result = Variable("result", Type.array(element), mutable = true)
@@ -1077,7 +1160,26 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     val paramTypes = function.parameters.map(_.variable.tpe.replace(replacements))
     val typedArgs = args.fold(Nil)(arguments(methodName(function), function.parameters, paramTypes, _, Some(methodName(function)), span, scope))
     if function.isLibrary && !typer.isLibrary then checkLibraryCall(function, replacements, span)
-    merged(Expr.Call(function, typeArgs, receiver, typedArgs, isExact)(span))
+    val call = Expr.Call(function, typeArgs, receiver, typedArgs, isExact)(span)
+    if function.isLibrary && !typer.isLibrary then lazily(merged(call)) else call
+
+  /** Makes `getOrElse` and `orElse` evaluate their argument only when they need it. */
+  private def lazily(call: Expr): Expr = call match
+    case Expr.Call(function, _, Some(receiver), List(Argument(_, other)), _)
+        if function.owner.exists(owner => (owner eq DataType.Option) || (owner eq DataType.Result)) && !isUnknown(receiver) =>
+      val found = receiver.tpe.known.asInstanceOf[Type.Data].definition.cases.head
+      val tpe = call.tpe
+      function.name match
+        case "getOrElse" =>
+          val variable = Variable("value", tpe, mutable = false)
+          val fits = Pattern.Fits(found, List(Pattern.Bind(variable, Pattern.Anything)))
+          Expr.Match(receiver, List(Branch(fits, None, Expr.Read(variable)), Branch(Pattern.Anything, None, other)))
+        case "orElse" =>
+          val (setup, read) = named(receiver)
+          val choice = Expr.Match(read, List(Branch(Pattern.Fits(found, List(Pattern.Anything)), None, read), Branch(Pattern.Anything, None, other)))
+          if setup.isEmpty then choice else Expr.Block(setup, choice)
+        case _ => call
+    case _ => call
 
   /** Sorts in the opposite order at once, instead of reversing what was sorted.
     * Equal elements are reversed too, which `sorted(reverse = true)` doesn't do.
@@ -1116,7 +1218,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     , span)
     typer.whenKnown {
       val own = function.ownTypeParams.headOption.map(replacements)
-      val element = function.owner.filter(_ eq DataType.Collection).map(owner => replacements(owner.typeParams.head))
+      val element = function.owner.filter(owner => (owner eq DataType.Collection) || (owner eq DataType.Option)).map(owner => replacements(owner.typeParams.head))
       for tpe <- if sortsBy then own else element if tpe.known != Type.Unknown do
         name match
           case "sorted" | "min" | "max" | "minOption" | "maxOption" if !isOrdered(tpe) =>
@@ -1670,14 +1772,14 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     val lastValue = code.lastIndexWhere(_.isInstanceOf[Definition.Value])
     for statement <- code.take(lastValue + 1) do
       statement match
-        case definition @ Definition.Value(modifiers, isMutable, syntax.Pattern.Bind(name), written, value) =>
-          if modifiers(Modifier.Weak) then errors.notYet("'weak'", definition.span)
+        case definition @ Definition.Value(_, isMutable, syntax.Pattern.Bind(name), written, value) =>
           val field = data.fields.find(f => f.name == name && !constructor.values.contains(f))
           val declared = written.map(typer.typeOf(_, scope.typeNames))
           val typed = inference.completing(define(value, declared, early))
           for found <- field do
             val tpe = declared.getOrElse(typed.tpe)
             if found.tpe.isEmpty then found.tpe = Some(tpe)
+            if found.isWeak then checkWeak(tpe, definition.span)
             val variable = Variable(name, tpe, isMutable)
             before += Statement.Define(variable, typed)
             add(found, variable)
@@ -1695,6 +1797,17 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       after += Statement.Run(inference.completing(infer(expr, None, late)))
     constructor.before = before.result()
     constructor.after = after.result()
+
+  /** Only an object of a class is the same one everywhere, so nothing else can be gone. */
+  private def checkWeak(tpe: Type, span: Span): Unit = tpe.known match
+    case Type.Unknown => ()
+    case Type.Data(DataType.Option, List(value)) =>
+      value.known match
+        case Type.Unknown => ()
+        case Type.Data(definition, _) if definition.isClass && !definition.isLibrary => ()
+        case Type.Data(definition, _) if definition.isTrait => errors.notYet("a 'weak' field with the type of a trait", span)
+        case other => errors.report(s"a 'weak' field needs an object of a class, but ${other.show} isn't one", span)
+    case other => errors.report(s"a 'weak' field needs an optional type, because the object can be gone. Use ${other.show}+", span)
 
   /** `last` types the final expression. `needed` is the type to give when there is none. */
   private def block(statements: List[syntax.Statement], outer: Scope)(

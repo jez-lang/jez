@@ -56,6 +56,25 @@ Map(Ann -> 32)
 
 `ages["Eve"]` stops the program if the key is missing. `ages.get("Eve")` gives an `Int+`.
 
+`ages.keys` gives a `Set`, and `ages.values` gives a `Vector`. Methods such as `map` go through pairs, and a lambda can name both values of a pair:
+
+```jez
+vl ages = Map("Ann" -> 31)
+print(ages.keys)
+print(ages.values)
+print(ages.map((name, age) => (name, age + 1)))
+print(ages.map((name, age) => "$name is $age"))
+```
+
+```text title="Output"
+Set(Ann)
+Vector(31)
+Map(Ann -> 32)
+Vector(Ann is 31)
+```
+
+`map` on a map gives a map if the results are pairs, and a `Vector` otherwise.
+
 ## Adding and joining
 
 `+` joins two collections. `append` gives a new collection with one more element. A set can also drop one with `removed`.

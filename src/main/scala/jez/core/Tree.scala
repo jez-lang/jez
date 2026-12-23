@@ -23,7 +23,7 @@ final case class Program(
     case Type.Data(name) =>
       val layout = layoutsByName(name)
       layout.boxed || layout.cases.exists(_.exists(isCounted))
-    case Type.Array(_) | Type.Text => true
+    case Type.Array(_) | Type.Text | Type.Weak(_) => true
     case _                         => false
 
 /** Data made of several values. Each case lists the types of its fields, and a
@@ -31,8 +31,12 @@ final case class Program(
   *
   * Boxed data lives on the heap behind a counted reference. Other data is
   * stored in place, so it can't contain itself without a box on the way.
+  *
+  * There can be `Weak` references to boxed data if `isObserved` is set. It then
+  * lives until the end of every `Let` that names it or something that leads to
+  * it, so that the program can tell when such a reference stops working.
   */
-final case class Layout(name: String, cases: List[List[Type]], boxed: Boolean)
+final case class Layout(name: String, cases: List[List[Type]], boxed: Boolean, isObserved: Boolean = false)
 
 final case class Function(
     name: String,
@@ -62,6 +66,11 @@ enum Type:
 
   /** A counted reference to text in UTF-8, which never changes while something else refers to it. */
   case Text
+
+  /** A reference that doesn't keep the boxed data of this layout alive, and that
+    * tells whether the data still exists. The reference itself is counted.
+    */
+  case Weak(layout: String)
 
   /** A type with a single value, for code that only has an effect. It takes no space. */
   case Unit
@@ -184,6 +193,18 @@ enum Expr:
   /** The number of zeros below the lowest 1 in an `Int32`, which must not be 0. */
   case TrailingZeros(value: Expr)
 
+  /** A weak reference to the observed data at `place`. */
+  case WeakTo(place: Expr)
+
+  /** A weak reference to nothing. */
+  case WeakToNothing(layout: String)
+
+  /** Whether the data that the weak reference at `place` refers to still exists. */
+  case Exists(place: Expr)
+
+  /** The data that the weak reference at `place` refers to, which must still exist. This is not a place. */
+  case Strong(place: Expr)
+
   /** The number of elements of an array, or of characters in a text, as an `Int32`. */
   case Length(place: Expr)
 
@@ -199,6 +220,11 @@ enum Expr:
 
   /** The index of the case that the data at `place` has, as an `Int32`. */
   case CaseOf(place: Expr)
+
+  /** Ends the function with the result `value`. `tpe` is the type that the
+    * surroundings expect here. `jez.core.Exits` removes this.
+    */
+  case Return(value: Expr, tpe: Type)
 
   /** Evaluates `value` and adds one to the count of each reference in it.
     * `jez.core.Counting` inserts this, `Drop` and `Open`.
@@ -266,11 +292,15 @@ enum Expr:
     case AddressOf(place)                     => AddressOf(change(place))
     case MatchingBytes(place, index, byte)    => MatchingBytes(change(place), change(index), change(byte))
     case TrailingZeros(value)                 => TrailingZeros(change(value))
+    case WeakTo(place)                        => WeakTo(change(place))
+    case Exists(place)                        => Exists(change(place))
+    case Strong(place)                        => Strong(change(place))
     case Length(place)                        => Length(change(place))
     case ByteLength(place)                    => ByteLength(change(place))
     case ByteAt(place, index)                 => ByteAt(change(place), change(index))
     case Same(left, right)                    => Same(change(left), change(right))
     case CaseOf(place)                        => CaseOf(change(place))
+    case Return(value, tpe)                   => Return(change(value), tpe)
     case Keep(value)                          => Keep(change(value))
     case Drop(value)                          => Drop(change(value))
     case Open(data, caseIndex, names, body)   => Open(data, caseIndex, names, change(body))
@@ -278,7 +308,7 @@ enum Expr:
     case WriteIdentity(place)                 => WriteIdentity(change(place))
     case StopAtIndex(message, index, size)    => StopAtIndex(message, change(index), change(size))
     case UnitConst | BoolConst(_) | Int32Const(_) | IntConst(_) | Float32Const(_) | Float64Const(_) | TextConst(_) | Local(_) |
-        WriteText(_) | Stop(_) =>
+        WeakToNothing(_) | WriteText(_) | Stop(_) =>
       this
 
 /** Operations on two values of the same type. The names spell out the exact

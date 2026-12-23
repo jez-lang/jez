@@ -254,7 +254,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       case DataKind.Trait => dataTypes.addOpen(keyOf(data))
       case DataKind.Class =>
         val types = data.definition.typeParams.zip(data.args).toMap
-        dataTypes.addShared(keyOf(data), storedFields(data.definition).map(field => coreType(field.tpe.get.replace(types))))
+        dataTypes.addShared(keyOf(data), storedFields(data.definition).map(field => fieldType(field, field.tpe.get.replace(types))))
       case DataKind.Array => throw IllegalArgumentException("an array has no layout")
       case DataKind.Record | DataKind.Enum =>
         dataTypes.add(keyOf(data), data.definition.cases.map(_.fieldTypes(data.args).map(coreType)))
@@ -262,6 +262,36 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private def layoutOf(function: Type.Function): String =
     shown(List(function), current)
     dataTypes.addOpen(keyOf(function))
+
+  private def fieldType(field: ObjectField, tpe: Type): core.Type = if field.isWeak then core.Type.Weak(observed(tpe)) else coreType(tpe)
+
+  /** The layout of what a weak field with this type refers to. */
+  private def observed(tpe: Type): String =
+    val Type.Data(_, List(value)) = actual(tpe): @unchecked
+    val layout = layoutOf(dataOf(value))
+    dataTypes.observe(layout)
+    layout
+
+  /** Reads a field of the object at `place`. `tpe` is the field's type. */
+  private def readObject(place: Core, field: ObjectField, index: Int, tpe: Type): Core =
+    val read = if field.mutable then Core.Load(place, 0, index) else Core.Field(place, 0, index)
+    if !field.isWeak then read
+    else
+      at(read) { link =>
+        val option = layoutOf(dataOf(tpe))
+        val List(some, none) = DataType.Option.cases: @unchecked
+        Core.If(Core.Exists(link), Core.Make(option, some.index, List(Core.Strong(link))), Core.Make(option, none.index, Nil))
+      }
+
+  /** What a field holds for a value of the type `tpe`. */
+  private def stored(value: Core, field: ObjectField, tpe: Type): Core =
+    if !field.isWeak then value
+    else
+      once(value) { option =>
+        val some = DataType.Option.cases.head
+        val exists = Core.Binary(BinaryOp.Equal, Core.CaseOf(option), Core.Int32Const(some.index))
+        Core.If(exists, Core.WeakTo(Core.Field(option, some.index, 0)), Core.WeakToNothing(observed(tpe)))
+      }
 
   private def storedFields(definition: DataType): List[ObjectField] = definition.fields.filter(_.isStored)
 
@@ -300,6 +330,10 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
         own += result
         visit(size)
         visit(body)
+      case Expr.PassUp(value, _, error, other, _) =>
+        own ++= error
+        visit(value)
+        visit(other)
       case Pattern.Bind(variable, pattern) =>
         own += variable
         visit(pattern)
@@ -358,12 +392,12 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
     case Expr.Field(target, dataCase, _, _) if dataCase.definition.isTransparent => expr(target)
     case Expr.Field(target, dataCase, index, _) => at(expr(target))(Core.Field(_, dataCase.index, index))
-    case Expr.ReadObject(target, field, _) =>
+    case Expr.ReadObject(target, field, tpe) =>
       val index = storedFields(dataOf(target.tpe).definition).indexOf(field)
-      at(expr(target))(place => if field.mutable then Core.Load(place, 0, index) else Core.Field(place, 0, index))
+      at(expr(target))(readObject(_, field, index, tpe))
     case Expr.ChangeObject(target, field, value) =>
       val index = storedFields(dataOf(target.tpe).definition).indexOf(field)
-      once(expr(target))(Core.Store(_, 0, index, expr(value)))
+      once(expr(target))(Core.Store(_, 0, index, stored(expr(value), field, value.tpe)))
 
     case lambda: Expr.Lambda => makeLambda(lambda)
     case Expr.CallValue(Expr.Read(variable), args, _) if knownFunctions.contains(variable) =>
@@ -418,10 +452,22 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       parts.foldRight(expr(result))(_(_))
 
     case Expr.If(condition, thenBranch, elseBranch) => Core.If(expr(condition), expr(thenBranch), expr(elseBranch))
+    case pass: Expr.PassUp                          => passUp(pass)
     case Expr.Match(value, cases)                   => once(expr(value))(matching(_, cases))
     case Expr.While(condition, body)                => Core.While(expr(condition), expr(body))
     case Expr.Print(pieces, endsLine)               => print(pieces, endsLine)
     case Expr.Invalid                               => throw IllegalArgumentException("a program with errors can't be lowered")
+
+  private def passUp(pass: Expr.PassUp): Core =
+    once(expr(pass.value)) { value =>
+      val hasValue = Core.Binary(BinaryOp.Equal, Core.CaseOf(value), Core.Int32Const(pass.dataCase.index))
+      val other = pass.error match
+        case None => expr(pass.other)
+        case Some(error) =>
+          names -= error
+          bind(error, Core.Field(value, 1 - pass.dataCase.index, 0), expr(pass.other))
+      Core.If(hasValue, Core.Field(value, pass.dataCase.index, 0), Core.Return(other, coreType(pass.tpe)))
+    }
 
   /** Returns a function that puts the statement in front of the rest of its block. */
   private def statement(statement: Statement): Core => Core = statement match
@@ -954,7 +1000,10 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       typeParams = definition.typeParams.zip(data.args).toMap
       val params = definition.cases.head.parameters.map(_.variable)
       val before = constructor.before.map(statement)
-      val values = storedFields(definition).map(field => expr(Expr.Read(constructor.values(field))))
+      val values = storedFields(definition).map { field =>
+        val variable = constructor.values(field)
+        stored(expr(Expr.Read(variable)), field, variable.tpe)
+      }
       val self = nameFor(constructor.self.get)
       val after = constructor.after.map(statement)
       val fields = if values.isEmpty then List(Core.UnitConst) else values
@@ -1100,19 +1149,20 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
           Core.Call(name, args)
         else
           Members.fieldFor(receiver, function.name) match
-            case Some(field) => at(args.head)(readField(receiver.definition, field, _))
+            case Some(field) => at(args.head)(readField(receiver, field, _))
             case None =>
               val found = Members.method(receiver, function.name).get
               val ofOwner = if found.owner.definition.isTrait then receiver :: found.owner.args else found.owner.args
               direct(found.signature, ofOwner ++ own)
       case _ => direct(function, typeArgs)
 
-  private def readField(definition: DataType, name: String, place: Core): Core =
+  private def readField(data: Type.Data, name: String, place: Core): Core =
+    val definition = data.definition
     if definition.isRecord then Core.Field(place, 0, definition.cases.head.parameters.indexWhere(_.name == name))
     else
       val fields = storedFields(definition)
       val index = fields.indexWhere(_.name == name)
-      if fields(index).mutable then Core.Load(place, 0, index) else Core.Field(place, 0, index)
+      readObject(place, fields(index), index, fields(index).tpe.get.replace(definition.typeParams.zip(data.args).toMap))
 
   /** The function that tells whether a type is behind a trait. */
   private def typeTest(data: Type.Data, tpe: Type.Data): String =

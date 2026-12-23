@@ -4,19 +4,21 @@ A programming language. Work in progress.
 
 ## Status
 
-The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, characters, strings, arrays, ranges, `List`, `Vector`, `Map`, `Set` and their `Mt` versions, tuples, optional values, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, `for`, and `print` and `printch`. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
+The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, characters, strings, arrays, ranges, `List`, `Vector`, `Map`, `Set` and their `Mt` versions, tuples, optional values, `Result`, `?`, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, `for`, and `print` and `printch`. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
 
 A source file goes through these steps, joined together in `src/main/scala/jez/Compiler.scala`:
 
 - `jez/syntax`: the lexer and the parser, which build the syntax tree
 - `jez/typed`: looks up names, checks types and finds missing cases
 - `jez/lower`: turns jez's rules, such as those for overflow, into machine operations, and makes a copy of generic code for each type
-- `jez/core`: the internal program tree, a check that it is well formed, loops without needless index checks, and reference counting
+- `jez/core`: the internal program tree, a check that it is well formed, loops without needless index checks, functions that `?` can end, and reference counting
 - `jez/llvm`: LLVM text output and the call to `clang`
 
 `src/main/resources/jez` holds the library. `library.jez` has the collections and their methods, written in jez itself. The compiler checks it together with every program, and compiles only what the program uses. Each function gets a copy for each lambda that it is called with, so `xs.map(_ + 1)` is as fast as a loop. The C files are linked into every program. They print numbers, hand out memory, work with text and stop the program on an error.
 
-Records and enum values are stored in place if they are small. Large ones, and types that contain themselves, live on the heap. The program counts the references to them and frees them as soon as nothing uses them. Objects of a class, arrays and strings always live there. Objects that refer to each other in a circle are never freed, because `weak` can't be compiled yet.
+Records and enum values are stored in place if they are small. Large ones, and types that contain themselves, live on the heap. The program counts the references to them and frees them as soon as nothing uses them. Objects of a class, arrays and strings always live there. Objects that refer to each other in a circle are only freed if one of the fields on the way around is `weak`.
+
+A variable keeps its object until the end of its block if a `weak` field could refer to it. Other data is freed after its last use, which no program can notice.
 
 The compiler sees the whole program, so it knows every type behind a trait and every function behind a function type. A call through either one is a choice between direct calls, not a call to an address that is looked up.
 
