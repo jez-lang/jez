@@ -12,7 +12,7 @@ object Checker:
     val byName = program.functions.map(f => f.name -> f).toMap
     duplicates(program.functions.map(_.name)).map(n => s"function '$n' is defined more than once")
       ++ checkEntry(program.entry, byName)
-      ++ program.functions.flatMap(f => checkFunction(f, byName).map(p => s"in function '${f.name}': $p"))
+      ++ program.functions.flatMap(f => checkFunction(f, byName, program).map(p => s"in function '${f.name}': $p"))
 
   private def checkEntry(entry: String, functions: Map[String, Function]): List[String] =
     functions.get(entry) match
@@ -21,7 +21,7 @@ object Checker:
         List(s"entry function '$entry' must take no parameters and return Int64 or Unit")
       case Some(_) => Nil
 
-  private def checkFunction(function: Function, functions: Map[String, Function]): List[String] =
+  private def checkFunction(function: Function, functions: Map[String, Function], program: Program): List[String] =
     val problems = List.newBuilder[String]
     problems ++= duplicates(function.params.map(_.name)).map(n => s"parameter '$n' is defined more than once")
 
@@ -39,6 +39,20 @@ object Checker:
           for tpe <- leftType do problems += s"left operand of $op can't have type $tpe"
           typeOf(right, locals): Unit
           None
+
+    def layoutAt(place: Expr, locals: Map[String, Local]): Option[Layout] =
+      place match
+        case _: Expr.Local | _: Expr.Field => ()
+        case _                             => problems += "a field can only be read from a local or another field"
+      typeOf(place, locals).flatMap {
+        case Type.Data(name) =>
+          val layout = program.layout(name)
+          if layout.isEmpty then problems += s"layout '$name' is not defined"
+          layout
+        case other =>
+          problems += s"$other has no fields"
+          None
+      }
 
     // None means that the problem is already reported, so callers stay quiet about it.
     def typeOf(expr: Expr, locals: Map[String, Local]): Option[Type] = expr match
@@ -96,8 +110,37 @@ object Checker:
           problems += s"$from can't be converted to $to"
         Some(to)
 
+      case Expr.Make(name, caseIndex, fields) =>
+        program.layout(name).flatMap(_.cases.lift(caseIndex)) match
+          case None => problems += s"layout '$name' has no case $caseIndex"
+          case Some(types) =>
+            if fields.length != types.length then
+              problems += s"case $caseIndex of '$name' has ${types.length} fields, but is given ${fields.length}"
+            for ((field, tpe), index) <- fields.zip(types).zipWithIndex do
+              expect(field, tpe, locals, s"field $index of '$name'")
+        Some(Type.Data(name))
+
+      case Expr.Field(place, caseIndex, index) =>
+        layoutAt(place, locals).flatMap { layout =>
+          val tpe = layout.cases.lift(caseIndex).flatMap(_.lift(index))
+          if tpe.isEmpty then problems += s"case $caseIndex of '${layout.name}' has no field $index"
+          tpe
+        }
+
+      case Expr.CaseOf(place) =>
+        layoutAt(place, locals): Unit
+        Some(Type.Int32)
+
+      case Expr.Keep(value) => typeOf(value, locals)
+      case Expr.Drop(value) =>
+        typeOf(value, locals): Unit
+        Some(Type.Unit)
+
       case Expr.Write(value) =>
-        for tpe <- typeOf(value, locals) if tpe == Type.Unit do problems += "Unit can't be written"
+        for tpe <- typeOf(value, locals) do
+          tpe match
+            case Type.Unit | Type.Data(_) => problems += s"$tpe can't be written"
+            case _                        => ()
         Some(Type.Unit)
 
       case Expr.WriteText(_) | Expr.Stop(_) => Some(Type.Unit)

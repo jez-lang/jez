@@ -77,3 +77,22 @@ class CheckerSuite extends munit.FunSuite:
   testProblems("converting a Bool", start(Convert(BoolConst(true), Type.Int64)))(
     "in function 'start': Bool can't be converted to Int64"
   )
+
+  private val pair = Layout("Pair", List(List(Type.Int64, Type.Bool)), boxed = false)
+
+  private def testDataProblems(name: String, body: Expr)(expected: String*)(using munit.Location): Unit =
+    test(name)(assertEquals(Checker.check(Program(List(start(body)), "start", List(pair))), expected.toList))
+
+  testDataProblems("valid data", Let("p", Make("Pair", 0, List(IntConst(1), BoolConst(true))), Field(Local("p"), 0, 0)))()
+
+  testDataProblems("wrong field type", Let("p", Make("Pair", 0, List(BoolConst(true), BoolConst(true))), IntConst(0)))(
+    "in function 'start': field 0 of 'Pair' has type Bool, expected Int64"
+  )
+
+  testDataProblems("missing field", Let("p", Make("Pair", 0, List(IntConst(1), BoolConst(true))), Field(Local("p"), 0, 2)))(
+    "in function 'start': case 0 of 'Pair' has no field 2"
+  )
+
+  testDataProblems("reading a field of a new value", Field(Make("Pair", 0, List(IntConst(1), BoolConst(true))), 0, 0))(
+    "in function 'start': a field can only be read from a local or another field"
+  )

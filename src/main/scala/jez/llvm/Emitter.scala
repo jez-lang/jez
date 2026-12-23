@@ -13,8 +13,10 @@ object Emitter:
 
   def emit(program: Program): String =
     val texts = Texts()
-    val functions = program.functions.map(f => FunctionEmitter(program, texts).emit(f))
-    (functions :+ entryPoint(program) :+ texts.definitions :+ declarations).mkString("\n")
+    val layouts = Layouts(program)
+    val functions = program.functions.map(f => FunctionEmitter(program, layouts, texts).emit(f))
+    val counting = if program.layouts.exists(_.boxed) then List(references, FunctionEmitter(program, layouts, texts).freeing) else Nil
+    (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program), texts.definitions, declarations)).mkString("\n")
 
   /** The C `main` that the operating system starts. An `Int64` result of the
     * entry function becomes the exit status, of which Unix keeps only the
@@ -46,9 +48,47 @@ object Emitter:
       "declare void @jez_write_int64(i64)",
       "declare void @jez_write_float32(float)",
       "declare void @jez_write_float64(double)",
-      "declare void @jez_stop(ptr, i64) cold noreturn"
+      "declare void @jez_stop(ptr, i64) cold noreturn",
+      "declare noalias nonnull ptr @jez_allocate(i64)",
+      "declare void @jez_release(ptr)",
+      "declare void @jez_push_dead(ptr)",
+      "declare ptr @jez_pop_dead()"
     )
     (checked ++ toWhole ++ runtime).mkString("", "\n", "\n")
+
+  /** Counts references. An odd address is no reference but a case without
+    * fields, which needs no memory. `jez_give_up` is for references inside data
+    * that is being freed. It only remembers what else has to be freed, so that
+    * freeing long chains of data doesn't recurse.
+    */
+  private val references: String =
+    def change(name: String, by: Int, whenZero: String): String =
+      val zeroTest =
+        if whenZero.isEmpty then "  br label %done"
+        else
+          s"""  %is_dead = icmp eq i32 %new, 0
+             |  br i1 %is_dead, label %dead, label %done
+             |dead:
+             |  call void $whenZero(ptr %data)
+             |  br label %done""".stripMargin
+      s"""define internal void $name(ptr %data) alwaysinline {
+         |  %address = ptrtoint ptr %data to i64
+         |  %is_plain = trunc i64 %address to i1
+         |  br i1 %is_plain, label %done, label %counted
+         |counted:
+         |  %old = load i32, ptr %data
+         |  %new = add i32 %old, $by
+         |  store i32 %new, ptr %data
+         |$zeroTest
+         |done:
+         |  ret void
+         |}
+         |""".stripMargin
+    List(
+      change("@jez_keep", 1, ""),
+      change("@jez_drop", -1, "@jez_free"),
+      change("@jez_give_up", -1, "@jez_push_dead")
+    ).mkString("\n")
 
   /** The prefix keeps program functions apart from `main` and the C library. */
   private[llvm] def symbol(name: String): String = s"@\"jez.${escaped(name)}\""
@@ -60,13 +100,88 @@ object Emitter:
       else f"\\${byte & 0xff}%02X"
     }.mkString
 
-  private[llvm] def typeName(tpe: Type): String = tpe match
+/** How data is laid out in LLVM.
+  *
+  * Data in place is an LLVM struct. If there are several cases, it starts with
+  * the case's index, and fields of different cases share a slot if their types
+  * allow it. Slots that the current case doesn't use hold a value without
+  * references, so that counting doesn't have to look at the case.
+  *
+  * Boxed data is an address of a struct with the reference count, the case's
+  * number and the fields. The number is unique in the program.
+  */
+private final class Layouts(program: Program):
+  import Emitter.escaped
+
+  final case class InPlace(slots: List[Type], slotOf: List[List[Int]], hasIndex: Boolean)
+
+  private val inPlace = mutable.Map.empty[String, InPlace]
+
+  /** The number of the first case of each boxed layout. */
+  private val firstNumbers: Map[String, Int] =
+    val boxed = program.layouts.filter(_.boxed)
+    boxed.map(_.name).zip(boxed.scanLeft(0)(_ + _.cases.length)).toMap
+
+  def layout(tpe: Type): Layout = tpe match
+    case Type.Data(name) => program.layout(name).get
+    case other           => throw IllegalArgumentException(s"$other has no layout")
+
+  def number(layout: Layout, caseIndex: Int): Int = firstNumbers(layout.name) + caseIndex
+
+  def typeName(tpe: Type): String = tpe match
     case Type.Unit    => "{}"
     case Type.Bool    => "i1"
     case Type.Int32   => "i32"
     case Type.Int64   => "i64"
     case Type.Float32 => "float"
     case Type.Float64 => "double"
+    case Type.Data(name) => if layout(tpe).boxed then "ptr" else s"%\"jez.${escaped(name)}\""
+
+  def boxName(layout: Layout, caseIndex: Int): String = s"%\"jez.${escaped(layout.name)}.$caseIndex\""
+
+  def inPlace(layout: Layout): InPlace = inPlace.getOrElseUpdate(layout.name, {
+    val slots = mutable.ListBuffer.empty[Type]
+    val slotOf = layout.cases.map { fields =>
+      val taken = mutable.Set.empty[Int]
+      fields.map { field =>
+        val free = slots.indices.find(i => !taken(i) && typeName(slots(i)) == typeName(field))
+        val slot = free.getOrElse {
+          slots += field
+          slots.length - 1
+        }
+        taken += slot
+        slot
+      }
+    }
+    InPlace(slots.toList, slotOf, hasIndex = layout.cases.length > 1)
+  })
+
+  /** A constant of this type that holds no references. */
+  def blank(tpe: Type): String = tpe match
+    case Type.Data(_) =>
+      val data = layout(tpe)
+      if data.boxed then plainAddress(0)
+      else
+        val InPlace(slots, _, hasIndex) = inPlace(data)
+        val fields = slots.map(slot => s"${typeName(slot)} ${blank(slot)}")
+        (if hasIndex then "i32 0" :: fields else fields).mkString("{ ", ", ", " }")
+    case _ => "zeroinitializer"
+
+  /** What stands for a case without fields in boxed data. */
+  def plainAddress(caseIndex: Int): String = s"inttoptr (i64 ${caseIndex * 2L + 1} to ptr)"
+
+  def definitions: String =
+    program.layouts.flatMap { layout =>
+      if layout.boxed then
+        layout.cases.zipWithIndex.collect {
+          case (fields, index) if fields.nonEmpty =>
+            s"${boxName(layout, index)} = type { ${("i32" :: "i32" :: fields.map(typeName)).mkString(", ")} }\n"
+        }
+      else
+        val InPlace(slots, _, hasIndex) = inPlace(layout)
+        val fields = slots.map(typeName)
+        List(s"${typeName(Type.Data(layout.name))} = type { ${(if hasIndex then "i32" :: fields else fields).mkString(", ")} }\n")
+    }.mkString
 
 /** The constant texts of a program, each stored once. */
 private final class Texts:
@@ -82,8 +197,9 @@ private final class Texts:
       s"$name = private unnamed_addr constant [${text.getBytes(UTF_8).length} x i8] c\"${Emitter.escaped(text)}\"\n"
     }.mkString
 
-private final class FunctionEmitter(program: Program, texts: Texts):
-  import Emitter.{symbol, typeName}
+private final class FunctionEmitter(program: Program, layouts: Layouts, texts: Texts):
+  import Emitter.symbol
+  import layouts.typeName
 
   /** An LLVM operand: a constant or a register, with its type. */
   private case class Value(text: String, tpe: Type):
@@ -211,6 +327,21 @@ private final class FunctionEmitter(program: Program, texts: Texts):
       val result = resultTypes(name)
       register(result, s"call ${typeName(result)} ${symbol(name)}(${argValues.map(_.typed).mkString(", ")})")
 
+    case Expr.Make(name, caseIndex, fields) =>
+      make(program.layout(name).get, caseIndex, fields.map(expr(_, locals)))
+
+    case Expr.Field(place, caseIndex, index) => field(expr(place, locals), caseIndex, index)
+    case Expr.CaseOf(place)                  => caseOf(expr(place, locals))
+
+    case Expr.Keep(value) =>
+      val kept = expr(value, locals)
+      eachReference(kept)(reference => line(s"call void @jez_keep(ptr $reference)"))
+      kept
+
+    case Expr.Drop(value) =>
+      eachReference(expr(value, locals))(reference => line(s"call void @jez_drop(ptr $reference)"))
+      unit
+
     case Expr.Write(value) =>
       val written = expr(value, locals)
       written.tpe match
@@ -218,7 +349,7 @@ private final class FunctionEmitter(program: Program, texts: Texts):
         case Type.Int32 | Type.Int64 => line(s"call void @jez_write_int64(${convert(written, Type.Int64).typed})")
         case Type.Float32           => line(s"call void @jez_write_float32(${written.typed})")
         case Type.Float64           => line(s"call void @jez_write_float64(${written.typed})")
-        case Type.Unit              => throw IllegalArgumentException("Unit can't be written")
+        case other                  => throw IllegalArgumentException(s"$other can't be written")
       unit
 
     case Expr.WriteText(text) =>
@@ -229,6 +360,111 @@ private final class FunctionEmitter(program: Program, texts: Texts):
       stop(message)
       startBlock(s"after${freshId()}") // never reached, but the code that follows needs a block
       unit
+
+  private def make(layout: Layout, caseIndex: Int, fields: List[Value]): Value =
+    val tpe = Type.Data(layout.name)
+    if layout.boxed then
+      if fields.isEmpty then Value(layouts.plainAddress(caseIndex), tpe)
+      else
+        val box = layouts.boxName(layout, caseIndex)
+        val data = register(tpe, s"call ptr @jez_allocate(i64 ptrtoint (ptr getelementptr ($box, ptr null, i32 1) to i64))")
+        def store(value: String, position: Int): Unit =
+          line(s"store $value, ptr ${register(tpe, s"getelementptr inbounds $box, ptr ${data.text}, i32 0, i32 $position").text}")
+        store("i32 1", 0)
+        store(s"i32 ${layouts.number(layout, caseIndex)}", 1)
+        for (value, index) <- fields.zipWithIndex do store(value.typed, index + 2)
+        data
+    else
+      val shape = layouts.inPlace(layout)
+      val offset = if shape.hasIndex then 1 else 0
+      val start =
+        if !shape.hasIndex then Value(layouts.blank(tpe), tpe)
+        else register(tpe, s"insertvalue ${typeName(tpe)} ${layouts.blank(tpe)}, i32 $caseIndex, 0")
+      fields.zip(shape.slotOf(caseIndex)).foldLeft(start) { case (data, (value, slot)) =>
+        // A box in this slot can have another type, but not another LLVM type.
+        register(tpe, s"insertvalue ${data.typed}, ${value.typed}, ${slot + offset}")
+      }
+
+  private def field(data: Value, caseIndex: Int, index: Int): Value =
+    val layout = layouts.layout(data.tpe)
+    val tpe = layout.cases(caseIndex)(index)
+    if layout.boxed then loadField(data.text, layout, caseIndex, index)
+    else
+      val shape = layouts.inPlace(layout)
+      register(tpe, s"extractvalue ${data.typed}, ${shape.slotOf(caseIndex)(index) + (if shape.hasIndex then 1 else 0)}")
+
+  private def loadField(address: String, layout: Layout, caseIndex: Int, index: Int): Value =
+    val tpe = layout.cases(caseIndex)(index)
+    val position = s"%r${freshId()}"
+    line(s"$position = getelementptr inbounds ${layouts.boxName(layout, caseIndex)}, ptr $address, i32 0, i32 ${index + 2}")
+    register(tpe, s"load ${typeName(tpe)}, ptr $position")
+
+  private def caseOf(data: Value): Value =
+    val layout = layouts.layout(data.tpe)
+    if layout.cases.length == 1 then Value("0", Type.Int32)
+    else if !layout.boxed then register(Type.Int32, s"extractvalue ${data.typed}, 0")
+    else
+      def loaded: Value =
+        val position = s"%r${freshId()}"
+        line(s"$position = getelementptr inbounds { i32, i32 }, ptr ${data.text}, i32 0, i32 1")
+        val number = register(Type.Int32, s"load i32, ptr $position")
+        register(Type.Int32, s"sub ${number.typed}, ${layouts.number(layout, 0)}")
+      if layout.cases.forall(_.nonEmpty) then loaded
+      else
+        val id = freshId()
+        val address = register(Type.Int64, s"ptrtoint ptr ${data.text} to i64")
+        val isPlain = register(Type.Bool, s"trunc ${address.typed} to i1")
+        line(s"br ${isPlain.typed}, label %plain$id, label %boxed$id")
+        startBlock(s"plain$id")
+        val half = register(Type.Int64, s"lshr ${address.typed}, 1")
+        val plainIndex = register(Type.Int32, s"trunc ${half.typed} to i32")
+        line(s"br label %known$id")
+        startBlock(s"boxed$id")
+        val boxedIndex = loaded
+        line(s"br label %known$id")
+        startBlock(s"known$id")
+        register(Type.Int32, s"phi i32 [ ${plainIndex.text}, %plain$id ], [ ${boxedIndex.text}, %boxed$id ]")
+
+  /** Calls `use` with each boxed reference that a value holds. */
+  private def eachReference(value: Value)(use: String => Unit): Unit =
+    if program.isCounted(value.tpe) then
+      val layout = layouts.layout(value.tpe)
+      if layout.boxed then use(value.text)
+      else
+        val shape = layouts.inPlace(layout)
+        val offset = if shape.hasIndex then 1 else 0
+        for (slot, index) <- shape.slots.zipWithIndex if program.isCounted(slot) do
+          eachReference(register(slot, s"extractvalue ${value.typed}, ${index + offset}"))(use)
+
+  /** `jez_free`, which frees an object, and then all others that only it kept alive. */
+  def freeing: String =
+    val cases =
+      for
+        layout <- program.layouts if layout.boxed
+        (fields, index) <- layout.cases.zipWithIndex if fields.exists(program.isCounted)
+      yield (layout, index, layouts.number(layout, index))
+    for (layout, caseIndex, number) <- cases do
+      startBlock(s"case$number")
+      for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if program.isCounted(tpe) do
+        eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void @jez_give_up(ptr $reference)"))
+      line("br label %next")
+    s"""define internal void @jez_free(ptr %first) noinline {
+       |entry:
+       |  br label %loop
+       |loop:
+       |  %data = phi ptr [ %first, %entry ], [ %other, %next ]
+       |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
+       |  %number = load i32, ptr %position
+       |  switch i32 %number, label %next [ ${cases.map((_, _, number) => s"i32 $number, label %case$number").mkString(" ")} ]
+       |${out}next:
+       |  call void @jez_release(ptr %data)
+       |  %other = call ptr @jez_pop_dead()
+       |  %is_last = icmp eq ptr %other, null
+       |  br i1 %is_last, label %done, label %loop
+       |done:
+       |  ret void
+       |}
+       |""".stripMargin
 
   private def stop(message: String): Unit =
     line(s"call void @jez_stop(${texts.arguments(message)})")

@@ -4,33 +4,9 @@ import jez.syntax.Span
 
 /** What the type checker produces: a program in which every name is resolved,
   * every expression has a type, and every written number has its final value.
+  * All other definitions are reached from `main`.
   */
-final case class Program(functions: List[Function], main: Signature)
-
-final case class Function(signature: Signature, body: Expr)
-
-/** `params` is empty for a function called without parentheses. */
-final class Signature(val name: String, val params: Option[List[Parameter]], val result: Type):
-  def parameters: List[Parameter] = params.getOrElse(Nil)
-
-final case class Parameter(variable: Variable, default: Option[Expr])
-
-/** A `vl`, an `mt` or a parameter. Two of them can have the same name. */
-final class Variable(val name: String, val tpe: Type, val mutable: Boolean)
-
-enum Type(val name: String):
-  case Int extends Type("Int")
-  case Long extends Type("Long")
-  case Float extends Type("Float")
-  case Double extends Type("Double")
-  case Boolean extends Type("Boolean")
-  case Unit extends Type("Unit")
-
-  /** The type of code with an error that is already reported. It fits everywhere. */
-  case Unknown extends Type("an unknown type")
-
-  def isWhole: scala.Boolean = this == Int || this == Long
-  def isNumber: scala.Boolean = isWhole || this == Float || this == Double
+final case class Program(main: Signature)
 
 sealed trait Expr:
   def tpe: Type
@@ -47,9 +23,21 @@ object Expr:
   final case class Assign(variable: Variable, value: Expr) extends Expr:
     def tpe = Type.Unit
 
-  /** `args` are in the order in which they are written. Parameters without one use their default. */
-  final case class Call(function: Signature, args: List[Argument]) extends Expr:
-    def tpe = function.result
+  /** `typeArgs` belong to the function's `typeParams`. `receiver` is what a
+    * method is called on. `args` are in the order in which they are written.
+    * Parameters without one use their default.
+    */
+  final case class Call(function: Signature, typeArgs: List[Type], receiver: Option[Expr], args: List[Argument]) extends Expr:
+    def tpe = function.result.replace(function.typeParams.zip(typeArgs).toMap)
+
+  /** Creates a record or an enum value. `args` are as in `Call`. */
+  final case class Create(dataCase: DataCase, typeArgs: List[Type], args: List[Argument]) extends Expr:
+    def tpe = Type.Data(dataCase.definition, typeArgs)
+
+  /** A record like `original`, except for the fields in `args`. */
+  final case class Copy(original: Expr, dataCase: DataCase, args: List[Argument]) extends Expr:
+    def tpe = original.tpe
+  final case class Field(target: Expr, dataCase: DataCase, index: Int, tpe: Type) extends Expr
 
   /** `-` on a number. */
   final case class Negate(operand: Expr)(val span: Span) extends Expr:
@@ -62,6 +50,8 @@ object Expr:
   /** An operator on two numbers of the same type, except that the right side of a shift can have any whole type. */
   final case class Arithmetic(op: ArithmeticOp, left: Expr, right: Expr)(val span: Span) extends Expr:
     def tpe = left.tpe
+
+  /** An operator on two values of the same type. Other types than numbers have only `==` and `!=`. */
   final case class Compare(op: CompareOp, left: Expr, right: Expr) extends Expr:
     def tpe = Type.Boolean
 
@@ -77,6 +67,10 @@ object Expr:
     def tpe = result.tpe
   final case class If(condition: Expr, thenBranch: Expr, elseBranch: Expr) extends Expr:
     def tpe = thenBranch.tpe
+
+  /** The cases cover every value. */
+  final case class Match(value: Expr, cases: List[Branch]) extends Expr:
+    def tpe = cases.head.body.tpe
   final case class While(condition: Expr, body: Expr) extends Expr:
     def tpe = Type.Unit
 
@@ -90,7 +84,21 @@ object Expr:
 
 enum Statement:
   case Define(variable: Variable, value: Expr)
+
+  /** `vl Point(x, y) = p`. The pattern fits every value. */
+  case TakeApart(pattern: Pattern, value: Expr)
   case Run(expr: Expr)
+
+final case class Branch(pattern: Pattern, guard: Option[Expr], body: Expr)
+
+enum Pattern:
+  case Anything
+  case Bind(variable: Variable, pattern: Pattern)
+  case Fits(dataCase: DataCase, fields: List[Pattern])
+
+  /** A written number or `Boolean`. */
+  case Is(value: Expr)
+  case OneOf(options: List[Pattern])
 
 final case class Argument(parameter: Parameter, value: Expr)
 
