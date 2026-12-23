@@ -6,6 +6,7 @@ sealed abstract class Type:
   /** Follows what type inference has found out, so an `Open` result is not known yet. */
   final def known: Type = this match
     case open: Type.Open => open.solution.fold(open)(_.known)
+    case same: Type.Same => same.resolved
     case other           => other
 
   final def isWhole: Boolean = known == Type.Int || known == Type.Long
@@ -18,19 +19,27 @@ sealed abstract class Type:
     case param: Type.Param            => params.getOrElse(param.param, param)
     case Type.Data(definition, args)  => Type.Data(definition, args.map(_.replace(params)))
     case Type.Function(inputs, result) => Type.Function(inputs.map(_.replace(params)), result.replace(params))
+    case Type.Same(container, element) => Type.Same(container.replace(params), element.replace(params)).known
     case other                        => other
 
   /** The type as it is written in jez. */
-  final def show: String = known match
-    case basic: Type.Basic                => basic.name
-    case Type.Data(definition, Nil)       => definition.name
-    case Type.Data(definition, args)      => s"${definition.name}[${args.map(_.show).mkString(", ")}]"
-    case Type.Param(param)                => param.name
-    case Type.Function(List(input), result) =>
-      val shown = if input.known.isInstanceOf[Type.Function] then s"(${input.show})" else input.show
-      s"$shown => ${result.show}"
-    case Type.Function(inputs, result) => s"${inputs.map(_.show).mkString("(", ", ", ")")} => ${result.show}"
-    case _: Type.Open | Type.Unknown      => "_"
+  final def show: String = shown(_.name)
+
+  /** The type as it is written in jez, with `name` giving the names of definitions. */
+  final def shown(name: DataType => String): String =
+    def inside(tpe: Type): String = tpe.known match
+      case function: Type.Function => s"(${function.shown(name)})"
+      case other                   => other.shown(name)
+    known match
+      case basic: Type.Basic                                         => basic.name
+      case Type.Data(DataType.Option, List(value))                   => s"${inside(value)}+"
+      case Type.Data(definition, args) if definition.isTuple         => args.map(_.shown(name)).mkString("(", ", ", ")")
+      case Type.Data(definition, Nil)                                => name(definition)
+      case Type.Data(definition, args)                               => s"${name(definition)}[${args.map(_.shown(name)).mkString(", ")}]"
+      case Type.Param(param)                                         => param.name
+      case Type.Function(List(input), result)                        => s"${inside(input)} => ${result.shown(name)}"
+      case Type.Function(inputs, result)                             => s"${inputs.map(_.shown(name)).mkString("(", ", ", ")")} => ${result.shown(name)}"
+      case _: Type.Open | _: Type.Same | Type.Unknown                => "_"
 
 object Type:
   sealed abstract class Basic(val name: String) extends Type
@@ -45,6 +54,29 @@ object Type:
 
   def array(element: Type): Type = Data(DataType.Array, List(element))
   val range: Type = Data(DataType.Range, Nil)
+  def option(value: Type): Type = Data(DataType.Option, List(value))
+  def tuple(elements: List[Type]): Type.Data = Data(DataType.tuple(elements.length), elements)
+
+  /** The kind of collection that `container` is, but with other elements. This
+    * is the result of methods such as `map`. A map stays a map only if the
+    * elements are pairs, and a string stays a string only if they are
+    * characters. Those, and a range, become a `Vector` otherwise.
+    */
+  final case class Same(container: Type, element: Type) extends Type:
+    def resolved: Type = container.known match
+      case Data(definition, _) =>
+        def unless(fitting: PartialFunction[Type, Type]): Type = element.known match
+          case _: (Open | Same | Param) => this
+          case Unknown          => Unknown
+          case found            => fitting.applyOrElse(found, _ => Data(DataType.Vector, List(element)))
+        definition match
+          case DataType.Map | DataType.MtMap => unless { case Data(pair, args) if pair eq DataType.tuple(2) => Data(definition, args) }
+          case DataType.Text                 => unless { case Char => String }
+          case DataType.Range                => Data(DataType.Vector, List(element))
+          case _                             => Data(definition, List(element))
+      case String  => Same(Data(DataType.Text, Nil), element).resolved
+      case Unknown => Unknown
+      case _       => this
 
   /** A record, an enum, a class, a trait, or one of the types in the companion of `DataType`. */
   final case class Data(definition: DataType, args: List[Type]) extends Type
@@ -69,13 +101,13 @@ final class TypeParam(val name: String, val variance: jez.syntax.Variance):
 final class Variable(val name: String, val tpe: Type, val mutable: Boolean)
 
 enum DataKind:
-  case Record, Enum, Class, Trait, Array, Range
+  case Record, Enum, Class, Trait, Array
 
 /** A record has one case, with its own name. So has a class, whose case holds
   * the parameters that create an object. A trait has none. The parts that can
   * refer to other definitions are filled in once all of them are known.
   */
-final class DataType(val name: String, val typeParams: List[TypeParam], val kind: DataKind):
+final class DataType(val name: String, val typeParams: List[TypeParam], val kind: DataKind, val isLibrary: Boolean = false):
   var cases: List[DataCase] = Nil
   var methods: Map[String, Signature] = Map.empty
   var companion: Map[String, Signature] = Map.empty
@@ -93,6 +125,16 @@ final class DataType(val name: String, val typeParams: List[TypeParam], val kind
   def isEnum: Boolean = kind == DataKind.Enum
   def isClass: Boolean = kind == DataKind.Class
   def isTrait: Boolean = kind == DataKind.Trait
+  def isTuple: Boolean = DataType.isTuple(this)
+
+  /** Whether its values are stored exactly as their only field. */
+  def isTransparent: Boolean = DataType.transparent(this)
+
+  /** Whether it has elements that `for` can go through. */
+  def isCollection: Boolean = parents.exists(_.definition eq DataType.Collection)
+
+  /** Whether its elements have positions. */
+  def isSequence: Boolean = isCollection && !DataType.unordered(this)
 
   /** The type as its own members see it. */
   val self: Type.Data = Type.Data(this, typeParams.map(Type.Param(_)))
@@ -105,9 +147,66 @@ final class DataType(val name: String, val typeParams: List[TypeParam], val kind
 
   def findCase(name: String): Option[DataCase] = cases.find(_.name == name)
 
+/** The types of the library that the compiler knows. Their members are in `library.jez`. */
 object DataType:
-  val Array: DataType = DataType("Array", List(TypeParam("T", jez.syntax.Variance.Exact)), DataKind.Array)
-  val Range: DataType = DataType("Range", Nil, DataKind.Range)
+  import jez.syntax.Variance.{Exact, In, Out}
+
+  private def library(name: String, kind: DataKind, params: (String, jez.syntax.Variance)*): DataType =
+    DataType(name, params.map(TypeParam(_, _)).toList, kind, isLibrary = true)
+
+  val Array: DataType = library("Array", DataKind.Array, "T" -> Exact)
+  val Range: DataType = library("Range", DataKind.Record)
+  val Option: DataType = library("Option", DataKind.Enum, "T" -> Out)
+  val Ordered: DataType = library("Ordered", DataKind.Trait, "T" -> In)
+  val List: DataType = library("List", DataKind.Enum, "T" -> Out)
+  val Vector: DataType = library("Vector", DataKind.Record, "T" -> Out)
+  val Map: DataType = library("Map", DataKind.Record, "K" -> Exact, "V" -> Out)
+  val Set: DataType = library("Set", DataKind.Record, "T" -> Exact)
+  val MtList: DataType = library("MtList", DataKind.Class, "T" -> Exact)
+  val MtVector: DataType = library("MtVector", DataKind.Class, "T" -> Exact)
+  val MtMap: DataType = library("MtMap", DataKind.Record, "K" -> Exact, "V" -> Exact)
+  val MtSet: DataType = library("MtSet", DataKind.Record, "T" -> Exact)
+
+  // The names of those that only the library itself can name start with `_`.
+
+  /** The trait of all collections. */
+  val Collection: DataType = library("_Collection", DataKind.Trait, "T" -> Out)
+
+  /** Stands for any kind of collection in a parameter. */
+  val Items: DataType = library("_Items", DataKind.Record, "T" -> Out)
+
+  /** What the entries of a map or a set are stored in. */
+  val Table: DataType = library("_Table", DataKind.Class, "K" -> Exact, "V" -> Exact)
+  val Node: DataType = library("_Node", DataKind.Class, "T" -> Exact)
+
+  /** The methods of basic types. */
+  val Text: DataType = library("_Text", DataKind.Record)
+  val Character: DataType = library("_Character", DataKind.Record)
+  val Whole: DataType = library("_Whole", DataKind.Record)
+
+  val known: scala.List[DataType] = scala.List(
+    Array, Range, Option, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, Collection, Items, Table, Node, Text, Character, Whole
+  )
+
+  private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, Items, Text, Character, Whole)
+  /** The collections whose elements have no positions. */
+  val unordered = scala.collection.immutable.Set(Map, Set, MtMap, MtSet)
+
+  /** The collections that can be written with their elements, as in `List(1, 2)`. */
+  val creatable = scala.collection.immutable.Set(Array, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet)
+
+  /** The collections whose content can change. */
+  val changeable = scala.collection.immutable.Set(Array, MtList, MtVector, MtMap, MtSet)
+
+  val largestTuple = 22
+  private val tuples = (2 to largestTuple).map { size =>
+    val data = library(s"_Tuple$size", DataKind.Record, (1 to size).map(i => s"T$i" -> Out)*)
+    val fields = data.typeParams.map(param => Parameter(Variable("_", Type.Param(param), mutable = false), hasDefault = false))
+    data.cases = scala.List(DataCase(data, "", 0, Some(fields)))
+    data
+  }
+  def tuple(size: Int): DataType = tuples(size - 2)
+  private def isTuple(data: DataType): Boolean = data.name.startsWith("_Tuple") && data.isLibrary
 
 enum Access:
   case Public, Private
@@ -141,7 +240,7 @@ final class DataCase(val definition: DataType, val name: String, val index: Int,
   def parameters: List[Parameter] = params.getOrElse(Nil)
 
   /** How the case is written outside its enum. */
-  def fullName: String = if definition.isEnum then s"${definition.name}.$name" else name
+  def fullName: String = if definition.isEnum && !definition.isLibrary then s"${definition.name}.$name" else name
 
   def fieldTypes(typeArgs: List[Type]): List[Type] =
     val types = definition.typeParams.zip(typeArgs).toMap
@@ -171,7 +270,8 @@ final class Signature(
     val isOverride: Boolean,
 
     /** False for a method that a trait leaves to the types that extend it. */
-    val isFinished: Boolean
+    val isFinished: Boolean,
+    val isLibrary: Boolean = false
 ):
   /** `this`, in a method. */
   val self: Option[Variable] = place match

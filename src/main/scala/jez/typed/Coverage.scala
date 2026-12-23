@@ -73,6 +73,8 @@ object Coverage:
         }.headOption
 
   private def show(test: Test, fields: List[String]): String = test match
+    case Test.Has(dataCase) if dataCase.definition eq DataType.List =>
+      if fields.isEmpty then dataCase.name else fields.mkString(" :: ")
     case Test.Has(dataCase) => dataCase.fullName + dataCase.params.fold("")(_ => fields.mkString("(", ", ", ")"))
     case Test.Equals(Expr.Bool(value)) => value.toString
     case Test.Equals(_) | Test.HasType(_) => "_"

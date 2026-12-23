@@ -44,9 +44,10 @@ final case class Function(
 final case class Param(name: String, tpe: Type)
 
 /** A function in `runtime.c`. It borrows its arguments, except those whose
-  * indexes are in `takes`, and its result belongs to the caller.
+  * indexes are in `takes`, and its result belongs to the caller. If it
+  * `stops`, it ends the program and never returns.
   */
-final case class External(name: String, params: List[Type], result: Type, takes: Set[Int] = Set.empty)
+final case class External(name: String, params: List[Type], result: Type, takes: Set[Int] = Set.empty, stops: Boolean = false)
 
 enum Type:
   case Bool, Int32, Int64, Float32, Float64
@@ -152,6 +153,28 @@ enum Expr:
   /** Evaluates `index` and `value`, and changes an element of the array at `place`. */
   case SetElement(place: Expr, index: Expr, value: Expr)
 
+  /** Like `Append`, for an array in a field that `Store` can change. */
+  case AppendTo(place: Expr, caseIndex: Int, index: Int, value: Expr)
+
+  /** Moves an element out of the array at `place`. After that, the element must
+    * be written with `Put` or cut off with `Resize` before anything reads it.
+    */
+  case Take(place: Expr, index: Expr)
+
+  /** Moves `value` into an element that was taken or that `Resize` has added. */
+  case Put(place: Expr, index: Expr, value: Expr)
+
+  /** Changes the number of elements of the array at `place`, up to its capacity.
+    * It neither frees the elements that this cuts off nor sets those that it adds.
+    */
+  case Resize(place: Expr, length: Expr)
+
+  /** Whether the only reference to the array or the boxed data at `place` is the one that is read here. */
+  case IsOnly(place: Expr)
+
+  /** The address of the boxed data at `place`, as an `Int64`. */
+  case AddressOf(place: Expr)
+
   /** The number of elements of an array, or of characters in a text, as an `Int32`. */
   case Length(place: Expr)
 
@@ -226,6 +249,12 @@ enum Expr:
     case Append(name, value)                  => Append(name, change(value))
     case Element(place, index)                => Element(change(place), change(index))
     case SetElement(place, index, value)      => SetElement(change(place), change(index), change(value))
+    case AppendTo(place, caseIndex, index, value) => AppendTo(change(place), caseIndex, index, change(value))
+    case Take(place, index)                   => Take(change(place), change(index))
+    case Put(place, index, value)             => Put(change(place), change(index), change(value))
+    case Resize(place, length)                => Resize(change(place), change(length))
+    case IsOnly(place)                        => IsOnly(change(place))
+    case AddressOf(place)                     => AddressOf(change(place))
     case Length(place)                        => Length(change(place))
     case ByteLength(place)                    => ByteLength(change(place))
     case ByteAt(place, index)                 => ByteAt(change(place), change(index))

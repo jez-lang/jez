@@ -137,16 +137,16 @@ private final class LoopChecks(program: Program, function: Function):
     def test(condition: Expr): Unit = if !steps.contains(Step.Test(condition)) then steps += Step.Test(condition)
 
     def remove(expr: Expr): Expr = expr match
-      case Expr.Then(check @ Expr.If(Expr.Binary(BinaryOp.UnsignedLess, index, length @ Expr.Length(place)), Expr.UnitConst, _: Expr.StopAtIndex), rest)
-          if isFixedPlace(place) =>
-        indexOf(index) match
-          case Some(Index.Fixed(value)) => test(Expr.Binary(BinaryOp.UnsignedLess, value, length))
-          case Some(Index.Moving(offset)) =>
+      // The other branch is for an index that counts from the end, and stops the program if there is no such element.
+      case Expr.Let(name, Expr.If(Expr.Binary(BinaryOp.UnsignedLess, index, length @ Expr.Length(place)), same, _), rest)
+          if same == index && isFixedPlace(place) && indexOf(index).isDefined =>
+        indexOf(index).get match
+          case Index.Fixed(value) => test(Expr.Binary(BinaryOp.UnsignedLess, value, length))
+          case Index.Moving(offset) =>
             def shifted(value: Expr) = Expr.Binary(BinaryOp.WrappingAdd, value, wide(offset))
             test(Expr.Binary(BinaryOp.SignedGreaterOrEqual, shifted(first), Expr.IntConst(0)))
             test(Expr.Binary(BinaryOp.SignedLess, shifted(last), wide(length)))
-          case None => ()
-        if indexOf(index).isEmpty then Expr.Then(check, remove(rest)) else remove(rest)
+        remove(Expr.Let(name, index, rest))
       case Expr.Let(name, value @ Expr.Element(place, index), rest) if isFixedPlace(place) && typeOf(value).exists(program.isCounted) =>
         indexOf(index) match
           case Some(Index.Fixed(fixed)) if steps.contains(Step.Test(Expr.Binary(BinaryOp.UnsignedLess, fixed, Expr.Length(place)))) =>
@@ -183,7 +183,7 @@ private final class LoopChecks(program: Program, function: Function):
   /** Whether an expression surely gives no array or object another reference than before. */
   private def isQuiet(expr: Expr): Boolean = !exists(expr) {
     case Expr.Call(name, _)           => !externals(name)
-    case Expr.Append(_, _)            => true
+    case _: (Expr.Append | Expr.AppendTo | Expr.Take | Expr.Put | Expr.Resize) => true
     case Expr.Assign(name, _)         => !types.get(name).exists(!program.isCounted(_))
     case Expr.SetElement(place, _, _) => !typeOf(Expr.Element(place, Expr.Int32Const(0))).exists(!program.isCounted(_))
     case Expr.Store(place, caseIndex, index, _) => !typeOf(Expr.Field(place, caseIndex, index)).exists(!program.isCounted(_))

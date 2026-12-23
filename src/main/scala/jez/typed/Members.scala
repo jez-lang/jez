@@ -78,7 +78,7 @@ object Members:
     val visited = scala.collection.mutable.Set.empty[DataType]
     def visit(tpe: Type): Boolean = tpe.known match
       case _: Type.Function => true
-      case Type.Data(DataType.Array, args) => args.exists(visit)
+      case Type.Data(definition, args) if definition.isCollection => args.exists(visit)
       case Type.Data(definition, args) if definition.isRecord || definition.isEnum =>
         args.exists(visit) || visited.add(definition) && definition.cases.exists(_.fieldTypes(args).exists(visit))
       case _ => false

@@ -126,7 +126,7 @@ class SequenceSuite extends ProgramChecks:
       |print(xs)""".stripMargin
   )("Array(Array(cdab), Array(cdab)) Array(ab)", "1 2 Array(12)", "12", "Array(8, 9)")
 
-  for (index, shown) <- List("3" -> "3", "-1" -> "-1", "xs.size" -> "3") do
+  for (index, shown) <- List("3" -> "3", "-4" -> "-4", "xs.size" -> "3") do
     testStop(s"index $index", s"vl xs = Array(1, 2, 3)\nprint(xs[$index])")(s"3:7: there is no element $shown, because the size is 3")
   testStop("change past the end", "vl xs = Array(\"a\")\nxs[1] = \"b\"")("3:1: there is no element 1, because the size is 1")
   testStop("character past the end", "vl s = \"żó\"\nprint(s[2])")("3:7: there is no element 2, because the size is 2")

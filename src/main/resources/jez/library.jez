@@ -1,0 +1,1217 @@
+// The part of jez's library that is written in jez. The compiler checks it
+// together with every program, and compiles only what the program uses.
+//
+// Names that start with '_' can't be used outside this file. Some of them are
+// not defined here, because the compiler knows them, such as '_get(xs, i)',
+// which reads an element without checking the index. 'Library.scala' and
+// 'Operation' in 'jez/typed' say more.
+
+trait Ordered[in T] {
+  fn compare(other: T): Int
+}
+
+enum Option[out T] {
+  case Some(value: T)
+  case None
+}
+
+// Any kind of collection in a parameter, as an array.
+record _Items[out T](_array: Array[T])
+
+// What all collections can do. A type that knows a faster way has its own method.
+trait _Collection[out T] {
+  fn size: Int = {
+    mt result = 0
+    for (_ : this) result += 1
+    result
+  }
+
+  // How much room the elements need. It is 0 if finding out takes long.
+  fn _expected: Int = 0
+
+  // An array with the elements, which the caller must not change.
+  fn _toArray: Array[T] = _fresh
+
+  // A new array with the elements.
+  fn _fresh: Array[T] = {
+    mt result = _room[T](_expected)
+    for (x : this) _push(result, x)
+    result
+  }
+
+  fn isEmpty: Boolean = {
+    mt result = true
+    for (_ : this if _while(result)) result = false
+    result
+  }
+
+  fn nonEmpty: Boolean = !isEmpty
+
+  fn foreach(f: T => Unit): Unit = for (x : this) f(x)
+
+  fn foldLeft[B](start: B, f: (B, T) => B): B = {
+    mt result = start
+    for (x : this) result = f(result, x)
+    result
+  }
+
+  fn reduce(f: (T, T) => T): T = {
+    if (isEmpty) _stop("'reduce' needs at least one element")
+    mt result = head
+    mt isFirst = true
+    for (x : this) {
+      if (isFirst) isFirst = false
+      else result = f(result, x)
+    }
+    result
+  }
+
+  fn exists(f: T => Boolean): Boolean = {
+    mt result = false
+    for (x : this if _while(!result)) result = f(x)
+    result
+  }
+
+  fn forall(f: T => Boolean): Boolean = {
+    mt result = true
+    for (x : this if _while(result)) result = f(x)
+    result
+  }
+
+  fn find(f: T => Boolean): T+ = {
+    mt result: T+ = None
+    mt goesOn = true
+    for (x : this if _while(goesOn)) {
+      if (f(x)) {
+        result = Some(x)
+        goesOn = false
+      }
+    }
+    result
+  }
+
+  fn count(f: T => Boolean): Int = {
+    mt result = 0
+    for (x : this) if (f(x)) result += 1
+    result
+  }
+
+  fn contains(value: T): Boolean = {
+    mt result = false
+    for (x : this if _while(!result)) result = x == value
+    result
+  }
+
+  fn indexOf(value: T): Int+ = {
+    vl position = _positionOf(value)
+    if (position < 0) None else Some(position)
+  }
+
+  fn _positionOf(value: T): Int = {
+    mt position = 0
+    mt found = false
+    for (x : this if _while(!found)) {
+      if (x == value) found = true else position += 1
+    }
+    if (found) position else -1
+  }
+
+  fn head: T = headOption match {
+    case Some(value) => value
+    case None        => _fail("'head' needs at least one element")
+  }
+
+  fn headOption: T+ = {
+    mt result: T+ = None
+    mt goesOn = true
+    for (x : this if _while(goesOn)) {
+      result = Some(x)
+      goesOn = false
+    }
+    result
+  }
+
+  fn last: T = {
+    mt result: T+ = None
+    for (x : this) result = Some(x)
+    result match {
+      case Some(value) => value
+      case None        => _fail("'last' needs at least one element")
+    }
+  }
+
+  fn tail: _Same[T] = {
+    if (isEmpty) _stop("'tail' needs at least one element")
+    _from(_dropped(1))
+  }
+
+  fn take(count: Int): _Same[T] = {
+    mt result = _room[T](0)
+    mt left = count
+    for (x : this if _while(left > 0)) {
+      _push(result, x)
+      left -= 1
+    }
+    _from(result)
+  }
+
+  fn drop(count: Int): _Same[T] = _from(_dropped(count))
+
+  fn _dropped(count: Int): Array[T] = {
+    mt result = _room[T](0)
+    mt left = count
+    for (x : this) {
+      if (left > 0) left -= 1
+      else _push(result, x)
+    }
+    result
+  }
+
+  fn takeWhile(f: T => Boolean): _Same[T] = {
+    mt result = _room[T](0)
+    mt goesOn = true
+    for (x : this if _while(goesOn)) {
+      if (f(x)) _push(result, x)
+      else goesOn = false
+    }
+    _from(result)
+  }
+
+  fn dropWhile(f: T => Boolean): _Same[T] = {
+    mt result = _room[T](0)
+    mt drops = true
+    for (x : this) {
+      if (drops) drops = f(x)
+      if (!drops) _push(result, x)
+    }
+    _from(result)
+  }
+
+  fn map[B](f: T => B): _Same[B] = for (x : this) yield f(x)
+
+  fn flatMap[B](f: T => _Items[B]): _Same[B] = {
+    mt result = _room[B](0)
+    for (x : this) {
+      vl items = f(x)
+      for (y : items._array) _push(result, y)
+    }
+    _from(result)
+  }
+
+  fn filter(f: T => Boolean): _Same[T] = for (x : this if f(x)) yield x
+
+  fn partition(f: T => Boolean): (_Same[T], _Same[T]) = {
+    mt fitting = _room[T](0)
+    mt others = _room[T](0)
+    for (x : this) if (f(x)) _push(fitting, x) else _push(others, x)
+    (_from(fitting), _from(others))
+  }
+
+  fn groupBy[K](f: T => K): Map[K, _Same[T]] = {
+    vl groups = _newTable[K, MtVector[T]](0)
+    for (x : this) {
+      vl key = f(x)
+      vl index = groups._find(key)
+      if (index < 0) {
+        vl group = MtVector(_room[T](1))
+        group.add(x)
+        groups._put(key, group)
+      }
+      else _get(groups._values, index).add(x)
+    }
+    mt values = _room[_Same[T]](groups._values.size)
+    for (group : groups._values) _push(values, _from(group._items))
+    Map(_Table(groups._slots, groups._keys, values))
+  }
+
+  fn reversed: _Same[T] = {
+    vl items = _fresh
+    mt first = 0
+    mt last = items.size - 1
+    while (first < last) {
+      vl moving = _take(items, first)
+      _put(items, first, _take(items, last))
+      _put(items, last, moving)
+      first += 1
+      last -= 1
+    }
+    _from(items)
+  }
+
+  fn sorted: _Same[T] = {
+    vl items = _fresh
+    _sort(items, (a, b) => _less(a, b))
+    _from(items)
+  }
+
+  // 'sorted' has the forms 'xs.sorted(reverse = true)' and 'xs.sorted(_.age, reverse = true)'
+  // too. Each one has a second function, for when '.reversed' follows it. '_sort'
+  // only asks whether an element comes before an earlier one, so the opposite
+  // answer reverses everything, also elements that are equal.
+
+  fn _sortedAs(reverse: Boolean): _Same[T] =
+    if (reverse) {
+      vl items = _fresh
+      _sort(items, (a, b) => _less(b, a))
+      _from(items)
+    }
+    else sorted
+
+  fn _sortedReversed(reverse: Boolean = false): _Same[T] = {
+    vl items = _fresh
+    if (reverse) _sort(items, (a, b) => !_less(b, a))
+    else _sort(items, (a, b) => !_less(a, b))
+    _from(items)
+  }
+
+  fn _sortedBy[K](key: T => K, reverse: Boolean = false): _Same[T] = {
+    vl pairs = _withKeys(key)
+    if (reverse) _sort(pairs, (a, b) => _less(b[0], a[0]))
+    else _sort(pairs, (a, b) => _less(a[0], b[0]))
+    _from(_withoutKeys(pairs))
+  }
+
+  fn _sortedByReversed[K](key: T => K, reverse: Boolean = false): _Same[T] = {
+    vl pairs = _withKeys(key)
+    if (reverse) _sort(pairs, (a, b) => !_less(b[0], a[0]))
+    else _sort(pairs, (a, b) => !_less(a[0], b[0]))
+    _from(_withoutKeys(pairs))
+  }
+
+  fn _withKeys[K](key: T => K): Array[(K, T)] = {
+    mt pairs = _room[(K, T)](_expected)
+    for (x : this) _push(pairs, (key(x), x))
+    pairs
+  }
+
+  fn distinct: _Same[T] = {
+    vl seen = _newTable[T, Boolean](0)
+    for (x : this) if (seen._find(x) < 0) seen._put(x, true)
+    _from(seen._keys)
+  }
+
+  fn sum: T = {
+    mt result = _zero[T]()
+    for (x : this) result = _add(result, x)
+    result
+  }
+
+  fn min: T = minOption match {
+    case Some(value) => value
+    case None        => _fail("'min' needs at least one element")
+  }
+
+  fn max: T = maxOption match {
+    case Some(value) => value
+    case None        => _fail("'max' needs at least one element")
+  }
+
+  fn minOption: T+ = _first((a, b) => _less(a, b))
+
+  // As in Scala, the last one of several largest values.
+  fn maxOption: T+ = _first((a, b) => !_less(a, b))
+
+  // The element that comes before all others.
+  fn _first(isBefore: (T, T) => Boolean): T+ =
+    if (isEmpty) None
+    else {
+      mt result = head
+      for (x : this) if (isBefore(x, result)) result = x
+      Some(result)
+    }
+
+  fn zip[B](other: _Items[B]): _Same[(T, B)] = {
+    vl others = other._array
+    vl size = others.size
+    mt result = _room[(T, B)](size)
+    mt index = 0
+    for (x : this if _while(index < size)) {
+      _push(result, (x, _get(others, index)))
+      index += 1
+    }
+    _from(result)
+  }
+
+  fn zipWithIndex: _Same[(T, Int)] = {
+    mt result = _room[(T, Int)](_expected)
+    mt index = 0
+    for (x : this) {
+      _push(result, (x, index))
+      index += 1
+    }
+    _from(result)
+  }
+
+  fn join: String = _joinedBy("")
+
+  // 'join' with an argument.
+  fn _joinedBy(separator: String): String = {
+    mt result = ""
+    mt isFirst = true
+    for (x : this) {
+      if (isFirst) isFirst = false
+      else result += separator
+      result += "$x"
+    }
+    result
+  }
+
+  fn updated(index: Int, value: T): _Same[T] = {
+    vl items = _fresh
+    _set(items, _position(index, items.size), value)
+    _from(items)
+  }
+
+  fn append(value: T): _Same[T] = {
+    mt result = _room[T](_expected + 1)
+    for (x : this) _push(result, x)
+    _push(result, value)
+    _from(result)
+  }
+
+  fn +(other: _Items[T]): _Same[T] = {
+    vl others = other._array
+    mt result = _room[T](_expected + others.size)
+    for (x : this) _push(result, x)
+    for (x : others) _push(result, x)
+    _from(result)
+  }
+
+  fn toList: List[T] = _listOf(_toArray)
+  fn toVector: Vector[T] = Vector(_fresh)
+  fn toArray: Array[T] = _fresh
+  fn toSet: Set[T] = _setOf(_toArray)
+  fn toMap: _ToMap[T] = _toMap(_toArray)
+
+  // 'xs[start:end:step]', with Python's rules.
+  fn _slice(start: Int+, end: Int+, step: Int+): _Same[T] = {
+    vl by = step match {
+      case Some(value) => value
+      case None        => 1
+    }
+    if (by == 0) _stop("the step of a slice can't be 0")
+    vl items = _toArray
+    vl first = _sliceStart(start, by, items.size)
+    vl count = _sliceSize(first, _sliceEnd(end, by, items.size), by)
+    _from(Array.tabulate(count) { i => _get(items, first + i * by) })
+  }
+
+  fn _hash: Int = {
+    mt result = 1
+    for (x : this) result = result * 31 + _hash(x)
+    result
+  }
+
+  fn _write(name: String): Unit = {
+    printch(name)
+    printch('(')
+    mt isFirst = true
+    for (x : this) {
+      if (isFirst) isFirst = false
+      else printch(", ")
+      printch(x)
+    }
+    printch(')')
+  }
+}
+
+// Positions
+
+// Turns an index, which can count from the end, into one from the start.
+fn _position(index: Int, size: Int): Int = {
+  vl position = if (index < 0) index + size else index
+  if (position < 0 || position >= size) _stopAt(index, size)
+  position
+}
+
+fn _within(index: Int, size: Int, step: Int): Int = {
+  vl position = if (index < 0) index + size else index
+  vl lowest = if (step > 0) 0 else -1
+  vl highest = if (step > 0) size else size - 1
+  if (position < lowest) lowest else if (position > highest) highest else position
+}
+
+fn _sliceStart(start: Int+, step: Int, size: Int): Int = start match {
+  case Some(index) => _within(index, size, step)
+  case None        => if (step > 0) 0 else size - 1
+}
+
+fn _sliceEnd(end: Int+, step: Int, size: Int): Int = end match {
+  case Some(index) => _within(index, size, step)
+  case None        => if (step > 0) size else -1
+}
+
+fn _sliceSize(start: Int, end: Int, step: Int): Int =
+  if (step > 0) { if (start < end) (end - start - 1) / step + 1 else 0 }
+  else if (end < start) (start - end - 1) / -step + 1
+  else 0
+
+// Arrays
+
+record Array[T]() extends _Collection[T] {
+  fn _expected: Int = size
+  fn _toArray: Array[T] = this
+  fn _fresh: Array[T] = _copy(this)
+  fn isEmpty: Boolean = size == 0
+  fn headOption: T+ = if (size == 0) None else Some(_get(this, 0))
+  fn last: T = if (size == 0) _fail("'last' needs at least one element") else _get(this, size - 1)
+  fn take(count: Int): Array[T] = _part(this, 0, count)
+  fn _dropped(count: Int): Array[T] = _part(this, count, size)
+}
+
+fn _copy[T](items: Array[T]): Array[T] = for (x : items) yield x
+
+// A copy with room for more elements.
+fn _roomyCopy[T](items: Array[T]): Array[T] = {
+  mt result = _room[T](items.size + items.size / 2 + 4)
+  for (x : items) _push(result, x)
+  result
+}
+
+// The elements from 'start' up to 'end', cut short at the ends.
+fn _part[T](items: Array[T], start: Int, end: Int): Array[T] = {
+  vl first = if (start < 0) 0 else start
+  vl last = if (end > items.size) items.size else end
+  Array.tabulate(if (first < last) last - first else 0) { i => _get(items, first + i) }
+}
+
+// Sorts an array. Elements of which none comes before the other keep their order.
+// 'isBefore' always gets the later element first.
+fn _sort[T](items: Array[T], isBefore: (T, T) => Boolean): Unit = {
+  vl size = items.size
+  mt start = 0
+  while (start < size) {
+    vl end = if (size - start < 8) size else start + 8
+    mt next = start + 1
+    while (next < end) {
+      mt to = next
+      while (to > start && isBefore(_get(items, next), _get(items, to - 1))) to -= 1
+      if (to < next) {
+        vl moving = _take(items, next)
+        mt from = next
+        while (from > to) {
+          _put(items, from, _take(items, from - 1))
+          from -= 1
+        }
+        _put(items, to, moving)
+      }
+      next += 1
+    }
+    start = end
+  }
+  if (size > 8) {
+    vl other = _room[T](size)
+    _resize(other, size)
+    mt width = 8
+    mt isInOther = false
+    while (width < size) {
+      if (isInOther) _mergeRuns(other, items, width, isBefore)
+      else _mergeRuns(items, other, width, isBefore)
+      isInOther = !isInOther
+      width = if (width > size / 2) size else width * 2
+    }
+    if (isInOther) _move(other, items, 0, size, 0)
+    // Its elements are all back in 'items'.
+    _resize(other, 0)
+  }
+}
+
+fn _withoutKeys[K, T](pairs: Array[(K, T)]): Array[T] = for (pair : pairs) yield pair[1]
+
+fn _move[T](from: Array[T], to: Array[T], start: Int, end: Int, target: Int): Unit =
+  for (i : 0 until end - start) _put(to, target + i, _take(from, start + i))
+
+// Merges each two neighboring runs of 'width' sorted elements.
+fn _mergeRuns[T](from: Array[T], to: Array[T], width: Int, isBefore: (T, T) => Boolean): Unit = {
+  vl size = from.size
+  mt start = 0
+  while (start < size) {
+    vl middle = if (size - start < width) size else start + width
+    vl end = if (size - middle < width) size else middle + width
+    if (middle == end || !isBefore(_get(from, middle), _get(from, middle - 1))) _move(from, to, start, end, start)
+    else {
+      mt left = start
+      mt right = middle
+      mt target = start
+      while (left < middle && right < end) {
+        if (isBefore(_get(from, right), _get(from, left))) {
+          _put(to, target, _take(from, right))
+          right += 1
+        }
+        else {
+          _put(to, target, _take(from, left))
+          left += 1
+        }
+        target += 1
+      }
+      _move(from, to, left, middle, target)
+      _move(from, to, right, end, target)
+    }
+    start = end
+  }
+}
+
+// Ranges
+
+record Range(_start: Int, _last: Int, _step: Int) extends _Collection[Int] {
+  fn size: Int = if (isEmpty) 0 else (_last - _start) / _step + 1
+  fn _expected: Int = size
+  fn isEmpty: Boolean = if (_step > 0) _start > _last else _start < _last
+  fn [](index: Int): Int = _start + _position(index, size) * _step
+}
+
+// Lists
+
+enum List[out T] extends _Collection[T] {
+  case _Cons(_head: T, _tail: List[T])
+  case Nil
+
+  fn isEmpty: Boolean = this match {
+    case _Cons(_, _) => false
+    case Nil         => true
+  }
+
+  fn headOption: T+ = this match {
+    case _Cons(first, _) => Some(first)
+    case Nil             => None
+  }
+
+  fn tail: List[T] = this match {
+    case _Cons(_, rest) => rest
+    case Nil            => _fail("'tail' needs at least one element")
+  }
+
+  fn drop(count: Int): List[T] = this match {
+    case _Cons(_, rest) => if (count > 0) rest.drop(count - 1) else this
+    case Nil            => this
+  }
+
+  fn dropWhile(f: T => Boolean): List[T] = this match {
+    case _Cons(first, rest) => if (f(first)) rest.dropWhile(f) else this
+    case Nil                => this
+  }
+
+  fn +(other: _Items[T]): List[T] = _listInFront(_toArray, _listOf(other._array))
+
+  fn toList: List[T] = this
+
+  fn [](index: Int): T = {
+    mt left = if (index < 0) index + size else index
+    mt result: T+ = None
+    if (left >= 0) {
+      for (x : this if _while(left >= 0)) {
+        if (left == 0) result = Some(x)
+        left -= 1
+      }
+    }
+    result match {
+      case Some(value) => value
+      case None        =>
+        _stopAt(index, size)
+        _fail("")
+    }
+  }
+}
+
+fn _listOf[T](items: Array[T]): List[T] = _listInFront(items, Nil)
+
+fn _listInFront[T](items: Array[T], rest: List[T]): List[T] = {
+  mt result = rest
+  mt index = items.size - 1
+  while (index >= 0) {
+    result = _get(items, index) :: result
+    index -= 1
+  }
+  result
+}
+
+fn _sameLists[T](first: List[T], second: List[T]): Boolean = first match {
+  case _Cons(a, others) =>
+    second match {
+      case _Cons(b, rest) => if (a == b) _sameLists(others, rest) else false
+      case Nil            => false
+    }
+  case Nil => second.isEmpty
+}
+
+// Vectors. Elements are added in place if nothing else refers to the vector.
+
+record Vector[out T](_items: Array[T]) extends _Collection[T] {
+  fn size: Int = _items.size
+  fn _expected: Int = _items.size
+  fn _toArray: Array[T] = _items
+  fn _fresh: Array[T] = _copy(_items)
+  fn isEmpty: Boolean = _items.size == 0
+  fn headOption: T+ = _items.headOption
+  fn last: T = _items.last
+  fn take(count: Int): Vector[T] = Vector(_part(_items, 0, count))
+  fn _dropped(count: Int): Array[T] = _part(_items, count, _items.size)
+  fn toVector: Vector[T] = this
+
+  fn updated(index: Int, value: T): Vector[T] = {
+    vl position = _position(index, _items.size)
+    vl items = _owned(_items)
+    _set(items, position, value)
+    Vector(items)
+  }
+
+  fn append(value: T): Vector[T] = {
+    mt items = _owned(_items)
+    _push(items, value)
+    Vector(items)
+  }
+
+  fn +(other: _Items[T]): Vector[T] = {
+    vl others = other._array
+    mt items = _owned(_items)
+    for (x : others) _push(items, x)
+    Vector(items)
+  }
+}
+
+// The same array if nothing else refers to it, or else a copy.
+fn _owned[T](items: Array[T]): Array[T] = if (_isOnly(items)) items else _roomyCopy(items)
+
+class MtVector[T](mt _items: Array[T]) extends _Collection[T] {
+  fn size: Int = _items.size
+  fn _expected: Int = _items.size
+  fn _toArray: Array[T] = _items
+  fn _fresh: Array[T] = _copy(_items)
+  fn isEmpty: Boolean = _items.size == 0
+  fn headOption: T+ = _items.headOption
+  fn last: T = _items.last
+
+  // Something that goes through the elements can still use the array.
+  fn _own(): Unit = if (!_isOnly(_items)) _items = _roomyCopy(_items)
+
+  fn add(value: T): Unit = {
+    _own()
+    _push(_items, value)
+  }
+
+  fn insert(index: Int, value: T): Unit = {
+    vl size = _items.size
+    vl position = if (index < 0) index + size else index
+    if (position < 0 || position > size) _stopAt(index, size)
+    add(value)
+    vl items = _items
+    vl moving = _take(items, size)
+    mt from = size
+    while (from > position) {
+      _put(items, from, _take(items, from - 1))
+      from -= 1
+    }
+    _put(items, position, moving)
+  }
+
+  fn removeAt(index: Int): T = {
+    vl size = _items.size
+    vl position = _position(index, size)
+    _own()
+    vl items = _items
+    vl result = _take(items, position)
+    _move(items, items, position + 1, size, position)
+    _resize(items, size - 1)
+    result
+  }
+
+  fn remove(value: T): Unit = {
+    vl position = _positionOf(value)
+    if (position >= 0) {
+      removeAt(position)
+      ()
+    }
+  }
+
+  fn clear(): Unit = _items = _room[T](0)
+}
+
+// Linked lists that can change
+
+class _Node[T](mt _value: T, mt _next: _Node[T]+)
+
+class MtList[T](mt _start: _Node[T]+, mt _end: _Node[T]+, mt _size: Int) extends _Collection[T] {
+  fn size: Int = _size
+  fn _expected: Int = _size
+  fn isEmpty: Boolean = _size == 0
+  fn last: T = _end match {
+    case Some(node) => node._value
+    case None       => _fail("'last' needs at least one element")
+  }
+
+  // The node at a position from 0 up to 'size - 1'.
+  fn _nodeAt(position: Int): _Node[T] = {
+    mt node = _start
+    for (_ : 0 until position) node = _after(node)
+    node match {
+      case Some(found) => found
+      case None        => _fail("")
+    }
+  }
+
+  fn [](index: Int): T = _nodeAt(_position(index, _size))._value
+  fn []=(index: Int, value: T): Unit = _nodeAt(_position(index, _size))._value = value
+
+  fn add(value: T): Unit = {
+    vl node = Some(_Node(value, None))
+    _end match {
+      case Some(last) => last._next = node
+      case None       => _start = node
+    }
+    _end = node
+    _size += 1
+  }
+
+  fn insert(index: Int, value: T): Unit = {
+    vl position = if (index < 0) index + _size else index
+    if (position < 0 || position > _size) _stopAt(index, _size)
+    if (position == _size) add(value)
+    else {
+      if (position == 0) _start = Some(_Node(value, _start))
+      else {
+        vl before = _nodeAt(position - 1)
+        before._next = Some(_Node(value, before._next))
+      }
+      _size += 1
+    }
+  }
+
+  fn removeAt(index: Int): T = {
+    vl position = _position(index, _size)
+    vl node = _nodeAt(position)
+    if (position == 0) {
+      _start = node._next
+      if (_size == 1) _end = None
+    }
+    else {
+      vl before = _nodeAt(position - 1)
+      before._next = node._next
+      if (position == _size - 1) _end = Some(before)
+    }
+    _size -= 1
+    node._value
+  }
+
+  fn remove(value: T): Unit = {
+    vl position = _positionOf(value)
+    if (position >= 0) {
+      removeAt(position)
+      ()
+    }
+  }
+
+  fn clear(): Unit = {
+    _start = None
+    _end = None
+    _size = 0
+  }
+}
+
+fn _after[T](node: _Node[T]+): _Node[T]+ = node match {
+  case Some(found) => found._next
+  case None        => None
+}
+
+fn _mtListOf[T](items: Array[T]): MtList[T] = {
+  vl result = MtList[T](None, None, 0)
+  for (x : items) result.add(x)
+  result
+}
+
+// Maps and sets
+
+// The entries lie next to each other in '_keys' and '_values'. '_slots' tells
+// where they are: a slot holds the hash of a key in its upper half and its
+// index plus 1 in the lower one, or 0 if it is free. A key is in the first free
+// slot from the one that its hash gives.
+class _Table[K, V](mt _slots: Array[Long], mt _keys: Array[K], mt _values: Array[V]) {
+  fn _slotOf(key: K, hash: Int): Int = {
+    vl slots = _slots
+    vl mask = slots.size - 1
+    mt at = hash & mask
+    mt result = -1
+    mt goesOn = true
+    while (goesOn) {
+      vl slot = _get(slots, at)
+      if (slot == 0) goesOn = false
+      else if ((slot >>> 32).toInt == hash && _get(_keys, slot.toInt - 1) == key) {
+        result = at
+        goesOn = false
+      }
+      else at = (at + 1) & mask
+    }
+    result
+  }
+
+  // The index of a key, or -1.
+  fn _find(key: K): Int = {
+    vl slot = _slotOf(key, _hash(key))
+    if (slot < 0) -1 else _get(_slots, slot).toInt - 1
+  }
+
+  fn _put(key: K, value: V): Unit = {
+    vl hash = _hash(key)
+    vl slot = _slotOf(key, hash)
+    if (slot >= 0) _set(_values, _get(_slots, slot).toInt - 1, value)
+    else {
+      vl size = _keys.size
+      if (size >= _slots.size / 4 * 3) _slots = _largerSlots(_slots)
+      if (!_isOnly(_keys)) _keys = _roomyCopy(_keys)
+      if (!_isOnly(_values)) _values = _roomyCopy(_values)
+      _push(_keys, key)
+      _push(_values, value)
+      _fill(_slots, hash.toLong << 32 | (size + 1).toLong)
+    }
+  }
+
+  fn _remove(key: K): Unit = {
+    vl slots = _slots
+    vl slot = _slotOf(key, _hash(key))
+    if (slot >= 0) {
+      if (!_isOnly(_keys)) _keys = _roomyCopy(_keys)
+      if (!_isOnly(_values)) _values = _roomyCopy(_values)
+      vl index = _get(slots, slot).toInt - 1
+      vl last = _keys.size - 1
+      if (index != last) {
+        // The last entry moves to the free place.
+        vl mask = slots.size - 1
+        mt at = _hash(_get(_keys, last)) & mask
+        while (_get(slots, at).toInt != last + 1) at = (at + 1) & mask
+        _set(slots, at, _get(slots, at) - (last - index).toLong)
+      }
+      _free(slots, slot)
+      _removeFrom(_keys, index)
+      _removeFrom(_values, index)
+    }
+  }
+
+  fn _copied: _Table[K, V] = _Table(_copy(_slots), _roomyCopy(_keys), _roomyCopy(_values))
+}
+
+// Puts the last element in the place of another one.
+fn _removeFrom[T](items: Array[T], index: Int): Unit = {
+  vl last = items.size - 1
+  vl removed = _take(items, index)
+  if (index != last) _put(items, index, _take(items, last))
+  _resize(items, last)
+}
+
+fn _fill(slots: Array[Long], slot: Long): Unit = {
+  vl mask = slots.size - 1
+  mt at = (slot >>> 32).toInt & mask
+  while (_get(slots, at) != 0) at = (at + 1) & mask
+  _set(slots, at, slot)
+}
+
+// Frees a slot, and moves later ones so that they can still be found.
+fn _free(slots: Array[Long], slot: Int): Unit = {
+  vl mask = slots.size - 1
+  mt hole = slot
+  mt at = (slot + 1) & mask
+  while (_get(slots, at) != 0) {
+    vl wanted = (_get(slots, at) >>> 32).toInt & mask
+    if (((at - wanted) & mask) >= ((at - hole) & mask)) {
+      _set(slots, hole, _get(slots, at))
+      hole = at
+    }
+    at = (at + 1) & mask
+  }
+  _set(slots, hole, 0)
+}
+
+fn _largerSlots(slots: Array[Long]): Array[Long] = {
+  vl result = Array.fill(slots.size * 2, 0L)
+  for (slot : slots) if (slot != 0) _fill(result, slot)
+  result
+}
+
+// 'size' is how many entries it should have room for.
+fn _newTable[K, V](size: Int): _Table[K, V] = {
+  mt slots = 8
+  while (slots / 4 * 3 < size) slots *= 2
+  _Table(Array.fill(slots, 0L), _room[K](size), _room[V](size))
+}
+
+// The same table if nothing else refers to it, or else a copy.
+fn _ownedTable[K, V](table: _Table[K, V]): _Table[K, V] = if (_isOnly(table)) table else table._copied
+
+fn _valueOf[K, V](table: _Table[K, V], key: K): V = {
+  vl index = table._find(key)
+  if (index < 0) _fail("there is no key '$key'") else _get(table._values, index)
+}
+
+fn _valueIn[K, V](table: _Table[K, V], key: K): V+ = {
+  vl index = table._find(key)
+  if (index < 0) None else Some(_get(table._values, index))
+}
+
+fn _sameTables[K, V](first: _Table[K, V], second: _Table[K, V]): Boolean = {
+  mt result = first._keys.size == second._keys.size
+  mt index = 0
+  while (result && index < first._keys.size) {
+    vl other = second._find(_get(first._keys, index))
+    result = other >= 0 && _get(first._values, index) == _get(second._values, other)
+    index += 1
+  }
+  result
+}
+
+// The order of the entries makes no difference.
+fn _hashOf[K, V](table: _Table[K, V]): Int = {
+  mt result = table._keys.size
+  for (i : 0 until table._keys.size) result += _hash(_get(table._keys, i)) * 31 ^ _hash(_get(table._values, i))
+  result
+}
+
+fn _writeEntries[K, V](table: _Table[K, V], name: String): Unit = {
+  printch(name)
+  printch('(')
+  for (i : 0 until table._keys.size) {
+    if (i > 0) printch(", ")
+    printch(_get(table._keys, i))
+    printch(" -> ")
+    printch(_get(table._values, i))
+  }
+  printch(')')
+}
+
+fn _tableOf[K, V](pairs: Array[(K, V)]): _Table[K, V] = {
+  vl result = _newTable[K, V](pairs.size)
+  for (pair : pairs) result._put(pair[0], pair[1])
+  result
+}
+
+fn _mapOf[K, V](pairs: Array[(K, V)]): Map[K, V] = Map(_tableOf(pairs))
+fn _mtMapOf[K, V](pairs: Array[(K, V)]): MtMap[K, V] = MtMap(_tableOf(pairs))
+
+fn _keysOf[T](items: Array[T]): _Table[T, Unit] = {
+  vl result = _newTable[T, Unit](items.size)
+  for (x : items) result._put(x, ())
+  result
+}
+
+fn _setOf[T](items: Array[T]): Set[T] = Set(_keysOf(items))
+fn _mtSetOf[T](items: Array[T]): MtSet[T] = MtSet(_keysOf(items))
+
+record Map[K, out V](_table: _Table[K, V]) extends _Collection[(K, V)] {
+  fn size: Int = _table._keys.size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn [](key: K): V = _valueOf(_table, key)
+  fn get(key: K): V+ = _valueIn(_table, key)
+  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn _hash: Int = _hashOf(_table)
+  fn _write(name: String): Unit = _writeEntries(_table, name)
+
+  fn updated(key: K, value: V): Map[K, V] = {
+    vl table = _ownedTable(_table)
+    table._put(key, value)
+    Map(table)
+  }
+
+  fn removed(key: K): Map[K, V] = {
+    vl table = _ownedTable(_table)
+    table._remove(key)
+    Map(table)
+  }
+}
+
+record MtMap[K, V](_table: _Table[K, V]) extends _Collection[(K, V)] {
+  fn size: Int = _table._keys.size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn [](key: K): V = _valueOf(_table, key)
+  fn []=(key: K, value: V): Unit = _table._put(key, value)
+  fn get(key: K): V+ = _valueIn(_table, key)
+  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn _write(name: String): Unit = _writeEntries(_table, name)
+  fn remove(key: K): Unit = _table._remove(key)
+  fn clear(): Unit = _empty(_table)
+
+  fn updated(key: K, value: V): MtMap[K, V] = {
+    vl table = _table._copied
+    table._put(key, value)
+    MtMap(table)
+  }
+
+  fn removed(key: K): MtMap[K, V] = {
+    vl table = _table._copied
+    table._remove(key)
+    MtMap(table)
+  }
+}
+
+fn _empty[K, V](table: _Table[K, V]): Unit = {
+  table._slots = Array.fill(8, 0L)
+  table._keys = _room[K](0)
+  table._values = _room[V](0)
+}
+
+record Set[T](_table: _Table[T, Unit]) extends _Collection[T] {
+  fn size: Int = _table._keys.size
+  fn _expected: Int = size
+  fn _toArray: Array[T] = _table._keys
+  fn _fresh: Array[T] = _copy(_table._keys)
+  fn isEmpty: Boolean = size == 0
+  fn contains(value: T): Boolean = _table._find(value) >= 0
+  fn toSet: Set[T] = this
+  fn _hash: Int = {
+    mt result = size
+    for (x : this) result += _hash(x)
+    result
+  }
+
+  fn append(value: T): Set[T] = {
+    vl table = _ownedTable(_table)
+    table._put(value, ())
+    Set(table)
+  }
+
+  fn removed(value: T): Set[T] = {
+    vl table = _ownedTable(_table)
+    table._remove(value)
+    Set(table)
+  }
+
+  fn +(other: _Items[T]): Set[T] = {
+    vl table = _ownedTable(_table)
+    for (x : other._array) table._put(x, ())
+    Set(table)
+  }
+}
+
+record MtSet[T](_table: _Table[T, Unit]) extends _Collection[T] {
+  fn size: Int = _table._keys.size
+  fn _expected: Int = size
+  fn _toArray: Array[T] = _table._keys
+  fn _fresh: Array[T] = _copy(_table._keys)
+  fn isEmpty: Boolean = size == 0
+  fn contains(value: T): Boolean = _table._find(value) >= 0
+  fn add(value: T): Unit = _table._put(value, ())
+  fn remove(value: T): Unit = _table._remove(value)
+  fn clear(): Unit = _empty(_table)
+
+  fn append(value: T): MtSet[T] = {
+    vl table = _table._copied
+    table._put(value, ())
+    MtSet(table)
+  }
+
+  fn removed(value: T): MtSet[T] = {
+    vl table = _table._copied
+    table._remove(value)
+    MtSet(table)
+  }
+}
+
+// Methods of basic types
+
+record _Text(_text: String) {
+  fn isEmpty: Boolean = _text.size == 0
+  fn nonEmpty: Boolean = _text.size > 0
+  fn toUpperCase: String = _text_upper(_text)
+  fn toLowerCase: String = _text_lower(_text)
+  fn trim: String = _text_trim(_text)
+  fn contains(part: String): Boolean = _text_find(_text, part, 0) >= 0
+  fn startsWith(part: String): Boolean = _text_starts(_text, part)
+  fn endsWith(part: String): Boolean = _text_ends(_text, part)
+
+  fn indexOf(part: String): Int+ = {
+    vl position = _text_find(_text, part, 0)
+    if (position < 0) None else Some(_text_characters(_text, position))
+  }
+
+  fn replace(old: String, by: String): String = _text_replace(_text, old, by)
+  fn take(count: Int): String = _text_part(_text, 0, count)
+  fn drop(count: Int): String = _text_part(_text, count, _text.size)
+  fn reversed: String = _slice(None, None, Some(-1))
+  fn toInt: Int+ = if (_text_is_whole(_text, 32)) Some(_text_to_whole(_text).toInt) else None
+  fn toLong: Long+ = if (_text_is_whole(_text, 64)) Some(_text_to_whole(_text)) else None
+  fn toDouble: Double+ = if (_text_is_decimal(_text)) Some(_text_to_decimal(_text)) else None
+
+  fn split(separator: String): Vector[String] = {
+    mt parts = _room[String](0)
+    if (separator.size == 0) {
+      for (c : _text) _push(parts, "$c")
+    }
+    else {
+      vl length = _text_bytes(separator)
+      mt start = 0
+      mt end = _text_find(_text, separator, 0)
+      while (end >= 0) {
+        _push(parts, _text_cut(_text, start, end))
+        start = end + length
+        end = _text_find(_text, separator, start)
+      }
+      _push(parts, _text_cut(_text, start, _text_bytes(_text)))
+    }
+    Vector(parts)
+  }
+
+  fn _slice(start: Int+, end: Int+, step: Int+): String = {
+    vl by = step match {
+      case Some(value) => value
+      case None        => 1
+    }
+    if (by == 0) _stop("the step of a slice can't be 0")
+    vl first = _sliceStart(start, by, _text.size)
+    vl last = _sliceEnd(end, by, _text.size)
+    if (by == 1) _text_part(_text, first, last)
+    else {
+      vl chosen = _charactersOf(_text)
+      mt result = ""
+      for (i : 0 until _sliceSize(first, last, by)) result += "${_get(chosen, first + i * by)}"
+      result
+    }
+  }
+}
+
+fn _charactersOf(text: String): Array[Char] = {
+  mt result = _room[Char](text.size)
+  for (c : text) _push(result, c)
+  result
+}
+
+fn _textOf(characters: Array[Char]): String = {
+  mt result = ""
+  for (c : characters) result += "$c"
+  result
+}
+
+record _Character(_character: Char) {
+  fn isDigit: Boolean = _character_is_digit(_character)
+  fn isLetter: Boolean = _character_is_letter(_character)
+  fn isWhitespace: Boolean = _character_is_space(_character)
+  fn toUpper: Char = _character_upper(_character)
+  fn toLower: Char = _character_lower(_character)
+}
+
+record _Whole(_number: Int) {
+  fn toChar: Char = {
+    if (_number < 0 || _number > 0x10FFFF || _number >= 0xD800 && _number < 0xE000) _stop("there is no character with the number $_number")
+    _toChar(_number)
+  }
+}
+
+// Written in C, in 'runtime.c'. Positions in strings are in bytes.
+
+fn _text_upper(text: String): String = _native
+fn _text_lower(text: String): String = _native
+fn _text_trim(text: String): String = _native
+fn _text_find(text: String, part: String, start: Int): Int = _native
+fn _text_starts(text: String, part: String): Boolean = _native
+fn _text_ends(text: String, part: String): Boolean = _native
+fn _text_characters(text: String, end: Int): Int = _native
+fn _text_bytes(text: String): Int = _native
+fn _text_cut(text: String, start: Int, end: Int): String = _native
+fn _text_part(text: String, start: Int, end: Int): String = _native // in characters
+fn _text_replace(text: String, old: String, by: String): String = _native
+fn _text_is_whole(text: String, bits: Int): Boolean = _native
+fn _text_to_whole(text: String): Long = _native
+fn _text_is_decimal(text: String): Boolean = _native
+fn _text_to_decimal(text: String): Double = _native
+fn _character_is_digit(character: Char): Boolean = _native
+fn _character_is_letter(character: Char): Boolean = _native
+fn _character_is_space(character: Char): Boolean = _native
+fn _character_upper(character: Char): Char = _native
+fn _character_lower(character: Char): Char = _native

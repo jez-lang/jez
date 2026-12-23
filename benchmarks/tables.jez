@@ -1,0 +1,29 @@
+// Counts numbers and words in maps, and looks them up again.
+fn increased(count: Int+): Int = count match {
+  case Some(n) => n + 1
+  case None    => 1
+}
+
+fn round(words: Vector[String]): Int = {
+  vl counts = MtMap[Int, Int]()
+  mt next = 1
+  for (_ : 0 until 300000) {
+    next = (next * 1103515 + 12345) % 1000003
+    vl key = next % 50000
+    counts[key] = increased(counts.get(key))
+  }
+  for (i : 0 until 50000 by 3) counts.remove(i)
+  mt result = counts.size
+  for (i : 0 until 50000) if (counts.contains(i)) result += counts[i]
+
+  vl wordCounts = MtMap[String, Int]()
+  for (_ : 0 until 10, word : words) wordCounts[word] = increased(wordCounts.get(word))
+  vl seen = MtSet[String]()
+  for ((word, count) : wordCounts) if (count > 10) seen.add(word)
+  result + wordCounts.size + seen.size
+}
+
+fn main(): Unit = {
+  vl words = (0 until 20000).map(i => "word ${i * 7919 % 15013}")
+  for (_ : 0 until 40) print(round(words))
+}

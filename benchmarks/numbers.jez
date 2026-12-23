@@ -1,0 +1,14 @@
+// Adds numbers to a collection one by one, and takes them through several methods.
+fn round(): Long = {
+  vl numbers = MtVector[Int]()
+  mt next = 1
+  for (_ : 0 until 300000) {
+    next = (next * 1103515 + 12345) % 1000003
+    numbers.add(next)
+  }
+  vl even = numbers.toVector.map(_ / 3).filter(_ % 2 == 0)
+  vl products = even.zip(even.reversed).map(pair => pair[0].toLong * pair[1].toLong)
+  products.sum + even.max.toLong + even.count(_ > 1000).toLong
+}
+
+fn main(): Unit = for (_ : 0 until 40) print(round())

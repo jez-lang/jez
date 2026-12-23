@@ -59,7 +59,7 @@ class TyperSuite extends munit.FunSuite:
   // Arrays, strings and loops
   testBodyError("vl x = «Array", "'Array' is a type. Create a value with parentheses")
   testBodyError("vl x = «Array()", "can't tell which type 'T' stands for here. Write the type of the value")
-  testBodyError("vl x = «Array(1, true)", "the elements of this array have different types, Int and Boolean")
+  testBodyError("vl x = «Array(1, true)", "the elements of this collection have different types, Int and Boolean")
   testBodyError("vl x: Array[Int] = Array(1, «true)", "expected Int, found Boolean")
   testBodyError("vl x = «Array.of(1)", "'Array' has no 'of'")
   testBodyError("vl x = Array.fill(«1.5, 0)", "expected Int, found Double. Convert it with '.toInt'")
@@ -127,14 +127,10 @@ class TyperSuite extends munit.FunSuite:
   testError("«fn main(a: Int): Unit = ()", "a 'main' with parameters can't be compiled yet")
 
   // Parts of jez that come later
-  testBodyError("vl x = «for (i : 0 to 5) yield i", "'yield' over a range can't be compiled yet")
   testBodyError("vl x = «0L to 5", "a range of Long outside 'for' can't be compiled yet")
-  testBodyError("vl x = «(1, 2)", "a tuple can't be compiled yet")
   testBodyError("«fn f(): Int = 1", "a function inside a function can't be compiled yet")
-  testBodyError("«List(1)", "'List' can't be compiled yet")
   testError("fn main(): Unit = ()\nfn f(a: «Byte): Int = 1", "the type 'Byte' can't be compiled yet")
   testError("fn main(): Unit = ()\n«object P { fn f(): Int = 1 }", "an object can't be compiled yet")
-  testError("fn main(): Unit = ()\nfn f[T: «Ordered](a: T): Int = 1", "the type 'Ordered' can't be compiled yet")
   testError("fn main(): Unit = ()\nfn f(«a: Int*): Int = 1", "a parameter with '*' can't be compiled yet")
 
   /** The code becomes the body of `main`, next to a few types. */
@@ -234,7 +230,7 @@ class TyperSuite extends munit.FunSuite:
   testDataError("vl x = «shape() match { case Shape.Empty => 1; case _ => true }", "the cases of this 'match' have different types, Int and Boolean")
   testDataError("vl x: Int = shape() match { case Shape.Empty => 1; case _ => «true }", "expected Int, found Boolean")
   testDataError("vl «Shape.Rect(w, h) = shape()", "this pattern doesn't fit every value. Use 'match'")
-  testDataError("shape() match { case «(a, b) => 1; case _ => 2 }", "a tuple pattern can't be compiled yet")
+  testDataError("shape() match { case «(a, b) => 1; case _ => 2 }", "this pattern fits (_, _), but the value is Shape")
 
   // Generics
   testDataError("vl x = «Opt.None", "can't tell which type 'T' stands for here. Write the type of the value")

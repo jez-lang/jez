@@ -2,6 +2,7 @@
 
 #ifdef __APPLE__
 #include <malloc/malloc.h>
+#include <sys/random.h>
 #else
 #include <malloc.h>
 #endif
@@ -11,6 +12,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 // Where the functions below write to: the standard output, or the text that is
 // being put together between `jez_begin_text` and `jez_end_text`.
@@ -384,7 +387,12 @@ int32_t jez_character_at(const Text *text, int32_t index) {
 }
 
 bool jez_text_equal(const Text *a, const Text *b) {
-  return a == b || (a->length == b->length && memcmp(a->bytes, b->bytes, (size_t)a->length) == 0);
+  if (a == b) return true;
+  int32_t length = a->length;
+  if (length != b->length) return false;
+  if (length < 8 || length > 16) return memcmp(a->bytes, b->bytes, (size_t)length) == 0;
+  // Two parts that can overlap.
+  return ((read_8(a->bytes) ^ read_8(b->bytes)) | (read_8(a->bytes + length - 8) ^ read_8(b->bytes + length - 8))) == 0;
 }
 
 // Returns a negative number, 0 or a positive number. The order of the bytes is the order of the characters.
@@ -402,6 +410,26 @@ static int64_t large_room(Text *text) {
 #endif
 }
 
+// Like memcpy, but faster for a few bytes.
+static inline void copy_bytes(char *to, const char *from, size_t length) {
+  if (length > 16) {
+    memcpy(to, from, length);
+  } else if (length >= 8) {
+    uint64_t first = read_8(from), last = read_8(from + length - 8);
+    memcpy(to, &first, 8);
+    memcpy(to + length - 8, &last, 8);
+  } else if (length >= 4) {
+    uint32_t first = read_4(from), last = read_4(from + length - 4);
+    memcpy(to, &first, 4);
+    memcpy(to + length - 4, &last, 4);
+  } else if (length > 0) {
+    char first = from[0], middle = from[length / 2], last = from[length - 1];
+    to[0] = first;
+    to[length / 2] = middle;
+    to[length - 1] = last;
+  }
+}
+
 // Takes over `a`. If nothing else refers to it, the bytes are added at its end,
 // with some room for more, so that adding to a text again and again stays fast.
 static inline Text *add_bytes(Text *a, const char *bytes, int32_t more, int32_t characters) {
@@ -411,7 +439,7 @@ static inline Text *add_bytes(Text *a, const char *bytes, int32_t more, int32_t 
   bool is_only = a->references == 1;
   int64_t room = !is_only ? 0 : is_small(before) ? (before + 15) / 16 * 16 : large_room(a);
   if (after <= room) {
-    memcpy(a->bytes + a->length, bytes, (size_t)more);
+    copy_bytes(a->bytes + a->length, bytes, (size_t)more);
     a->length = (int32_t)length;
     a->characters += characters;
     return a;
@@ -423,8 +451,8 @@ static inline Text *add_bytes(Text *a, const char *bytes, int32_t more, int32_t 
   } else {
     joined = new_text(length, (int64_t)a->characters + characters);
   }
-  memcpy(joined->bytes, a->bytes, (size_t)a->length);
-  memcpy(joined->bytes + a->length, bytes, (size_t)more);
+  copy_bytes(joined->bytes, a->bytes, (size_t)a->length);
+  copy_bytes(joined->bytes + a->length, bytes, (size_t)more);
   if (is_only)
     jez_release_sized(a, before);
   else
@@ -445,4 +473,206 @@ Text *jez_text_join_character(Text *a, int32_t c) {
   char bytes[4];
   size_t length = encode(c, bytes);
   return add_bytes(a, bytes, (int32_t)length, 1);
+}
+
+
+static Text *text_of(const char *bytes, int64_t length) {
+  Text *text = new_text(length, count_characters(bytes, (size_t)length));
+  if (length > 0) memcpy(text->bytes, bytes, (size_t)length);
+  return text;
+}
+
+// Different for every run of a program, so that nobody can prepare many texts with the same hash.
+static uint64_t hash_seed;
+
+__attribute__((constructor)) static void choose_seed(void) {
+  if (getentropy(&hash_seed, sizeof hash_seed) != 0) hash_seed = (uint64_t)time(NULL);
+}
+
+// Equal texts have the same hash.
+int32_t jez_text_hash(const Text *text) { return (int32_t)hash_bytes(text->bytes, (uint64_t)text->length, hash_seed); }
+
+int32_t jez_decimal_hash(double value) {
+  if (value == 0) return 0; // also for -0.0, which is equal to 0.0
+  uint64_t bits;
+  memcpy(&bits, &value, sizeof bits);
+  return (int32_t)mixed(bits ^ hash_secret[0], hash_secret[1]);
+}
+
+// The functions that jez's library calls. Positions are in bytes, except where it says something else.
+
+_Noreturn void jez_stop_with(const Text *place, const Text *message) {
+  fflush(stdout);
+  fwrite(place->bytes, 1, (size_t)place->length, stderr);
+  jez_stop(message->bytes, message->length);
+}
+
+_Noreturn void jez_stop_with_index(const Text *place, int32_t index, int32_t size) {
+  jez_stop_at_index(place->bytes, place->length, index, size);
+}
+
+int32_t jez_text_bytes(const Text *text) { return text->length; }
+
+// Counts the characters that start before a position.
+int32_t jez_text_characters(const Text *text, int32_t end) {
+  return text->characters == text->length ? end : count_characters(text->bytes, (size_t)end);
+}
+
+Text *jez_text_cut(const Text *text, int32_t start, int32_t end) { return text_of(text->bytes + start, end - start); }
+
+// The position of a character. The position after the last one is that of the end.
+static int32_t position_of(const Text *text, int32_t index) {
+  if (text->characters == text->length) return index;
+  int32_t position = 0;
+  for (; position < text->length; position++)
+    if ((text->bytes[position] & 0xC0) != 0x80 && index-- == 0) break;
+  return position;
+}
+
+// The characters from the index `start` up to the index `end`, as far as they exist.
+Text *jez_text_part(const Text *text, int32_t start, int32_t end) {
+  if (start < 0) start = 0;
+  if (end > text->characters) end = text->characters;
+  if (start >= end) return new_text(0, 0);
+  int32_t first = position_of(text, start);
+  int32_t last = position_of(text, end);
+  Text *part = new_text(last - first, end - start);
+  memcpy(part->bytes, text->bytes + first, (size_t)(last - first));
+  return part;
+}
+
+// Returns -1 if the part isn't there. An empty part is everywhere.
+int32_t jez_text_find(const Text *text, const Text *part, int32_t start) {
+  if (part->length == 0) return start;
+  const char *from = text->bytes + start;
+  const char *end = text->bytes + text->length;
+  while (end - from >= part->length) {
+    from = memchr(from, part->bytes[0], (size_t)(end - from - part->length + 1));
+    if (from == NULL) return -1;
+    if (memcmp(from, part->bytes, (size_t)part->length) == 0) return (int32_t)(from - text->bytes);
+    from++;
+  }
+  return -1;
+}
+
+bool jez_text_starts(const Text *text, const Text *part) {
+  return text->length >= part->length && memcmp(text->bytes, part->bytes, (size_t)part->length) == 0;
+}
+
+bool jez_text_ends(const Text *text, const Text *part) {
+  int32_t start = text->length - part->length;
+  return start >= 0 && memcmp(text->bytes + start, part->bytes, (size_t)part->length) == 0;
+}
+
+static Text *in_other_case(const Text *text, int32_t (*change)(int32_t)) {
+  jez_begin_text();
+  for (int32_t i = 0; i < text->length; i++)
+    if ((text->bytes[i] & 0xC0) != 0x80) jez_write_character(change(jez_character_from(text, i)));
+  return jez_end_text();
+}
+
+Text *jez_text_upper(const Text *text) { return in_other_case(text, jez_character_upper); }
+
+Text *jez_text_lower(const Text *text) { return in_other_case(text, jez_character_lower); }
+
+Text *jez_text_trim(const Text *text) {
+  int32_t start = 0;
+  int32_t end = text->length;
+  while (start < end) {
+    if ((text->bytes[start] & 0xC0) != 0x80 && !jez_character_is_space(jez_character_from(text, start))) break;
+    start++;
+  }
+  while (start < end) {
+    int32_t last = end - 1;
+    while ((text->bytes[last] & 0xC0) == 0x80) last--;
+    if (!jez_character_is_space(jez_character_from(text, last))) break;
+    end = last;
+  }
+  return text_of(text->bytes + start, end - start);
+}
+
+Text *jez_text_replace(const Text *text, const Text *old, const Text *by) {
+  jez_begin_text();
+  int32_t position = 0;
+  if (old->length == 0) {
+    // There is an empty text before every character and at the end.
+    for (; position < text->length; position++) {
+      if ((text->bytes[position] & 0xC0) != 0x80) jez_write_string(by);
+      put_char(text->bytes[position]);
+    }
+    jez_write_string(by);
+    return jez_end_text();
+  }
+  for (;;) {
+    int32_t found = jez_text_find(text, old, position);
+    if (found < 0) break;
+    put(text->bytes + position, (size_t)(found - position));
+    jez_write_string(by);
+    position = found + old->length;
+  }
+  put(text->bytes + position, (size_t)(text->length - position));
+  return jez_end_text();
+}
+
+static bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+// Reads a whole number that takes up the whole text. Returns false if there is none, or if it is too large.
+static bool read_whole(const Text *text, int32_t bits, int64_t *result) {
+  int32_t position = text->length > 0 && (text->bytes[0] == '-' || text->bytes[0] == '+');
+  bool is_negative = position == 1 && text->bytes[0] == '-';
+  if (position == text->length) return false;
+  uint64_t largest = ((uint64_t)1 << (bits - 1)) - !is_negative;
+  uint64_t value = 0;
+  for (; position < text->length; position++) {
+    if (!is_digit(text->bytes[position])) return false;
+    uint64_t digit = (uint64_t)(text->bytes[position] - '0');
+    if (value > (largest - digit) / 10) return false;
+    value = value * 10 + digit;
+  }
+  *result = (int64_t)(is_negative ? 0 - value : value);
+  return true;
+}
+
+bool jez_text_is_whole(const Text *text, int32_t bits) {
+  int64_t result;
+  return read_whole(text, bits, &result);
+}
+
+int64_t jez_text_to_whole(const Text *text) {
+  int64_t result = 0;
+  read_whole(text, 64, &result);
+  return result;
+}
+
+// Whether the text is a number as jez writes it, or one like it.
+bool jez_text_is_decimal(const Text *text) {
+  const char *at = text->bytes;
+  const char *end = at + text->length;
+  if (at < end && (*at == '-' || *at == '+')) at++;
+  size_t left = (size_t)(end - at);
+  if ((left == 8 && memcmp(at, "Infinity", 8) == 0) || (left == 3 && memcmp(at, "NaN", 3) == 0)) return true;
+  int digits = 0;
+  for (; at < end && is_digit(*at); at++) digits = 1;
+  if (at < end && *at == '.')
+    for (at++; at < end && is_digit(*at); at++) digits = 1;
+  if (digits == 0) return false;
+  if (at < end && (*at == 'e' || *at == 'E')) {
+    at++;
+    if (at < end && (*at == '-' || *at == '+')) at++;
+    if (at == end) return false;
+    while (at < end && is_digit(*at)) at++;
+  }
+  return at == end;
+}
+
+double jez_text_to_decimal(const Text *text) {
+  char small[64];
+  // C needs a 0 at the end.
+  char *copy = text->length < (int32_t)sizeof small ? small : malloc((size_t)text->length + 1);
+  if (copy == NULL) out_of_memory();
+  memcpy(copy, text->bytes, (size_t)text->length);
+  copy[text->length] = 0;
+  double result = strtod(copy, NULL);
+  if (copy != small) free(copy);
+  return result;
 }

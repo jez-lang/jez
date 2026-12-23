@@ -145,6 +145,9 @@ enum Expr extends Statement:
     * At least one is present.
     */
   case Brackets(target: Expr, index: Option[Expr], typeArgs: Option[List[Type]])(using val span: Span)
+
+  /** `start:end:step` in brackets, as in Python. */
+  case Slice(start: Option[Expr], end: Option[Expr], step: Option[Expr])(using val span: Span)
   case Tuple(elements: List[Expr])(using val span: Span)
 
   /** `-`, `!` or `~` before a value. */
