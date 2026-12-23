@@ -37,7 +37,7 @@ class ObjectSuite extends ProgramChecks:
       |  print("${Empty() == Empty()} $a ${Empty()}")
       |}
       |""".stripMargin
-  )("7 7 5 2", "218", "11 false", "true false true false", "false Counter Empty")
+  )("7 7 5 2", "218", "11 false", "true false true false", "false Counter@# Empty@#")
 
   testProgram(
     "a class body runs when an object is created",
@@ -90,9 +90,8 @@ class ObjectSuite extends ProgramChecks:
       |  vl s = Stack(0)
       |  s.push(1).push(2).push(3)
       |  print("${s.pop()} ${s.size}")
-      |  mt sum = 0
-      |  s.each(x => sum = sum * 10 + x)
-      |  print(sum)
+      |  s.each(x => printch("$x "))
+      |  print()
       |  print("${s.pop()} ${s.pop()} ${s.pop()}")
       |  vl p = Pair(1, 2)
       |  p[0] = 5
@@ -107,7 +106,7 @@ class ObjectSuite extends ProgramChecks:
       |  print(stacks.pop().pop())
       |}
       |""".stripMargin
-  )("3 2", "21", "2 1 0", "index", "5 9 true false", "3", "4")
+  )("3 2", "2 1 ", "2 1 0", "index", "5 9 true false", "3", "4")
 
   private val shapes =
     """trait Named { fn id: Int }
@@ -162,7 +161,7 @@ class ObjectSuite extends ProgramChecks:
         |}
         |""".stripMargin
   )(
-    "1: 6.0 false", "2: 8.0 true", "2: 18.0 true", "112.0", "231: 26.0 true", "231 2 4.5 247", "Group(Group(Square, Small), Circle(1.0, 1))",
+    "1: 6.0 false", "2: 8.0 true", "2: 18.0 true", "112.0", "231: 26.0 true", "231 2 4.5 247", "Group(Group(Square@#, Small), Circle(1.0, 1))",
     "true", "true false true false", "13.0"
   )
 
@@ -218,6 +217,52 @@ class ObjectSuite extends ProgramChecks:
   )("1", "true", "1.0", "true", "3", "3")
 
   testProgram(
+    "super calls the method that is replaced",
+    """trait Greeter {
+      |  fn id: Int = 1
+      |  fn greet(times: Int = 2): Unit = { mt i = 0; while (i < times) { print("hi $id"); i += 1 } }
+      |  fn map[T](f: Int => T): T = f(id)
+      |}
+      |trait Polite extends Greeter { override fn greet(times: Int): Unit = { print("good day"); super.greet(times) } }
+      |trait Robot { fn greet(times: Int): Unit = print("beep $times") }
+      |class Both extends Polite, Robot {
+      |  override fn id: Int = super.id + 10
+      |  override fn greet(times: Int): Unit = {
+      |    super[Robot].greet(times)
+      |    super[Polite].greet(1)
+      |    vl later = super[Robot].greet
+      |    vl again = () => super[Robot].greet(8)
+      |    later(9)
+      |    again()
+      |  }
+      |  override fn map[T](f: Int => T): T = { super.map(x => print("map $x")); super.map[T](f) }
+      |}
+      |record Shy(n: Int) extends Greeter { override fn greet(times: Int): Unit = super.greet() }
+      |fn main(): Unit = {
+      |  vl g: Greeter = Both()
+      |  g.greet(3)
+      |  print(g.map(_ * 2))
+      |  Shy(5).greet(7)
+      |}
+      |""".stripMargin
+  )("beep 3", "good day", "hi 11", "beep 9", "beep 8", "map 11", "22", "hi 1", "hi 1")
+
+  test("the hash of an object tells it apart and doesn't change") {
+    val source =
+      """class Node(vl next: Int)
+        |record Two(a: Node, b: Node)
+        |fn main(): Unit = { vl a = Node(1); print(a); print(a); print(Node(1)); print(Two(a, Node(2))) }
+        |""".stripMargin
+    for mode <- BuildMode.values do
+      val hash = "Node@[0-9a-f]{8}".r
+      val hashes = hash.findAllIn(run(source, mode).output).toList
+      assertEquals(hashes.length, 5)
+      assertEquals(hashes.take(2).toSet + hashes(3), Set(hashes.head))
+      assertEquals(hashes.distinct.length, if mode == BuildMode.Development then 3 else hashes.distinct.length)
+      assertNotEquals(hashes(4), hashes.head)
+  }
+
+  testProgram(
     "functions and traits fit together",
     shapes +
       """trait Visitor { fn visit(s: Shape): Unit }
@@ -243,6 +288,7 @@ class ObjectSuite extends ProgramChecks:
       |trait Thing { fn poke(o: Owner): Int; fn n: Int }
       |class Leaf(vl n: Int) extends Thing { fn poke(o: Owner): Int = { o.thing = Leaf(n + 1); o.list = End; n } }
       |record Rec(n: Int, inner: Chain[Int]) extends Thing { fn poke(o: Owner): Int = { o.thing = Leaf(0); inner match { case Link(a, Link(b, _)) => { o.list = End; a * 100 + b + n }; case _ => n } } }
+      |class Sum(mt n: Int)
       |class Owner(mt thing: Thing, mt list: Chain[Thing]) {
       |  fn go(): Int = thing.poke(this) + thing.n
       |  fn walk(f: Thing => Int): Int = list match { case Link(h, t) => { list = t; vl r = f(h); r * 10 + walk(f) + h.n }; case End => 0 }
@@ -274,18 +320,18 @@ class ObjectSuite extends ProgramChecks:
       |  vl t = Tree(None, None, 50)
       |  mt i = 0
       |  while (i < 30) { t.add(i * 37 % 101); i += 1 }
-      |  mt acc = 0
-      |  t.each(k => acc = (acc * 3 + k) % 10007)
-      |  print(acc)
-      |  t.cut() match { case Some(x) => x.each(k => acc += k); case None => print("none") }
+      |  vl acc = Sum(0)
+      |  t.each(k => acc.n = (acc.n * 3 + k) % 10007)
+      |  print(acc.n)
+      |  t.cut() match { case Some(x) => x.each(k => acc.n += k); case None => print("none") }
       |  t.cut()
-      |  print(acc)
-      |  mt s: Thing = Leaf(1)
-      |  vl set = (x: Thing) => { vl was = s; s = x; was }
+      |  print(acc.n)
+      |  vl spare = Owner(Leaf(1), End)
+      |  vl set = (x: Thing) => { vl was = spare.thing; spare.thing = x; was }
       |  print(set(set(Rec(5, chain(3)))).n)
-      |  s = cond(true, () => s, () => set(s))
-      |  print(cond(false, () => s, () => set(Leaf(12))).n + s.n)
-      |  print(rec(Owner(s, End), 100000))
+      |  spare.thing = cond(true, () => spare.thing, () => set(spare.thing))
+      |  print(cond(false, () => spare.thing, () => set(Leaf(12))).n + spare.thing.n)
+      |  print(rec(Owner(spare.thing, End), 100000))
       |  mt f: Int => Int = x => x
       |  i = 0
       |  while (i < 5) { vl g = f; vl k = i; f = x => g(x) + k * x; i += 1 }
@@ -297,7 +343,7 @@ class ObjectSuite extends ProgramChecks:
       |  print("${own.thing.n} ${own.list}")
       |}
       |""".stripMargin
-  )("3", "507", "3031", "0", "8", "85", "5 Link(Rec(8, Link(2, Link(1, End))), End)", "1130", "1478", "5", "13", "1", "22", "5 Link(Leaf, End)")
+  )("3", "507", "3031", "0", "8", "85", "5 Link(Rec(8, Link(2, Link(1, End))), End)", "1130", "1478", "5", "13", "1", "22", "5 Link(Leaf@#, End)")
 
   testProgram(
     "less common forms",

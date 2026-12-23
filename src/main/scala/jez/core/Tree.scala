@@ -138,6 +138,9 @@ enum Expr:
   case Write(value: Expr)
   case WriteText(text: String)
 
+  /** Writes 8 hexadecimal digits that tell the boxed data at `place` apart from other data that exists at the time. */
+  case WriteIdentity(place: Expr)
+
   /** Ends the program with status 1, after writing `message` to the standard
     * error. Its type is `Unit`, so that it can stand in a branch without a result.
     */

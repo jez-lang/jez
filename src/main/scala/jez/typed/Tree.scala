@@ -26,9 +26,16 @@ object Expr:
   /** `typeArgs` belong to the function's `typeParams`. `receiver` is what a
     * method is called on. `args` are in the order in which they are written.
     * Parameters without one use their default. A trait's method stands for the
-    * one that the receiver's type has instead, if there is one.
+    * one that the receiver's type has instead, if there is one, unless
+    * `isExact` is set, as `super` does.
     */
-  final case class Call(function: Signature, typeArgs: List[Type], receiver: Option[Expr], args: List[Argument]) extends Expr:
+  final case class Call(
+      function: Signature,
+      typeArgs: List[Type],
+      receiver: Option[Expr],
+      args: List[Argument],
+      isExact: Boolean
+  ) extends Expr:
     def tpe = function.result.replace(function.typeParams.zip(typeArgs).toMap)
 
   /** Creates a record, an enum value or an object of a class. `args` are as in `Call`. */

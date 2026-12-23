@@ -26,6 +26,15 @@ void jez_write_int64(int64_t value) {
   fwrite(start, 1, (size_t)(buffer + sizeof buffer - start), stdout);
 }
 
+// Writes a hash of an object's address. Objects start at a multiple of 16, and
+// each step can be undone, so two objects within 64 GB never get the same hash.
+void jez_write_identity(const void *data) {
+  uint32_t hash = (uint32_t)((uintptr_t)data >> 4);
+  hash = (hash ^ hash >> 16) * 0x45d9f3bu;
+  hash = (hash ^ hash >> 16) * 0x45d9f3bu;
+  printf("%08x", hash ^ hash >> 16);
+}
+
 // Writes a positive number the way Scala does, given as `%e` text such as "1.250e+03".
 // Numbers from 0.001 up to 10 million are written out, and others get an exponent.
 static void write_scientific(char *text) {

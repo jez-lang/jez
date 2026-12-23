@@ -23,9 +23,9 @@ enum Chain[T] {
     case End              => start
   }
 
-  fn each(f: T => Unit): Unit = this match {
-    case Link(head, tail) => { f(head); tail.each(f) }
-    case End              => ()
+  fn total(f: T => Int, result: Long): Long = this match {
+    case Link(head, tail) => tail.total(f, result + f(head).toLong)
+    case End              => result
   }
 }
 
@@ -47,7 +47,7 @@ fn round(): Long = {
     vl n = i
     vl changed = chain.mapped(x => x * 3 + n, End).filtered(_ % 2 == 0, End)
     total += changed.fold(0L, (sum, x) => sum + x.toLong)
-    chain.each(x => total += (x ^ n).toLong)
+    total += chain.total(x => x ^ n, 0)
     i += 1
   }
   total

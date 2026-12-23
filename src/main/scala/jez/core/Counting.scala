@@ -156,6 +156,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.Field(place, caseIndex, index) => all(fieldType(place, caseIndex, index), place)
       case Expr.Load(place, caseIndex, index)  => all(fieldType(place, caseIndex, index), place)
       case Expr.Store(place, _, _, value)      => all(Type.Unit, place, value)
+      case Expr.WriteIdentity(place)           => all(Type.Unit, place)
       case Expr.Same(left, right)              => all(Type.Bool, left, right)
       case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted
 
@@ -200,7 +201,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
         keepBorrowed(expr)
         Expr.Keep(expr)
 
-    case Expr.Field(_, _, _) | Expr.Load(_, _, _) | Expr.CaseOf(_) | Expr.Same(_, _) =>
+    case Expr.Field(_, _, _) | Expr.Load(_, _, _) | Expr.CaseOf(_) | Expr.Same(_, _) | Expr.WriteIdentity(_) =>
       val finished = facts(expr).owned -- after
       val read =
         if isCounted(expr) then
@@ -392,6 +393,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.Field(place, caseIndex, index)    => Expr.Field(change(place), caseIndex, index)
       case Expr.Load(place, caseIndex, index)     => Expr.Load(change(place), caseIndex, index)
       case Expr.Store(place, caseIndex, index, value) => Expr.Store(change(place), caseIndex, index, change(value))
+      case Expr.WriteIdentity(place)              => Expr.WriteIdentity(change(place))
       case Expr.Same(left, right)                 => Expr.Same(change(left), change(right))
       case Expr.CaseOf(place)                     => Expr.CaseOf(change(place))
       case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted

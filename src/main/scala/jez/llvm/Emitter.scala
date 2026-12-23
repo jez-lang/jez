@@ -47,6 +47,7 @@ object Emitter:
       "declare void @jez_write_text(ptr, i64)",
       "declare void @jez_write_bool(i1 zeroext)",
       "declare void @jez_write_int64(i64)",
+      "declare void @jez_write_identity(ptr)",
       "declare void @jez_write_float32(float)",
       "declare void @jez_write_float64(double)",
       "declare void @jez_stop(ptr, i64) cold noreturn",
@@ -445,6 +446,10 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
     case Expr.WriteText(text) =>
       line(s"call void @jez_write_text(${texts.arguments(text)})")
+      unit
+
+    case Expr.WriteIdentity(place) =>
+      line(s"call void @jez_write_identity(${expr(place, locals).typed})")
       unit
 
     case Expr.Stop(message) =>

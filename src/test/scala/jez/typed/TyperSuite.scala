@@ -246,6 +246,9 @@ class TyperSuite extends munit.FunSuite:
   testDataError("vl f = () => 1; print(«Pair(f, 1))", "a function can't be printed")
   testDataError("vl f = () => 1; print(«f == f)", "functions can't be compared")
 
+  testDataError("mt n = 0; vl f = () => «n += 1", "a function value can't change 'n', because it is defined outside it")
+  testDataError("vl f = (x: Int) => { mt n = x; vl g = () => «n = 1; n }", "a function value can't change 'n', because it is defined outside it")
+
   // Classes and traits
   private val named = "trait Named { fn id: Int }\ntrait Loud { fn hi(n: Int): Int = n }\nclass User(vl id: Int, age: Int, mt level: Int, private mt pin: Int = 0) extends Named, Loud"
 
@@ -289,6 +292,10 @@ class TyperSuite extends munit.FunSuite:
   testDefinitionError("class X { mt a = 1; vl f = () => «a }", "'a' can change, so a function can't use it before every field has a value")
   testDefinitionError("class X { «weak mt a = 1 }", "'weak' can't be compiled yet")
   testDefinitionError("class X { vl a = Y().b }\nclass Y { vl b = «X().a }", "the type of 'a' depends on itself here. Write it after the name")
+  testDefinitionError("class X extends A, B { override fn f(x: Int): Int = «super.f(x) }", "several traits have a finished 'f'. Write 'super[A].f' or 'super[B].f'")
+  testDefinitionError("class X extends C { fn g: Double = «super.g }", "no trait of 'X' has a finished 'g'")
+  testDefinitionError("class X extends A { fn g: Int = «super[B].f(1) }", "'X' doesn't extend 'B' directly")
+  testDefinitionError("fn h(): Int = «super.f(1)", "'super' can only be used in a method")
   testDefinitionError("class X[out T](mt x: «T)", out)
   testDefinitionError("trait X[out T] { fn f(g: T => Int): Int; fn h(x: «T): Int }", out)
 

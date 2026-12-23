@@ -102,40 +102,31 @@ class FunctionSuite extends ProgramChecks:
   )
 
   testProgram(
-    "a function value and the code around it share an 'mt'",
+    "a function value keeps the value that an outside 'mt' has when it is created, and changes its own",
     chain +
-      """fn counter(): () => Int = {
-        |  mt n = 0
-        |  () => { n += 1; n }
-        |}
-        |fn main(): Unit = {
-        |  mt sum = 0
-        |  upTo(4).each(x => sum += x)
-        |  print(sum)
-        |  vl a = counter()
-        |  vl b = counter()
-        |  a(); a()
-        |  print("${a()} ${b()}")
+      """fn main(): Unit = {
         |  mt kept: Chain[Int] = End
-        |  vl add: Int => Unit = x => { kept = Link(x, kept) }
-        |  add(1); add(2)
+        |  mt i = 0
+        |  vl early = () => kept.fold(i, _ + _)
+        |  while (i < 3) { i += 1; kept = Link(i, kept) }
+        |  vl read = () => () => kept.fold(i, _ + _)
         |  vl before = kept
         |  kept = kept.map(_ * 10)
-        |  add(3)
-        |  print("$kept $before")
-        |  mt i = 0
-        |  mt last: () => Int = () => -1
-        |  while (i < 3) {
-        |    mt own = i
-        |    vl previous = last
-        |    last = () => { own += 1; own * 10 + previous() }
-        |    i += 1
+        |  i = 100
+        |  print("${early()} ${read()()} $kept $before")
+        |  i = 3
+        |  vl count = (n: Int) => {
+        |    mt own = n
+        |    mt sum = 0
+        |    while (own > 0) { sum += own * i; own -= 1 }
+        |    vl again = () => own + sum
+        |    own = 1000
+        |    again()
         |  }
-        |  print(last())
-        |  print(last())
+        |  print(count(3) + count(4))
         |}
         |""".stripMargin
-  )("10", "3 1", "Link(3, Link(20, Link(10, End))) Link(2, Link(1, End))", "59", "89")
+  )("0 9 Link(30, Link(20, Link(10, End))) Link(3, Link(2, Link(1, End)))", "48")
 
   testProgram(
     "function values keep what they use, and free it",
@@ -143,7 +134,12 @@ class FunctionSuite extends ProgramChecks:
       """fn keep(xs: Chain[Int], n: Int): Int => Chain[Int] = x => xs.map(y => y * x + n)
         |fn loop(f: Int => Int, n: Int): Int = if (n == 0) f(0) else loop(x => n, n - 1)
         |fn many(a: Double, b: Double, c: Double, d: Double, e: Double): Double => Double = x => a + b + c + d + e + x
+        |class Counter { mt n = 0; fn add(by: Int): Unit = n += by; fn adder: Int => Unit = x => n += x }
         |fn main(): Unit = {
+        |  vl counter = Counter()
+        |  upTo(4).each(x => { printch("$x "); counter.add(x) })
+        |  upTo(4).each(counter.adder)
+        |  print(counter.n)
         |  vl f = keep(upTo(3), 1)
         |  print(f(2))
         |  print(f(3))
@@ -156,4 +152,4 @@ class FunctionSuite extends ProgramChecks:
         |  print(fs.map(f => f(10)))
         |}
         |""".stripMargin
-  )("Link(3, Link(5, Link(7, End)))", "Link(4, Link(7, Link(10, End)))", "1", "43.0", "Link(15.0, Link(20.0, End))")
+  )("1 2 3 4 20", "Link(3, Link(5, Link(7, End)))", "Link(4, Link(7, Link(10, End)))", "1", "43.0", "Link(15.0, Link(20.0, End))")

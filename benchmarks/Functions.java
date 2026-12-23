@@ -1,7 +1,7 @@
 import java.util.function.BiFunction;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 
 class Functions {
   // Java doesn't turn tail calls into loops, so these methods are loops.
@@ -46,12 +46,14 @@ class Functions {
       return result;
     }
 
-    default void each(Consumer<T> f) {
+    default long total(ToIntFunction<T> f) {
+      long result = 0;
       Chain<T> rest = this;
       while (rest instanceof Link<T>(T head, Chain<T> tail)) {
-        f.accept(head);
+        result += f.applyAsInt(head);
         rest = tail;
       }
+      return result;
     }
   }
 
@@ -66,14 +68,14 @@ class Functions {
 
   static long round() {
     Chain<Integer> chain = numbers(10000);
-    long[] total = {0}; // a Java lambda can't change a local variable
+    long total = 0;
     for (int i = 0; i < 50; i++) {
       int n = i;
       Chain<Integer> changed = chain.mapped(x -> x * 3 + n).filtered(x -> x % 2 == 0);
-      total[0] += changed.fold(0L, (sum, x) -> sum + x);
-      chain.each(x -> total[0] += x ^ n);
+      total += changed.fold(0L, (sum, x) -> sum + x);
+      total += chain.total(x -> x ^ n);
     }
-    return total[0];
+    return total;
   }
 
   public static void main(String[] args) { Rounds.run(40, Functions::round); }

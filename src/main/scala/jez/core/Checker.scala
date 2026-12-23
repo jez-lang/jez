@@ -174,6 +174,10 @@ object Checker:
             case _                        => ()
         Some(Type.Unit)
 
+      case Expr.WriteIdentity(place) =>
+        for layout <- layoutAt(place, locals) if !layout.boxed do problems += s"'${layout.name}' is not on the heap"
+        Some(Type.Unit)
+
       case Expr.WriteText(_) | Expr.Stop(_) => Some(Type.Unit)
 
       case Expr.Call(name, args) =>

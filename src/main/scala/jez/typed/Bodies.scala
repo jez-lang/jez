@@ -22,6 +22,8 @@ private enum Entry:
   * `self` is `this`, which only methods have. `placeholders` are the
   * parameters that `_` stands for. `unfinished` is set in a class body until
   * every field has a value, and holds the variables of the changeable fields.
+  * `outside` holds the changeable variables around the closest function value,
+  * which can read them but not change them.
   */
 private final case class Scope(
     names: Map[String, Entry],
@@ -29,7 +31,8 @@ private final case class Scope(
     owner: Option[DataType],
     self: Option[Variable],
     placeholders: List[Variable] = Nil,
-    unfinished: Option[Set[Variable]] = None
+    unfinished: Option[Set[Variable]] = None,
+    outside: Set[Variable] = Set.empty
 )
 
 private object Bodies:
@@ -101,7 +104,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
   /** What an expression refers to when it names a definition or a member. */
   private enum Meaning:
     case Value(expr: Expr)
-    case Function(function: Signature, receiver: Option[Expr])
+    case Function(function: Signature, receiver: Option[Expr], isExact: Boolean)
     case Create(dataCase: DataCase)
     case Copy(receiver: Expr, data: Type.Data)
     case Print(endsLine: Boolean)
@@ -277,7 +280,8 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case other                                                                 => other
     }
     val inner = named.map((name, variable, _) => name -> (if variable.tpe.known == Type.Unknown then Entry.Broken else Entry.Defined(variable)))
-    val result = body(variables, neededResult, scope.copy(names = outer ++ inner))
+    val changeable = scope.names.values.collect { case Entry.Defined(variable) if variable.mutable => variable }.toSet
+    val result = body(variables, neededResult, scope.copy(names = outer ++ inner, outside = changeable))
     if isUnknown(result) || variables.exists(_.tpe.known == Type.Unknown) then Expr.Invalid else Expr.Lambda(variables, result)
 
   private def lambdaBody(body: syntax.Expr, needed: Option[Type], scope: Scope): Expr = needed match
@@ -292,14 +296,22 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case _                                                          => false
 
   /** Makes a function value of a function's name. */
-  private def functionValue(function: Signature, receiver: Option[Expr], written: Option[List[Type]], span: Span, hint: Option[Type], scope: Scope): Expr =
+  private def functionValue(
+      function: Signature,
+      receiver: Option[Expr],
+      isExact: Boolean,
+      written: Option[List[Type]],
+      span: Span,
+      hint: Option[Type],
+      scope: Scope
+  ): Expr =
     checkAccess(function, span, scope)
     val (typeArgs, replacements) = instantiate(function, receiver, written, span)
     val inputs = function.parameters.map(p => Variable(p.name, p.variable.tpe.replace(replacements), mutable = false))
     for needed <- hint do inference.same(Type.Function(inputs.map(_.tpe), function.result.replace(replacements)), needed): Unit
     def value(receiver: Option[Expr]): Expr =
       val args = function.parameters.zip(inputs).map((parameter, input) => Argument(parameter, Expr.Read(input)))
-      Expr.Lambda(inputs, Expr.Call(function, typeArgs, receiver, args))
+      Expr.Lambda(inputs, Expr.Call(function, typeArgs, receiver, args, isExact))
     receiver match
       case None => value(None)
       case Some(found) =>
@@ -414,8 +426,8 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       def neededCase = hint.flatMap(caseOf(_, name)).map(Meaning.Create(_))
       def ownCase = scope.owner.filter(_.isEnum).flatMap(_.findCase(name)).map(Meaning.Create(_))
       def ownCompanion =
-        if scope.self.isDefined || scope.unfinished.isDefined then None else scope.owner.flatMap(_.companion.get(name)).map(Meaning.Function(_, None))
-      def function = functions.get(name).map(Meaning.Function(_, None))
+        if scope.self.isDefined || scope.unfinished.isDefined then None else scope.owner.flatMap(_.companion.get(name)).map(Meaning.Function(_, None, isExact = false))
+      def function = functions.get(name).map(Meaning.Function(_, None, isExact = false))
       def record = types.get(name).filter(data => data.isRecord || data.isClass).map(data => Meaning.Create(data.cases.head))
       def tooEarly = scope.unfinished.flatMap(_ => scope.owner).flatMap(owner => Members.method(owner.self, name)).map { _ =>
         Meaning.Value(invalid(s"'$name' can't be used before every field has a value", expr.span))
@@ -432,9 +444,11 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case syntax.Expr.Select(target @ syntax.Expr.Name(typeName), name) if isTypeName(typeName, scope) =>
       val data = types(typeName)
       val dataCase = if data.isEnum then data.findCase(name) else None
-      dataCase.map(Meaning.Create(_)).orElse(data.companion.get(name).map(Meaning.Function(_, None))).getOrElse {
+      dataCase.map(Meaning.Create(_)).orElse(data.companion.get(name).map(Meaning.Function(_, None, isExact = false))).getOrElse {
         Meaning.Value(invalid(s"'$typeName' has no '$name'", expr.span))
       }
+
+    case syntax.Expr.Select(target: syntax.Expr.Super, name) => replaced(target, name, scope)
 
     case syntax.Expr.Select(target, name) =>
       val receiver = infer(target, None, scope)
@@ -446,6 +460,27 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
           .getOrElse(Meaning.Value(invalid(s"${receiver.tpe.show} has no member '$name'", expr.span)))
 
     case _ => Meaning.Value(infer(expr, None, scope))
+
+  /** The finished method that `super` stands for. */
+  private def replaced(target: syntax.Expr.Super, name: String, scope: Scope): Meaning =
+    def wrong(message: String) = Meaning.Value(invalid(message, target.span))
+    (scope.self, scope.owner) match
+      case (Some(self), Some(owner)) =>
+        val found = target.from match
+          case None => Right(Members.inherited(owner.self, name))
+          case Some(parentName) =>
+            owner.parents.find(_.definition.name == parentName)
+              .toRight(s"'${owner.name}' doesn't extend '$parentName' directly")
+              .map(parent => Members.method(parent, name).filter(!_.signature.isPrivate).toList)
+        found.map(_.filter(_.signature.isFinished)) match
+          case Left(message)    => wrong(message)
+          case Right(List(one)) => Meaning.Function(one.signature, Some(Expr.Read(self)), isExact = true)
+          case Right(Nil)       => wrong(s"no trait of '${owner.name}' has a finished '$name'")
+          case Right(several) =>
+            val choices = several.map(one => s"'super[${one.owner.definition.name}].$name'")
+            wrong(s"several traits have a finished '$name'. Write ${choices.mkString(" or ")}")
+      case _ if scope.unfinished.isDefined => wrong("'super' can't be used before every field has a value")
+      case _                               => wrong("'super' can only be used in a method")
 
   /** Whether a name refers to a type of the file, which something can hide. */
   private def isTypeName(name: String, scope: Scope): Boolean =
@@ -476,7 +511,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadObject(receiver, field, tpe))
     }
     recordField.orElse(objectField)
-      .orElse(Members.method(data, name).map(found => Meaning.Function(found.signature, Some(receiver))))
+      .orElse(Members.method(data, name).map(found => Meaning.Function(found.signature, Some(receiver), isExact = false)))
       .orElse(Option.when(name == "copy" && definition.isRecord)(Meaning.Copy(receiver, data)))
   }
 
@@ -522,15 +557,15 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     val name = nameOf(expr)
     meaning(expr, hint, scope) match
       case Meaning.Value(value) => value
-      case Meaning.Function(function, receiver) if function.params.isEmpty =>
-        invoke(function, receiver, typeArgs, None, expr.span, hint, scope)
+      case Meaning.Function(function, receiver, isExact) if function.params.isEmpty =>
+        invoke(function, receiver, isExact, typeArgs, None, expr.span, hint, scope)
       case Meaning.Create(dataCase) if dataCase.params.isEmpty => create(dataCase, typeArgs, None, expr.span, hint, scope)
       case Meaning.Create(dataCase) =>
         val what = if dataCase.definition.isEnum then "a case with fields" else "a type"
         invalid(s"'$name' is $what. Create a value with parentheses", expr.span)
-      case Meaning.Function(function, receiver) if canBeFunction || needsFunction(hint) =>
-        functionValue(function, receiver, typeArgs, expr.span, hint, scope)
-      case Meaning.Function(_, _) | Meaning.Print(_) | Meaning.Copy(_, _) =>
+      case Meaning.Function(function, receiver, isExact) if canBeFunction || needsFunction(hint) =>
+        functionValue(function, receiver, isExact, typeArgs, expr.span, hint, scope)
+      case Meaning.Function(_, _, _) | Meaning.Print(_) | Meaning.Copy(_, _) =>
         invalid(s"'$name' is a function. Call it with parentheses", expr.span)
 
   private def needsFunction(hint: Option[Type]): Boolean = hint.map(_.known).exists {
@@ -578,10 +613,10 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case Type.Function(inputs, result) => Some(callValue(value, inputs, result, call.args, call.span, scope))
       case _                             => None
     meaning(target, hint, scope) match
-      case Meaning.Function(function, receiver) if function.params.isDefined =>
-        invoke(function, receiver, typeArgs, Some(call.args), call.span, hint, scope)
-      case Meaning.Function(function, receiver) if function.result.known.isInstanceOf[Type.Function] =>
-        called(invoke(function, receiver, typeArgs, None, target.span, None, scope)).get
+      case Meaning.Function(function, receiver, isExact) if function.params.isDefined =>
+        invoke(function, receiver, isExact, typeArgs, Some(call.args), call.span, hint, scope)
+      case Meaning.Function(function, receiver, isExact) if function.result.known.isInstanceOf[Type.Function] =>
+        called(invoke(function, receiver, isExact, typeArgs, None, target.span, None, scope)).get
       case Meaning.Create(dataCase) if dataCase.params.isDefined =>
         create(dataCase, typeArgs, Some(call.args), call.span, hint, scope)
       case Meaning.Copy(receiver, Type.Data(definition, args)) =>
@@ -599,7 +634,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
           if !isUnknown(value) then report(value)
           ignoreArguments(call.args, scope)
         }
-      case Meaning.Function(_, _) | Meaning.Create(_) =>
+      case Meaning.Function(_, _, _) | Meaning.Create(_) =>
         errors.report(s"'$name' is called without parentheses", call.span)
         ignoreArguments(call.args, scope)
 
@@ -646,6 +681,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
   private def invoke(
       function: Signature,
       receiver: Option[Expr],
+      isExact: Boolean,
       written: Option[List[Type]],
       args: Option[List[syntax.Argument]],
       span: Span,
@@ -657,7 +693,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     useHint(function.result.replace(replacements), hint)
     val paramTypes = function.parameters.map(_.variable.tpe.replace(replacements))
     val typedArgs = args.fold(Nil)(arguments(function.name, function.parameters, paramTypes, _, Some(function.name), span, scope))
-    Expr.Call(function, typeArgs, receiver, typedArgs)
+    Expr.Call(function, typeArgs, receiver, typedArgs, isExact)
 
   private def create(
       dataCase: DataCase,
@@ -791,7 +827,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     methodOf(receiver.tpe, if operand.isEmpty then negation else symbol) match
       case Some(method) =>
         val args = operand.toList.map(value => syntax.Argument(None, value, spread = false)(using value.span))
-        invoke(method, Some(receiver), None, Some(args), span, None, scope)
+        invoke(method, Some(receiver), isExact = false, None, Some(args), span, None, scope)
       case None =>
         for value <- operand do infer(value, Some(Type.Unknown), scope)
         if isUnknown(receiver) then Expr.Invalid else wrongOperand(symbol, receiver.tpe, span)
@@ -1015,6 +1051,8 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         case None => wrongTarget(assign, scope)
         case Some(variable) =>
           if !variable.mutable then errors.report(s"'$name' can't be changed. Only an 'mt' can", target.span)
+          else if scope.outside(variable) then
+            errors.report(s"a function value can't change '$name', because it is defined outside it", target.span)
           Expr.Assign(variable, check(newValue(assign, target), variable.tpe, scope))
     case target @ syntax.Expr.Name(name) =>
       meaning(target, None, scope) match
@@ -1037,7 +1075,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         methodOf(receiver.tpe, "[]=") match
           case Some(method) =>
             val args = List(index, newValue(assign, again)).map(value => syntax.Argument(None, value, spread = false)(using value.span))
-            invoke(method, Some(receiver), None, Some(args), assign.span, None, inner)
+            invoke(method, Some(receiver), isExact = false, None, Some(args), assign.span, None, inner)
           case None =>
             if !isUnknown(receiver) then errors.report(s"'[]=' doesn't work on ${receiver.tpe.show}", target.span)
             wrongTarget(assign, inner)

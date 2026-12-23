@@ -21,7 +21,8 @@ enum BuildMode:
   *
   * The compiler sees the whole program, so a function type and a trait become
   * data with a case for everything that can be behind them. A function value is
-  * the case of its lambda, with the variables that the lambda uses as fields. A
+  * the case of its lambda, with the values that it uses from outside as fields. These
+  * are the values from when the lambda was created. A
   * trait's case holds a value of a type that extends the trait. Calling either
   * one looks at the case and then calls the right function directly.
   */
@@ -57,9 +58,6 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   /** The types behind each trait, and the lambdas behind each function type, in the order of their cases. */
   private val typesBehind = mutable.Map.empty[String, Vector[Type]]
   private val lambdasBehind = mutable.Map.empty[String, Vector[String]]
-
-  /** Variables that can change and that function values use. They live on the heap, so that everything sees the same one. */
-  private val shared = mutable.Set.empty[Variable]
 
   /** The function that is being lowered. */
   private var current = ""
@@ -109,7 +107,6 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     val name = nameOf(function, typeArgs)
     requestOnce(name) {
       typeParams = function.typeParams.zip(typeArgs).toMap
-      findShared(function.body)
       val params = function.self.toList ++ function.parameters.map(_.variable)
       core.Function(name, params.map(p => core.Param(nameFor(p), coreType(p.tpe))), coreType(function.result), expr(function.body))
     }
@@ -133,7 +130,6 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private def default(parameter: Parameter, owner: String, params: Map[TypeParam, Type]): Core =
     val name = requestOnce(s"$owner.${parameter.name}.default") {
       typeParams = params
-      findShared(parameter.default.get)
       core.Function(s"$owner.${parameter.name}.default", Nil, coreType(parameter.variable.tpe), expr(parameter.default.get))
     }
     Core.Call(name, Nil)
@@ -177,17 +173,8 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       named += 1
       s"${variable.name}.$named"
     })
-    if variable.mutable && !shared(variable) then mutableNames += name
+    if variable.mutable then mutableNames += name
     name
-
-  /** Remembers which variables of a function's code need to be on the heap. */
-  private def findShared(code: Any): Unit = code match
-    case lambda: Expr.Lambda =>
-      shared ++= captured(lambda).filter(_.mutable)
-      findShared(lambda.body)
-    case parts: Iterable[?] => parts.foreach(findShared)
-    case part: Product      => part.productIterator.foreach(findShared)
-    case _                  => ()
 
   /** The variables that a lambda uses from the code around it. */
   private def captured(lambda: Expr.Lambda): List[Variable] =
@@ -213,30 +200,21 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     visit(lambda.body)
     used.toList.filterNot(own)
 
-  /** The layout that holds a shared variable. */
-  private def holder(tpe: Type): String =
-    val inside = coreType(tpe)
-    dataTypes.addShared(s"${actual(tpe).show} (shared)", List(inside))
-
   private def expr(tree: Expr): Core = tree match
     case Expr.WholeNumber(value, tpe)   => whole(value, tpe)
     case Expr.DecimalNumber(value, tpe) => if tpe == Type.Float then Core.Float32Const(value.toFloat) else Core.Float64Const(value)
     case Expr.Bool(value)               => Core.BoolConst(value)
     case Expr.UnitValue                 => Core.UnitConst
-    case Expr.Read(variable) =>
-      val local = Core.Local(nameFor(variable))
-      if shared(variable) then Core.Load(local, 0, 0) else local
-    case Expr.Assign(variable, value) =>
-      if shared(variable) then Core.Store(Core.Local(nameFor(variable)), 0, 0, expr(value))
-      else Core.Assign(nameFor(variable), expr(value))
+    case Expr.Read(variable)            => Core.Local(nameFor(variable))
+    case Expr.Assign(variable, value)   => Core.Assign(nameFor(variable), expr(value))
 
-    case Expr.Call(function, typeArgs, receiver, args) =>
+    case Expr.Call(function, typeArgs, receiver, args, isExact) =>
       val types = typeArgs.map(actual)
       val name = nameOf(function, types)
       val params = function.typeParams.zip(types).toMap
       def call(self: List[Core]): Core =
         withArguments(function.parameters, args)(default(_, name, params)) { values =>
-          callFunction(function, types, self ++ values)
+          if isExact then Core.Call(request(function, types), self ++ values) else callFunction(function, types, self ++ values)
         }
       receiver match
         case None                       => call(Nil)
@@ -329,8 +307,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       rest => once(whole)(binding(pattern, _, rest))
 
   private def bind(variable: Variable, value: Core, rest: Core): Core =
-    if shared(variable) then Core.Let(nameFor(variable), Core.Make(holder(variable.tpe), 0, List(value)), rest)
-    else if variable.mutable then Core.LetMutable(nameFor(variable), value, rest) else Core.Let(nameFor(variable), value, rest)
+    if variable.mutable then Core.LetMutable(nameFor(variable), value, rest) else Core.Let(nameFor(variable), value, rest)
 
   private def nameTemporary(): String =
     temporaries += 1
@@ -385,7 +362,6 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       val definition = data.definition
       val constructor = definition.constructor.get
       typeParams = definition.typeParams.zip(data.args).toMap
-      findShared(constructor.before ++ constructor.after)
       val params = definition.cases.head.parameters.map(_.variable)
       val before = constructor.before.map(statement)
       val values = storedFields(definition).map(field => expr(Expr.Read(constructor.values(field))))
@@ -408,10 +384,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     val layout = layoutOf(tpe)
     lambdas += 1
     // Two variables can have one name here, if they are the same value.
-    val fields = captured(lambda).map { variable =>
-      val fieldType = if shared(variable) then core.Type.Data(holder(variable.tpe)) else coreType(variable.tpe)
-      core.Param(nameFor(variable), fieldType)
-    }.distinctBy(_.name)
+    val fields = captured(lambda).map(variable => core.Param(nameFor(variable), coreType(variable.tpe))).distinctBy(_.name)
     val outerTypes = typeParams
     val outerNames = captured(lambda).map(variable => variable -> nameFor(variable))
     val name = requestOnce(s"$current (lambda $lambdas)") {
@@ -654,7 +627,8 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     }._2
 
   private def write(tpe: Type, value: Core): Core = tpe match
-    case Type.Data(definition, _) if definition.isClass => Core.WriteText(definition.name)
+    case Type.Data(definition, _) if definition.isClass =>
+      Core.Then(Core.WriteText(s"${definition.name}@"), at(value)(Core.WriteIdentity(_)))
     case data: Type.Data if data.definition.isTrait     => Core.Call(writerBehind(data), List(value))
     case data: Type.Data => Core.Call(writer(data), List(value))
     case _: Type.Function => throw Unsupported(s"'$current' prints a function, which is not possible")
