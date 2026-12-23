@@ -1,0 +1,25 @@
+# The jez documentation
+
+A [Starlight](https://starlight.astro.build/) site. The pages are the Markdown files in `src/content/docs`, and `astro.config.mjs` holds the menu. You need Node.js 22.23.4 or newer.
+
+```
+npm ci
+npm run dev     # shows the site while you edit it
+npm run build   # writes it to `dist` and checks the links between pages
+```
+
+`src/jez.tmLanguage.json` is the grammar that colors jez code. VS Code can use the same format.
+
+## Code samples
+
+`sbt "testOnly jez.DocsSuite"` checks every `jez` block. Samples without a `fn main` are put inside one. The titles, which readers see too, say what must happen:
+
+| Block | What is checked |
+| --- | --- |
+| `jez`, then `text title="Output"` | The program prints exactly this, in both kinds of build |
+| `jez`, then `text title="The program stops"` | The program prints this and ends with status 1 |
+| `jez`, then `text title="Compiler error"` | The compiler reports exactly this |
+| `jez` alone | The program runs and prints nothing |
+| `jez title="Doesn't run yet"` | The compiler rejects the sample. Add `not-parsed` if the parser does too. |
+
+When a new part of jez makes a "Doesn't run yet" sample work, the check fails. Remove the title, add the output, and update `start/status.md` and the "Planned" marks in the page and the menu.

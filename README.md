@@ -32,7 +32,7 @@ You need JDK 17 or newer, [sbt](https://www.scala-sbt.org/) and `clang` on your 
 sbt test
 ```
 
-The tests parse the language document's examples, and compile programs to native executables and run them.
+The tests parse the language document's examples, check the code samples in the documentation, and compile programs to native executables and run them.
 
 ## Use
 
@@ -51,6 +51,10 @@ sbt "run tree fib.jez"              # print the syntax tree
 ```
 
 Without `--release`, a whole number that gets too big stops the program. With it, the number wraps around.
+
+## Documentation
+
+The pages in `docs` describe the whole decided language and mark what doesn't run yet. [docs/README.md](docs/README.md) explains how to build the site and how its samples are tested.
 
 ## Speed
 
