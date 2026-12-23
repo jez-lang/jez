@@ -4,10 +4,11 @@ A programming language. Work in progress.
 
 ## Status
 
-The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, characters, strings, arrays, ranges, `List`, `Vector`, `Map`, `Set` and their `Mt` versions, `Dataset`, tuples, optional values, `Result`, `?`, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, `for`, and `print` and `printch`. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
+The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, characters, strings, arrays, ranges, `List`, `Vector`, `Map`, `Set` and their `Mt` versions, `Dataset`, tuples, optional values, `Result`, `?`, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, `for`, `print` and `printch`, and imports from other files. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
 
 A source file goes through these steps, joined together in `src/main/scala/jez/Compiler.scala`:
 
+- `Loader.scala`: finds the other files that the program uses
 - `jez/syntax`: the lexer and the parser, which build the syntax tree
 - `jez/typed`: looks up names, checks types and finds missing cases
 - `jez/lower`: turns jez's rules, such as those for overflow, into machine operations, and makes a copy of generic code for each type

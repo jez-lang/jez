@@ -5,7 +5,7 @@ import scala.collection.mutable
 import jez.core
 import jez.core.{BinaryOp, CheckedOp}
 import jez.core.Expr as Core
-import jez.syntax.{Lines, Span}
+import jez.syntax.{Sources, Span}
 import jez.typed.*
 
 enum BuildMode:
@@ -28,13 +28,13 @@ enum BuildMode:
   */
 object Lowering:
 
-  /** `file` and `source` serve to say where a program stopped. Fails if the
+  /** `sources` serve to say where a program stopped. Fails if the
     * program needs endlessly many copies of a generic definition, or if a
     * generic definition compares or prints functions.
     */
-  def lower(program: Program, mode: BuildMode, file: String, source: String): Either[String, core.Program] =
-    try Right(Lowering(mode, file, Lines(source)).program(program.main))
-    catch case unsupported: Unsupported => Left(s"$file: ${unsupported.getMessage}")
+  def lower(program: Program, mode: BuildMode, sources: Sources): Either[String, core.Program] =
+    try Right(Lowering(mode, sources).program(program.main))
+    catch case unsupported: Unsupported => Left(s"${sources.main}: ${unsupported.getMessage}")
 
   /** The functions in `runtime.c` that programs call. */
   private object Runtime:
@@ -84,7 +84,7 @@ object Lowering:
 
   private final class Unsupported(message: String) extends Exception(message, null, false, false)
 
-private final class Lowering(mode: BuildMode, file: String, lines: Lines):
+private final class Lowering(mode: BuildMode, sources: Sources):
   import Lowering.{KnownFunction, Runtime, Unsupported, largestType, placeParam}
 
   private val library = Library.standard
@@ -198,13 +198,16 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   private def nameOf(function: Signature, typeArgs: List[Type]): String =
     val place = function.place match
-      case Place.File             => ""
+      case Place.File             => prefix(function.origin)
       case Place.Method(owner)    => s"${uniqueName(owner)}."
       case Place.Companion(owner) => s"${uniqueName(owner)}.object."
     (if function.isLibrary && function.owner.isEmpty then "jez." else "") + place + function.name + shown(typeArgs, function.name)
 
-  /** A program can define a type with the name of one in the library. */
-  private def uniqueName(definition: DataType): String = if definition.isLibrary then s"jez.${definition.name}" else definition.name
+  /** A program can define a type with the name of one in the library, or two with the same name in different files. */
+  private def uniqueName(definition: DataType): String =
+    if definition.isLibrary then s"jez.${definition.name}" else prefix(definition.origin) + definition.name
+
+  private def prefix(origin: String): String = if origin.isEmpty then "" else s"$origin:"
 
   private def keyOf(tpe: Type): String = tpe.shown(uniqueName)
 
@@ -1679,9 +1682,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   // Numbers
 
-  private def message(what: String, span: Span): String =
-    val (line, column) = lines.position(span.start)
-    s"$file:$line:$column: $what"
+  private def message(what: String, span: Span): String = s"${sources.place(span)}: $what"
 
   private def stopIf(condition: Core, what: String, span: Span)(result: Core): Core =
     Core.Then(Core.If(condition, Core.Stop(message(what, span)), Core.UnitConst), result)

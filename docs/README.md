@@ -22,6 +22,7 @@ Links between pages start with `/jez/`, as in `/jez/language/basics/`, because G
 | `jez`, then `text title="The program stops"` | The program prints this and ends with status 1 |
 | `jez`, then `text title="Compiler error"` | The compiler reports exactly this |
 | `jez` alone | The program runs and prints nothing |
+| `jez title="shop/orders/Order.jez"` | The next sample can import this file. The title needs a folder. |
 | `jez title="Doesn't run yet"` | The compiler rejects the sample. Add `not-parsed` if the parser does too. |
 
 When a new part of jez makes a "Doesn't run yet" sample work, the check fails. Remove the title, add the output, and update `start/status.md` and the "Planned" marks in the page and the menu.

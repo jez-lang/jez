@@ -14,7 +14,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out` | Using a `Box[Circle]` as a `Box[Shape]`, type aliases |
 | [Loops](/jez/language/loops/) | `for`, `while`, ranges, `yield` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, their methods, `Error` | |
-| [Files and packages](/jez/language/files-and-packages/) | Programs in one file | Imports and packages |
+| [Files and packages](/jez/language/files-and-packages/) | Imports and packages | Importing from a type, or a package itself |
 | [Memory](/jez/language/memory/) | Reference counting, `weak` fields with a class | `weak` fields with a trait |
 | [Arrays](/jez/library/arrays/) | All of it | |
 | [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods | `input` |

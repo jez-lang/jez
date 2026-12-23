@@ -35,7 +35,7 @@ export default defineConfig({
             'language/generics',
             'language/loops',
             'language/errors',
-            { slug: 'language/files-and-packages', badge: planned },
+            'language/files-and-packages',
             'language/memory',
           ],
         },

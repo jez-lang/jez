@@ -2,7 +2,7 @@ package jez
 
 import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path}
+import java.nio.file.{FileSystemException, Files, Path}
 
 import jez.lower.BuildMode
 import jez.syntax.Parser
@@ -15,6 +15,9 @@ object Main:
       |  run [--release] file.jez     compile the program and run it
       |  build [--release] file.jez   write the executable to the current folder
       |  tree file.jez                print the syntax tree
+      |
+      |The program can use the other files in the folder of file.jez, and import
+      |packages from the folders below it.
       |
       |Without --release, whole numbers that get too big stop the program.
       |With it, they wrap around.""".stripMargin
@@ -50,16 +53,20 @@ object Main:
   private def run(file: String, source: String, mode: BuildMode): Int =
     val executable = Files.createTempFile("jez-run", "")
     try
-      Compiler().compile(file, source, mode, executable) match
+      compile(file, source, mode, executable) match
         case Left(errors) => failure(errors)
         case Right(())    => ProcessBuilder(executable.toString).inheritIO().start().waitFor()
     finally Files.deleteIfExists(executable): Unit
 
   private def build(file: String, source: String, mode: BuildMode): Int =
     val executable = Path.of(Path.of(file).getFileName.toString.stripSuffix(".jez")).toAbsolutePath
-    Compiler().compile(file, source, mode, executable) match
+    compile(file, source, mode, executable) match
       case Left(errors) => failure(errors)
       case Right(())    => 0
+
+  private def compile(file: String, source: String, mode: BuildMode, executable: Path): Either[String, Unit] =
+    try Compiler().compile(file, source, mode, executable, Packages.around(Path.of(file)))
+    catch case e: FileSystemException => Left(s"could not read ${e.getFile}: $e")
 
   private def printTree(file: String, source: String): Int =
     Parser.parse(source) match

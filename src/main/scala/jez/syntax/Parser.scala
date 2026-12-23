@@ -7,9 +7,9 @@ import jez.syntax.TokenKind.{Identifier, Keyword, Symbol}
   */
 object Parser:
 
-  /** Returns the tree, or the first error. */
-  def parse(source: String): Either[SourceError, SourceFile] =
-    try Right(Parser(Lexer.tokens(source)).sourceFile())
+  /** Returns the tree, or the first error. `start` is the offset of the file among all files of the program. */
+  def parse(source: String, start: Int = 0): Either[SourceError, SourceFile] =
+    try Right(Parser(Lexer.tokens(source, start), start).sourceFile())
     catch case failure: SyntaxFailure => Left(failure.error)
 
   private val assignments = Set("=", "+=", "-=", "*=", "/=", "%=")
@@ -54,7 +54,7 @@ object Parser:
   * Everywhere else the parser asks for the next token without looking at line
   * breaks, which is what lets a line ending in `+` continue.
   */
-private final class Parser(private var tokens: Vector[Token]):
+private final class Parser(private var tokens: Vector[Token], start: Int):
   import Parser.*
 
   private var index = 0
@@ -73,7 +73,7 @@ private final class Parser(private var tokens: Vector[Token]):
   private def current: Token = tokens(index)
   private def kind: TokenKind = current.kind
   private def peek(ahead: Int): TokenKind = tokens((index + ahead).min(tokens.length - 1)).kind
-  private def previousEnd: Int = if index == 0 then 0 else tokens(index - 1).span.end
+  private def previousEnd: Int = if index == 0 then start else tokens(index - 1).span.end
 
   private def advance(): Unit = if index < tokens.length - 1 then index += 1
 
@@ -149,7 +149,7 @@ private final class Parser(private var tokens: Vector[Token]):
 
   def sourceFile(): SourceFile =
     val statements = definitions(Place.File)
-    node(0)(SourceFile(statements))
+    node(start)(SourceFile(statements))
 
   /** Reads definitions up to the closing brace, or to the end of a file. */
   private def definitions(place: Place): List[Statement] =
@@ -966,7 +966,7 @@ private final class Parser(private var tokens: Vector[Token]):
 
   private def textPiece(part: TextPart): TextPiece = part match
     case TextPart.Characters(value) => TextPiece.Characters(value)
-    case TextPart.Code(tokens)      => TextPiece.Value(Parser(tokens).insertedValue())
+    case TextPart.Code(tokens)      => TextPiece.Value(Parser(tokens, start).insertedValue())
 
   private def insertedValue(): Expr =
     ignoreLines = true

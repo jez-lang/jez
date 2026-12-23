@@ -20,11 +20,14 @@ private[syntax] object Lexer:
     "(", ")", "[", "]", "{", "}", ",", ".", ":", ";", "?", "@", "_"
   )
 
-  /** Returns the tokens of a whole file, closed by an `End`. */
-  def tokens(source: String): Vector[Token] = Lexer(source).untilEnd()
+  /** Returns the tokens of a whole file, closed by an `End`. Spans count from `base`. */
+  def tokens(source: String, base: Int): Vector[Token] = Lexer(source, base).untilEnd()
 
-private final class Lexer(source: String):
+private final class Lexer(source: String, base: Int):
   private var offset = 0
+
+  /** The span between two offsets in `source`. */
+  private def place(start: Int, end: Int): Span = Span(base + start, base + end)
 
   private def untilEnd(): Vector[Token] =
     val result = Vector.newBuilder[Token]
@@ -53,7 +56,7 @@ private final class Lexer(source: String):
         case word if Lexer.keywords(word)     => Keyword(word)
         case word                             => Identifier(word)
       else symbol()
-    Token(kind, Span(start, offset), startsLine)
+    Token(kind, place(start, offset), startsLine)
 
   /** Skips spaces, line breaks and comments. Returns whether there was a line break. */
   private def skipBlanks(): Boolean =
@@ -72,7 +75,7 @@ private final class Lexer(source: String):
     val start = offset
     var depth = 0
     while
-      if atEnd then fail("this comment is never closed", Span(start, start + 2))
+      if atEnd then fail("this comment is never closed", place(start, start + 2))
       if source.startsWith("/*", offset) then
         depth += 1
         offset += 2
@@ -102,8 +105,8 @@ private final class Lexer(source: String):
   private def digits(isDigit: Char => Boolean): String =
     val start = offset
     while isDigit(peek()) || offset > start && peek() == '_' do offset += 1
-    if offset == start then fail("expected a digit from 0 to 9", Span(start, start + 1))
-    if source.charAt(offset - 1) == '_' then fail("a number can't end with '_'", Span(offset - 1, offset))
+    if offset == start then fail("expected a digit from 0 to 9", place(start, start + 1))
+    if source.charAt(offset - 1) == '_' then fail("a number can't end with '_'", place(offset - 1, offset))
     source.substring(start, offset).replace("_", "")
 
   private def isDecimal(c: Char): Boolean = c >= '0' && c <= '9'
@@ -119,7 +122,7 @@ private final class Lexer(source: String):
     val result = if peek() == '0' && peek(1).toLower == 'x' then hexNumber() else decimalNumber()
     if startsName(offset) then
       name(): Unit
-      fail(s"'${source.substring(start, offset)}' is not a number", Span(start, offset))
+      fail(s"'${source.substring(start, offset)}' is not a number", place(start, offset))
     result
 
   private def hexNumber(): TokenKind =
@@ -131,7 +134,7 @@ private final class Lexer(source: String):
     val start = offset
     val whole = digits(isDecimal)
     if whole.length > 1 && whole.startsWith("0") then
-      fail("a number can't start with an extra 0", Span(start, offset))
+      fail("a number can't start with an extra 0", place(start, offset))
     val fraction =
       if peek() == '.' && isDecimal(peek(1)) then
         offset += 1
@@ -152,7 +155,7 @@ private final class Lexer(source: String):
       WholeNumber(BigInt(whole), hex = false, long = acceptLetter('l'))
     else
       try DecimalNumber(BigDecimal(whole + fraction + exponent), precision)
-      catch case _: NumberFormatException => fail("this number is too large or too small", Span(start, offset))
+      catch case _: NumberFormatException => fail("this number is too large or too small", place(start, offset))
 
   private def symbol(): TokenKind =
     Lexer.symbols.find(source.startsWith(_, offset)) match
@@ -160,7 +163,7 @@ private final class Lexer(source: String):
         offset += text.length
         Symbol(text)
       case None =>
-        val here = Span(offset, offset + 1)
+        val here = place(offset, offset + 1)
         peek() match
           case '`' => undecided("a name in backticks", here)
           case _   => fail(s"unexpected character '${java.lang.Character.toString(source.codePointAt(offset))}'", here)
@@ -174,7 +177,7 @@ private final class Lexer(source: String):
     offset += 1
     val pieces = Vector.newBuilder[Piece]
     while peek() != '"' || atEnd do
-      if atEnd || peek() == '\n' then fail("this string is never closed", Span(start, start + 1))
+      if atEnd || peek() == '\n' then fail("this string is never closed", place(start, start + 1))
       pieces += (if peek() == '\\' && peek(1) != '$' then escape() else piece())
     offset += 1
     val parts = join(pieces.result())
@@ -182,7 +185,7 @@ private final class Lexer(source: String):
       case TextPart.Characters(value) => value.codePoints.anyMatch(isHalfCharacter(_))
       case _                          => false
     }
-    if broken then fail("a '\\u' code in this string is only half of a character", Span(start, offset))
+    if broken then fail("a '\\u' code in this string is only half of a character", place(start, offset))
     Text(parts)
 
   private def isHalfCharacter(codePoint: Int): Boolean =
@@ -191,7 +194,7 @@ private final class Lexer(source: String):
   private def character(): TokenKind =
     val start = offset
     offset += 1
-    if atEnd || peek() == '\n' || peek() == '\'' then fail("expected a character after the quote", Span(start, start + 1))
+    if atEnd || peek() == '\n' || peek() == '\'' then fail("expected a character after the quote", place(start, start + 1))
     val codePoint =
       if peek() == '\\' then escape().toInt
       else
@@ -199,9 +202,9 @@ private final class Lexer(source: String):
         offset += java.lang.Character.charCount(c)
         c
     if peek() != '\'' then
-      fail("expected one character and a closing single quote. Strings use double quotes", Span(start, offset))
+      fail("expected one character and a closing single quote. Strings use double quotes", place(start, offset))
     offset += 1
-    if isHalfCharacter(codePoint) then fail("this '\\u' code is only half of a character", Span(start, offset))
+    if isHalfCharacter(codePoint) then fail("this '\\u' code is only half of a character", place(start, offset))
     TokenKind.Character(codePoint)
 
   private def multiLineText(): TokenKind =
@@ -210,7 +213,7 @@ private final class Lexer(source: String):
     val pieces = Vector.newBuilder[Piece]
     // Quotes directly before the closing ones belong to the text, as in Scala.
     while !source.startsWith("\"\"\"", offset) || peek(3) == '"' do
-      if atEnd then fail("this string is never closed", Span(start, start + 3))
+      if atEnd then fail("this string is never closed", place(start, start + 3))
       if peek() == '\r' && peek(1) == '\n' then offset += 1
       else pieces += piece()
     offset += 3
@@ -241,12 +244,12 @@ private final class Lexer(source: String):
         while peek() == 'u' do offset += 1
         val code = source.slice(offset, offset + 4)
         if code.length < 4 || !code.forall(isHex) then
-          fail("'\\u' needs four hexadecimal digits after it", Span(start, offset))
+          fail("'\\u' needs four hexadecimal digits after it", place(start, offset))
         offset += 4
         Integer.parseInt(code, 16).toChar
       case _ =>
         val end = offset.min(source.length)
-        fail(s"'${source.substring(start, end)}' has no meaning. For a backslash, write '\\\\'", Span(start, end))
+        fail(s"'${source.substring(start, end)}' has no meaning. For a backslash, write '\\\\'", place(start, end))
 
   private def insertedCode(): Vector[Token] =
     val start = offset
@@ -258,7 +261,7 @@ private final class Lexer(source: String):
       while depth > 0 do
         val token = next()
         token.kind match
-          case End         => fail("this '${' is never closed", Span(start, start + 2))
+          case End         => fail("this '${' is never closed", place(start, start + 2))
           case Symbol("{") => depth += 1
           case Symbol("}") => depth -= 1
           case _           => ()
@@ -270,7 +273,7 @@ private final class Lexer(source: String):
         case Some(t @ Token(Identifier(_), span, _)) =>
           Vector(t, Token(End, Span(span.end, span.end), false))
         case _ =>
-          fail("'$' must be followed by a name or '{'. For a dollar sign, write '\\$'", Span(start, start + 1))
+          fail("'$' must be followed by a name or '{'. For a dollar sign, write '\\$'", place(start, start + 1))
 
   /** Drops the first and last line breaks and the indentation all lines share.
     * Blank lines and the line of the closing quotes do not count as sharing it.

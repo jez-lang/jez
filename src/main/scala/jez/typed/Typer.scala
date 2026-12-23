@@ -4,7 +4,17 @@ import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 
 import jez.syntax
-import jez.syntax.{Definition, Modifier, ParamKind, SourceError, SourceFile, Span, Variance}
+import jez.syntax.{Definition, Import, ImportSelector, Modifier, ParamKind, SourceError, SourceFile, Span, Variance}
+
+/** A source file of a program. `path` is its package. `unread` are files that it
+  * could use, but that have a syntax error.
+  */
+final case class ProgramFile(tree: SourceFile, name: String = "", path: List[String] = Nil, unread: List[UnreadFile] = Nil)
+
+final case class UnreadFile(text: String, error: SourceError):
+  private lazy val words = "[\\p{L}_][\\p{L}\\p{Nd}_]*".r.findAllIn(text).toSet
+
+  def mentions(name: String): Boolean = words(name)
 
 /** Looks up names and checks types, and reports what the parser accepts but the
   * compiler can't handle as "can't be compiled yet".
@@ -12,16 +22,53 @@ import jez.syntax.{Definition, Modifier, ParamKind, SourceError, SourceFile, Spa
 object Typer:
 
   /** Returns the program, or every error in the order of the source. */
-  def check(file: SourceFile): Either[List[SourceError], Program] =
-    val errors = Errors()
-    val program = Typer(errors, Some(Library.standard)).program(file)
-    program.filter(_ => errors.count == 0).toRight(errors.all)
+  def check(file: SourceFile): Either[List[SourceError], Program] = checkAll(List(ProgramFile(file)))
+
+  /** The same for a program with several files. The first one has `main`. */
+  def checkAll(files: List[ProgramFile]): Either[List[SourceError], Program] =
+    val shared = Shared()
+    val typers = files.zipWithIndex.map((file, index) => Typer(file, isMain = index == 0, shared, Some(Library.standard)))
+    define(typers, shared)
+    val main = typers.head.main()
+    main.map(Program(_)).filter(_ => shared.errors.count == 0).toRight(shared.errors.all)
 
   /** Checks the source of the library, whose definitions fill in those of `DataType`. */
   private[typed] def library(file: SourceFile): Either[List[SourceError], Library] =
+    val shared = Shared()
+    val typer = Typer(ProgramFile(file), isMain = true, shared, None)
+    define(List(typer), shared)
+    if shared.errors.count == 0 then Right(typer.library) else Left(shared.errors.all)
+
+  /** Files can refer to each other in a circle, so each step goes through all of them. */
+  private def define(typers: List[Typer], shared: Shared): Unit =
+    typers.foreach(_.declareTypes())
+    typers.foreach(_.findNames(typers))
+    typers.foreach(_.fillInParents())
+    typers.foreach(_.rejectCircles())
+    typers.foreach(_.fillInTypes())
+    typers.foreach(_.declareFunctions())
+    typers.foreach(_.findFunctions())
+    typers.foreach(_.checkTypes())
+    for check <- shared.later.toList do check()
+    for complete <- shared.constructors.values.toList do complete()
+    // A check can lead to others.
+    while shared.atEnd.nonEmpty do shared.atEnd.remove(0)()
+
+  /** What the files of a program have in common. */
+  private[typed] final class Shared:
     val errors = Errors()
-    val library = Typer(errors, None).library(file)
-    if errors.count == 0 then Right(library) else Left(errors.all)
+
+    /** What can only be checked once all definitions are known. */
+    val later = ListBuffer.empty[() => Unit]
+
+    /** What can only be checked once every open type is known. */
+    val atEnd = ListBuffer.empty[() => Unit]
+
+    /** Checks the body of a class. Something else can need the type of a field earlier. */
+    val constructors = mutable.LinkedHashMap.empty[DataType, () => Unit]
+
+  /** A definition that a file can use, with its name in the file that has it. */
+  private final case class Origin(typer: Typer, name: String)
 
   private val basicTypes =
     List(Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap
@@ -46,70 +93,121 @@ object Typer:
   )
 
 /** Finds the definitions of a file, and leaves the code in them to `Bodies`. */
-private final class Typer(errors: Errors, standard: Option[Library]):
+private final class Typer(private val file: ProgramFile, isMain: Boolean, shared: Typer.Shared, standard: Option[Library]):
   import Typer.*
+  import shared.{atEnd, constructors, errors, later}
 
   /** Whether this checks the library itself. */
   val isLibrary: Boolean = standard.isEmpty
 
+  private val statements = file.tree.statements
+  private val origin = if isMain then "" else file.name
+  private val fileFunctions = statements.collect { case function: Definition.Function => function }
+  private val sources = statements.flatMap(dataSource)
+  private var ownTypes = Map.empty[String, DataType]
+  private var ownFunctions = Map.empty[String, Signature]
+
+  /** What the file can use from other files. A name with several origins is ambiguous. */
+  private var outside = Map.empty[String, List[Origin]]
+
   /** The types that the file can name. It can define others with the names of those in the library. */
-  private var types = standard.fold(Map.empty[String, DataType])(_.visibleTypes)
+  private var types = Map.empty[String, DataType]
   private var functions = Map.empty[String, Signature]
-
-  /** What can only be checked once all definitions are known. */
-  private val later = List.newBuilder[() => Unit]
-
-  /** What can only be checked once every open type is known. */
-  private val atEnd = ListBuffer.empty[() => Unit]
-
-  /** Checks the body of a class. Something else can need the type of a field earlier. */
-  private val constructors = mutable.LinkedHashMap.empty[DataType, () => Unit]
   private lazy val bodies = Bodies(this, errors, types, functions)
 
-  def program(file: SourceFile): Option[Program] =
-    definitions(file)
-    main(file.statements.collect { case function: Definition.Function => function })
-    functions.get("main").map(Program(_))
+  def library: Library = Library(types, functions)
 
-  def library(file: SourceFile): Library =
-    definitions(file)
-    Library(types, functions)
-
-  private def definitions(file: SourceFile): Unit =
-    val sources = file.statements.flatMap(dataSource)
-    var own = Set.empty[String]
+  private def declareTypes(): Unit =
     for source <- sources do
       val name = source.data.name
-      if own(name) then errors.report(s"'$name' is defined twice", source.span)
-      else if basicTypes.contains(name) || name == DataType.Array.name && !isLibrary then
-        errors.report(s"'$name' is already a type of jez", source.span)
-      else types += name -> source.data
-      own += name
+      if ownTypes.contains(name) then errors.report(s"'$name' is defined twice", source.span)
+      else if isBuiltIn(name) then errors.report(s"'$name' is already a type of jez", source.span)
+      else ownTypes += name -> source.data
 
-    val fileFunctions = file.statements.collect { case function: Definition.Function => function }
+  private def isBuiltIn(name: String): Boolean = basicTypes.contains(name) || name == DataType.Array.name && !isLibrary
+
+  /** Finds what the names from other files stand for. The file's own definitions
+    * come first, then what it imports by name, then what it imports with `*`,
+    * then the rest of its package, and the library last.
+    */
+  private def findNames(typers: List[Typer]): Unit =
+    val own = ownTypes.keySet ++ fileFunctions.map(_.name)
+    def originsIn(path: List[String]) =
+      for typer <- typers if typer.file.path == path; (name, isPrivate) <- typer.file.tree.definitions if !isPrivate || path == file.path
+      yield Origin(typer, name)
+    def grouped(found: List[(String, Origin)]) = found.distinct.groupMap(_._1)(_._2)
+
+    val imports = statements.collect { case one: Import => one }
+    val named = for
+      one      <- imports
+      selector <- one.selectors
+      (name, alias) <- selector match
+        case ImportSelector.Named(name)          => List((name, name))
+        case ImportSelector.Renamed(name, alias) => List((name, alias))
+        case _                                   => Nil
+      found <- originsIn(one.path) if found.name == name
+    yield (alias, found, selector.span)
+    for ((alias, found, span), index) <- named.zipWithIndex do
+      if own(alias) && found != Origin(this, alias) then errors.report(s"'$alias' is already defined in this file", span)
+      else if isBuiltIn(alias) then errors.report(s"'$alias' is already a type of jez", span)
+      else if named.take(index).exists(other => other._1 == alias && other._2 != found) then
+        errors.report(s"'$alias' is imported twice", span)
+    val all = for
+      one <- imports if one.selectors.exists(_.isInstanceOf[ImportSelector.All])
+      // The other selectors say what happens to these names.
+      listed = one.selectors.collect { case ImportSelector.Renamed(name, _) => name; case ImportSelector.Hidden(name) => name }
+      found <- originsIn(one.path) if !listed.contains(found.name)
+    yield found.name -> found
+
+    outside = grouped(originsIn(file.path).map(found => found.name -> found))
+      ++ grouped(all) ++ named.filterNot(one => isBuiltIn(one._1)).groupMapReduce(_._1)(one => List(one._2))((first, _) => first) -- own
+    types = standard.fold(Map.empty)(_.visibleTypes) -- outside.keys
+      ++ (for case (name, List(found)) <- outside; data <- found.typer.ownTypes.get(found.name) yield name -> data)
+      ++ ownTypes
+
+  /** Whether several files define a name that this file can use. */
+  def isAmbiguous(name: String): Boolean = outside.get(name).exists(_.length > 1)
+
+  /** Reports a name that stands for nothing. */
+  def undefined(name: String, message: String, span: Span): Unit =
+    if isAmbiguous(name) then
+      val files = outside(name).map(found => s"'${found.typer.file.name}'")
+      errors.report(s"'$name' is defined in ${files.init.mkString(", ")} and ${files.last}, so it isn't clear which one is meant", span)
+    // What can't be compiled yet is reported where it is defined.
+    else if outside.get(name).forall(_.exists(found => found.typer.ownTypes.contains(found.name) || found.typer.ownFunctions.contains(found.name))) then
+      errors.report(message, span)
+      // The definition may be in a file that could not be read.
+      for unread <- file.unread if unread.mentions(name) do errors.report(unread.error)
+
+  private def fillInParents(): Unit =
     for source <- sources do
       val typeNames = namesOf(source.data.typeParams)
       require(source.typeParams, typeNames)
       source.data.parents = source.parents.flatMap(parent(_, typeNames))
+
+  private def rejectCircles(): Unit =
     for source <- sources do
       if Reach.from(source.data).contains(source.data) then
         errors.report(s"'${source.data.name}' extends itself", source.span)
         source.data.parents = Nil
-    for source <- sources do fillIn(source)
-    functions = signatures(fileFunctions, Place.File, Map.empty, own)
-    for other <- file.statements do
+
+  private def fillInTypes(): Unit = for source <- sources do fillIn(source)
+
+  private def declareFunctions(): Unit =
+    ownFunctions = signatures(fileFunctions, Place.File, Map.empty, ownTypes.keySet)
+    for other <- statements do
       other match
-        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait => ()
+        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Import => ()
         case _ => errors.notYet(Bodies.describe(other), other.span)
 
-    if !isLibrary then for source <- sources do checkTraits(source)
-    for check <- later.result() do check()
-    for complete <- constructors.values.toList do complete()
-    // A check can lead to others.
-    while atEnd.nonEmpty do atEnd.remove(0)()
+  private def findFunctions(): Unit =
+    functions = (for case (name, List(found)) <- outside; function <- found.typer.ownFunctions.get(found.name) yield name -> function)
+      ++ ownFunctions
 
-  private def main(definitions: List[Definition.Function]): Unit =
-    definitions.find(_.name == "main") match
+  private def checkTypes(): Unit = if !isLibrary then for source <- sources do checkTraits(source)
+
+  private def main(): Option[Signature] =
+    fileFunctions.find(_.name == "main") match
       case None => errors.report("the program needs a 'fn main(): Unit' to start from", Span(0, 0))
       case Some(function) =>
         function.params match
@@ -119,6 +217,7 @@ private final class Typer(errors: Errors, standard: Option[Library]):
         for param <- function.typeParams.headOption do errors.report("'main' can't have type parameters", param.span)
         for signature <- functions.get("main") if signature.result != Type.Unit && signature.result != Type.Unknown do
           errors.report("'main' must have the result type 'Unit'", function.result.span)
+    functions.get("main")
 
   // Types that the file defines
 
@@ -132,7 +231,7 @@ private final class Typer(errors: Errors, standard: Option[Library]):
         members: List[syntax.Statement]
     ) =
       val known = if isLibrary then DataType.known.find(_.name == name) else None
-      Some(DataSource(known.getOrElse(DataType(name, openTypeParams(typeParams), kind, isLibrary)), typeParams, cases, parents, members, statement.span))
+      Some(DataSource(known.getOrElse(DataType(name, openTypeParams(typeParams), kind, isLibrary, origin)), typeParams, cases, parents, members, statement.span))
 
     statement match
       case Definition.Record(_, name, typeParams, params, parents, members) =>
@@ -406,7 +505,8 @@ private final class Typer(errors: Errors, standard: Option[Library]):
       isInfix = function.modifiers(Modifier.Infix),
       isOverride = function.modifiers(Modifier.Override),
       isFinished = function.body.isDefined,
-      isLibrary = isLibrary
+      isLibrary = isLibrary,
+      origin = origin
     )
     later += { () =>
       val locals = signature.parameters.map(p => p.name -> Entry.Defined(p.variable)).toMap
@@ -467,7 +567,7 @@ private final class Typer(errors: Errors, standard: Option[Library]):
           basic
         case None =>
           if laterTypes(name) then errors.notYet(s"the type '$name'", tpe.span)
-          else errors.report(s"there is no type '$name'", tpe.span)
+          else undefined(path.head, s"there is no type '$name'", tpe.span)
           Type.Unknown
     case syntax.Type.Tuple(elements) if elements.length > DataType.largestTuple =>
       errors.report(s"a tuple can't have more than ${DataType.largestTuple} values", tpe.span)

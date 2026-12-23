@@ -15,13 +15,13 @@ trait ProgramChecks extends munit.FunSuite:
   private def compiler(mode: BuildMode): Compiler =
     Compiler(checkMemory = mode == BuildMode.Development)
 
-  protected def run(source: String, mode: BuildMode)(using munit.Location): Outcome =
+  protected def run(source: String, mode: BuildMode, packages: Packages = Packages.none)(using munit.Location): Outcome =
     val folder = Files.createTempDirectory("jez-test")
     val executable = folder.resolve("program")
     val output = folder.resolve("output")
     val errors = folder.resolve("errors")
     try
-      compiler(mode).compile("test.jez", source, mode, executable).left.foreach(problems => fail("\n" + problems))
+      compiler(mode).compile("test.jez", source, mode, executable, packages).left.foreach(problems => fail("\n" + problems))
       val process = ProcessBuilder(executable.toString).redirectOutput(output.toFile).redirectError(errors.toFile).start()
       val status = process.waitFor()
       Outcome(status, Files.readString(output), Files.readString(errors))

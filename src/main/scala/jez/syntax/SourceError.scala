@@ -1,6 +1,8 @@
 package jez.syntax
 
-/** A range of the source text, as character offsets. `end` is exclusive. */
+/** A range of the source text, as character offsets. `end` is exclusive. In a
+  * program with several files, the offsets go through all of them, as `Sources` says.
+  */
 final case class Span(start: Int, end: Int)
 
 /** Finds lines and columns, which both count from 1. */
@@ -28,6 +30,30 @@ final case class SourceError(message: String, span: Span):
     val line = source.substring(lineStart, lineEnd).stripSuffix("\r")
     val padding = line.take(column - 1).map(c => if c == '\t' then '\t' else ' ')
     s"$file:$lineNumber:$column: $message\n$line\n$padding^"
+
+/** A file's text. `start` is the offset of its first character among all files of the program. */
+final case class Source(name: String, text: String, start: Int):
+  /** The first offset for the next file. The one in between belongs to the end of this file. */
+  def next: Int = start + text.length + 1
+
+/** The texts of a program, which tell where a span is. They are in the order of their offsets, with the main file first. */
+final class Sources(files: List[Source]):
+  private val lines = files.map(file => file -> Lines(file.text)).toMap
+
+  /** The name of the file that has `main`. */
+  def main: String = files.head.name
+
+  private def fileAt(offset: Int): Source = files.findLast(_.start <= offset).get
+
+  /** Shows a place as `file:line:column`. */
+  def place(span: Span): String =
+    val file = fileAt(span.start)
+    val (line, column) = lines(file).position(span.start - file.start)
+    s"${file.name}:$line:$column"
+
+  def render(error: SourceError): String =
+    val file = fileAt(error.span.start)
+    error.copy(span = Span(error.span.start - file.start, error.span.end - file.start)).render(file.name, file.text)
 
 /** Unwinds the lexer or parser to its entry point. */
 private[syntax] final class SyntaxFailure(val error: SourceError) extends Exception(error.message, null, false, false)
