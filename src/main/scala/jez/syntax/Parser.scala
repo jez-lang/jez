@@ -16,7 +16,7 @@ object Parser:
   private val definableOperators = Set("+", "-", "*", "/", "%", "==", "<", ">", "<=", ">=")
   private val prefixOperators = Set("-", "!", "~")
   private val infixOperators = Set(
-    "+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "&", "|", "^", "<<", ">>", ">>>", "::"
+    "+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "&", "|", "^", "<<", ">>", ">>>", "::", "->"
   )
 
   /** Scala's rule: the first character decides, and names bind most loosely. */
@@ -847,7 +847,7 @@ private final class Parser(private var tokens: Vector[Token]):
     tokens = before._1
     index = before._2
     val element = attempt(withLines(ignored = true) {
-      val result = expr()
+      val result = indexOrSlice()
       expect("]", "after the index")
       result
     })
@@ -858,6 +858,25 @@ private final class Parser(private var tokens: Vector[Token]):
         index = afterTypes._2
       case _ => ()
     node(start)(Expr.Brackets(target, element.toOption, types))
+
+  /** Reads an index, or a slice such as `1:4`, `:3` or `::2`. */
+  private def indexOrSlice(): Expr =
+    val start = here
+    def atEnd = isSymbol(":") || isSymbol("::") || isSymbol("]")
+    def part(): Option[Expr] = if atEnd then None else Some(expr())
+    val first = part()
+    first match
+      // The '::' of a slice looks like the one that builds a list.
+      case Some(Expr.Infix(from, "::", step)) => node(start)(Expr.Slice(Some(from), None, Some(step)))
+      case _ if accept(Symbol("::")) =>
+        val step = part()
+        node(start)(Expr.Slice(first, None, step))
+      case _ if accept(Symbol(":")) =>
+        val end = part()
+        val step = if accept(Symbol(":")) then part() else None
+        node(start)(Expr.Slice(first, end, step))
+      case Some(index) => index
+      case None        => unexpected("an index")
 
   private def primary(): Expr =
     val start = here

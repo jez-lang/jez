@@ -23,7 +23,7 @@ object Emitter:
         case Type.Bool => "zeroext i1"
         case Type.Unit => "void"
         case other     => layouts.typeName(other)
-      s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})\n"
+      s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})${if external.stops then " cold noreturn" else ""}\n"
     }
     (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program), texts.definitions, externals.mkString, declarations, metadata)).mkString("\n")
 
@@ -404,6 +404,16 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       expr(first, locals): Unit
       expr(second, locals)
 
+    // The processor can't guess these wrong, unlike a jump.
+    case Expr.If(condition, thenBranch, elseBranch) if isCheap(thenBranch, locals) && isCheap(elseBranch, locals) =>
+      val chosen = expr(condition, locals)
+      val thenValue = expr(thenBranch, locals)
+      val elseValue = expr(elseBranch, locals)
+      register(thenValue.tpe, s"select ${chosen.typed}, ${thenValue.typed}, ${elseValue.typed}")
+
+    case Expr.If(condition, Expr.Assign(name, value), Expr.UnitConst) if isCheap(value, locals) =>
+      expr(Expr.Assign(name, Expr.If(condition, value, Expr.Local(name))), locals)
+
     case Expr.If(condition, thenBranch, elseBranch) =>
       val id = freshId()
       val conditionValue = expr(condition, locals)
@@ -505,26 +515,26 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
     case Expr.Append(name, value) =>
       val added = expr(value, locals)
-      val (address, element) = locals(name) match
-        case Local.Mutable(address, Type.Array(element)) => (address, element)
+      locals(name) match
+        case Local.Mutable(address, Type.Array(element)) => append(address, element, added)
         case _ => throw IllegalArgumentException(s"local '$name' is not a mutable array")
-      val id = freshId()
-      val before = currentBlock
-      val array = register(Type.Array(element), s"load ptr, ptr $address")
-      val length = header(array, 2, Emitter.lengthTag)
-      val capacity = header(array, 3, Emitter.lengthTag)
-      val isFull = register(Type.Bool, s"icmp eq ${length.typed}, ${capacity.text}")
-      line(s"br ${isFull.typed}, label %grow$id, label %append$id")
-      startBlock(s"grow$id")
-      val grown = register(array.tpe, s"call ptr @jez_grow_array(${array.typed}, i64 ${layouts.sizeOf(element)._1})")
-      line(s"store ${grown.typed}, ptr $address")
-      line(s"br label %append$id")
-      startBlock(s"append$id")
-      val target = register(array.tpe, s"phi ptr [ ${array.text}, %$before ], [ ${grown.text}, %grow$id ]")
-      line(s"store ${added.typed}, ptr ${elementAddress(target, element, length)}, align ${layouts.sizeOf(element)._2}, ${elementTag(element)}")
-      val more = register(Type.Int32, s"add ${length.typed}, 1")
-      line(s"store ${more.typed}, ptr ${headerAddress(target, 2)}, ${Emitter.lengthTag}")
+
+    case Expr.AppendTo(place, caseIndex, index, value) =>
+      val added = expr(value, locals)
+      val data = expr(place, locals)
+      append(fieldAddress(data.text, layouts.layout(data.tpe), caseIndex, index), added.tpe, added)
+
+    case Expr.Resize(place, length) =>
+      val size = expr(length, locals)
+      line(s"store ${size.typed}, ptr ${headerAddress(expr(place, locals), 2)}, ${Emitter.lengthTag}")
       unit
+
+    case Expr.IsOnly(place) =>
+      val references = register(Type.Int32, s"load i32, ptr ${expr(place, locals).text}")
+      register(Type.Bool, s"icmp eq ${references.typed}, 1")
+
+    case Expr.AddressOf(place) => register(Type.Int64, s"ptrtoint ptr ${expr(place, locals).text} to i64")
+    case Expr.Take(_, _) | Expr.Put(_, _, _) => throw IllegalArgumentException("references are not counted yet")
 
     case Expr.Element(place, index) =>
       val array = expr(place, locals)
@@ -599,6 +609,26 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       stop(message)
       startBlock(s"after${freshId()}") // never reached, but the code that follows needs a block
       unit
+
+  /** Adds a value to the array that the variable or field at `address` refers to. */
+  private def append(address: String, element: Type, added: Value): Value =
+    val id = freshId()
+    val before = currentBlock
+    val array = register(Type.Array(element), s"load ptr, ptr $address")
+    val length = header(array, 2, Emitter.lengthTag)
+    val capacity = header(array, 3, Emitter.lengthTag)
+    val isFull = register(Type.Bool, s"icmp eq ${length.typed}, ${capacity.text}")
+    line(s"br ${isFull.typed}, label %grow$id, label %append$id")
+    startBlock(s"grow$id")
+    val grown = register(array.tpe, s"call ptr @jez_grow_array(${array.typed}, i64 ${layouts.sizeOf(element)._1})")
+    line(s"store ${grown.typed}, ptr $address")
+    line(s"br label %append$id")
+    startBlock(s"append$id")
+    val target = register(array.tpe, s"phi ptr [ ${array.text}, %$before ], [ ${grown.text}, %grow$id ]")
+    line(s"store ${added.typed}, ptr ${elementAddress(target, element, length)}, align ${layouts.sizeOf(element)._2}, ${elementTag(element)}")
+    val more = register(Type.Int32, s"add ${length.typed}, 1")
+    line(s"store ${more.typed}, ptr ${headerAddress(target, 2)}, ${Emitter.lengthTag}")
+    unit
 
   private def headerAddress(data: Value, position: Int): String =
     register(data.tpe, s"getelementptr inbounds i32, ${data.typed}, i64 $position").text
@@ -812,6 +842,19 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
   /** LLVM reads a decimal number exactly only as the bits of a `double`, for `float` too. */
   private def decimal(value: Double, tpe: Type): Value =
     Value(f"0x${java.lang.Double.doubleToRawLongBits(value)}%016X", tpe)
+
+  /** Whether it takes no longer to calculate a number or a condition than to find out whether it is needed. */
+  private def isCheap(expr: Expr, locals: Map[String, Local], operations: Int = 2): Boolean = expr match
+    case _: (Expr.BoolConst | Expr.Int32Const | Expr.IntConst) => true
+    case Expr.Local(name) =>
+      locals(name) match
+        case Local.Fixed(value)    => isNumber(value.tpe)
+        case Local.Mutable(_, tpe) => isNumber(tpe)
+    case Expr.Binary(op, left, right) =>
+      operations > 0 && op != BinaryOp.WrappingDiv && op != BinaryOp.Rem && isCheap(left, locals, operations - 1) && isCheap(right, locals, operations - 1)
+    case _ => false
+
+  private def isNumber(tpe: Type): Boolean = tpe == Type.Bool || tpe == Type.Int32 || tpe == Type.Int64
 
   private def binary(op: BinaryOp, left: Value, right: Value): Value =
     val tpe = left.tpe

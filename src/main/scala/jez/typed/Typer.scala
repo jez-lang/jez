@@ -6,30 +6,29 @@ import scala.collection.mutable.ListBuffer
 import jez.syntax
 import jez.syntax.{Definition, Modifier, ParamKind, SourceError, SourceFile, Span, Variance}
 
-/** Looks up names and checks types. It covers numbers, `Boolean`, characters, strings,
-  * arrays, ranges, functions, function values, records, enums, classes, traits, generics, blocks, `if`, `while`, `for`, `match` and printing, and
-  * reports everything else that the parser accepts as "can't be compiled yet".
+/** Looks up names and checks types, and reports what the parser accepts but the
+  * compiler can't handle as "can't be compiled yet".
   */
 object Typer:
 
   /** Returns the program, or every error in the order of the source. */
   def check(file: SourceFile): Either[List[SourceError], Program] =
     val errors = Errors()
-    val program = Typer(errors).program(file)
+    val program = Typer(errors, Some(Library.standard)).program(file)
     program.filter(_ => errors.count == 0).toRight(errors.all)
+
+  /** Checks the source of the library, whose definitions fill in those of `DataType`. */
+  private[typed] def library(file: SourceFile): Either[List[SourceError], Library] =
+    val errors = Errors()
+    val library = Typer(errors, None).library(file)
+    if errors.count == 0 then Right(library) else Left(errors.all)
 
   private val basicTypes =
     List(Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap
 
   /** Decided for jez, but without code to run them yet. */
-  private val laterTypes = Set(
-    "Byte", "Short", "List", "Vector", "Map", "Set", "MtList", "MtVector", "MtMap", "MtSet", "Result", "Future", "Shared",
-    "Ordered", "Error"
-  )
-  private[typed] val laterNames = laterTypes ++ Set("Some", "None", "Ok", "Err", "Nil", "input")
-
-  /** Types with members of their own. A file can define another `Range`. */
-  private[typed] val builtIn = List(DataType.Array, DataType.Range).map(data => data.name -> data).toMap
+  private val laterTypes = Set("Byte", "Short", "Result", "Future", "Shared", "Error")
+  private[typed] val laterNames = laterTypes ++ Set("Ok", "Err", "input")
 
   /** The type parameters that can be named at some place. */
   private[typed] type TypeNames = Map[String, TypeParam]
@@ -47,10 +46,14 @@ object Typer:
   )
 
 /** Finds the definitions of a file, and leaves the code in them to `Bodies`. */
-private final class Typer(errors: Errors):
+private final class Typer(errors: Errors, standard: Option[Library]):
   import Typer.*
 
-  private var types = Map.empty[String, DataType]
+  /** Whether this checks the library itself. */
+  val isLibrary: Boolean = standard.isEmpty
+
+  /** The types that the file can name. It can define others with the names of those in the library. */
+  private var types = standard.fold(Map.empty[String, DataType])(_.visibleTypes)
   private var functions = Map.empty[String, Signature]
 
   /** What can only be checked once all definitions are known. */
@@ -64,12 +67,24 @@ private final class Typer(errors: Errors):
   private lazy val bodies = Bodies(this, errors, types, functions)
 
   def program(file: SourceFile): Option[Program] =
+    definitions(file)
+    main(file.statements.collect { case function: Definition.Function => function })
+    functions.get("main").map(Program(_))
+
+  def library(file: SourceFile): Library =
+    definitions(file)
+    Library(types, functions)
+
+  private def definitions(file: SourceFile): Unit =
     val sources = file.statements.flatMap(dataSource)
+    var own = Set.empty[String]
     for source <- sources do
       val name = source.data.name
-      if types.contains(name) then errors.report(s"'$name' is defined twice", source.span)
-      else if basicTypes.contains(name) || name == DataType.Array.name then errors.report(s"'$name' is already a type of jez", source.span)
+      if own(name) then errors.report(s"'$name' is defined twice", source.span)
+      else if basicTypes.contains(name) || name == DataType.Array.name && !isLibrary then
+        errors.report(s"'$name' is already a type of jez", source.span)
       else types += name -> source.data
+      own += name
 
     val fileFunctions = file.statements.collect { case function: Definition.Function => function }
     for source <- sources do
@@ -81,18 +96,17 @@ private final class Typer(errors: Errors):
         errors.report(s"'${source.data.name}' extends itself", source.span)
         source.data.parents = Nil
     for source <- sources do fillIn(source)
-    functions = signatures(fileFunctions, Place.File, Map.empty, types.keySet)
+    functions = signatures(fileFunctions, Place.File, Map.empty, own)
     for other <- file.statements do
       other match
         case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait => ()
         case _ => errors.notYet(Bodies.describe(other), other.span)
 
-    for source <- sources do checkTraits(source)
+    if !isLibrary then for source <- sources do checkTraits(source)
     for check <- later.result() do check()
     for complete <- constructors.values.toList do complete()
-    for check <- atEnd do check()
-    main(fileFunctions)
-    functions.get("main").map(Program(_))
+    // A check can lead to others.
+    while atEnd.nonEmpty do atEnd.remove(0)()
 
   private def main(definitions: List[Definition.Function]): Unit =
     definitions.find(_.name == "main") match
@@ -116,7 +130,9 @@ private final class Typer(errors: Errors):
         cases: List[CaseSource],
         parents: List[syntax.Type],
         members: List[syntax.Statement]
-    ) = Some(DataSource(DataType(name, openTypeParams(typeParams), kind), typeParams, cases, parents, members, statement.span))
+    ) =
+      val known = if isLibrary then DataType.known.find(_.name == name) else None
+      Some(DataSource(known.getOrElse(DataType(name, openTypeParams(typeParams), kind, isLibrary)), typeParams, cases, parents, members, statement.span))
 
     statement match
       case Definition.Record(_, name, typeParams, params, parents, members) =>
@@ -163,9 +179,13 @@ private final class Typer(errors: Errors):
     atEnd += { () =>
       for (param, arg) <- params.zip(args); written <- param.requirement if arg.known != Type.Unknown do
         val needed = written.replace(replacements)
-        if !Members.as(arg, written.definition).exists(Inference(errors).same(_, needed)) then
+        val isBasic = (written.definition eq DataType.Ordered) && arg.isOrdered
+        if !isBasic && !Members.as(arg, written.definition).exists(Inference(errors).same(_, needed)) then
           errors.report(s"${arg.show} doesn't extend ${needed.show}, which '${param.name}' requires", span)
     }
+
+  /** Runs a check once every open type is known. */
+  def whenKnown(check: => Unit): Unit = atEnd += (() => check)
 
   /** The type of a field. If it isn't written, it is that of the field's value. */
   def fieldType(owner: DataType, field: ObjectField, span: Span): Type =
@@ -329,12 +349,13 @@ private final class Typer(errors: Errors):
       case Variance.Out   => Variance.In
       case Variance.Exact => Variance.Exact
     tpe match
+      case _ if isLibrary => () // the compiler knows how its types are stored
       case syntax.Type.Named(List(name), Nil) =>
         for param <- typeNames.get(name) if param.variance != Variance.Exact && param.variance != place do
           val (mark, direction) = if param.variance == Variance.Out then ("out", "comes out") else ("in", "goes in")
           errors.report(s"'$name' is marked '$mark', so it can only be the type of what $direction", tpe.span)
       case syntax.Type.Named(List(name), args) =>
-        for data <- types.get(name).orElse(builtIn.get(name)); (param, arg) <- data.typeParams.zip(args) do
+        for data <- types.get(name); (param, arg) <- data.typeParams.zip(args) do
           val inside = param.variance match
             case Variance.Out   => place
             case Variance.In    => opposite
@@ -343,7 +364,9 @@ private final class Typer(errors: Errors):
       case syntax.Type.Function(params, result) =>
         for param <- params do checkVariance(param, typeNames, opposite)
         checkVariance(result, typeNames, place)
-      case _ => ()
+      case syntax.Type.Tuple(elements) => for element <- elements do checkVariance(element, typeNames, place)
+      case syntax.Type.Optional(value) => checkVariance(value, typeNames, place)
+      case _                           => ()
 
   // Functions
 
@@ -382,7 +405,8 @@ private final class Typer(errors: Errors):
       isPrivate = function.modifiers(Modifier.Private),
       isInfix = function.modifiers(Modifier.Infix),
       isOverride = function.modifiers(Modifier.Override),
-      isFinished = function.body.isDefined
+      isFinished = function.body.isDefined,
+      isLibrary = isLibrary
     )
     later += { () =>
       val locals = signature.parameters.map(p => p.name -> Entry.Defined(p.variable)).toMap
@@ -420,10 +444,15 @@ private final class Typer(errors: Errors):
     case syntax.Type.Named(List(name), args) if typeNames.contains(name) =>
       if args.nonEmpty then errors.report(s"'$name' takes no type arguments", tpe.span)
       Type.Param(typeNames(name))
-    case syntax.Type.Named(List(name), args) if types.contains(name) || builtIn.contains(name) =>
-      val data = types.getOrElse(name, builtIn(name))
+    case syntax.Type.Named(List("_Same"), List(element)) if isLibrary =>
+      Type.Same(Type.Param(DataType.Collection.extender), typeOf(element, typeNames))
+    case syntax.Type.Named(List("_ToMap"), List(element)) if isLibrary =>
+      Type.Same(Type.Data(DataType.Map, List(Type.Unit, Type.Unit)), typeOf(element, typeNames))
+    case syntax.Type.Named(List(name), args) if types.contains(name) =>
+      val data = types(name)
       val typeArgs = args.map(typeOf(_, typeNames))
       if args.length == data.typeParams.length then
+        checkKeys(data, typeArgs, tpe.span)
         checkRequirements(data.typeParams, typeArgs, data.typeParams.zip(typeArgs).toMap, tpe.span)
         Type.Data(data, typeArgs)
       else
@@ -439,14 +468,26 @@ private final class Typer(errors: Errors):
           if laterTypes(name) then errors.notYet(s"the type '$name'", tpe.span)
           else errors.report(s"there is no type '$name'", tpe.span)
           Type.Unknown
-    case _: syntax.Type.Tuple    => unknownType("a tuple type", tpe.span)
+    case syntax.Type.Tuple(elements) if elements.length > DataType.largestTuple =>
+      errors.report(s"a tuple can't have more than ${DataType.largestTuple} values", tpe.span)
+      Type.Unknown
+    case syntax.Type.Tuple(elements) => Type.tuple(elements.map(typeOf(_, typeNames)))
     case syntax.Type.Function(params, result) =>
       Type.Function(params.map(typeOf(_, typeNames)), typeOf(result, typeNames))
-    case _: syntax.Type.Optional => unknownType("an optional type", tpe.span)
+    case syntax.Type.Optional(value) => Type.option(typeOf(value, typeNames))
 
-  private def unknownType(what: String, span: Span): Type =
-    errors.notYet(what, span)
-    Type.Unknown
+  /** Reports later if the keys of a map or the elements of a set can't be told apart by their content. */
+  def checkKeys(data: DataType, args: List[Type], span: Span): Unit =
+    if DataType.unordered(data) && !isLibrary then whenKnown(checkKey(args.head, span))
+
+  def checkKey(tpe: Type, span: Span): Unit =
+    def problem(tpe: Type): Option[String] = tpe.known match
+      case _: Type.Function => Some("functions can't be compared")
+      case Type.Data(data, _) if DataType.changeable(data) => Some(s"the content of ${tpe.show} can change")
+      case Type.Data(data, _) if !data.isLibrary && data.methods.contains("==") => Some(s"${tpe.show} has its own '=='")
+      case Type.Data(data, args) if data.isLibrary => args.flatMap(problem).headOption
+      case _ => None
+    for reason <- problem(tpe) do errors.report(s"${tpe.show} can't be the key of a map or an element of a set, because $reason", span)
 
 /** Follows `extends`, also in a circle. */
 private object Reach:

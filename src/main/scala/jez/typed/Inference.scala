@@ -36,7 +36,19 @@ private final class Inference(errors: Errors):
       (a eq b) && firstArgs.length == secondArgs.length && firstArgs.zip(secondArgs).forall(unify(_, _))
     case (Type.Function(a, firstResult), Type.Function(b, secondResult)) =>
       a.length == b.length && a.zip(b).forall(unify(_, _)) && unify(firstResult, secondResult)
+    case (Type.Same(a, firstElement), Type.Same(b, secondElement)) => unify(a, b) && unify(firstElement, secondElement)
+    case (same: Type.Same, other)                                  => solveSame(same, other)
+    case (other, same: Type.Same)                                  => solveSame(same, other)
     case (a, b) => a == b
+
+  /** What a collection has as elements can tell what is still open in the type of a method's result. */
+  private def solveSame(same: Type.Same, other: Type): Boolean =
+    val element = other match
+      case Type.Data(DataType.Map | DataType.MtMap, args) => Some(Type.tuple(args))
+      case Type.Data(DataType.Vector, List(element))      => Some(element)
+      case Type.String                                    => Some(Type.Char)
+      case _                                              => None
+    element.exists(unify(same.element, _)) && same.known != same && unify(same.known, other)
 
   private def solve(open: Type.Open, tpe: Type): Boolean =
     val fits = !contains(tpe, open)
@@ -49,6 +61,7 @@ private final class Inference(errors: Errors):
     case other: Type.Open   => other eq open
     case Type.Data(_, args) => args.exists(contains(_, open))
     case Type.Function(params, result) => (result :: params).exists(contains(_, open))
+    case Type.Same(container, element) => contains(container, open) || contains(element, open)
     case _                  => false
 
   /** Code with an error says nothing about the types around it. */
@@ -57,6 +70,7 @@ private final class Inference(errors: Errors):
       case open: Type.Open    => solve(open, Type.Unknown): Unit
       case Type.Data(_, args) => args.foreach(arg => forget(arg.known))
       case Type.Function(params, result) => (result :: params).foreach(part => forget(part.known))
+      case Type.Same(_, element)         => forget(element.known)
       case _                  => ()
     true
 

@@ -167,6 +167,39 @@ object Checker:
           case _ => problems += s"'$name' is not a mutable local with an array"
         Some(Type.Unit)
 
+      case Expr.AppendTo(place, caseIndex, index, value) =>
+        boxedField(place, caseIndex, index, locals) match
+          case Some(Type.Array(element)) => expect(value, element, locals, s"new element of field $index")
+          case _                         => problems += s"field $index is not an array"
+        Some(Type.Unit)
+
+      case Expr.Take(place, index) =>
+        expect(index, Type.Int32, locals, "index")
+        elementAt(place, locals)
+
+      case Expr.Put(place, index, value) =>
+        expect(index, Type.Int32, locals, "index")
+        for element <- elementAt(place, locals) do expect(value, element, locals, "new element")
+        Some(Type.Unit)
+
+      case Expr.Resize(place, length) =>
+        expect(length, Type.Int32, locals, "length")
+        elementAt(place, locals): Unit
+        Some(Type.Unit)
+
+      case Expr.IsOnly(place) =>
+        checkPlace(place)
+        typeOf(place, locals).foreach {
+          case Type.Array(_)                                         => ()
+          case Type.Data(name) if program.layout(name).exists(_.boxed) => ()
+          case other => problems += s"$other is not on the heap"
+        }
+        Some(Type.Bool)
+
+      case Expr.AddressOf(place) =>
+        for layout <- layoutAt(place, locals) if !layout.boxed do problems += s"'${layout.name}' is not on the heap"
+        Some(Type.Int64)
+
       case Expr.Element(place, index) =>
         expect(index, Type.Int32, locals, "index")
         elementAt(place, locals)

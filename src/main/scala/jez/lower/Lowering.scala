@@ -49,6 +49,10 @@ object Lowering:
     val compare = "jez_text_compare"
     val join = "jez_text_join"
     val joinCharacter = "jez_text_join_character"
+    val stop = "jez_stop_with"
+    val stopAtIndex = "jez_stop_with_index"
+    val hashText = "jez_text_hash"
+    val hashDecimal = "jez_decimal_hash"
 
     val all: List[External] = List(
       External(writeString, List(CoreType.Text), CoreType.Unit),
@@ -60,16 +64,30 @@ object Lowering:
       External(equal, List(CoreType.Text, CoreType.Text), CoreType.Bool),
       External(compare, List(CoreType.Text, CoreType.Text), CoreType.Int32),
       External(join, List(CoreType.Text, CoreType.Text), CoreType.Text, takes = Set(0)),
-      External(joinCharacter, List(CoreType.Text, CoreType.Int32), CoreType.Text, takes = Set(0))
+      External(joinCharacter, List(CoreType.Text, CoreType.Int32), CoreType.Text, takes = Set(0)),
+      External(stop, List(CoreType.Text, CoreType.Text), CoreType.Unit, stops = true),
+      External(stopAtIndex, List(CoreType.Text, CoreType.Int32, CoreType.Int32), CoreType.Unit, stops = true),
+      External(hashText, List(CoreType.Text), CoreType.Int32),
+      External(hashDecimal, List(CoreType.Float64), CoreType.Int32)
     )
 
   /** Types with more parts than this come from a definition that uses itself with ever larger types. */
   private val largestType = 300
 
+  /** The parameter that tells a function of the library from where in the program it was called. */
+  private val placeParam = ".place"
+
+  /** A function value that is known while the program is compiled. `fields` are
+    * the locals that hold what it uses from outside.
+    */
+  private final case class KnownFunction(name: String, tpe: Type.Function, fields: List[core.Param])
+
   private final class Unsupported(message: String) extends Exception(message, null, false, false)
 
 private final class Lowering(mode: BuildMode, file: String, lines: Lines):
-  import Lowering.{Runtime, Unsupported, largestType}
+  import Lowering.{KnownFunction, Runtime, Unsupported, largestType, placeParam}
+
+  private val library = Library.standard
 
   private val functions = List.newBuilder[core.Function]
   private val requested = mutable.Set.empty[String]
@@ -90,6 +108,15 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private var current = ""
   private var lambdas = 0
 
+  /** Whether that function belongs to the library, where whole numbers always wrap around. */
+  private var isInLibrary = false
+
+  /** The parameters of the current copy that stand for known functions. */
+  private var knownFunctions = Map.empty[Variable, KnownFunction]
+
+  /** The functions of the library that are written in C. */
+  private val natives = mutable.LinkedHashMap.empty[String, core.External]
+
   /** What the type parameters of the current copy stand for. */
   private var typeParams = Map.empty[TypeParam, Type]
   private val names = mutable.Map.empty[Variable, String]
@@ -105,7 +132,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       while waiting.nonEmpty do functions += waiting.dequeue()()
       before = progress
       finished = overCases.values.toList.map(_())
-    core.Program(functions.result() ++ finished, entry, dataTypes.layouts, dataTypes.arrays.toList, Runtime.all)
+    core.Program(functions.result() ++ finished, entry, dataTypes.layouts, dataTypes.arrays.toList, Runtime.all ++ natives.values)
 
   private def progress: Int =
     requested.size + overCases.size + typesBehind.values.map(_.length).sum + lambdasBehind.values.map(_.length).sum
@@ -117,6 +144,8 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     if requested.add(name) then
       waiting.enqueue { () =>
         current = name
+        isInLibrary = false
+        knownFunctions = Map.empty
         make
       }
     name
@@ -126,24 +155,58 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     if !overCases.contains(name) then
       overCases(name) = { () =>
         current = name
+        isInLibrary = false
+        knownFunctions = Map.empty
         make
       }
     name
 
-  private def request(function: Signature, typeArgs: List[Type]): String =
-    val name = nameOf(function, typeArgs)
-    requestOnce(name) {
-      typeParams = function.typeParams.zip(typeArgs).toMap
-      val params = function.self.toList ++ function.parameters.map(_.variable)
-      core.Function(name, params.map(p => core.Param(nameFor(p), coreType(p.tpe))), coreType(function.result), expr(function.body))
-    }
+  /** `known` holds the parameters that get a function which is already known. The
+    * library's functions have a copy for each one, so that `xs.map(f)` calls `f`
+    * directly. What such a function uses from outside are further parameters.
+    */
+  private def request(function: Signature, typeArgs: List[Type], known: Map[Variable, KnownFunction] = Map.empty): String =
+    function.body match
+      case Expr.Native(_) =>
+        val name = s"jez${function.name}"
+        natives.getOrElseUpdate(name, core.External(name, function.parameters.map(p => coreType(p.variable.tpe)), coreType(function.result)))
+        name
+      case body =>
+        val all = function.self.toList ++ function.parameters.map(_.variable)
+        val inside = all.filter(known.contains).zipWithIndex.map { (param, index) =>
+          val function = known(param)
+          param -> function.copy(fields = function.fields.zipWithIndex.map((field, i) => core.Param(s"function$index.$i", field.tpe)))
+        }.toMap
+        val name = nameOf(function, typeArgs) + all.flatMap(known.get).map(f => s" with ${f.name}").mkString
+        requestOnce(name) {
+          typeParams = function.typeParams.zip(typeArgs).toMap
+          isInLibrary = function.isLibrary
+          knownFunctions = inside
+          val params = all.flatMap(p => inside.get(p).fold(List(core.Param(nameFor(p), coreType(p.tpe))))(_.fields))
+          val place = if needsPlace(function) then List(core.Param(placeParam, core.Type.Text)) else Nil
+          core.Function(name, params ++ place, coreType(function.result), expr(body))
+        }
+
+  private def needsPlace(function: Signature): Boolean = function.isLibrary && library.stopping(function.name)
+
+  /** Where in the program the current code was called from, as the start of a message. */
+  private def callPlace(span: Span): Core = if isInLibrary then Core.Local(placeParam) else Core.TextConst(message("", span))
+
+  /** Calls a function of the library that can't stop the program. */
+  private def callLibrary(name: String, typeArgs: List[Type], args: Core*): Core =
+    Core.Call(request(library.function(name), typeArgs), args.toList)
 
   private def nameOf(function: Signature, typeArgs: List[Type]): String =
     val place = function.place match
       case Place.File             => ""
-      case Place.Method(owner)    => s"${owner.name}."
-      case Place.Companion(owner) => s"${owner.name}.object."
-    place + function.name + shown(typeArgs, function.name)
+      case Place.Method(owner)    => s"${uniqueName(owner)}."
+      case Place.Companion(owner) => s"${uniqueName(owner)}.object."
+    (if function.isLibrary && function.owner.isEmpty then "jez." else "") + place + function.name + shown(typeArgs, function.name)
+
+  /** A program can define a type with the name of one in the library. */
+  private def uniqueName(definition: DataType): String = if definition.isLibrary then s"jez.${definition.name}" else definition.name
+
+  private def keyOf(tpe: Type): String = tpe.shown(uniqueName)
 
   private def shown(types: List[Type], user: String): String =
     def size(tpe: Type): Int = tpe match
@@ -151,7 +214,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       case Type.Function(params, result) => 1 + (result :: params).map(size).sum
       case _                             => 1
     if types.map(size).sum > largestType then throw Unsupported(s"'$user' uses itself with endlessly many different types")
-    if types.isEmpty then "" else types.map(_.show).mkString("[", ", ", "]")
+    if types.isEmpty then "" else types.map(keyOf).mkString("[", ", ", "]")
 
   /** Calls the function that evaluates a parameter's default. */
   private def default(parameter: Parameter, owner: String, params: Map[TypeParam, Type]): Core =
@@ -180,26 +243,25 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       val found = coreType(element)
       dataTypes.arrays += found
       core.Type.Array(found)
+    case Type.Data(definition, args) if definition.isTransparent => coreType(definition.cases.head.fieldTypes(args).head)
     case data: Type.Data                  => core.Type.Data(layoutOf(data))
     case function: Type.Function          => core.Type.Data(layoutOf(function))
-    case _: Type.Param | _: Type.Open | Type.Unknown => throw IllegalArgumentException(s"the type $tpe is not known")
+    case _: Type.Param | _: Type.Open | _: Type.Same | Type.Unknown => throw IllegalArgumentException(s"the type $tpe is not known")
 
   private def layoutOf(data: Type.Data): String =
     shown(List(data), data.definition.name)
     data.definition.kind match
-      case DataKind.Trait => dataTypes.addOpen(data.show)
+      case DataKind.Trait => dataTypes.addOpen(keyOf(data))
       case DataKind.Class =>
         val types = data.definition.typeParams.zip(data.args).toMap
-        dataTypes.addShared(data.show, storedFields(data.definition).map(field => coreType(field.tpe.get.replace(types))))
-      // The first number, the last one that can be in the range, and the step.
-      case DataKind.Range => dataTypes.add("(range)", List(List.fill(3)(core.Type.Int32)))
+        dataTypes.addShared(keyOf(data), storedFields(data.definition).map(field => coreType(field.tpe.get.replace(types))))
       case DataKind.Array => throw IllegalArgumentException("an array has no layout")
       case DataKind.Record | DataKind.Enum =>
-        dataTypes.add(data.show, data.definition.cases.map(_.fieldTypes(data.args).map(coreType)))
+        dataTypes.add(keyOf(data), data.definition.cases.map(_.fieldTypes(data.args).map(coreType)))
 
   private def layoutOf(function: Type.Function): String =
     shown(List(function), current)
-    dataTypes.addOpen(function.show)
+    dataTypes.addOpen(keyOf(function))
 
   private def storedFields(definition: DataType): List[ObjectField] = definition.fields.filter(_.isStored)
 
@@ -225,10 +287,11 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       case Statement.Define(variable, value) =>
         own += variable
         visit(value)
-      case Expr.ForEach(variable, values, body) =>
+      case Expr.ForEach(variable, values, body, goesOn) =>
         own += variable
         visit(values)
         visit(body)
+        visit(goesOn)
       case Expr.FillArray(_, size, index, value) =>
         own += index
         visit(size)
@@ -243,6 +306,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       case Expr.Lambda(params, body) =>
         own ++= params
         visit(body)
+      case _: (Type | Signature | DataCase | Parameter) => ()
       case parts: Iterable[?] => parts.foreach(visit)
       case part: Product      => part.productIterator.foreach(visit)
       case _                  => ()
@@ -256,28 +320,31 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case Expr.Character(codePoint)      => Core.Int32Const(codePoint)
     case Expr.Text(value)               => Core.TextConst(value)
     case Expr.UnitValue                 => Core.UnitConst
-    case Expr.Read(variable)            => Core.Local(nameFor(variable))
+    case Expr.Read(variable)            => knownFunctions.get(variable).fold(Core.Local(nameFor(variable)))(functionValue)
     case Expr.Assign(variable, value)   => Core.Assign(nameFor(variable), expr(value))
 
-    case Expr.Call(function, typeArgs, receiver, args, isExact) =>
+    case call @ Expr.Call(function, typeArgs, receiver, args, isExact) =>
       val types = typeArgs.map(actual)
       val name = nameOf(function, types)
       val params = function.typeParams.zip(types).toMap
-      def call(self: List[Core]): Core =
-        withArguments(function.parameters, args)(default(_, name, params)) { values =>
-          if isExact then Core.Call(request(function, types), self ++ values) else callFunction(function, types, self ++ values)
+      val known = if function.isLibrary then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
+      val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
+      def complete(self: List[Core]): Core =
+        withArguments(function.parameters.filter(p => !known.exists(_._1.eq(p))), others)(default(_, name, params)) { values =>
+          callFunction(function, types, self ++ values, known.map((parameter, found) => function.parameters.indexOf(parameter) -> found).toMap, isExact, call.span)
         }
       receiver match
-        case None                       => call(Nil)
-        case Some(self) if args.isEmpty => call(List(expr(self)))
-        case Some(self)                 => once(expr(self))(value => call(List(value)))
+        case None                       => complete(Nil)
+        case Some(self) if args.isEmpty => complete(List(expr(self)))
+        case Some(self)                 => once(expr(self))(value => complete(List(value)))
 
     case Expr.Create(dataCase, typeArgs, args) =>
       val types = typeArgs.map(actual)
       val data = Type.Data(dataCase.definition, types)
       val params = dataCase.definition.typeParams.zip(types).toMap
-      withArguments(dataCase.parameters, args)(default(_, s"${data.show}.object.${dataCase.name}", params)) { values =>
-        if data.definition.isClass then Core.Call(constructor(data), values)
+      withArguments(dataCase.parameters, args)(default(_, s"${keyOf(data)}.object.${dataCase.name}", params)) { values =>
+        if data.definition.isTransparent then values.head
+        else if data.definition.isClass then Core.Call(constructor(data), values)
         else Core.Make(layoutOf(data), dataCase.index, values)
       }
 
@@ -289,6 +356,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
         }
       }
 
+    case Expr.Field(target, dataCase, _, _) if dataCase.definition.isTransparent => expr(target)
     case Expr.Field(target, dataCase, index, _) => at(expr(target))(Core.Field(_, dataCase.index, index))
     case Expr.ReadObject(target, field, _) =>
       val index = storedFields(dataOf(target.tpe).definition).indexOf(field)
@@ -298,6 +366,9 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       once(expr(target))(Core.Store(_, 0, index, expr(value)))
 
     case lambda: Expr.Lambda => makeLambda(lambda)
+    case Expr.CallValue(Expr.Read(variable), args, _) if knownFunctions.contains(variable) =>
+      val found = knownFunctions(variable)
+      Core.Call(found.name, found.fields.map(field => Core.Local(field.name)) ++ args.map(expr))
     case Expr.CallValue(function, args, _) =>
       actual(function.tpe) match
         case tpe: Type.Function => Core.Call(caller(tpe), expr(function) :: args.map(expr))
@@ -310,12 +381,12 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case change: Expr.ChangeElement                 => changeElement(change)
     case Expr.Size(target)                          => at(expr(target))(Core.Length(_))
     case range: Expr.MakeRange                      => makeRange(range)
-    case Expr.ForEach(variable, values, body)       => forEach(variable, values, body)
-    case Expr.Collected(result, element, size, body) =>
-      val capacity = size.fold(Core.Int32Const(0))(array => at(expr(array))(Core.Length(_)))
-      val name = nameFor(result)
-      Core.LetMutable(name, newArray(element, capacity, isFull = false), Core.Then(expr(body), Core.Local(name)))
+    case Expr.ForEach(variable, values, body, goesOn) => forEach(variable, values, body, goesOn)
+    case collected: Expr.Collected                  => collect(collected)
     case Expr.Collect(result, value) => Core.Append(nameFor(result), expr(value))
+    case Expr.FromArray(array, tpe)  => fromArray(array, actual(tpe))
+    case builtin: Expr.Builtin       => this.builtin(builtin)
+    case Expr.Native(_)              => throw IllegalArgumentException("a function in C has no body")
     case Expr.Format(pieces)         => format(pieces)
     case Expr.Join(left, right)      => join(expr(left), right)
 
@@ -336,11 +407,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
     case Expr.Compare(CompareOp.Equal, left, right)    => equal(actual(left.tpe), expr(left), expr(right))
     case Expr.Compare(CompareOp.NotEqual, left, right) => not(equal(actual(left.tpe), expr(left), expr(right)))
-    case Expr.Compare(op, left, right) if left.tpe.known == Type.String =>
-      Core.Binary(wholeOp(op), Core.Call(Runtime.compare, List(expr(left), expr(right))), Core.Int32Const(0))
-    case Expr.Compare(op, left, right) if left.tpe.known == Type.Char => Core.Binary(wholeOp(op), expr(left), expr(right))
-    case Expr.Compare(op, left, right) =>
-      Core.Binary(if left.tpe.isWhole then wholeOp(op) else decimalOp(op), expr(left), expr(right))
+    case Expr.Compare(op, left, right) => compare(op, actual(left.tpe), expr(left), expr(right))
 
     case Expr.Both(left, right)   => both(expr(left), expr(right))
     case Expr.Either(left, right) => Core.If(expr(left), Core.BoolConst(true), expr(right))
@@ -518,14 +585,19 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private def withElement(target: Expr, index: Expr, span: Span)(read: (Core, Core) => Core): Core =
     val found = expr(target)
     val position = expr(index)
-    def checked(data: Core): Core =
-      once(position) { index =>
-        val isInside = Core.Binary(BinaryOp.UnsignedLess, index, Core.Length(data))
-        val stop = Core.StopAtIndex(message("", span), index, Core.Length(data))
-        Core.Then(Core.If(isInside, Core.UnitConst, stop), read(data, index))
-      }
+    def checked(data: Core): Core = once(position)(index => once(insideOf(data, index, span))(read(data, _)))
     // A variable only needs a second name if the index can give it another value.
     if changesNothing(position) then at(found)(checked) else once(found)(checked)
+
+  /** The position that an index stands for, which can count from the end. Stops the program if there is none. */
+  private def insideOf(data: Core, index: Core, span: Span): Core =
+    val size = Core.Length(data)
+    // For an index below 0 or too large, the sum is in range only if the index counts from the end.
+    val fromEnd = once(Core.Binary(BinaryOp.WrappingAdd, index, size)) { position =>
+      val stop = Core.StopAtIndex(message("", span), index, size)
+      Core.Then(Core.If(Core.Binary(BinaryOp.UnsignedLess, position, size), Core.UnitConst, stop), position)
+    }
+    Core.If(Core.Binary(BinaryOp.UnsignedLess, index, size), index, fromEnd)
 
   /** Whether an expression is only a calculation, so that no variable changes. */
   private def changesNothing(value: Core): Boolean = value match
@@ -553,11 +625,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     val position = expr(change.index)
     def store(array: Core): Core =
       once(position) { index =>
-        once(value) { value =>
-          val isInside = Core.Binary(BinaryOp.UnsignedLess, index, Core.Length(array))
-          val stop = Core.StopAtIndex(message("", change.span), index, Core.Length(array))
-          Core.Then(Core.If(isInside, Core.UnitConst, stop), Core.SetElement(array, index, value))
-        }
+        once(value)(value => once(insideOf(array, index, change.span))(Core.SetElement(array, _, value)))
       }
     if changesNothing(position) && changesNothing(value) then at(found)(store) else once(found)(store)
 
@@ -636,37 +704,208 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       Core.If(parts.isFilled, Core.Make(layout, 0, List(parts.start, parts.last, parts.step)), none)
     }
 
-  private def forEach(variable: Variable, values: Expr, body: Expr): Core =
-    names -= variable
-    def passing(value: Core): Core = Core.Let(nameFor(variable), value, expr(body))
-    values match
-      // The most common loop gets the simplest form.
-      case Expr.MakeRange(start, end, false, None) =>
-        val tpe = start.tpe.known
-        val name = nameTemporary()
-        val current = Core.Local(name)
-        once(expr(start)) { start =>
-          once(expr(end)) { end =>
-            val next = Core.Assign(name, Core.Binary(BinaryOp.WrappingAdd, current, whole(1, tpe)))
-            Core.LetMutable(name, start, Core.While(Core.Binary(BinaryOp.SignedLess, current, end), Core.Then(passing(current), next)))
+  private def forEach(variable: Variable, values: Expr, body: Expr, goesOn: Option[Expr]): Core =
+    going(goesOn.map(expr)) { and =>
+      names -= variable
+      def passing(value: Core): Core = Core.Let(nameFor(variable), value, expr(body))
+      values match
+        // The most common loop gets the simplest form.
+        case Expr.MakeRange(start, end, false, None) =>
+          val tpe = start.tpe.known
+          val name = nameTemporary()
+          val current = Core.Local(name)
+          once(expr(start)) { start =>
+            once(expr(end)) { end =>
+              val next = Core.Assign(name, Core.Binary(BinaryOp.WrappingAdd, current, whole(1, tpe)))
+              Core.LetMutable(name, start, Core.While(and(Core.Binary(BinaryOp.SignedLess, current, end)), Core.Then(passing(current), next)))
+            }
+          }
+        case range: Expr.MakeRange => rangeParts(range)(overRange(_, passing, and))
+        case _                     => overCollection(actual(values.tpe), expr(values), passing, and)
+    }
+
+  /** Gives `body` a way to add the condition of a loop in the library to another one. */
+  private def going(condition: Option[Core])(body: (Core => Core) => Core): Core =
+    body(test => condition.fold(test)(both(test, _)))
+
+  private def overCollection(tpe: Type, values: Core, body: Core => Core, and: Core => Core): Core =
+    /** Goes through elements whose number can change. */
+    def upTo(size: Core)(body: Core => Core): Core =
+      val name = nameTemporary()
+      val position = Core.Local(name)
+      val next = Core.Assign(name, Core.Binary(BinaryOp.WrappingAdd, position, Core.Int32Const(1)))
+      Core.LetMutable(name, Core.Int32Const(0), Core.While(and(Core.Binary(BinaryOp.SignedLess, position, size)), Core.Then(once(position)(body), next)))
+    /** Reads the array in a field of an object. */
+    def inField(place: Core, index: Int)(use: Core => Core): Core = at(Core.Load(place, 0, index))(use)
+    def reading(place: Core, field: Int, index: Core): Core = inField(place, field)(Core.Element(_, index))
+
+    tpe match
+      case Type.String => once(values)(overText(_, body, and))
+      case Type.Data(DataType.Range, _) =>
+        once(values) { range =>
+          val List(start, last, step) = List.tabulate(3)(Core.Field(range, 0, _))
+          val goesUp = Core.Binary(BinaryOp.SignedGreater, step, Core.Int32Const(0))
+          val isFilled = Core.If(goesUp, Core.Binary(BinaryOp.SignedLessOrEqual, start, last), Core.Binary(BinaryOp.SignedGreaterOrEqual, start, last))
+          overRange(RangeParts(start, last, step, isFilled, Type.Int), body, and)
+        }
+      case Type.Data(DataType.Array | DataType.Vector | DataType.Items, _) =>
+        once(values)(array => once(Core.Length(array))(size => upTo(size)(index => body(Core.Element(array, index)))))
+      case Type.Data(DataType.MtVector, _) =>
+        once(values)(vector => upTo(inField(vector, 0)(Core.Length(_)))(index => body(reading(vector, 0, index))))
+      case Type.Data(DataType.Set | DataType.MtSet, _) =>
+        once(values)(table => upTo(inField(table, 1)(Core.Length(_)))(index => body(reading(table, 1, index))))
+      case Type.Data(DataType.Map | DataType.MtMap, args) =>
+        val pair = layoutOf(Type.tuple(args))
+        once(values) { table =>
+          upTo(inField(table, 1)(Core.Length(_))) { index =>
+            once(reading(table, 1, index))(key => once(reading(table, 2, index))(value => body(Core.Make(pair, 0, List(key, value)))))
           }
         }
-      case range: Expr.MakeRange => rangeParts(range)(overRange(_, passing))
-      case _ =>
-        values.tpe.known match
-          case Type.String                  => once(expr(values))(overText(_, passing))
-          case Type.Data(DataType.Range, _) =>
-            once(expr(values)) { range =>
-              val List(start, last, step) = List.tabulate(3)(Core.Field(range, 0, _))
-              val goesUp = Core.Binary(BinaryOp.SignedGreater, step, Core.Int32Const(0))
-              val isFilled = Core.If(goesUp, Core.Binary(BinaryOp.SignedLessOrEqual, start, last), Core.Binary(BinaryOp.SignedGreaterOrEqual, start, last))
-              overRange(RangeParts(start, last, step, isFilled, Type.Int), passing)
+      case Type.Data(DataType.List, _) =>
+        val name = nameTemporary()
+        val rest = Core.Local(name)
+        val isCons = Core.Binary(BinaryOp.Equal, Core.CaseOf(rest), Core.Int32Const(0))
+        once(values) { list =>
+          Core.LetMutable(name, list, Core.While(and(isCons), Core.Then(body(Core.Field(rest, 0, 0)), Core.Assign(name, Core.Field(rest, 0, 1)))))
+        }
+      case Type.Data(DataType.MtList, args) =>
+        val name = nameTemporary()
+        val next = Core.Local(name)
+        val isNode = Core.Binary(BinaryOp.Equal, Core.CaseOf(next), Core.Int32Const(0))
+        once(values) { list =>
+          val round = once(Core.Field(next, 0, 0))(node => Core.Then(body(Core.Load(node, 0, 0)), Core.Assign(name, Core.Load(node, 0, 1))))
+          Core.LetMutable(name, Core.Load(list, 0, 0), Core.While(and(isNode), round))
+        }
+      case other => throw IllegalArgumentException(s"$other has no elements")
+
+  // Collections
+
+  /** Puts the results of a loop in an array. */
+  private def collect(collected: Expr.Collected): Core =
+    val Expr.Collected(result, element, size, body) = collected
+    /** The number of rounds and the way to go through them, if every one gives an element. */
+    body match
+      case Expr.ForEach(variable, values, Expr.Collect(`result`, value), None) if size.isDefined && isArray(values.tpe) && !holdsReferences(actual(element)) =>
+        once(expr(values)) { array =>
+          once(Core.Length(array)) { size =>
+            building(element, size) { set =>
+              names -= variable
+              counting(size)(index => Core.Let(nameFor(variable), Core.Element(array, index), set(index, expr(value))))
             }
-          case _ =>
-            once(expr(values))(array => once(Core.Length(array))(size => counting(size)(index => passing(Core.Element(array, index)))))
+          }
+        }
+      case Expr.ForEach(variable, Expr.MakeRange(start, end, false, None), Expr.Collect(`result`, value), None)
+          if start.tpe.known == Type.Int && !holdsReferences(actual(element)) =>
+        once(expr(start)) { start =>
+          once(expr(end)) { end =>
+            val isFilled = Core.Binary(BinaryOp.SignedLess, start, end)
+            once(Core.If(isFilled, Core.Binary(BinaryOp.WrappingSub, end, start), Core.Int32Const(0))) { size =>
+              once(roomFor(size)) { size =>
+                building(element, size) { set =>
+                  names -= variable
+                  counting(size)(index => Core.Let(nameFor(variable), Core.Binary(BinaryOp.WrappingAdd, start, index), set(index, expr(value))))
+                }
+              }
+            }
+          }
+        }
+      case _ =>
+        val capacity = size.fold(Core.Int32Const(0))(expr)
+        val name = nameFor(result)
+        Core.LetMutable(name, newArray(element, capacity, isFull = false), Core.Then(expr(body), Core.Local(name)))
+
+  /** Stops the program if there are more elements than an array can have. */
+  private def roomFor(size: Core): Core =
+    val isTooMany = Core.Binary(BinaryOp.SignedLess, size, Core.Int32Const(0))
+    Core.Then(Core.If(isTooMany, Core.Stop("a collection can't have more than 2147483647 elements"), Core.UnitConst), size)
+
+  private def isArray(tpe: Type): Boolean = actual(tpe) match
+    case Type.Data(DataType.Array | DataType.Vector | DataType.Items, _) => true
+    case _                                                               => false
+
+  /** Makes a collection from an array that nothing else uses. */
+  private def fromArray(array: Expr, tpe: Type): Core = tpe match
+    case Type.String => callLibrary("_textOf", Nil, expr(array))
+    case Type.Data(DataType.List, args) =>
+      array match
+        case Expr.MakeArray(_, elements) =>
+          val layout = layoutOf(dataOf(tpe))
+          def evaluate(rest: List[Expr], values: List[Core]): Core = rest match
+            case value :: others => once(expr(value))(read => evaluate(others, read :: values))
+            case Nil             => values.foldLeft(Core.Make(layout, 1, Nil))((list, value) => Core.Make(layout, 0, List(value, list)))
+          evaluate(elements, Nil)
+        case _ => callLibrary("_listOf", args, expr(array))
+    case Type.Data(DataType.MtVector, _) => Core.Call(constructor(dataOf(tpe)), List(expr(array)))
+    case Type.Data(DataType.MtList, args) => callLibrary("_mtListOf", args, expr(array))
+    case Type.Data(DataType.Map, args)    => callLibrary("_mapOf", args, expr(array))
+    case Type.Data(DataType.MtMap, args)  => callLibrary("_mtMapOf", args, expr(array))
+    case Type.Data(DataType.Set, args)    => callLibrary("_setOf", args, expr(array))
+    case Type.Data(DataType.MtSet, args)  => callLibrary("_mtSetOf", args, expr(array))
+    case _                                => expr(array) // an array, or a vector, which is stored as one
+
+  private def builtin(builtin: Expr.Builtin): Core =
+    def arg(index: Int): Expr = builtin.args(index)
+    def onElement(use: (Core, Core) => Core): Core =
+      val index = expr(arg(1))
+      if changesNothing(index) then at(expr(arg(0)))(use(_, index)) else once(expr(arg(0)))(use(_, index))
+    def changing(use: (Core, Core, Core) => Core): Core =
+      once(expr(arg(0)))(array => once(expr(arg(1)))(index => once(expr(arg(2)))(use(array, index, _))))
+    builtin.operation match
+      case Operation.Get    => onElement(Core.Element(_, _))
+      case Operation.Take   => onElement(Core.Take(_, _))
+      case Operation.Set    => changing(Core.SetElement(_, _, _))
+      case Operation.Put    => changing(Core.Put(_, _, _))
+      case Operation.Resize => onElement(Core.Resize(_, _))
+      case Operation.Room =>
+        val core.Type.Array(element) = coreType(builtin.tpe): @unchecked
+        once(expr(arg(0)))(size => Core.NewArray(element, size, isFull = false))
+      case Operation.Push =>
+        val Expr.ReadObject(target, field, _) = arg(0): @unchecked
+        val index = storedFields(dataOf(target.tpe).definition).indexOf(field)
+        once(expr(target))(place => Core.AppendTo(place, 0, index, expr(arg(1))))
+      case Operation.IsOnly =>
+        expr(arg(0)) match
+          case place: (Core.Local | Core.Field) => Core.IsOnly(place)
+          case value =>
+            // No longer than necessary, because the name could count as another reference.
+            val name = s"only${nameTemporary()}"
+            Core.Let(name, value, Core.IsOnly(Core.Local(name)))
+      case Operation.Less => once(expr(arg(0)))(left => once(expr(arg(1)))(right => isBefore(actual(arg(0).tpe), left, right)))
+      case Operation.Hash => hash(actual(arg(0).tpe), expr(arg(0)))
+      case Operation.Add  => adding(actual(builtin.tpe), expr(arg(0)), expr(arg(1)))
+      case Operation.Zero =>
+        actual(builtin.tpe) match
+          case Type.Float  => Core.Float32Const(0)
+          case Type.Double => Core.Float64Const(0)
+          case tpe         => whole(0, tpe)
+      case Operation.Stop   => Core.Call(Runtime.stop, List(Core.Local(placeParam), expr(arg(0))))
+      case Operation.StopAt => Core.Call(Runtime.stopAtIndex, List(Core.Local(placeParam), expr(arg(0)), expr(arg(1))))
+      case Operation.Fail =>
+        val tpe = actual(builtin.tpe)
+        // This is never reached. The call gives the result a type.
+        val name = s"no ${keyOf(tpe)}"
+        requestOnce(name)(core.Function(name, Nil, coreType(tpe), Core.Then(Core.Stop("this can't be reached"), Core.Call(name, Nil))))
+        Core.Then(Core.Call(Runtime.stop, List(Core.Local(placeParam), expr(arg(0)))), Core.Call(name, Nil))
+      case Operation.ToChar => expr(arg(0))
+
+  /** Adds numbers for a function of the library, and stops the program where that was called. */
+  private def adding(tpe: Type, left: Core, right: Core): Core =
+    if !tpe.isWhole then Core.Binary(BinaryOp.DecimalAdd, left, right)
+    else if mode == BuildMode.Release then Core.Binary(BinaryOp.WrappingAdd, left, right)
+    else
+      once(left) { left =>
+        once(right) { right =>
+          once(Core.Binary(BinaryOp.WrappingAdd, left, right)) { sum =>
+            // The sum is wrong if its sign differs from both signs before.
+            val signs = Core.Binary(BinaryOp.And, Core.Binary(BinaryOp.Xor, left, sum), Core.Binary(BinaryOp.Xor, right, sum))
+            val stop = Core.Call(Runtime.stop, List(Core.Local(placeParam), Core.TextConst(tooBig(tpe))))
+            Core.Then(Core.If(Core.Binary(BinaryOp.SignedLess, signs, whole(0, tpe)), stop, Core.UnitConst), sum)
+          }
+        }
+      }
 
   /** Goes through a range that can end at the largest number, so it looks for the end before it adds the step. */
-  private def overRange(range: RangeParts, body: Core => Core): Core =
+  private def overRange(range: RangeParts, body: Core => Core, and: Core => Core): Core =
     val RangeParts(start, last, step, isFilled, tpe) = range
     val name = nameTemporary()
     val current = Core.Local(name)
@@ -680,10 +919,12 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       case Core.BoolConst(false)      => isNear(last, current, negated)
       case goesUp                     => Core.If(goesUp, isNear(current, last, step), isNear(last, current, negated))
     val next = Core.Then(Core.Assign(name, Core.Binary(BinaryOp.WrappingAdd, current, step)), Core.BoolConst(true))
-    val round = Core.Then(body(current), Core.If(isLast, Core.BoolConst(false), next))
+    val round = and(Core.BoolConst(true)) match
+      case Core.BoolConst(true) => Core.Then(body(current), Core.If(isLast, Core.BoolConst(false), next))
+      case goesOn => Core.If(goesOn, Core.Then(body(current), Core.If(isLast, Core.BoolConst(false), next)), Core.BoolConst(false))
     Core.If(isFilled, Core.LetMutable(name, start, Core.While(round, Core.UnitConst)), Core.UnitConst)
 
-  private def overText(text: Core, body: Core => Core): Core =
+  private def overText(text: Core, body: Core => Core, and: Core => Core): Core =
     val name = nameTemporary()
     val position = Core.Local(name)
     def forward(bytes: Core): Core = Core.Assign(name, Core.Binary(BinaryOp.WrappingAdd, position, bytes))
@@ -697,14 +938,14 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
           Core.Then(body(character), forward(length))
         }
       }
-      Core.LetMutable(name, Core.Int32Const(0), Core.While(Core.Binary(BinaryOp.SignedLess, position, size), round))
+      Core.LetMutable(name, Core.Int32Const(0), Core.While(and(Core.Binary(BinaryOp.SignedLess, position, size)), round))
     }
 
   // Classes
 
   /** The function that creates an object. */
   private def constructor(data: Type.Data): String =
-    requestOnce(s"${data.show} (new)") {
+    requestOnce(s"${keyOf(data)} (new)") {
       val definition = data.definition
       val constructor = definition.constructor.get
       typeParams = definition.typeParams.zip(data.args).toMap
@@ -716,7 +957,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       val fields = if values.isEmpty then List(Core.UnitConst) else values
       val made = Core.Let(self, Core.Make(layoutOf(data), 0, fields), after.foldRight(Core.Local(self): Core)(_(_)))
       core.Function(
-        s"${data.show} (new)",
+        s"${keyOf(data)} (new)",
         params.map(p => core.Param(nameFor(p), coreType(p.tpe))),
         coreType(data),
         before.foldRight(made: Core)(_(_))
@@ -725,23 +966,41 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   // Function values and traits
 
-  private def makeLambda(lambda: Expr.Lambda): Core =
+  private def makeLambda(lambda: Expr.Lambda): Core = functionValue(functionOf(lambda))
+
+  /** The function that a lambda stands for. */
+  private def functionOf(lambda: Expr.Lambda): KnownFunction =
     val tpe = actual(lambda.tpe).asInstanceOf[Type.Function]
-    val layout = layoutOf(tpe)
     lambdas += 1
     // Two variables can have one name here, if they are the same value.
     val fields = captured(lambda).map(variable => core.Param(nameFor(variable), coreType(variable.tpe))).distinctBy(_.name)
     val outerTypes = typeParams
     val outerNames = captured(lambda).map(variable => variable -> nameFor(variable))
+    val outerIsLibrary = isInLibrary
     val name = requestOnce(s"$current (lambda $lambdas)") {
       typeParams = outerTypes
+      isInLibrary = outerIsLibrary
       names ++= outerNames
       val params = lambda.params.map(p => core.Param(nameFor(p), coreType(p.tpe)))
       core.Function(current, fields ++ params, coreType(lambda.body.tpe), expr(lambda.body))
     }
-    lambdasBehind(layout) = lambdasBehind.getOrElse(layout, Vector.empty) :+ name
-    val index = dataTypes.addCase(layout, fields.map(_.tpe))
-    Core.Make(layout, index, fields.map(field => Core.Local(field.name)))
+    KnownFunction(name, tpe, fields)
+
+  /** The function that an expression surely stands for, if the compiler can tell. */
+  private def knownFunction(value: Expr): Option[KnownFunction] = value match
+    case lambda: Expr.Lambda => Some(functionOf(lambda))
+    case Expr.Read(variable) => knownFunctions.get(variable)
+    case _                   => None
+
+  private def functionValue(function: KnownFunction): Core =
+    val layout = layoutOf(function.tpe)
+    val behind = lambdasBehind.getOrElse(layout, Vector.empty)
+    val index = behind.indexOf(function.name) match
+      case -1 =>
+        lambdasBehind(layout) = behind :+ function.name
+        dataTypes.addCase(layout, function.fields.map(_.tpe))
+      case found => found
+    Core.Make(layout, index, function.fields.map(field => Core.Local(field.name)))
 
   /** The function that calls a function value of this type. */
   private def caller(tpe: Type.Function): String =
@@ -777,8 +1036,8 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private def asTrait(from: Type, to: Type.Data, value: Core): Core = from match
     case same if same == to => value
     case data: Type.Data if data.definition.isTrait =>
-      val name = requestOver(s"${data.show} as ${to.show}") {
-        val name = s"${data.show} as ${to.show}"
+      val name = requestOver(s"${keyOf(data)} as ${keyOf(to)}") {
+        val name = s"${keyOf(data)} as ${keyOf(to)}"
         val value = Core.Local("value")
         val params = List(core.Param("value", coreType(data)))
         val choices = behind(data).zipWithIndex.map((tpe, index) => asTrait(tpe, to, Core.Field(value, index, 0)))
@@ -797,8 +1056,31 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   /** Calls a function. For a trait's method, this finds the one that the type of the receiver has. */
   private def callFunction(function: Signature, typeArgs: List[Type], args: List[Core]): Core =
+    callFunction(function, typeArgs, args, Map.empty, isExact = false, Span(0, 0))
+
+  /** `known` holds the functions for the parameters with these indexes, which `args` leaves out. */
+  private def callFunction(
+      function: Signature,
+      typeArgs: List[Type],
+      args: List[Core],
+      known: Map[Int, KnownFunction],
+      isExact: Boolean,
+      span: Span
+  ): Core =
+    def direct(function: Signature, typeArgs: List[Type]): Core =
+      val functions = known.map((index, found) => function.parameters(index).variable -> found)
+      val name = request(function, typeArgs, functions)
+      val ownCount = function.self.size
+      // The values that a known function uses take the place of its parameter.
+      val others = args.drop(ownCount).iterator
+      val complete = args.take(ownCount) ++ function.parameters.indices.flatMap { index =>
+        known.get(index).fold(List(others.next()))(_.fields.map(field => Core.Local(field.name)))
+      }
+      Core.Call(name, complete ++ Option.when(needsPlace(function))(callPlace(span)))
     function.place match
-      case Place.Method(owner) if owner.isTrait && !function.isPrivate =>
+      case Place.Method(DataType.Ordered) if !typeArgs.head.isInstanceOf[Type.Data] =>
+        once(args.head)(left => once(args.last)(order(typeArgs.head, left, _)))
+      case Place.Method(owner) if owner.isTrait && !function.isPrivate && !isExact =>
         val receiver = dataOf(typeArgs.head)
         val own = typeArgs.takeRight(function.ownTypeParams.length)
         if receiver.definition.isTrait then
@@ -819,8 +1101,8 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
             case None =>
               val found = Members.method(receiver, function.name).get
               val ofOwner = if found.owner.definition.isTrait then receiver :: found.owner.args else found.owner.args
-              Core.Call(request(found.signature, ofOwner ++ own), args)
-      case _ => Core.Call(request(function, typeArgs), args)
+              direct(found.signature, ofOwner ++ own)
+      case _ => direct(function, typeArgs)
 
   private def readField(definition: DataType, name: String, place: Core): Core =
     if definition.isRecord then Core.Field(place, 0, definition.cases.head.parameters.indexWhere(_.name == name))
@@ -831,7 +1113,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   /** The function that tells whether a type is behind a trait. */
   private def typeTest(data: Type.Data, tpe: Type.Data): String =
-    val name = s"${data.show} is ${tpe.show}"
+    val name = s"${keyOf(data)} is ${keyOf(tpe)}"
     requestOver(name) {
       val params = List(core.Param("value", coreType(data)))
       val choices = behind(data).map(found => Core.BoolConst(isA(found, tpe)))
@@ -840,7 +1122,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   /** The function that takes a value out of a trait, once `typeTest` has found that it has the type. */
   private def typeCast(data: Type.Data, tpe: Type.Data): String =
-    val name = s"${data.show} to ${tpe.show}"
+    val name = s"${keyOf(data)} to ${keyOf(tpe)}"
     requestOver(name) {
       val value = Core.Local("value")
       val params = List(core.Param("value", coreType(data)))
@@ -932,7 +1214,13 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case Type.Data(definition, args) if definition.methods.contains("==") =>
       Core.Call(request(definition.methods("=="), args), List(left, right))
     case Type.Data(DataType.Array, List(element)) => Core.Call(arrayEquality(element), List(left, right))
-    case Type.Data(DataType.Range, _)             => throw Unsupported("comparing ranges can't be compiled yet")
+    case Type.Data(DataType.List, args)      => callLibrary("_sameLists", args, left, right)
+    case Type.Data(DataType.Map | DataType.MtMap, args)   => callLibrary("_sameTables", args, left, right)
+    case Type.Data(DataType.Set | DataType.MtSet, args)   => callLibrary("_sameTables", args :+ Type.Unit, left, right)
+    case data @ Type.Data(definition, _) if definition.isCollection =>
+      val List(element) = Members.as(data, DataType.Collection).get.args: @unchecked
+      def items(value: Core): Core = callMethod(data, "_toArray", value)
+      Core.Call(arrayEquality(element), List(items(left), items(right)))
     case Type.Data(definition, _) if definition.isClass => once(left)(first => once(right)(Core.Same(first, _)))
     case data: Type.Data if data.definition.isTrait     => Core.Call(equalityBehind(data), List(left, right))
     case data: Type.Data             => Core.Call(equality(data), List(left, right))
@@ -942,9 +1230,97 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case Type.Unit                   => Core.Then(left, Core.Then(right, Core.BoolConst(true)))
     case _                           => Core.Binary(BinaryOp.Equal, left, right)
 
+  /** Calls a method of a collection that can't stop the program. */
+  private def callMethod(data: Type.Data, name: String, args: Core*): Core =
+    val found = Members.method(data, name).get
+    val ofOwner = if found.owner.definition.isTrait then data :: found.owner.args else found.owner.args
+    Core.Call(request(found.signature, ofOwner), args.toList)
+
+  /** Compares two values whose type has an order. */
+  private def compare(op: CompareOp, tpe: Type, left: Core, right: Core): Core = tpe match
+    case basic if basic.isWhole || basic == Type.Char => Core.Binary(wholeOp(op), left, right)
+    case basic if basic.isNumber                     => Core.Binary(decimalOp(op), left, right)
+    case _                                           => Core.Binary(wholeOp(op), order(tpe, left, right), Core.Int32Const(0))
+
+  /** Like `<`, but every number comes before one that is "not a number", so that all of them have an order. */
+  private def isBefore(tpe: Type, left: Core, right: Core): Core =
+    val isLess = compare(CompareOp.Less, tpe, left, right)
+    if tpe == Type.Float || tpe == Type.Double then
+      def isNumber(value: Core): Core = Core.Binary(BinaryOp.DecimalEqual, value, value)
+      Core.If(isLess, Core.BoolConst(true), both(isNumber(left), Core.If(isNumber(right), Core.BoolConst(false), Core.BoolConst(true))))
+    else isLess
+
+  /** A number below 0, 0 or a number above 0. The operands can be read several times. */
+  private def order(tpe: Type, left: Core, right: Core): Core = tpe match
+    case Type.String => Core.Call(Runtime.compare, List(left, right))
+    case data @ Type.Data(definition, args) if definition.isTuple =>
+      val name = s"${keyOf(data)} (order)"
+      requestOnce(name) {
+        val (a, b) = (Core.Local("left"), Core.Local("right"))
+        val orders = args.zipWithIndex.map((tpe, index) => order(tpe, Core.Field(a, 0, index), Core.Field(b, 0, index)))
+        val body = orders.reduceRight { (first, others) =>
+          once(first)(found => Core.If(Core.Binary(BinaryOp.Equal, found, Core.Int32Const(0)), others, found))
+        }
+        core.Function(name, List(core.Param("left", coreType(data)), core.Param("right", coreType(data))), core.Type.Int32, body)
+      }
+      Core.Call(name, List(left, right))
+    case data: Type.Data => callFunction(DataType.Ordered.methods("compare"), List(data, data), List(left, right))
+    case basic =>
+      Core.If(isBefore(basic, left, right), Core.Int32Const(-1), Core.If(isBefore(basic, right, left), Core.Int32Const(1), Core.Int32Const(0)))
+
+  // Hashes
+
+  /** Equal values have the same hash. */
+  private def hash(tpe: Type, value: Core): Core =
+    def constant(value: Int): Core = Core.Int32Const(value)
+    /** The upper half of a product, whose bits depend on all of those in the number. */
+    def mixed(number: Core): Core =
+      val product = Core.Binary(BinaryOp.WrappingMul, number, Core.IntConst(0x9e3779b97f4a7c15L))
+      Core.Convert(Core.Binary(BinaryOp.UnsignedShiftRight, product, Core.IntConst(32)), core.Type.Int32)
+    tpe match
+      case Type.Int | Type.Char => mixed(Core.Convert(value, core.Type.Int64))
+      case Type.Long =>
+        // The product alone would leave out what only differs in the first bits.
+        once(value)(value => mixed(Core.Binary(BinaryOp.Xor, value, Core.Binary(BinaryOp.UnsignedShiftRight, value, Core.IntConst(32)))))
+      case Type.Boolean         => Core.If(value, constant(1), constant(0))
+      case Type.Unit            => Core.Then(value, constant(0))
+      case Type.String          => Core.Call(Runtime.hashText, List(value))
+      case Type.Double          => Core.Call(Runtime.hashDecimal, List(value))
+      case Type.Float           => Core.Call(Runtime.hashDecimal, List(Core.Convert(value, core.Type.Float64)))
+      case data @ Type.Data(definition, _) =>
+        if DataType.changeable(definition) then throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because its content can change")
+        else if definition.isCollection then callMethod(data, "_hash", value)
+        else if definition.methods.contains("==") then
+          throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because it has its own '=='")
+        else if definition.isClass then at(value)(place => mixed(Core.AddressOf(place)))
+        else if definition.isTrait then
+          val name = s"${keyOf(data)} (hash)"
+          val params = List(core.Param("value", coreType(data)))
+          val place = Core.Local("value")
+          requestOver(name) {
+            val choices = behind(data).zipWithIndex.map((tpe, index) => hash(tpe, Core.Field(place, index, 0)))
+            core.Function(name, params, core.Type.Int32, choosing(place, choices, name, params))
+          }
+          Core.Call(name, List(value))
+        else
+          val name = s"${keyOf(data)} (hash)"
+          requestOnce(name) {
+            val place = Core.Local("value")
+            def combined(first: Core, second: Core): Core =
+              Core.Binary(BinaryOp.WrappingAdd, Core.Binary(BinaryOp.WrappingMul, first, constant(31)), second)
+            val body = perCase(data, place) { dataCase =>
+              dataCase.fieldTypes(data.args).zipWithIndex.map((tpe, index) => hash(tpe, Core.Field(place, dataCase.index, index)))
+                .foldLeft(constant(dataCase.index + 1))(combined)
+            }
+            core.Function(name, List(core.Param("value", coreType(data))), core.Type.Int32, body)
+          }
+          Core.Call(name, List(value))
+      case _: Type.Function => throw Unsupported(s"'$current' compares functions, which is not possible")
+      case other            => throw IllegalArgumentException(s"$other has no hash")
+
   private def arrayEquality(element: Type): String =
     val tpe = Type.array(element)
-    val name = s"${tpe.show} (==)"
+    val name = s"${keyOf(tpe)} (==)"
     requestOnce(name) {
       val (left, right) = (Core.Local("left"), Core.Local("right"))
       val index = Core.Local("index")
@@ -963,7 +1339,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   private def arrayWriter(element: Type): String =
     val tpe = Type.array(element)
-    val name = s"${tpe.show} (write)"
+    val name = s"${keyOf(tpe)} (write)"
     requestOnce(name) {
       val array = Core.Local("value")
       val elements = counting(Core.Length(array)) { index =>
@@ -975,7 +1351,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     }
 
   private def equality(data: Type.Data): String =
-    val name = s"${data.show} (==)"
+    val name = s"${keyOf(data)} (==)"
     requestOnce(name) {
       val tpe = coreType(data)
       val (left, right) = (Core.Local("left"), Core.Local("right"))
@@ -992,7 +1368,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     }
 
   private def equalityBehind(data: Type.Data): String =
-    val name = s"${data.show} (==)"
+    val name = s"${keyOf(data)} (==)"
     requestOver(name) {
       val (left, right) = (Core.Local("left"), Core.Local("right"))
       val params = List(core.Param("left", coreType(data)), core.Param("right", coreType(data)))
@@ -1011,7 +1387,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case Type.String => Core.Call(Runtime.writeString, List(value))
     case Type.Char   => Core.Call(Runtime.writeCharacter, List(value))
     case Type.Data(DataType.Array, List(element)) => Core.Call(arrayWriter(element), List(value))
-    case Type.Data(DataType.Range, _)             => throw Unsupported("printing a range can't be compiled yet")
+    case data @ Type.Data(definition, _) if definition.isCollection => callMethod(data, "_write", value, Core.TextConst(definition.name))
     case Type.Data(definition, _) if definition.isClass =>
       Core.Then(Core.WriteText(s"${definition.name}@"), at(value)(Core.WriteIdentity(_)))
     case data: Type.Data if data.definition.isTrait     => Core.Call(writerBehind(data), List(value))
@@ -1021,7 +1397,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     case _               => Core.Write(value)
 
   private def writer(data: Type.Data): String =
-    val name = s"${data.show} (write)"
+    val name = s"${keyOf(data)} (write)"
     requestOnce(name) {
       val value = Core.Local("value")
       val body = perCase(data, value) { dataCase =>
@@ -1034,7 +1410,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     }
 
   private def writerBehind(data: Type.Data): String =
-    val name = s"${data.show} (write)"
+    val name = s"${keyOf(data)} (write)"
     requestOver(name) {
       val value = Core.Local("value")
       val params = List(core.Param("value", coreType(data)))
@@ -1073,10 +1449,11 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private def stopIf(condition: Core, what: String, span: Span)(result: Core): Core =
     Core.Then(Core.If(condition, Core.Stop(message(what, span)), Core.UnitConst), result)
 
-  private def tooBig(tpe: Type): String = s"the result doesn't fit in ${tpe.show}"
+  private def tooBig(tpe: Type): String = s"the result doesn't fit in ${keyOf(tpe)}"
 
   private def wholeArithmetic(op: ArithmeticOp, tpe: Type, left: Core, right: Core, span: Span): Core =
     def checked(checkedOp: CheckedOp): Core = mode match
+      case _ if isInLibrary      => Core.Binary(plainOp(op), left, right)
       case BuildMode.Release     => Core.Binary(plainOp(op), left, right)
       case BuildMode.Development => Core.Checked(checkedOp, left, right, message(tooBig(tpe), span))
     def dividing(result: (Core, Core) => Core): Core =
@@ -1091,6 +1468,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
         dividing { (l, r) =>
           val quotient = Core.Binary(BinaryOp.WrappingDiv, l, r)
           mode match
+            case _ if isInLibrary  => quotient
             case BuildMode.Release => quotient
             case BuildMode.Development =>
               // Only the smallest number divided by -1 is too big.
@@ -1113,7 +1491,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
     val value = expr(convert.value)
     val converted = Core.Convert(value, coreType(to))
     val alwaysFits = from == to || !to.isWhole || from == Type.Int
-    if mode == BuildMode.Release || alwaysFits then converted
+    if mode == BuildMode.Release || isInLibrary || alwaysFits then converted
     else
       once(value) { v =>
         val fails =
