@@ -1713,7 +1713,8 @@ record _Columns[T]()
 
 // Up to 1024 rows, which go through a chain together. They are the ones from
 // '_start' on in '_columns', or in what '_rows' chooses from them if it isn't empty.
-record _Batch[T](_columns: _Columns[T], _rows: Array[Int], _start: Int, _size: Int) {
+// '_isShared' tells that all batches of the chain have the same columns.
+record _Batch[T](_columns: _Columns[T], _rows: Array[Int], _start: Int, _size: Int, _isShared: Boolean) {
   fn _isDense: Boolean = _rows.size == 0
   fn _at(index: Int): Int = if (_isDense) _start + index else _get(_rows, _start + index)
 }
@@ -1734,7 +1735,7 @@ class Dataset[T](vl _run: (_Batch[T] => Boolean) => Unit) extends _Collection[T]
   fn _sortedWith[K](key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Dataset[T] = {
     vl run = _run
     Dataset(next => {
-      vl all = _gather(run)
+      vl all = _choose(run)
       _scanRows(all._columns, _sortedRows(all, key, isBefore), next)
     })
   }
@@ -1801,7 +1802,7 @@ class Dataset[T](vl _run: (_Batch[T] => Boolean) => Unit) extends _Collection[T]
         run(batch => {
           vl size = if (batch._size < left._value) batch._size else left._value
           left._value -= size
-          next(_Batch(batch._columns, batch._rows, batch._start, size)) && left._value > 0
+          next(_Batch(batch._columns, batch._rows, batch._start, size, batch._isShared)) && left._value > 0
         })
       }
     )
@@ -1834,7 +1835,7 @@ fn _chosen[T](batch: _Batch[T], f: (_Columns[T], Int) => Boolean): _Batch[T] = {
     }
   }
   _resize(chosen, count)
-  _Batch(columns, chosen, 0, count)
+  _Batch(columns, chosen, 0, count, batch._isShared)
 }
 
 fn _mapped[T, B](batch: _Batch[T], f: (_Columns[T], Int) => B): _Batch[B] = {
@@ -1848,7 +1849,7 @@ fn _mapped[T, B](batch: _Batch[T], f: (_Columns[T], Int) => B): _Batch[B] = {
     for (i : 0 until size) _putRow(result, i, f(columns, _get(rows, start + i)))
   }
   _resizeColumns(result, size)
-  _Batch(result, _room[Int](0), 0, size)
+  _Batch(result, _room[Int](0), 0, size, false)
 }
 
 fn _keysIn[T, K](batch: _Batch[T], key: (_Columns[T], Int) => K): Array[K] = {
@@ -1865,7 +1866,7 @@ fn _scan[T](columns: _Columns[T], size: Int, next: _Batch[T] => Boolean): Unit =
   mt goesOn = true
   while (goesOn && start < size) {
     vl count = if (size - start < 1024) size - start else 1024
-    goesOn = next(_Batch(columns, none, start, count))
+    goesOn = next(_Batch(columns, none, start, count, true))
     start += count
   }
 }
@@ -1876,7 +1877,7 @@ fn _scanRows[T](columns: _Columns[T], rows: Array[Int], next: _Batch[T] => Boole
   mt goesOn = true
   while (goesOn && start < size) {
     vl count = if (size - start < 1024) size - start else 1024
-    goesOn = next(_Batch(columns, rows, start, count))
+    goesOn = next(_Batch(columns, rows, start, count, true))
     start += count
   }
 }
@@ -1920,9 +1921,33 @@ fn _gather[T](run: (_Batch[T] => Boolean) => Unit): _Gathered[T] = {
   result
 }
 
-fn _sortedRows[T, K](all: _Gathered[T], key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Array[Int] = {
+// All rows of a chain, as the indexes of rows in some columns. This only copies
+// the columns if they differ between the batches.
+class _Chosen[T](vl _columns: _Columns[T], vl _rows: Array[Int])
+
+class _Choosing[T](mt _columns: _Columns[T], mt _rows: Array[Int], vl _others: _Gathered[T]) {
+  fn _add(batch: _Batch[T]): Unit =
+    if (batch._isShared) {
+      if (_rows.size == 0) _columns = batch._columns
+      for (i : 0 until batch._size) _push(_rows, batch._at(i))
+    }
+    else _others._add(batch)
+}
+
+fn _choose[T](run: (_Batch[T] => Boolean) => Unit): _Chosen[T] = {
+  vl result = _Choosing(_columns[T](0), _room[Int](0), _Gathered(_columns[T](0), 0, 0))
+  run(batch => {
+    result._add(batch)
+    true
+  })
+  vl others = result._others
+  if (others._size == 0) _Chosen(result._columns, result._rows)
+  else _Chosen(others._columns, Array.tabulate(others._size) { i => i })
+}
+
+fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Array[Int] = {
   vl columns = all._columns
-  vl pairs = Array.tabulate(all._size) { i => (key(columns, i), i) }
+  vl pairs = for (row : all._rows) yield (key(columns, row), row)
   _sort(pairs, (a, b) => isBefore(a[0], b[0]))
   for (pair : pairs) yield pair[1]
 }
@@ -2100,7 +2125,7 @@ class _Grouped[K, T](_run: (_Batch[T] => Boolean) => Unit, _keys: _Batch[T] => A
 // The rows of 'agg', without the keys that 'toMap' needs.
 fn _withoutKey[K, R](keyed: Dataset[(K, R)]): Dataset[R] = {
   vl run = keyed._run
-  Dataset(next => run(batch => next(_Batch(_secondColumns(batch._columns), batch._rows, batch._start, batch._size))))
+  Dataset(next => run(batch => next(_Batch(_secondColumns(batch._columns), batch._rows, batch._start, batch._size, batch._isShared))))
 }
 
 fn _distinctOf[T](value: T): _Table[T, Boolean] = {
@@ -2118,7 +2143,8 @@ fn _distinctCount[T](found: _Table[T, Boolean]): Int = found._keys.size
 
 // Joins
 
-// The rows with each key. '_first' has the first row, and '_next' the one after a row, or -1.
+// The rows with each key, as positions in the chosen ones. '_first' has the first
+// one, and '_next' the one after each, or -1.
 class _Lookup[K](_first: _Table[K, Int], vl _next: Array[Int]) {
   fn _find(key: K): Int = {
     vl index = _first._find(key)
@@ -2126,20 +2152,21 @@ class _Lookup[K](_first: _Table[K, Int], vl _next: Array[Int]) {
   }
 }
 
-fn _lookup[T, K](rows: _Gathered[T], key: (_Columns[T], Int) => K): _Lookup[K] = {
-  vl columns = rows._columns
+fn _lookup[T, K](chosen: _Chosen[T], key: (_Columns[T], Int) => K): _Lookup[K] = {
+  vl columns = chosen._columns
+  vl rows = chosen._rows
   vl first = _newTable[K, Int](0)
-  vl next = Array.fill(rows._size, -1)
-  mt row = rows._size - 1
-  while (row >= 0) {
-    vl value = key(columns, row)
+  vl next = Array.fill(rows.size, -1)
+  mt i = rows.size - 1
+  while (i >= 0) {
+    vl value = key(columns, _get(rows, i))
     vl index = first._find(value)
-    if (index < 0) first._put(value, row)
+    if (index < 0) first._put(value, i)
     else {
-      _set(next, row, _get(first._values, index))
-      _set(first._values, index, row)
+      _set(next, i, _get(first._values, index))
+      _set(first._values, index, i)
     }
-    row -= 1
+    i -= 1
   }
   _Lookup(first, next)
 }
@@ -2166,7 +2193,7 @@ fn _joined[T, U, K](
 ): Dataset[(T, U)] = {
   vl run = left._run
   Dataset(next => {
-    vl others = _gather(right._run)
+    vl others = _choose(right._run)
     vl lookup = _lookup(others, rightKey)
     vl matches = _Matches(_room[Int](1024), _room[Int](1024))
     vl goesOn = _Count(1)
@@ -2177,13 +2204,14 @@ fn _joined[T, U, K](
         vl row = batch._at(i)
         mt other = lookup._find(leftKey(columns, row))
         while (other >= 0) {
-          if (fits(columns, row, others._columns, other)) matches._add(row, other)
+          vl found = _get(others._rows, other)
+          if (fits(columns, row, others._columns, found)) matches._add(row, found)
           other = _get(lookup._next, other)
         }
         i += 1
         if (matches._left.size >= 1024 || i == batch._size && matches._left.size > 0) {
           vl pairs = _pairColumns(columns, matches._left, others._columns, matches._right)
-          if (!next(_Batch(pairs, _room[Int](0), 0, matches._left.size))) goesOn._value = 0
+          if (!next(_Batch(pairs, _room[Int](0), 0, matches._left.size, false))) goesOn._value = 0
           matches._clear()
         }
       }
@@ -2201,7 +2229,7 @@ fn _leftJoined[T, U, K](
 ): Dataset[(T, U+)] = {
   vl run = left._run
   Dataset(next => {
-    vl others = _gather(right._run)
+    vl others = _choose(right._run)
     vl lookup = _lookup(others, rightKey)
     vl matches = _Matches(_room[Int](1024), _room[Int](1024))
     vl goesOn = _Count(1)
@@ -2213,8 +2241,9 @@ fn _leftJoined[T, U, K](
         mt other = lookup._find(leftKey(columns, row))
         mt isAlone = true
         while (other >= 0) {
-          if (fits(columns, row, others._columns, other)) {
-            matches._add(row, other)
+          vl found = _get(others._rows, other)
+          if (fits(columns, row, others._columns, found)) {
+            matches._add(row, found)
             isAlone = false
           }
           other = _get(lookup._next, other)
@@ -2230,7 +2259,7 @@ fn _leftJoined[T, U, K](
           }
           _resizeColumns(found, size)
           vl pairs = _pairColumns(columns, matches._left, found, Array.tabulate(size) { j => j })
-          if (!next(_Batch(pairs, _room[Int](0), 0, size))) goesOn._value = 0
+          if (!next(_Batch(pairs, _room[Int](0), 0, size, false))) goesOn._value = 0
           matches._clear()
         }
       }
