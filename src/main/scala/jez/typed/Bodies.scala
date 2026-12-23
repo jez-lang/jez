@@ -18,6 +18,15 @@ private enum Entry:
   /** Its definition has an error. */
   case Broken
 
+  /** The value of a column in the current row of a `Dataset`. */
+  case Column(value: Expr)
+
+  /** A column that can't be used here, for the given reason. */
+  case Unusable(reason: String)
+
+  /** A window with a name. Its columns only get a meaning where a `Dataset` uses it. */
+  case Window(expr: syntax.Expr, scope: Scope)
+
 /** The function or function value that `?` ends. The result type of a function
   * value can be missing until a `?` in it says something about it.
   */
@@ -31,7 +40,8 @@ private final class Ending(var result: Option[Type]):
   * every field has a value, and holds the variables of the changeable fields.
   * `outside` holds the changeable variables around the closest function value,
   * which can read them but not change them. `ending` is empty outside of
-  * functions, such as in a default or the body of a class.
+  * functions, such as in a default or the body of a class. `rows` is set in the
+  * arguments of some operations of a `Dataset`.
   */
 private final case class Scope(
     names: Map[String, Entry],
@@ -41,7 +51,8 @@ private final case class Scope(
     placeholders: List[Variable] = Nil,
     unfinished: Option[Set[Variable]] = None,
     outside: Set[Variable] = Set.empty,
-    ending: Option[Ending] = None
+    ending: Option[Ending] = None,
+    rows: Option[RowScope] = None
 )
 
 private object Bodies:
@@ -82,6 +93,17 @@ private object Bodies:
     ">=" -> CompareOp.GreaterOrEqual
   )
 
+  /** Whether code uses a variable. */
+  def uses(code: Any, variable: Variable): Boolean = code match
+    case Expr.Read(found)   => found eq variable
+    case _: (Type | Signature | DataCase | Parameter | Variable) => false
+    case parts: Iterable[?] => parts.exists(uses(_, variable))
+    case part: Product      => part.productIterator.exists(uses(_, variable))
+    case _                  => false
+
+  /** Gives a variable another name in code that nothing else holds. */
+  def renamed(code: Expr, from: Variable, to: Variable): Expr = Expr.Block(List(Statement.Define(from, Expr.Read(to))), code)
+
   def count(number: Int, what: String): String = number match
     case 0 => s"no ${what}s"
     case 1 => s"1 $what"
@@ -109,6 +131,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
   import Bodies.*
 
   private val inference = Inference(errors)
+  private val datasets = Datasets(this, typer, errors, inference)
 
   /** What an expression refers to when it names a definition or a member. */
   private enum Meaning:
@@ -118,13 +141,16 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case Copy(receiver: Expr, data: Type.Data)
     case Print(endsLine: Boolean)
 
+    /** An operation of a `Dataset`, whose arguments can name columns. */
+    case OnDataset(data: Expr, name: String)
+
     /** A type such as `List`, whose elements can be written after it. */
     case NewCollection(definition: DataType)
 
     /** `Array.fill` or `Array.tabulate`. */
     case NewArray(function: String)
 
-  private def invalid(message: String, span: Span): Expr =
+  private[typed] def invalid(message: String, span: Span): Expr =
     errors.report(message, span)
     Expr.Invalid
 
@@ -142,7 +168,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
   /** Types an expression in a place that needs `expected`. `Unit` accepts any
     * value and drops it, as in Scala.
     */
-  private def check(expr: syntax.Expr, expected: Type, scope: Scope): Expr =
+  private[typed] def check(expr: syntax.Expr, expected: Type, scope: Scope): Expr =
     val isOpen = expected.known.isInstanceOf[Type.Open]
     expr match
       case syntax.Expr.If(condition, thenBranch, Some(elseBranch)) if !isOpen =>
@@ -156,7 +182,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case syntax.Expr.Block(statements) if !isOpen => block(statements, scope)(check(_, expected, _), expected, expr.span)
       case _ => conform(infer(expr, Some(expected), scope), expected, expr)
 
-  private def conform(typed: Expr, expected: Type, source: syntax.Expr): Expr =
+  private[typed] def conform(typed: Expr, expected: Type, source: syntax.Expr): Expr =
     val tpe = typed.tpe.known
     if expected.known == Type.Unit && tpe != Type.Unit then dropped(typed)
     else convert(typed, expected).getOrElse {
@@ -220,7 +246,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     * surroundings need. Written numbers adapt to it, and it can tell what type
     * parameters stand for.
     */
-  private def infer(expr: syntax.Expr, hint: Option[Type], scope: Scope): Expr = expr match
+  private[typed] def infer(expr: syntax.Expr, hint: Option[Type], scope: Scope): Expr = expr match
     case number: syntax.Expr.WholeNumber   => wholeNumber(number, hint)
     case number: syntax.Expr.DecimalNumber => decimalNumber(number, hint)
     case syntax.Expr.Bool(value)           => Expr.Bool(value)
@@ -234,6 +260,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case call: syntax.Expr.Call            => this.call(call, hint, scope)
     case prefix: syntax.Expr.Prefix        => this.prefix(prefix, hint, scope)
     case infix: syntax.Expr.Infix          => this.infix(infix, hint, scope)
+    case between: syntax.Expr.Between      => this.between(between, scope)
     case assign: syntax.Expr.Assign        => this.assign(assign, scope)
     case syntax.Expr.Block(statements)     => block(statements, scope)(infer(_, hint, _), Type.Unit, expr.span)
 
@@ -565,6 +592,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         Meaning.Value(invalid(s"'$name' can't be used before every field has a value", expr.span))
       }
       scope.names.get(name) match
+        case Some(Entry.Column(value)) => Meaning.Value(value)
         case Some(entry) => Meaning.Value(variable(name, expr.span, entry).fold(Expr.Invalid)(Expr.Read(_)))
         case None =>
           ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(record).orElse(collection).orElse(libraryCase).getOrElse {
@@ -651,6 +679,12 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case _ if scope.unfinished.isDefined => wrong("'super' can't be used before every field has a value")
       case _                               => wrong("'super' can only be used in a method")
 
+  /** Whether nothing in the program has this name. */
+  private[typed] def isFree(name: String, scope: Scope): Boolean =
+    !scope.names.contains(name) && !functions.contains(name) && !scope.self.exists(self => hasMember(self.tpe, name))
+
+  private[typed] def isFunctionName(name: String): Boolean = functions.contains(name)
+
   /** Whether a name refers to a type of the file, which something can hide. */
   private def isTypeName(name: String, scope: Scope): Boolean =
     types.contains(name) && !scope.names.contains(name) && !functions.contains(name)
@@ -679,7 +713,9 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       val tpe = typer.fieldType(definition, field, span).replace(definition.typeParams.zip(args).toMap)
       Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadObject(receiver, field, tpe))
     }
-    if (definition eq DataType.Array) && name == "size" then Some(Meaning.Value(Expr.Size(receiver)))
+    val isOperation = (definition eq DataType.Dataset) && Datasets.operations(name) || (definition eq DataType.Grouped) && Set("agg", "toMap")(name)
+    if isOperation && !typer.isLibrary then Some(Meaning.OnDataset(receiver, name))
+    else if (definition eq DataType.Array) && name == "size" then Some(Meaning.Value(Expr.Size(receiver)))
     else if isHidden(definition, name) then None
     else
       recordField.orElse(objectField)
@@ -689,7 +725,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
 
   /** Whether a program can't use a member of a type of the library. */
   private def isHidden(definition: DataType, name: String): Boolean =
-    definition.isLibrary && !typer.isLibrary && (name.startsWith("_") || DataType.unordered(definition) && Bodies.needsPositions(name))
+    definition.isLibrary && !typer.isLibrary && (name.startsWith("_") || (definition eq DataType.Dataset) && !Datasets.visible(name) || DataType.unordered(definition) && Bodies.needsPositions(name))
 
   private def variable(name: String, span: Span, entry: Entry): Option[Variable] = entry match
     case Entry.Defined(variable) => Some(variable)
@@ -700,6 +736,13 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case Entry.Later =>
       errors.report(s"'$name' is used before it is defined", span)
       None
+    case Entry.Unusable(reason) =>
+      errors.report(reason, span)
+      None
+    case Entry.Window(_, _) =>
+      errors.report(s"'$name' is a window, which can only be used in 'over'", span)
+      None
+    case Entry.Column(_) => None
 
   /** The case with this name, if the type is an enum that has it. */
   private def caseOf(tpe: Type, name: String): Option[DataCase] = tpe.known match
@@ -747,7 +790,9 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
           val value = Expr.Read(params.head)
           if isUnknown(value) || !isPrintable(value, expr.span) then Expr.Invalid else Expr.Print(List(PrintPiece.Value(value)), endsLine)
         }
-      case Meaning.Function(_, _, _) | Meaning.Print(_) | Meaning.Copy(_, _) | Meaning.NewArray(_) =>
+      case Meaning.OnDataset(data, "toMap") => datasets.operation(data, "toMap", Nil, expr.span, hint, scope)
+      case Meaning.OnDataset(data, "sorted") => datasets.operation(data, "sorted", Nil, expr.span, hint, scope)
+      case Meaning.Function(_, _, _) | Meaning.OnDataset(_, _) | Meaning.Print(_) | Meaning.Copy(_, _) | Meaning.NewArray(_) =>
         invalid(s"'$name' is a function. Call it with parentheses", expr.span)
 
   private def needsFunction(hint: Option[Type]): Boolean = hint.map(_.known).exists {
@@ -790,7 +835,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns") if typer.isLibrary => true
     case syntax.Expr.Name(name) =>
       !scope.names.contains(name) && {
         def ownMethod = scope.self.flatMap(self => Members.dataOf(self.tpe)).flatMap(Members.method(_, name))
@@ -815,6 +860,15 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case target => (target, None)
     val name = nameOf(target)
     val known = target match
+      case syntax.Expr.Name(name) if scope.rows.isDefined && typeArgs.isEmpty => datasets.functionCall(name, call.args, call.span, scope)
+      case syntax.Expr.Select(syntax.Expr.Name(typeName @ DataType.Dataset.name), "readCsv")
+          if isTypeName(typeName, scope) && types(typeName).isLibrary && !typer.isLibrary =>
+        Some(datasets.readCsv(typeArgs, call, hint, scope))
+      case syntax.Expr.Select(syntax.Expr.Call(syntax.Expr.Name(function), args), "over")
+          if (Datasets.aggregates(function) || Datasets.windowOnly(function)) && isFree(function, scope) =>
+        call.args match
+          case List(syntax.Argument(None, window, false)) => Some(datasets.over(function, args, window, call.span, scope))
+          case _                                          => Some(invalid("'over' takes one window", call.span))
       case syntax.Expr.Name(_) if typer.isLibrary => builtin(name, typeArgs, call, hint, scope)
       case _                                      => None
     known.getOrElse(callFound(call, target, typeArgs, name, hint, scope))
@@ -850,6 +904,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         val record = definition.cases.head
         Expr.Copy(receiver, record, arguments("copy", record.parameters, record.fieldTypes(args), call.args, None, call.span, scope))
       case Meaning.Print(endsLine) => print(name, endsLine, call, scope)
+      case Meaning.OnDataset(data, name) => datasets.operation(data, name, call.args, call.span, hint, scope)
       case Meaning.NewArray(function) => filledArray(function, typeArgs, call, hint, scope)
       case Meaning.NewCollection(DataType.MtPriorityQueue) => newQueue(typeArgs, call, hint, scope)
       case Meaning.NewCollection(definition) => newCollection(definition, typeArgs, call, hint, scope)
@@ -961,6 +1016,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       val item = element(array)
       val rest = checked(1, Type.Int) :: (if changes then List(checked(2, item)) else Nil)
       Expr.Builtin(operation, array :: rest, if changes then Type.Unit else item)
+    def rowOf(columns: Expr): Type = columns.tpe.known.asInstanceOf[Type.Data].args.head
     def made(operation: Operation, tpe: Type, args: Expr*) = Expr.Builtin(operation, args.toList, tpe)
     name match
       case "_get"    => Some(onElement(Operation.Get, changes = false))
@@ -975,6 +1031,16 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         array match
           case Expr.Read(variable) if variable.mutable => Some(Expr.Collect(variable, added))
           case field                                   => Some(made(Operation.Push, Type.Unit, field, added))
+      case "_columns" => Some(made(Operation.MakeColumns, Type.Data(DataType.Columns, typeArgs.get), checked(0, Type.Int)))
+      case "_row"     => Some { val columns = value(0); made(Operation.Row, rowOf(columns), columns, checked(1, Type.Int)) }
+      case "_putRow"  => Some { val columns = value(0); made(Operation.PutRow, Type.Unit, columns, checked(1, Type.Int), checked(2, rowOf(columns))) }
+      case "_resizeColumns" => Some(made(Operation.ResizeColumns, Type.Unit, value(0), checked(1, Type.Int)))
+      case "_copyRows"      => Some(made(Operation.CopyRows, Type.Unit, args.indices.map(value)*))
+      case "_secondColumns" =>
+        Some { val columns = value(0); made(Operation.SecondColumns, Type.Data(DataType.Columns, List(rowOf(columns).asInstanceOf[Type.Data].args.last)), columns) }
+      case "_pairColumns" =>
+        val all = args.indices.map(value)
+        Some(made(Operation.PairColumns, Type.Data(DataType.Columns, List(Type.tuple(List(rowOf(all(0)), rowOf(all(2)))))), all*))
       case "_matches" => Some(made(Operation.Matches, Type.Int, value(0), checked(1, Type.Int), checked(2, Type.Int)))
       case "_zeros"  => Some(made(Operation.Zeros, Type.Int, checked(0, Type.Int)))
       case "_isOnly" => Some(made(Operation.IsOnly, Type.Boolean, value(0)))
@@ -1251,7 +1317,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     }
 
   /** Whether values of the type have an order. */
-  private def isOrdered(tpe: Type): Boolean = tpe.known match
+  private[typed] def isOrdered(tpe: Type): Boolean = tpe.known match
     case Type.Data(definition, args) if definition.isTuple => args.forall(isOrdered)
     case known                                             => known.isOrdered || extendsOrdered(known)
 
@@ -1278,7 +1344,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
   /** Types the arguments of a call. `needsAll` is the name to use when one
     * without a default is missing, or empty if they can all be left out.
     */
-  private def arguments(
+  private[typed] def arguments(
       function: String,
       params: List[Parameter],
       paramTypes: List[Type],
@@ -1433,6 +1499,23 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         case Some(range)                                                      => range
         case None                                                             => infixMethod(infix, scope)
     else infixMethod(infix, scope)
+
+  /** `value between low and high`. All three are evaluated once, from left to right. */
+  private def between(between: syntax.Expr.Between, scope: Scope): Expr =
+    val syntax.Expr.Between(value, low, high) = between
+    val parts = together(List(value, low.value, high.value).map(_ -> scope), None)
+    val tpe = parts.head.tpe
+    if parts.exists(isUnknown) then Expr.Invalid
+    else
+      parts.find(!_.tpe.isNumber).map(wrong => wrongOperand("between", wrong.tpe, between.span))
+        .orElse(parts.find(_.tpe.known != tpe.known).map(other => differentOperands("between", tpe, other.tpe, between.span)))
+        .getOrElse {
+          val (setups, reads) = parts.map(named).unzip
+          val List(found, lowest, highest) = reads: @unchecked
+          val isAbove = Expr.Compare(if low.isIncluded then CompareOp.GreaterOrEqual else CompareOp.Greater, found, lowest)
+          val isBelow = Expr.Compare(if high.isIncluded then CompareOp.LessOrEqual else CompareOp.Less, found, highest)
+          Expr.Block(setups.flatten, Expr.Both(isAbove, isBelow))
+        }
 
   /** `head :: tail`. */
   private def prepended(head: syntax.Expr, tail: syntax.Expr, hint: Option[Type], scope: Scope): Expr =
@@ -1859,6 +1942,12 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
   /** Returns the scope for the statements after the definition. */
   private def define(definition: Definition.Value, scope: Scope, add: Statement => Unit): Scope =
     if definition.modifiers.nonEmpty then notYet("a marked value in a function", definition.span): Unit
+    (definition.target, definition.value) match
+      case (syntax.Pattern.Bind(name), window) if definition.tpe.isEmpty && !definition.mutable && isFree("Window", scope) && Datasets.window(window).isDefined =>
+        scope.copy(names = scope.names.updated(name, Entry.Window(window, scope)))
+      case _ => defineValue(definition, scope, add)
+
+  private def defineValue(definition: Definition.Value, scope: Scope, add: Statement => Unit): Scope =
     val declared = definition.tpe.map(typer.typeOf(_, scope.typeNames))
     val value = define(definition.value, declared, scope)
     val tpe = declared.getOrElse(value.tpe)
@@ -1869,7 +1958,9 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         if tpe.known == Type.Unknown then scope.copy(names = scope.names.updated(name, Entry.Broken))
         else
           val variable = Variable(name, tpe, definition.mutable)
-          add(Statement.Define(variable, value))
+          val (setup, defined) = datasets.define(variable, value)
+          setup.foreach(add)
+          add(Statement.Define(variable, defined))
           scope.copy(names = scope.names.updated(name, Entry.Defined(variable)))
       case syntax.Pattern.Wildcard() =>
         add(Statement.Run(value))

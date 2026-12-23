@@ -626,15 +626,15 @@ Text *jez_text_replace(const Text *text, const Text *old, const Text *by) {
 static bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
 // Reads a whole number that takes up the whole text. Returns false if there is none, or if it is too large.
-static bool read_whole(const Text *text, int32_t bits, int64_t *result) {
-  int32_t position = text->length > 0 && (text->bytes[0] == '-' || text->bytes[0] == '+');
-  bool is_negative = position == 1 && text->bytes[0] == '-';
-  if (position == text->length) return false;
+static bool read_whole(const char *bytes, int32_t length, int32_t bits, int64_t *result) {
+  int32_t position = length > 0 && (bytes[0] == '-' || bytes[0] == '+');
+  bool is_negative = position == 1 && bytes[0] == '-';
+  if (position == length) return false;
   uint64_t largest = ((uint64_t)1 << (bits - 1)) - !is_negative;
   uint64_t value = 0;
-  for (; position < text->length; position++) {
-    if (!is_digit(text->bytes[position])) return false;
-    uint64_t digit = (uint64_t)(text->bytes[position] - '0');
+  for (; position < length; position++) {
+    if (!is_digit(bytes[position])) return false;
+    uint64_t digit = (uint64_t)(bytes[position] - '0');
     if (value > (largest - digit) / 10) return false;
     value = value * 10 + digit;
   }
@@ -644,19 +644,18 @@ static bool read_whole(const Text *text, int32_t bits, int64_t *result) {
 
 bool jez_text_is_whole(const Text *text, int32_t bits) {
   int64_t result;
-  return read_whole(text, bits, &result);
+  return read_whole(text->bytes, text->length, bits, &result);
 }
 
 int64_t jez_text_to_whole(const Text *text) {
   int64_t result = 0;
-  read_whole(text, 64, &result);
+  read_whole(text->bytes, text->length, 64, &result);
   return result;
 }
 
 // Whether the text is a number as jez writes it, or one like it.
-bool jez_text_is_decimal(const Text *text) {
-  const char *at = text->bytes;
-  const char *end = at + text->length;
+static bool is_decimal(const char *at, int32_t length) {
+  const char *end = at + length;
   if (at < end && (*at == '-' || *at == '+')) at++;
   size_t left = (size_t)(end - at);
   if ((left == 8 && memcmp(at, "Infinity", 8) == 0) || (left == 3 && memcmp(at, "NaN", 3) == 0)) return true;
@@ -674,14 +673,18 @@ bool jez_text_is_decimal(const Text *text) {
   return at == end;
 }
 
-double jez_text_to_decimal(const Text *text) {
+bool jez_text_is_decimal(const Text *text) { return is_decimal(text->bytes, text->length); }
+
+static double to_decimal(const char *bytes, int32_t length) {
   char small[64];
   // C needs a 0 at the end.
-  char *copy = text->length < (int32_t)sizeof small ? small : malloc((size_t)text->length + 1);
+  char *copy = length < (int32_t)sizeof small ? small : malloc((size_t)length + 1);
   if (copy == NULL) out_of_memory();
-  memcpy(copy, text->bytes, (size_t)text->length);
-  copy[text->length] = 0;
+  memcpy(copy, bytes, (size_t)length);
+  copy[length] = 0;
   double result = strtod(copy, NULL);
   if (copy != small) free(copy);
   return result;
 }
+
+double jez_text_to_decimal(const Text *text) { return to_decimal(text->bytes, text->length); }

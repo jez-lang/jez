@@ -62,6 +62,10 @@ object Expr:
   final case class Lambda(params: List[Variable], body: Expr) extends Expr:
     def tpe = Type.Function(params.map(_.tpe), body.tpe)
 
+  /** Evaluates `body`, in which `row` stands for a row of `columns`. Only the columns that `body` uses are read. */
+  final case class WithRow(row: Variable, columns: Variable, index: Variable, body: Expr) extends Expr:
+    def tpe = body.tpe
+
   /** Calls a function value. */
   final case class CallValue(function: Expr, args: List[Expr], tpe: Type) extends Expr
 
@@ -240,6 +244,24 @@ enum Operation:
 
   /** The number of zeros below the lowest 1 in a number that isn't 0. */
   case Zeros
+
+  /** Empty columns with room for some rows. */
+  case MakeColumns
+
+  /** Reads a row, or moves one into a place that has none. */
+  case Row, PutRow
+
+  /** Like `Resize`, for all columns. */
+  case ResizeColumns
+
+  /** The columns for the second value of rows that are pairs. They are not copied. */
+  case SecondColumns
+
+  /** Columns of pairs, made of the rows that two arrays of the same size choose. */
+  case PairColumns
+
+  /** Copies rows to places that have none. With 5 arguments the rows lie next to each other, with 6 an array has their indexes. */
+  case CopyRows
 
 enum ArithmeticOp:
   case Add, Subtract, Multiply, Divide, Remainder

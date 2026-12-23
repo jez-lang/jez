@@ -14,6 +14,8 @@ description: Lists, vectors, maps and sets.
 | | [`MtPriorityQueue`](#priority-queues) | Taking out the smallest element again and again |
 | | [`Array`](/jez/library/arrays/) | Fast `xs[i]`, with a fixed size |
 
+For tables of records, see [Datasets](/jez/library/datasets/).
+
 `Map` and `Set` promise no order. That lets them be as fast as possible.
 
 ## Lists

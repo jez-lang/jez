@@ -156,6 +156,9 @@ enum Expr extends Statement:
   /** An operator, or an `infix fn` called without a dot. */
   case Infix(left: Expr, operator: String, right: Expr)(using val span: Span)
 
+  /** `value between low and high`. */
+  case Between(value: Expr, low: Bound, high: Bound)(using val span: Span)
+
   /** `target = value`, or with an operator `target += value`. */
   case Assign(target: Expr, operator: Option[String], value: Expr)(using val span: Span)
 
@@ -176,6 +179,9 @@ enum Expr extends Statement:
   case While(condition: Expr, body: Expr)(using val span: Span)
   case For(sources: List[ForSource], yields: Boolean, body: Expr)(using val span: Span)
   case Match(value: Expr, cases: List[MatchCase])(using val span: Span)
+
+/** A bound of `between`. */
+final case class Bound(value: Expr, isIncluded: Boolean)(using val span: Span) extends Node
 
 enum Precision:
   case Single, Double

@@ -329,6 +329,42 @@ class TyperSuite extends munit.FunSuite:
   testDefinitionError("class X[out T](mt x: «T)", out)
   testDefinitionError("trait X[out T] { fn f(g: T => Int): Int; fn h(x: «T): Int }", out)
 
+  // 'between'
+  testBodyError("vl x = 1; vl b = «x between 1.5 and 2", "'between' needs the same type on both sides, but has Int and Double. Convert one of them, for example with '.toDouble'")
+  testBodyError("vl b = «true between 1 and 2", "'between' doesn't work on Boolean")
+  testBodyError("vl b = 1 between «y and 2", "'y' is not defined")
+
+  // Datasets
+  private def testRowsError(marked: String, message: String)(using munit.Location): Unit =
+    testError(s"record P(name: String, age: Int, tags: List[Int])\nrecord Q(name: String)\nfn main(): Unit = {\nvl ds = Dataset(P(\"a\", 1, Nil))\n$marked\n}", message)
+
+  testRowsError("ds.filter(«agee > 1)", "'agee' is not defined")
+  testRowsError("ds.filter(«age)", "expected Boolean, found Int")
+  testRowsError("ds.filter(«_.age)", "expected Boolean, found Int")
+  testRowsError("mt n = 0; ds.map { «n = age; age }", "a function value can't change 'n', because it is defined outside it")
+  testRowsError("«ds.filter(age > 1, age < 2)", "'filter' takes 1 argument, not 2")
+  testRowsError("«ds.filter", "'filter' is a function. Call it with parentheses")
+  testRowsError("«ds.zip(ds)", "Dataset[P] has no member 'zip'")
+  testRowsError("ds.sorted(«tags)", "List[Int] doesn't extend Ordered[List[Int]]")
+  testRowsError("ds.groupBy(name).agg(«age)", "a group has many values of 'age'. Use a function such as 'max(age)', or put 'age' in 'groupBy'")
+  testRowsError("ds.groupBy(name).agg(name, «sum(name))", "'sum' doesn't work here, because String is not a number")
+  testRowsError("ds.groupBy(name).agg(«max(tags))", "'max' doesn't work here, because List[Int] doesn't extend Ordered[List[Int]]")
+  testRowsError("ds.groupBy(name).agg(«max())", "'max' takes 1 argument, not 0")
+  testRowsError("ds.groupBy(name).agg(«rank())", "'rank' needs a window, so it can't be used in 'agg'")
+  testRowsError("«ds.toMap", "'toMap' doesn't work here, because P is not a pair")
+  testRowsError("ds.map(«max(age))", "'max' needs a window here, as in 'max(...).over(Window.partitionBy(...))'")
+  testRowsError("ds.map(«rowNumber().over(Window.partitionBy(name)))", "'rowNumber' needs a window with 'orderBy'")
+  testRowsError("ds.map(rowNumber().over(«5))", "'over' needs a window, such as 'Window.partitionBy(...).orderBy(...)'")
+  testRowsError("vl w = Window.partitionBy(name); print(«w)", "'w' is a window, which can only be used in 'over'")
+  testRowsError("ds.filter(«rank().over(Window.orderBy(age)) == 1)", "a window can only be used in the 'map' of a Dataset")
+  testRowsError("ds.join(«5, _.age == _)", "expected a Dataset, found Int")
+  testRowsError("ds.join(ds, «_.age == _.name)", "'==' needs the same type on both sides, but has Int and String")
+  testRowsError("ds.join(ds, _.age == _.age).filter(«name == \"a\")", "several columns are called 'name'. Write a function, such as '_[0].name' for the first one")
+  testRowsError("vl x = «Dataset.readCsv[P](\"a\")", "'readCsv' can't read the field 'tags' of P. It can read numbers, Boolean, Char, String and optional ones of these")
+  testRowsError("vl x = «Dataset.readCsv[Int](\"a\")", "'readCsv' needs a record for the rows, but Int isn't one")
+  testRowsError("vl x = «Dataset.readCsv(\"a\")", "'readCsv' needs the type of the rows, as in 'Dataset.readCsv[Person](\"people.csv\")'")
+  testRowsError("vl x = Dataset.readCsv[Q](\"a\", «sep = \",\")", "'readCsv' has no parameter 'sep'")
+
   test("one mistake gives one error, and separate mistakes are all reported") {
     val source = "fn main(): Unit = {\nvl a = x + 1\nvl b: Int = a * 2\nprint(b)\nprint(y)\n}"
     val errors = Parser.parse(source).left.map(List(_)).flatMap(Typer.check).left.getOrElse(Nil)

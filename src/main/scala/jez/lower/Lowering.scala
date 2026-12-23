@@ -251,6 +251,8 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private def layoutOf(data: Type.Data): String =
     shown(List(data), data.definition.name)
     data.definition.kind match
+      case _ if data.definition eq DataType.Columns =>
+        dataTypes.add(keyOf(data), List(columnTypes(columnsFor(data.args.head)).map(tpe => coreType(Type.array(tpe)))))
       case DataKind.Trait => dataTypes.addOpen(keyOf(data))
       case DataKind.Class =>
         val types = data.definition.typeParams.zip(data.args).toMap
@@ -340,6 +342,9 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       case Expr.Lambda(params, body) =>
         own ++= params
         visit(body)
+      case Expr.WithRow(row, _, _, body) =>
+        own += row
+        visit(body)
       case _: (Type | Signature | DataCase | Parameter) => ()
       case parts: Iterable[?] => parts.foreach(visit)
       case part: Product      => part.productIterator.foreach(visit)
@@ -389,6 +394,18 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
           Core.Make(layout, dataCase.index, values)
         }
       }
+
+    case InRow(place, columns)                                                   => readColumns(columns, place)
+    case Expr.WithRow(row, columns, index, body) =>
+      val place = RowPlace(Core.Local(nameFor(columns)), Core.Local(nameFor(index)))
+      val all = columnsFor(actual(row.tpe))
+      names -= row
+      if needsWhole(row, body) then Core.Let(nameFor(row), readColumns(all, place), expr(body))
+      else
+        rows(row) = (place, all)
+        val result = expr(body)
+        rows -= row
+        result
 
     case Expr.Field(target, dataCase, _, _) if dataCase.definition.isTransparent => expr(target)
     case Expr.Field(target, dataCase, index, _) => at(expr(target))(Core.Field(_, dataCase.index, index))
@@ -474,6 +491,10 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   /** Returns a function that puts the statement in front of the rest of its block. */
   private def statement(statement: Statement): Core => Core = statement match
+    case Statement.Define(variable, InRow(place, columns: Columns.Several)) if !variable.mutable =>
+      // Another name for a row, or for a record in it. `needsWhole` has found that only its fields are used.
+      rows(variable) = (place, columns)
+      identity
     case Statement.Define(variable, value) =>
       expr(value) match
         // Another name for something that has one. Counting a second reference would be useless.
@@ -583,6 +604,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
 
   /** Whether values of this type can hold references. This is also true for some that turn out not to. */
   private def holdsReferences(tpe: Type): Boolean = tpe match
+    case Type.Data(DataType.Columns, _)                                => true
     case basic: Type.Basic                                             => basic == Type.String
     case data @ Type.Data(definition, args) if definition.isRecord && !visiting(data) =>
       visiting += data
@@ -777,7 +799,11 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
   private def going(condition: Option[Core])(body: (Core => Core) => Core): Core =
     body(test => condition.fold(test)(both(test, _)))
 
-  private def overCollection(tpe: Type, values: Core, body: Core => Core, and: Core => Core): Core =
+  private def overCollection(tpe: Type, values: Core, body: Core => Core, and: Core => Core): Core = tpe match
+    case data @ Type.Data(DataType.Dataset, List(element)) => overElements(Type.array(element), callMethod(data, "_toArray", values), body, and)
+    case _                                                 => overElements(tpe, values, body, and)
+
+  private def overElements(tpe: Type, values: Core, body: Core => Core, and: Core => Core): Core =
     /** Goes through elements whose number can change. */
     def upTo(size: Core)(body: Core => Core): Core =
       val name = nameTemporary()
@@ -829,6 +855,74 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
           Core.LetMutable(name, Core.Load(list, 0, 0), Core.While(and(isNode), round))
         }
       case other => throw IllegalArgumentException(s"$other has no elements")
+
+  // Columns
+
+  /** The columns for the values of a type. The fields of records and tuples
+    * have columns of their own, also if they are in another record.
+    */
+  private enum Columns:
+    case One(index: Int, tpe: Type)
+    case Several(tpe: Type.Data, parts: List[Columns])
+
+  /** A row of some columns. Both parts can be read several times. */
+  private final case class RowPlace(columns: Core, index: Core)
+
+  /** Where the rows are that are read by column. */
+  private val rows = mutable.Map.empty[Variable, (RowPlace, Columns)]
+
+  private def columnsFor(tpe: Type): Columns =
+    var count = 0
+    def visit(tpe: Type, around: Set[Type]): Columns = tpe match
+      case data @ Type.Data(definition, args)
+          if definition.isRecord && (definition.isTuple || !definition.isLibrary) && !around(data)
+            && definition.cases.head.parameters.nonEmpty && !definition.cases.head.fieldTypes(args).contains(Type.Unit) =>
+        Columns.Several(data, definition.cases.head.fieldTypes(args).map(visit(_, around + data)))
+      case other =>
+        count += 1
+        Columns.One(count - 1, other)
+    visit(actual(tpe), Set.empty)
+
+  private def isStoredByField(tpe: Type): Boolean = columnsFor(tpe) match
+    case _: Columns.Several => true
+    case _: Columns.One     => false
+
+  private def columnTypes(columns: Columns): List[Type] = columns match
+    case Columns.One(_, tpe)       => List(tpe)
+    case Columns.Several(_, parts) => parts.flatMap(columnTypes)
+
+  private def readColumns(columns: Columns, place: RowPlace): Core = columns match
+    case Columns.One(index, _)       => Core.Element(Core.Field(place.columns, 0, index), place.index)
+    case Columns.Several(tpe, parts) => Core.Make(layoutOf(tpe), 0, parts.map(readColumns(_, place)))
+
+  /** A row that is read by column, or a field in one. */
+  private object InRow:
+    def unapply(value: Expr): Option[(RowPlace, Columns)] = value match
+      case Expr.Read(variable) => rows.get(variable)
+      case Expr.Field(target, _, index, _) =>
+        unapply(target).collect { case (place, Columns.Several(_, parts)) => (place, parts(index)) }
+      case _ => None
+
+  /** Whether code uses a row other than by its fields. A function value inside it can only hold the whole row. */
+  private def needsWhole(row: Variable, code: Any): Boolean =
+    // Variables that are only other names for the row or a record in it.
+    val same = mutable.Set(row)
+    def isRecord(value: Expr): Boolean = value match
+      case Expr.Read(variable)        => same(variable) && isStoredByField(variable.tpe)
+      case Expr.Field(target, _, _, tpe) => isRecord(target) && isStoredByField(tpe)
+      case _                          => false
+    def visit(part: Any, isInside: Boolean): Boolean = part match
+      case Statement.Define(variable, value) if !variable.mutable && isRecord(value) =>
+        same += variable
+        false
+      case Expr.Field(Expr.Read(variable), _, _, _) if same(variable) => isInside
+      case Expr.Read(variable)                   => same(variable)
+      case Expr.Lambda(_, body)                  => visit(body, true)
+      case _: (Type | Signature | DataCase | Parameter) => false
+      case parts: Iterable[?]                    => parts.exists(visit(_, isInside))
+      case part: Product                         => part.productIterator.exists(visit(_, isInside))
+      case _                                     => false
+    visit(code, false)
 
   // Collections
 
@@ -889,6 +983,7 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
         case _ => callLibrary("_listOf", args, expr(array))
     case Type.Data(DataType.MtVector, _) => Core.Call(constructor(dataOf(tpe)), List(expr(array)))
     case Type.Data(DataType.MtList, args) => callLibrary("_mtListOf", args, expr(array))
+    case Type.Data(DataType.Dataset, args) => callLibrary("_datasetOf", args, expr(array))
     case Type.Data(DataType.Map, args)    => callLibrary("_mapOf", args, expr(array))
     case Type.Data(DataType.MtMap, args)  => callLibrary("_mtMapOf", args, expr(array))
     case Type.Data(DataType.Set, args)    => callLibrary("_setOf", args, expr(array))
@@ -944,6 +1039,60 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
       case Operation.Matches =>
         once(expr(arg(0)))(array => once(expr(arg(1)))(index => once(expr(arg(2)))(Core.MatchingBytes(array, index, _))))
       case Operation.Zeros => Core.TrailingZeros(expr(arg(0)))
+      case Operation.MakeColumns =>
+        val found = columnTypes(columnsFor(dataOf(builtin.tpe).args.head)).map(tpe => coreType(tpe))
+        once(expr(arg(0)))(size => Core.Make(layoutOf(dataOf(builtin.tpe)), 0, found.map(Core.NewArray(_, size, isFull = false))))
+      case Operation.Row =>
+        onElement((columns, index) => once(index)(index => readColumns(columnsFor(dataOf(arg(0).tpe).args.head), RowPlace(columns, index))))
+      case Operation.PutRow =>
+        changing { (columns, index, row) =>
+          def put(part: Columns, value: Core): List[Core] = part match
+            case Columns.One(column, _)      => List(Core.Put(Core.Field(columns, 0, column), index, value))
+            case Columns.Several(_, parts) => parts.zipWithIndex.flatMap((part, field) => put(part, Core.Field(value, 0, field)))
+          inOrder(put(columnsFor(dataOf(arg(0).tpe).args.head), row))
+        }
+      case Operation.ResizeColumns =>
+        val count = columnTypes(columnsFor(dataOf(arg(0).tpe).args.head)).length
+        onElement((columns, size) => once(size)(size => inOrder(List.tabulate(count)(i => Core.Resize(Core.Field(columns, 0, i), size)))))
+      case Operation.SecondColumns =>
+        val Columns.Several(_, parts) = columnsFor(dataOf(arg(0).tpe).args.head): @unchecked
+        val before = columnTypes(parts.head).length
+        val count = columnTypes(parts.last).length
+        once(expr(arg(0)))(columns => Core.Make(layoutOf(dataOf(builtin.tpe)), 0, List.tabulate(count)(i => Core.Field(columns, 0, before + i))))
+      case Operation.PairColumns =>
+        def fill(rest: List[(Type, Core, Core)], size: Core, made: List[Core]): Core = rest match
+          case Nil => Core.Make(layoutOf(dataOf(builtin.tpe)), 0, made.reverse)
+          case (tpe, from, rows) :: others =>
+            once(Core.NewArray(coreType(tpe), size, isFull = false)) { array =>
+              val copy = counting(size)(i => Core.Put(array, i, Core.Element(from, Core.Element(rows, i))))
+              Core.Then(copy, Core.Then(Core.Resize(array, size), fill(others, size, array :: made)))
+            }
+        def side(index: Int, from: Core, rows: Core) =
+          columnTypes(columnsFor(dataOf(arg(index).tpe).args.head)).zipWithIndex.map((tpe, column) => (tpe, Core.Field(from, 0, column), rows))
+        once(expr(arg(0))) { left =>
+          once(expr(arg(1))) { leftRows =>
+            once(expr(arg(2))) { right =>
+              once(expr(arg(3)))(rightRows => once(Core.Length(leftRows))(fill(side(0, left, leftRows) ++ side(2, right, rightRows), _, Nil)))
+            }
+          }
+        }
+      case Operation.CopyRows =>
+        val count = columnTypes(columnsFor(dataOf(arg(0).tpe).args.head)).length
+        def all(args: List[Expr], values: List[Core]): Core = args match
+          case first :: others => once(expr(first))(value => all(others, values :+ value))
+          case Nil =>
+            val (from, rows, List(start, size, to, target)) = values match
+              case from :: rows :: rest if rest.length == 4 => (from, Some(rows), rest)
+              case from :: rest                            => (from, None, rest)
+              case Nil                                     => throw IllegalArgumentException("nothing to copy")
+            def plus(left: Core, right: Core) = Core.Binary(BinaryOp.WrappingAdd, left, right)
+            inOrder(List.tabulate(count) { column =>
+              counting(size) { i =>
+                val row = rows.fold(plus(start, i))(Core.Element(_, plus(start, i)))
+                Core.Put(Core.Field(to, 0, column), plus(target, i), Core.Element(Core.Field(from, 0, column), row))
+              }
+            })
+        all(builtin.args, Nil)
 
   /** Adds numbers for a function of the library, and stops the program where that was called. */
   private def adding(tpe: Type, left: Core, right: Core): Core =

@@ -19,6 +19,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Arrays](/jez/library/arrays/) | All of it | |
 | [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods | `input` |
 | [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, methods, slices | `xs.lazy`, merging the steps of a chain |
+| [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, CSV files | Work on several processor cores |
 | [Files](/jez/library/files/) | | All of it |
 | [Concurrency](/jez/library/concurrency/) | | All of it |
 | [Time, random numbers and math](/jez/library/time-random-math/) | | All of it |

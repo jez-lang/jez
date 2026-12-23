@@ -1,0 +1,20 @@
+// Filters, groups, sorts and joins a table of records.
+record Sale(id: Int, shop: String, item: Int, price: Double, count: Int, day: Int)
+record Shop(name: String, area: Int)
+
+fn sale(i: Int): Sale = Sale(i, "shop ${i % 101}", i * 31 % 1009, (i * 7 % 1000).toDouble / 10, i % 9, i * 13 % 365)
+
+fn round(sales: Dataset[Sale], shops: Dataset[Shop]): Int = {
+  vl chosen = sales.filter(day between 10 and 200).filter(price > 50).size
+  vl items = sales.groupBy(item).agg(sum(count) as sold, max(price)).filter(sold > 700).size
+  vl best = sales.groupBy(shop).agg(shop, sum(price) as total).sorted(desc(total)).head[0].size
+  vl first = sales.sorted(desc(price), id).take(10).map(id).toVector.sum
+  vl large = sales.join(shops, _.shop == _.name).filter(area > 50).size
+  chosen + items + best + first + large
+}
+
+fn main(): Unit = {
+  vl sales = (0 until 200000).map(sale(_)).toDataset
+  vl shops = (0 until 101).map(i => Shop("shop $i", i)).toDataset
+  for (_ : 0 until 40) print(round(sales, shops))
+}

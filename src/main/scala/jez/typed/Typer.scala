@@ -482,13 +482,18 @@ private final class Typer(errors: Errors, standard: Option[Library]):
     if DataType.hashed(data) && !isLibrary then whenKnown(checkKey(args.head, span))
 
   def checkKey(tpe: Type, span: Span): Unit =
+    for reason <- keyProblem(tpe) do errors.report(s"${tpe.show} can't be the key of a map or an element of a set, because $reason", span)
+
+  def canBeKey(tpe: Type): Boolean = keyProblem(tpe).isEmpty
+
+  private def keyProblem(tpe: Type): Option[String] =
     def problem(tpe: Type): Option[String] = tpe.known match
       case _: Type.Function => Some("functions can't be compared")
       case Type.Data(data, _) if DataType.changeable(data) => Some(s"the content of ${tpe.show} can change")
       case Type.Data(data, _) if !data.isLibrary && data.methods.contains("==") => Some(s"${tpe.show} has its own '=='")
       case Type.Data(data, args) if data.isLibrary => args.flatMap(problem).headOption
       case _ => None
-    for reason <- problem(tpe) do errors.report(s"${tpe.show} can't be the key of a map or an element of a set, because $reason", span)
+    problem(tpe)
 
 /** Follows `extends`, also in a circle. */
 private object Reach:
