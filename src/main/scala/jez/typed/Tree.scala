@@ -237,6 +237,9 @@ enum Operation:
   /** Whether a type is `Float` or `Double`, which is known then too. */
   case IsDecimal(tpe: Type)
 
+  /** Whether a type is `Float`, which is known then too. */
+  case IsFloat(tpe: Type)
+
   /** Stops the program where the library was called, because a result doesn't fit in a type. Release builds go on. */
   case TooBig(tpe: Type)
 

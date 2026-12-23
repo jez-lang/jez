@@ -4,7 +4,7 @@ import java.nio.file.Files
 
 import jez.lower.BuildMode
 
-/** `jez.math`. */
+/** `jez.math`, `jez.math.precise` and `jez.math.vector`. */
 class MathSuite extends ProgramChecks:
 
   private def testMath(name: String, body: String)(expected: String*)(using munit.Location): Unit =
@@ -15,6 +15,7 @@ class MathSuite extends ProgramChecks:
     "cbrt(2)" -> 1.2599210498948732, "hypot(0.1, 0.3)" -> 0.31622776601683794,
     "exp(0.3)" -> 1.3498588075760032, "exp2(0.3)" -> 1.2311444133449163, "exp10(0.3)" -> 1.9952623149688795,
     "expm1(0.3)" -> 0.3498588075760031, "log1p(0.3)" -> 0.26236426446749106, "log2(3)" -> 1.584962500721156,
+    "log(3)" -> 1.0986122886681098, "log10(3)" -> 0.47712125471966244, "pow(0.3, 0.7)" -> 0.4305116202499342,
     "sin(1e22)" -> -0.8522008497671888, "cos(1e22)" -> 0.523214785395139,
     "asin(0.3)" -> 0.3046926540153975, "acos(0.3)" -> 1.2661036727794992, "atan(0.3)" -> 0.2914567944778671,
     "atan2(0.1, 0.3)" -> 0.32175055439664224,
@@ -25,14 +26,44 @@ class MathSuite extends ProgramChecks:
     "gamma(0.5)" -> 1.772453850905516, "logGamma(10)" -> 12.801827480081469
   )
 
-  testMath("the closest Double to the exact result", s"fn main(): Unit = {\n${exact.map((call, _) => s"print($call)\n").mkString}}")(
-    exact.map(_._2.toString)*
+  private val exactFloats = List(
+    "sin(x)" -> 0.29552022f, "cos(x)" -> 0.9553365f, "tan(x)" -> 0.30933627f, "exp(x)" -> 1.3498589f, "exp10(x)" -> 1.9952624f,
+    "log(x)" -> -1.2039728f, "log10(x)" -> -0.5228787f, "cbrt(x)" -> 0.66943294f, "pow(x, 0.7)" -> 0.43051162f,
+    "sinh(x)" -> 0.3045203f, "cosh(x)" -> 1.0453385f, "acos(x)" -> 1.2661036f, "erf(x)" -> 0.32862678f, "gamma(x)" -> 2.9915688f
   )
 
+  // An option for clang leaves out the code for processors with FMA, which must give the same.
+  for
+    (name, options) <- List("" -> Nil, " without FMA" -> List("-DJEZ_NO_FMA"))
+    (where, calls)  <- List("math" -> exact, "math.precise" -> (exact :+ ("tan(1)" -> 1.5574077246549023)))
+  do
+    test(s"the closest result, jez.$where$name") {
+      val all = calls ++ exactFloats
+      val source = s"import jez.$where.*\nfn main(): Unit = {\n  vl x = 0.3f\n${all.map((call, _) => s"print($call)\n").mkString}}"
+      assertEquals(run(source, BuildMode.Development, options = options), Outcome(0, lines(all.map(_._2.toString)), ""))
+    }
+
   testMath(
-    "functions of the C library",
-    "fn main(): Unit = print(\"${pow(2, 10)} ${pow(4, 0.5)} ${log(1)} ${log(0)} ${log10(1000)} ${tan(0)} ${abs(log(e) - 1) < 1e-15}\")"
-  )("1024.0 2.0 0.0 -Infinity 3.0 0.0 true")
+    "special values",
+    """fn main(): Unit = {
+      |  vl inf = 1.0 / 0.0
+      |  vl z = -0.0
+      |  print("${sin(z)} ${tan(z)} ${sqrt(z)} ${expm1(z)} ${cbrt(z)} ${floor(z)} ${ceil(-0.3)}")
+      |  print("${log(0)} ${log(z)} ${log1p(-1)} ${log(1)} ${exp(-inf)} ${exp(0)} ${exp(710)} ${exp(-746)}")
+      |  print("${atan2(0, -1)} ${atan2(z, -1)} ${hypot(3, 4)} ${hypot(inf, 0.0 / 0.0)} ${cbrt(-8)} ${pow(0, 0)} ${pow(-8, 3)}")
+      |  print("${tanh(-inf)} ${erf(inf)} ${gamma(172)} ${pow(2, 10)} ${log10(1000)} ${log2(8)} ${abs(tan(1) - 1.5574077246549023) < 1e-15}")
+      |}""".stripMargin
+  )(
+    "-0.0 -0.0 -0.0 -0.0 -0.0 -0.0 -0.0",
+    "-Infinity -Infinity -Infinity 0.0 0.0 1.0 Infinity 0.0",
+    "3.141592653589793 -3.141592653589793 5.0 Infinity -2.0 1.0 -512.0",
+    "-1.0 1.0 Infinity 1024.0 3.0 3.0 true"
+  )
+
+  testProgram(
+    "an import by name wins over '*'",
+    "import jez.math.*\nimport jez.math.precise.tan\nfn main(): Unit = print(\"${tan(1)} ${sqrt(4)}\")"
+  )("1.5574077246549023 2.0")
 
   testMath(
     "written numbers, Float and Double",
@@ -104,7 +135,7 @@ class MathSuite extends ProgramChecks:
   private def testStop(code: String, message: String, release: Option[String] = None)(using munit.Location): Unit =
     test(s"stops: $code") {
       for mode <- BuildMode.values do
-        val outcome = run(s"import jez.math.*\nfn main(): Unit = {\n  $code\n}", mode)
+        val outcome = run(s"import jez.math.*; import jez.math.vector.{log as logs, dot}\nfn main(): Unit = {\n  $code\n}", mode)
         release match
           case Some(result) if mode == BuildMode.Release => assertEquals(outcome, Outcome(0, result + "\n", ""))
           case _ =>
@@ -142,6 +173,54 @@ class MathSuite extends ProgramChecks:
     "own functions can have the names of functions in C",
     "import jez.math.sqrt\nfn log(x: Double): Double = x + 1\nfn pow(x: Double): Double = x * 2\nfn main(): Unit = print(\"${log(1)} ${pow(2)} ${sqrt(16)}\")"
   )("2.0 4.0 4.0")
+
+  // Lengths around those of SIMD instructions (up to 8 numbers) and of the blocks of 256 in `vector.c`.
+  // Some numbers are left to the exact functions. The tolerance is 2 steps of the last digit.
+  private def vectorProgram(number: String, tolerance: String) =
+    val names = List("sqrt", "exp", "log", "sin", "cos", "tanh")
+    val checks = names.map { name =>
+      s"""  vl ${name}s = v$name(xs)
+         |  for (i : 0 until size) if (abs(${name}s[i] - $name(xs[i])) > abs($name(xs[i])) * $tolerance) print("$name(${"$"}{xs[i]}) is ${"$"}{${name}s[i]}")
+         |  if (size == 259) print(${name}s[258])
+         |""".stripMargin
+    }
+    s"""import jez.math.{abs, sqrt}
+       |import jez.math.precise.*
+       |import jez.math.vector.{${names.map(name => s"$name as v$name").mkString(", ")}}
+       |fn compare(size: Int): Unit = {
+       |  vl xs: Array[$number] = Array.tabulate(size) { i => (if (i % 50 == 13) i.to$number * 1000000 else 0.01 + i.to$number * 0.3) }
+       |${checks.mkString}}
+       |fn main(): Unit = for (size : List(0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 19, 255, 256, 257, 259, 600)) compare(size)
+       |""".stripMargin
+
+  for (number, tolerance) <- List("Double" -> "4.5e-16", "Float" -> "1.2e-7") do
+    test(s"functions for arrays of $number") {
+      val source = vectorProgram(number, tolerance)
+      val results = for (mode, options) <- List(BuildMode.Development -> Nil, BuildMode.Release -> Nil, BuildMode.Release -> List("-DJEZ_NO_FMA"))
+        yield run(source, mode, options = options)
+      // One line for each function: the numbers are close enough, and the same for every kind of processor.
+      assertEquals((results.head.status, results.head.output.linesIterator.length, results.head.errors), (0, 6, ""), results.head.output.take(500))
+      assertEquals(results.distinct.length, 1)
+    }
+
+  testProgram(
+    "sums of arrays",
+    """import jez.math.vector.*
+      |fn main(): Unit = {
+      |  for (size : List(0, 1, 15, 16, 17, 40)) {
+      |    vl xs = Array.tabulate(size) { i => i.toDouble }
+      |    vl fs = Array.tabulate(size) { i => i.toFloat }
+      |    print("${sum(xs)} ${dot(xs, xs)} ${sum(fs)} ${dot(fs, fs)}")
+      |  }
+      |  print(exp(Array(0f, 1000f, -1000f, 0f / 0f)))
+      |}""".stripMargin
+  )(
+    "0.0 0.0 0.0 0.0", "0.0 0.0 0.0 0.0", "105.0 1015.0 105.0 1015.0", "120.0 1240.0 120.0 1240.0", "136.0 1496.0 136.0 1496.0", "780.0 20540.0 780.0 20540.0",
+    "Array(1.0, Infinity, 0.0, NaN)"
+  )
+
+  testStop("print(logs(Array(1.0, 0.0 / 0.0, -2.0)))", "3:9: 'log' has no result for -2.0")
+  testStop("print(dot(Array(1.0), Array(1.0, 2.0)))", "3:9: 'dot' needs arrays of the same size, but got 1 and 2")
 
   testMath(
     "'max' in a dataset",

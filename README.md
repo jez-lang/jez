@@ -15,7 +15,7 @@ A source file goes through these steps, joined together in `src/main/scala/jez/C
 - `jez/core`: the internal program tree, a check that it is well formed, loops without needless index checks, functions that `?` can end, and reference counting
 - `jez/llvm`: LLVM text output and the call to `clang`
 
-`src/main/resources/jez` holds the library. `library.jez` has the collections and their methods, written in jez itself. Packages that programs import have a file each, such as `io.jez` for `jez.io`. `core-math` has functions such as `sin` from [CORE-MATH](https://core-math.gitlabpages.inria.fr/), and a program gets only those that it uses. The compiler checks the library together with every program, and compiles only what the program uses. Each function gets a copy for each lambda that it is called with, so `xs.map(_ + 1)` is as fast as a loop. The other C files are linked into every program. They print numbers, hand out memory, work with text and stop the program on an error.
+`src/main/resources/jez` holds the library. `library.jez` has the collections and their methods, written in jez itself. Packages that programs import have a file each, such as `io.jez` for `jez.io`. `core-math` has functions such as `sin` from [CORE-MATH](https://core-math.gitlabpages.inria.fr/), and `vector.c` those that go through a whole array with SIMD instructions. A program gets only those that it uses, and on x86-64 some of them twice, for processors with and without FMA. Both give the same results. The compiler checks the library together with every program, and compiles only what the program uses. Each function gets a copy for each lambda that it is called with, so `xs.map(_ + 1)` is as fast as a loop. The other C files are linked into every program. They print numbers, hand out memory, work with text and stop the program on an error.
 
 Records and enum values are stored in place if they are small. Large ones, and types that contain themselves, live on the heap. The program counts the references to them and frees them as soon as nothing uses them. Objects of a class, arrays and strings always live there. Objects that refer to each other in a circle are only freed if one of the fields on the way around is `weak`.
 
@@ -67,4 +67,4 @@ The documentation is at https://miloszszymczak.github.io/jez/. The pages in `doc
 
 ## Speed
 
-`benchmarks` has the same programs in jez and Java. `python3 benchmarks/run.py` compares them. Java is timed after it has warmed up, and jez from the start of the program.
+`benchmarks` has the same programs in jez and Java. `python3 benchmarks/run.py` compares them. Java is timed after it has warmed up, and jez from the start of the program. `python3 benchmarks/math/run.py` compares ways to calculate the functions of `jez.math`, and `benchmarks/math/results.csv` has the numbers behind the current choice.

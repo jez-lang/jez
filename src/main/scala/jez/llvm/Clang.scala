@@ -3,6 +3,7 @@ package jez.llvm
 import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
+import java.util.Comparator
 
 import scala.util.Using
 
@@ -12,45 +13,54 @@ import scala.util.Using
 final class Clang(command: String = "clang"):
 
   /** Returns clang's error output if it fails. `options` are added to the call.
-    * `exact` names the functions of CORE-MATH that the program uses.
+    * `sources` are more C files by name. Those in a folder are only for the others to include.
     */
-  def link(llvmText: String, executable: Path, options: List[String] = Nil, exact: List[String] = Nil): Either[String, Unit] =
-    val source = Files.createTempFile("jez", ".ll")
-    val runtime = Files.createTempFile("jez", ".c")
-    val log = Files.createTempFile("jez", ".log")
+  def link(llvmText: String, executable: Path, options: List[String] = Nil, sources: Map[String, Array[Byte]] = Map.empty): Either[String, Unit] =
     val folder = Files.createTempDirectory("jez")
-    val parts = exact.map(name => s"$name.c")
     try
-      Files.writeString(source, llvmText)
-      Files.write(runtime, Clang.runtime)
-      for name <- parts ++ exact.flatMap(Clang.headers.get) do Files.write(folder.resolve(name), Clang.read(s"core-math/$name"))
-      val arguments = List(
+      Files.writeString(folder.resolve("program.ll"), llvmText)
+      Files.write(folder.resolve("runtime.c"), Clang.runtime)
+      for (name, bytes) <- sources do
+        Files.createDirectories(folder.resolve(name).getParent)
+        Files.write(folder.resolve(name), bytes)
+      val shared = options ++ List(
         "-O2",
         "-ffp-contract=on", // what CORE-MATH recommends
-        "-Wno-override-module", // the text names no target, so clang uses the host's
-        "-o",
-        executable.toString,
-        source.toString,
-        runtime.toString
-      ) ++ parts.map(folder.resolve(_).toString) :+ "-lm" // C's math library
-      val process = ProcessBuilder((command :: options ::: arguments)*).redirectErrorStream(true).redirectOutput(log.toFile).start()
-      val status = process.waitFor()
-      if status == 0 then Right(())
-      else Left(s"$command failed with status $status:\n${String(Files.readAllBytes(log), UTF_8)}")
+        "-fno-math-errno" // so that a square root is only an instruction
+      )
+      val parts = sources.keys.filter(!_.contains("/")).toList.sorted
+      // One call compiles its files one after another, so there is a call for each processor core.
+      val cores = Runtime.getRuntime.availableProcessors
+      val calls = parts.zipWithIndex.groupMap(_._2 % cores)(_._1).toList.map((index, files) => start(folder, s"log$index", shared ++ ("-c" :: files)))
+      val failed = calls.map(finish).collectFirst { case Left(problem) => problem }
+      failed.toLeft(()).flatMap { _ =>
+        val linking = List(
+          "-Wno-override-module", // the text names no target, so clang uses the host's
+          "-o",
+          executable.toAbsolutePath.toString,
+          "program.ll",
+          "runtime.c"
+        ) ++ parts.map(_.stripSuffix(".c") + ".o") :+ "-lm" // C's math library
+        finish(start(folder, "log", shared ++ linking))
+      }
     catch case e: IOException => Left(s"could not run $command: ${e.getMessage}")
     finally
-      Files.deleteIfExists(source)
-      Files.deleteIfExists(runtime)
-      Using.resource(Files.list(folder))(_.forEach(Files.delete(_)))
-      Files.delete(folder)
-      Files.deleteIfExists(log): Unit
+      // What is in a folder comes before the folder.
+      Using.resource(Files.walk(folder))(_.sorted(Comparator.reverseOrder).forEach(Files.delete(_)))
+
+  private def start(folder: Path, log: String, arguments: List[String]): (Process, Path) =
+    val output = folder.resolve(log)
+    val process = ProcessBuilder((command :: arguments)*).directory(folder.toFile).redirectErrorStream(true).redirectOutput(output.toFile).start()
+    (process, output)
+
+  private def finish(call: (Process, Path)): Either[String, Unit] =
+    val (process, output) = call
+    val status = process.waitFor()
+    if status == 0 then Right(()) else Left(s"$command failed with status $status:\n${String(Files.readAllBytes(output), UTF_8)}")
 
 object Clang:
   /** The part of every program that is written in C, as one file. */
   private lazy val runtime: Array[Byte] =
     List("characters.c", "rapidhash.c", "runtime.c", "io.c", "csv.c", "math.c").map(read).reduce(_ ++ _)
 
-  /** What the files of CORE-MATH include, by function. */
-  private val headers = Map("atan2" -> "tint.h")
-
-  private def read(name: String): Array[Byte] = Using.resource(getClass.getResourceAsStream(s"/jez/$name"))(_.readAllBytes())
+  private[llvm] def read(name: String): Array[Byte] = Using.resource(getClass.getResourceAsStream(s"/jez/$name"))(_.readAllBytes())

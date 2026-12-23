@@ -38,3 +38,39 @@ bool jez_math_lcm_fits(int64_t first, int64_t second) {
   uint64_t result;
   return find_lcm(first, second, &result);
 }
+
+// Sums for 'jez.math.vector'. Each of the 16 parts adds every 16th number, so
+// SIMD instructions of any width give the same result. FMA would change it.
+
+#define PARTS 16
+
+static double sum_of_parts(double *parts) {
+  for (int size = PARTS / 2; size > 0; size /= 2) {
+    for (int i = 0; i < size; i++) parts[i] += parts[i + size];
+  }
+  return parts[0];
+}
+
+#define DEFINE_SUM(name, parameters, length, term)                      \
+  double name parameters {                                              \
+    _Pragma("STDC FP_CONTRACT OFF")                                     \
+    double parts[PARTS] = {0};                                          \
+    int64_t start = 0;                                                  \
+    for (; start + PARTS <= length; start += PARTS) {                   \
+      for (int64_t i = 0; i < PARTS; i++) parts[i] += term(start + i);  \
+    }                                                                   \
+    for (int64_t i = start; i < length; i++) parts[i - start] += term(i); \
+    return sum_of_parts(parts);                                         \
+  }
+
+#define DOUBLE_AT(array, i) ((const double *)((array) + 1))[i]
+#define FLOAT_AT(array, i) (double)((const float *)((array) + 1))[i]
+#define ONE_DOUBLE(i) DOUBLE_AT(a, i)
+#define ONE_FLOAT(i) FLOAT_AT(a, i)
+#define TWO_DOUBLES(i) DOUBLE_AT(a, i) * DOUBLE_AT(b, i)
+#define TWO_FLOATS(i) FLOAT_AT(a, i) * FLOAT_AT(b, i)
+
+DEFINE_SUM(jez_math_sum, (const Array *a), a->length, ONE_DOUBLE)
+DEFINE_SUM(jez_math_sumf, (const Array *a), a->length, ONE_FLOAT)
+DEFINE_SUM(jez_math_dot, (const Array *a, const Array *b), a->length, TWO_DOUBLES)
+DEFINE_SUM(jez_math_dotf, (const Array *a, const Array *b), a->length, TWO_FLOATS)

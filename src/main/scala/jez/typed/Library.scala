@@ -47,7 +47,13 @@ final class Library private[typed] (
     found.toSet
 
 object Library:
-  private val files = List("library.jez" -> Nil, "io.jez" -> List("jez", "io"), "math.jez" -> List("jez", "math"))
+  private val files = List(
+    "library.jez" -> Nil,
+    "io.jez" -> List("jez", "io"),
+    "math.jez" -> List("jez", "math"),
+    "precise.jez" -> List("jez", "math", "precise"),
+    "vector.jez" -> List("jez", "math", "vector")
+  )
 
   lazy val standard: Library =
     val sources = files.map(_._1).foldLeft(List.empty[Source]) { (before, name) =>

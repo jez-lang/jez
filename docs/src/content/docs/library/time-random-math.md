@@ -102,7 +102,61 @@ If an argument is already `NaN` (not a number), so is the result, also for `min`
 
 ### Precision
 
-Almost all functions give the `Double` that is closest to the exact result, so they give the same on every system. They come from [CORE-MATH](https://core-math.gitlabpages.inria.fr/). `log`, `log10`, `pow` and `tan` come from the system's C library, because the exact versions take more than three times as long. Their last digit can differ between systems.
+Almost all functions give the number that is closest to the exact result, for `Double` and `Float`, so they give the same on every system. They come from [CORE-MATH](https://core-math.gitlabpages.inria.fr/).
+
+Only `tan` of a `Double` comes from the system's C library, because the exact one takes about twice as long. Its last digit can differ between systems. `jez.math.precise` has all the functions that aren't simple instructions, from `cbrt` to `logGamma`, and there `tan` is exact too:
+
+```jez
+import jez.math.*
+import jez.math.precise.tan
+
+fn main(): Unit = print(tan(1) + sqrt(4))
+```
+
+```text title="Output"
+3.5574077246549023
+```
+
+`import jez.math.precise.*` gives them all, for a program that must print the same everywhere.
+
+## Math on whole arrays
+
+`jez.math.vector` works on several numbers of an array at once, with the SIMD instructions of the processor. That is about 3 to 4 times as fast as calling a function for each number.
+
+```jez
+import jez.math.vector.*
+
+fn main(): Unit = print(exp(Array(0.0, 1.0, 2.0)))
+```
+
+```text title="Output"
+Array(1.0, 2.7182818284590455, 7.38905609893065)
+```
+
+| Functions | Result |
+| --- | --- |
+| `sqrt`, `exp`, `log`, `sin`, `cos`, `tanh` | A new array |
+| `sum(xs)`, `dot(xs, ys)` | One number |
+
+They take an `Array` of `Double` or `Float`. The names are the same as in `jez.math`, so give them others if you need both:
+
+```jez
+import jez.math.sqrt
+import jez.math.vector.{dot, sqrt as roots}
+
+fn main(): Unit = {
+  vl xs = Array(1.0, 4.0, 9.0)
+  print(roots(xs))
+  print(sqrt(dot(xs, xs)))
+}
+```
+
+```text title="Output"
+Array(1.0, 2.0, 3.0)
+9.899494936611665
+```
+
+The price is a little precision: a `Double` can be one step of its last digit away from the closest result, and two steps for `tanh`. `sqrt` is exact. `sum` and `dot` round differently than adding from the first number to the last. The results are still the same on every system. The program stops if a number has no result, as in `jez.math`.
 
 ## Time
 

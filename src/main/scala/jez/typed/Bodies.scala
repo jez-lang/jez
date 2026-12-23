@@ -858,7 +858,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_isDecimal" | "_tooBig" | "_convert") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert") if typer.isLibrary => true
     case syntax.Expr.Name(name) =>
       !scope.names.contains(name) && {
         def ownMethod = scope.self.flatMap(self => Members.dataOf(self.tpe)).flatMap(Members.method(_, name))
@@ -1071,6 +1071,7 @@ private final class Bodies(
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
       case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Boolean))
       case "_isDecimal" => Some(made(Operation.IsDecimal(typeArgs.get.head), Type.Boolean))
+      case "_isFloat"   => Some(made(Operation.IsFloat(typeArgs.get.head), Type.Boolean))
       case "_tooBig"    => Some(made(Operation.TooBig(typeArgs.get.head), Type.Unit))
       case "_convert"   => Some(Expr.Convert(value(0), typeArgs.get.head)(call.span))
       case "_rank"   => Some(made(Operation.Rank, Type.Long, value(0)))
