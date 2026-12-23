@@ -14,7 +14,15 @@ import sys
 import tempfile
 import time
 
-PROGRAMS = {"trees": "Trees", "chain": "Chains", "balanced": "Balanced", "planets": "Planets", "steps": "Steps"}
+PROGRAMS = {
+    "trees": "Trees",
+    "chain": "Chains",
+    "balanced": "Balanced",
+    "planets": "Planets",
+    "steps": "Steps",
+    "shapes": "Shapes",
+    "functions": "Functions",
+}
 ROUNDS = 40
 REPEATS = 3
 HERE = os.path.dirname(os.path.abspath(__file__))

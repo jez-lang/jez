@@ -1,0 +1,62 @@
+// Passes functions to the methods of a linked list. The functions use variables around them.
+enum Chain[T] {
+  case Link(head: T, tail: Chain[T])
+  case End
+
+  fn reversed(result: Chain[T]): Chain[T] = this match {
+    case Link(head, tail) => tail.reversed(Link(head, result))
+    case End              => result
+  }
+
+  fn mapped[U](f: T => U, result: Chain[U]): Chain[U] = this match {
+    case Link(head, tail) => tail.mapped(f, Link(f(head), result))
+    case End              => result.reversed(End)
+  }
+
+  fn filtered(keep: T => Boolean, result: Chain[T]): Chain[T] = this match {
+    case Link(head, tail) => tail.filtered(keep, if (keep(head)) Link(head, result) else result)
+    case End              => result.reversed(End)
+  }
+
+  fn fold[U](start: U, f: (U, T) => U): U = this match {
+    case Link(head, tail) => tail.fold(f(start, head), f)
+    case End              => start
+  }
+
+  fn each(f: T => Unit): Unit = this match {
+    case Link(head, tail) => { f(head); tail.each(f) }
+    case End              => ()
+  }
+}
+
+fn numbers(n: Int): Chain[Int] = {
+  mt result: Chain[Int] = End
+  mt i = 0
+  while (i < n) {
+    result = Link(i, result)
+    i += 1
+  }
+  result
+}
+
+fn round(): Long = {
+  vl chain = numbers(10000)
+  mt total = 0L
+  mt i = 0
+  while (i < 50) {
+    vl n = i
+    vl changed = chain.mapped(x => x * 3 + n, End).filtered(_ % 2 == 0, End)
+    total += changed.fold(0L, (sum, x) => sum + x.toLong)
+    chain.each(x => total += (x ^ n).toLong)
+    i += 1
+  }
+  total
+}
+
+fn main(): Unit = {
+  mt i = 0
+  while (i < 40) {
+    print(round())
+    i += 1
+  }
+}

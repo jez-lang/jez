@@ -107,8 +107,8 @@ class TyperSuite extends munit.FunSuite:
   testBodyError("«fn f(): Int = 1", "a function inside a function can't be compiled yet")
   testBodyError("«List(1)", "'List' can't be compiled yet")
   testError("fn main(): Unit = ()\nfn f(a: «String): Int = 1", "the type 'String' can't be compiled yet")
-  testError("fn main(): Unit = ()\n«class P(x: Int)", "a class can't be compiled yet")
-  testError("fn main(): Unit = ()\nfn f[T: «Ordered](a: T): Int = 1", "a requirement on a type parameter can't be compiled yet")
+  testError("fn main(): Unit = ()\n«object P { fn f(): Int = 1 }", "an object can't be compiled yet")
+  testError("fn main(): Unit = ()\nfn f[T: «Ordered](a: T): Int = 1", "the type 'Ordered' can't be compiled yet")
   testError("fn main(): Unit = ()\nfn f(«a: Int*): Int = 1", "a parameter with '*' can't be compiled yet")
 
   /** The code becomes the body of `main`, next to a few types. */
@@ -175,7 +175,7 @@ class TyperSuite extends munit.FunSuite:
   testError("fn main(): Unit = ()\nenum E { case A; «case A }", "the case 'A' is defined twice")
   testError("fn main(): Unit = ()\nrecord P(x: Int) { «fn ==(other: Int): Boolean = true }", "'==' must take one P and return Boolean")
   testError("fn main(): Unit = ()\nrecord P(x: Int) { «vl y = x }", "a 'vl' in a type can't be compiled yet")
-  testError("fn main(): Unit = ()\nrecord P(x: Int) extends «Q", "a type that extends a trait can't be compiled yet")
+  testError("fn main(): Unit = ()\nrecord P(x: Int) extends «Q", "there is no type 'Q'")
   testError("fn main(): Unit = ()\nrecord P(x: Int) { object { fn f(): Int = «x } }", "'x' is not defined")
 
   // Matching
@@ -231,6 +231,66 @@ class TyperSuite extends munit.FunSuite:
   testError("fn main(): Unit = ()\nrecord B[in T](v: «T)", in)
   testError("fn main(): Unit = ()\nrecord C[T](v: T)\nrecord B[out T](v: C[«T])", out)
   testError("fn main(): Unit = ()\nrecord B[in T]() { fn f(v: T): Int = 1; fn g(): «T = g() }", in)
+
+  // Function values
+  testDataError("vl f = «x => x", "can't tell the type of 'x'. Write it, as in '(x: Int) => ...'")
+  testDataError("vl f: Int => Int = «(a, b) => a", "expected a function with 1 parameter, but this one has 2")
+  testDataError("vl f: Int => Int = «(x: Double) => 1", "expected Int => Int, found Double => Int")
+  testDataError("vl f: Int => Int = x => «true", "expected Int, found Boolean")
+  testDataError("vl f = (x: Int) => x; «f(1, 2)", "this function takes 1 argument, not 2")
+  testDataError("vl f = (x: Int) => x; f(«x = 1)", "the arguments of a function value have no names")
+  testDataError("vl f = (x: Int, «x: Int) => x", "the parameter 'x' is defined twice")
+  testDataError("«same", "'same' is a function. Call it with parentheses")
+  testDataError("vl f = «same", "can't tell which type 'T' stands for here. Write the type of the value")
+  testDataError("vl f = () => 1; print(«f)", "a function can't be printed")
+  testDataError("vl f = () => 1; print(«Pair(f, 1))", "a function can't be printed")
+  testDataError("vl f = () => 1; print(«f == f)", "functions can't be compared")
+
+  // Classes and traits
+  private val named = "trait Named { fn id: Int }\ntrait Loud { fn hi(n: Int): Int = n }\nclass User(vl id: Int, age: Int, mt level: Int, private mt pin: Int = 0) extends Named, Loud"
+
+  /** The code becomes the body of `main`, next to a class with two traits. */
+  private def testObjectError(marked: String, message: String)(using munit.Location): Unit =
+    testError(s"fn main(): Unit = {\n$marked\n}\nfn need[T: Loud](x: T): Int = x.hi(1)\nclass Other\nrecord Box[out T](value: T)\nfn boxed(b: Box[Named]): Int = 1\n$named", message)
+
+  testObjectError("vl u = User(1, 2, 3); u.level = 5; «u.id = 5", "'id' can't be changed. Only an 'mt' can")
+  testObjectError("vl u = User(1, 2, 3); u.level = «true", "expected Int, found Boolean")
+  testObjectError("print(«User(1, 2, 3).age)", "'age' can only be used inside 'User', because it isn't marked 'vl' or 'mt'")
+  testObjectError("print(«User(1, 2, 3).pin)", "'pin' is private")
+  testObjectError("vl n: Named = User(1, 2, 3); «n.level", "Named has no member 'level'")
+  testObjectError("vl n: Named = «Other()", "expected Named, found Other")
+  testObjectError("vl n: Named = User(1, 2, 3); vl u: User = «n", "expected User, found Named")
+  testObjectError("«Named()", "'Named' is a type, not a value")
+  testObjectError("«need(5)", "Int doesn't extend Loud, which 'T' requires")
+  testObjectError("«User(1, 2, 3) == Other()", "'==' needs the same type on both sides, but has User and Other")
+  testObjectError("vl b = Box(User(1, 2, 3)); boxed(«b)", "using Box[User] as Box[Named] can't be compiled yet")
+  testObjectError("vl n: Named = User(1, 2, 3); «n match { case u: User => 1 }", "this 'match' doesn't cover every value. Add a 'case _'")
+  testObjectError("vl n: Named = User(1, 2, 3); n match { case o: «Other => 1; case _ => 2 }", "this pattern fits Other, but the value is Named")
+  testObjectError("vl n: Named = User(1, 2, 3); n match { case u: User => 1; case «u: User => 1; case _ => 2 }", unreachable)
+  testObjectError("Other() match { case «Other() => 1; case _ => 2 }", "'Other' can't be taken apart, because it isn't a record or a case. Write 'case x: Other'")
+  testObjectError("vl o = Other(); «o[0] = 1", "'[]=' doesn't work on Other")
+
+  private def testDefinitionError(marked: String, message: String)(using munit.Location): Unit =
+    testError(s"fn main(): Unit = ()\ntrait A { fn f(x: Int): Int = x }\ntrait B { fn f(x: Int): Int = 1 }\ntrait C { fn g: Double }\n$marked", message)
+
+  testDefinitionError("«class X extends A, B", "'A' and 'B' both define 'f', so 'X' needs its own")
+  testDefinitionError("«class X extends C", "'X' has to define 'fn g: Double'")
+  testDefinitionError("«class X(g: Double) extends C", "'X' has to define 'fn g: Double'")
+  testDefinitionError("«class X(vl g: Int) extends C", "'g' doesn't fit 'C', which has 'fn g: Double'")
+  testDefinitionError("class X extends A { «fn f(x: Int): Int = 1 }", "'f' replaces the one of 'A', so it needs 'override'")
+  testDefinitionError("class X extends A { «override fn f(x: Double): Int = 1 }", "'f' doesn't fit 'A', which has 'fn f(x: Int): Int'")
+  testDefinitionError("class X { «override fn f(x: Int): Int = 1 }", "there is nothing to override")
+  testDefinitionError("class X extends C { «private fn g: Double = 1 }", "'g' can't be private, because 'C' has it")
+  testDefinitionError("class X\nclass Y extends «X", "'X' is not a trait")
+  testDefinitionError("class X(a: Int) { «vl a = 1 }", "'a' is defined twice")
+  testDefinitionError("class X { vl a = «b; vl b = 1 }", "'b' is used before it is defined")
+  testDefinitionError("class X { «f(); vl b = 1; fn f(): Int = b }", "'f' can't be used before every field has a value")
+  testDefinitionError("class X { vl a = «this }", "'this' can't be used before every field has a value")
+  testDefinitionError("class X { mt a = 1; vl f = () => «a }", "'a' can change, so a function can't use it before every field has a value")
+  testDefinitionError("class X { «weak mt a = 1 }", "'weak' can't be compiled yet")
+  testDefinitionError("class X { vl a = Y().b }\nclass Y { vl b = «X().a }", "the type of 'a' depends on itself here. Write it after the name")
+  testDefinitionError("class X[out T](mt x: «T)", out)
+  testDefinitionError("trait X[out T] { fn f(g: T => Int): Int; fn h(x: «T): Int }", out)
 
   test("one mistake gives one error, and separate mistakes are all reported") {
     val source = "fn main(): Unit = {\nvl a = x + 1\nvl b: Int = a * 2\nprint(b)\nprint(y)\n}"

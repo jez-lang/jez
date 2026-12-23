@@ -4,7 +4,7 @@ A programming language. Work in progress.
 
 ## Status
 
-The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, functions, records, enums, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, and `print` and `printch`, which also take written strings with values inside. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
+The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, and `print` and `printch`, which also take written strings with values inside. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
 
 A source file goes through these steps, joined together in `src/main/scala/jez/Compiler.scala`:
 
@@ -16,7 +16,11 @@ A source file goes through these steps, joined together in `src/main/scala/jez/C
 
 `src/main/resources/jez/runtime.c` is linked into every program. It prints numbers, hands out memory and stops the program on an error.
 
-Records and enum values are stored in place if they are small. Large ones, and types that contain themselves, live on the heap. The program counts the references to them and frees them as soon as nothing uses them. To count less, functions only borrow what they just read, and data that nothing else refers to is taken apart without counting. Small objects come from jez's own lists of free memory, which are reused but not given back to the system before the program ends.
+Records and enum values are stored in place if they are small. Large ones, and types that contain themselves, live on the heap. The program counts the references to them and frees them as soon as nothing uses them. Objects of a class always live there, and so do variables that a function value changes. Objects that refer to each other in a circle are never freed, because `weak` can't be compiled yet.
+
+The compiler sees the whole program, so it knows every type behind a trait and every function behind a function type. A call through either one is a choice between direct calls, not a call to an address that is looked up.
+
+To count less, functions only borrow what they just read, and data that nothing else refers to is taken apart without counting. Small objects come from jez's own lists of free memory, which are reused but not given back to the system before the program ends.
 
 ## Build
 

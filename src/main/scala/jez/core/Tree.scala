@@ -102,6 +102,20 @@ enum Expr:
     */
   case Field(place: Expr, caseIndex: Int, index: Int)
 
+  /** Reads a field that `Store` can change, of boxed data. The result is not a
+    * place, because the field can get another value while the result is in use.
+    */
+  case Load(place: Expr, caseIndex: Int, index: Int)
+
+  /** Evaluates `value` and writes it to a field of the boxed data at `place`,
+    * which everything that refers to the data sees. Such a field must only be
+    * read with `Load`.
+    */
+  case Store(place: Expr, caseIndex: Int, index: Int, value: Expr)
+
+  /** Whether the places `left` and `right` hold references to the same boxed data. */
+  case Same(left: Expr, right: Expr)
+
   /** The index of the case that the data at `place` has, as an `Int32`. */
   case CaseOf(place: Expr)
 

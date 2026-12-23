@@ -25,12 +25,13 @@ object Expr:
 
   /** `typeArgs` belong to the function's `typeParams`. `receiver` is what a
     * method is called on. `args` are in the order in which they are written.
-    * Parameters without one use their default.
+    * Parameters without one use their default. A trait's method stands for the
+    * one that the receiver's type has instead, if there is one.
     */
   final case class Call(function: Signature, typeArgs: List[Type], receiver: Option[Expr], args: List[Argument]) extends Expr:
     def tpe = function.result.replace(function.typeParams.zip(typeArgs).toMap)
 
-  /** Creates a record or an enum value. `args` are as in `Call`. */
+  /** Creates a record, an enum value or an object of a class. `args` are as in `Call`. */
   final case class Create(dataCase: DataCase, typeArgs: List[Type], args: List[Argument]) extends Expr:
     def tpe = Type.Data(dataCase.definition, typeArgs)
 
@@ -38,6 +39,23 @@ object Expr:
   final case class Copy(original: Expr, dataCase: DataCase, args: List[Argument]) extends Expr:
     def tpe = original.tpe
   final case class Field(target: Expr, dataCase: DataCase, index: Int, tpe: Type) extends Expr
+
+  /** Reads what an object of a class holds. */
+  final case class ReadObject(target: Expr, field: ObjectField, tpe: Type) extends Expr
+
+  /** `target` is a variable that can't change. */
+  final case class ChangeObject(target: Expr, field: ObjectField, value: Expr) extends Expr:
+    def tpe = Type.Unit
+
+  /** A function value. */
+  final case class Lambda(params: List[Variable], body: Expr) extends Expr:
+    def tpe = Type.Function(params.map(_.tpe), body.tpe)
+
+  /** Calls a function value. */
+  final case class CallValue(function: Expr, args: List[Expr], tpe: Type) extends Expr
+
+  /** Uses a value as the trait `tpe`, which its type extends. */
+  final case class AsTrait(value: Expr, tpe: Type) extends Expr
 
   /** `-` on a number. */
   final case class Negate(operand: Expr)(val span: Span) extends Expr:
@@ -98,6 +116,9 @@ enum Pattern:
 
   /** A written number or `Boolean`. */
   case Is(value: Expr)
+
+  /** What is behind the trait `outer` has the type `tpe` and fits `pattern`. */
+  case HasType(outer: Type, tpe: Type, pattern: Pattern)
   case OneOf(options: List[Pattern])
 
 final case class Argument(parameter: Parameter, value: Expr)

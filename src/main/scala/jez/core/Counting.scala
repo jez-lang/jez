@@ -153,12 +153,15 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.Make(name, _, fields) =>
         created += name
         all(Type.Data(name), fields*)
-      case Expr.Field(place, caseIndex, index) =>
-        val tpe = facts(place).tpe match
-          case Type.Data(name) => program.layout(name).get.cases(caseIndex)(index)
-          case other           => throw IllegalArgumentException(s"$other has no fields")
-        all(tpe, place)
+      case Expr.Field(place, caseIndex, index) => all(fieldType(place, caseIndex, index), place)
+      case Expr.Load(place, caseIndex, index)  => all(fieldType(place, caseIndex, index), place)
+      case Expr.Store(place, _, _, value)      => all(Type.Unit, place, value)
+      case Expr.Same(left, right)              => all(Type.Bool, left, right)
       case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted
+
+  private def fieldType(place: Expr, caseIndex: Int, index: Int): Type = facts(place).tpe match
+    case Type.Data(name) => program.layout(name).get.cases(caseIndex)(index)
+    case other           => throw IllegalArgumentException(s"$other has no fields")
 
   private def alreadyCounted: Nothing = throw IllegalArgumentException("references are already counted")
 
@@ -197,7 +200,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
         keepBorrowed(expr)
         Expr.Keep(expr)
 
-    case Expr.Field(_, _, _) | Expr.CaseOf(_) =>
+    case Expr.Field(_, _, _) | Expr.Load(_, _, _) | Expr.CaseOf(_) | Expr.Same(_, _) =>
       val finished = facts(expr).owned -- after
       val read =
         if isCounted(expr) then
@@ -206,6 +209,20 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
         else expr
       if finished.isEmpty then read
       else withTemporary(read)(result => dropping(finished, result))
+
+    case Expr.Store(place, caseIndex, index, value) =>
+      val counted = count(value, after ++ facts(place).owned)
+      val stored =
+        if !isCounted(value) then Expr.Store(place, caseIndex, index, counted)
+        else
+          withTemporary(counted) { replacement =>
+            // Without a `Keep`, this takes the old reference out of the field.
+            withTemporary(Expr.Load(place, caseIndex, index)) { old =>
+              Expr.Then(Expr.Store(place, caseIndex, index, replacement), Expr.Drop(old))
+            }
+          }
+      val finished = facts(place).owned -- after
+      if finished.isEmpty then stored else Expr.Then(stored, dropping(finished, Expr.UnitConst))
 
     case Expr.Let(name, value, body) if borrowed.contains(name) => Expr.Let(name, value, count(body, after, isLast))
 
@@ -373,6 +390,9 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.Call(name, args)                  => Expr.Call(name, args.map(change))
       case Expr.Make(name, caseIndex, fields)     => Expr.Make(name, caseIndex, fields.map(change))
       case Expr.Field(place, caseIndex, index)    => Expr.Field(change(place), caseIndex, index)
+      case Expr.Load(place, caseIndex, index)     => Expr.Load(change(place), caseIndex, index)
+      case Expr.Store(place, caseIndex, index, value) => Expr.Store(change(place), caseIndex, index, change(value))
+      case Expr.Same(left, right)                 => Expr.Same(change(left), change(right))
       case Expr.CaseOf(place)                     => Expr.CaseOf(change(place))
       case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted
       case Expr.UnitConst | Expr.BoolConst(_) | Expr.Int32Const(_) | Expr.IntConst(_) | Expr.Float32Const(_) |

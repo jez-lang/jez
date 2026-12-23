@@ -34,7 +34,9 @@ private final class Inference(errors: Errors):
     case (other, open: Type.Open)                                   => solve(open, other)
     case (Type.Data(a, firstArgs), Type.Data(b, secondArgs))        =>
       (a eq b) && firstArgs.length == secondArgs.length && firstArgs.zip(secondArgs).forall(unify(_, _))
-    case (a, b)                                                     => a == b
+    case (Type.Function(a, firstResult), Type.Function(b, secondResult)) =>
+      a.length == b.length && a.zip(b).forall(unify(_, _)) && unify(firstResult, secondResult)
+    case (a, b) => a == b
 
   private def solve(open: Type.Open, tpe: Type): Boolean =
     val fits = !contains(tpe, open)
@@ -46,6 +48,7 @@ private final class Inference(errors: Errors):
   private def contains(tpe: Type, open: Type.Open): Boolean = tpe.known match
     case other: Type.Open   => other eq open
     case Type.Data(_, args) => args.exists(contains(_, open))
+    case Type.Function(params, result) => (result :: params).exists(contains(_, open))
     case _                  => false
 
   /** Code with an error says nothing about the types around it. */
@@ -53,6 +56,7 @@ private final class Inference(errors: Errors):
     tpe match
       case open: Type.Open    => solve(open, Type.Unknown): Unit
       case Type.Data(_, args) => args.foreach(arg => forget(arg.known))
+      case Type.Function(params, result) => (result :: params).foreach(part => forget(part.known))
       case _                  => ()
     true
 
