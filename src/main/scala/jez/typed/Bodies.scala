@@ -234,6 +234,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case call: syntax.Expr.Call            => this.call(call, hint, scope)
     case prefix: syntax.Expr.Prefix        => this.prefix(prefix, hint, scope)
     case infix: syntax.Expr.Infix          => this.infix(infix, hint, scope)
+    case between: syntax.Expr.Between      => this.between(between, scope)
     case assign: syntax.Expr.Assign        => this.assign(assign, scope)
     case syntax.Expr.Block(statements)     => block(statements, scope)(infer(_, hint, _), Type.Unit, expr.span)
 
@@ -1433,6 +1434,23 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         case Some(range)                                                      => range
         case None                                                             => infixMethod(infix, scope)
     else infixMethod(infix, scope)
+
+  /** `value between low and high`. All three are evaluated once, from left to right. */
+  private def between(between: syntax.Expr.Between, scope: Scope): Expr =
+    val syntax.Expr.Between(value, low, high) = between
+    val parts = together(List(value, low.value, high.value).map(_ -> scope), None)
+    val tpe = parts.head.tpe
+    if parts.exists(isUnknown) then Expr.Invalid
+    else
+      parts.find(!_.tpe.isNumber).map(wrong => wrongOperand("between", wrong.tpe, between.span))
+        .orElse(parts.find(_.tpe.known != tpe.known).map(other => differentOperands("between", tpe, other.tpe, between.span)))
+        .getOrElse {
+          val (setups, reads) = parts.map(named).unzip
+          val List(found, lowest, highest) = reads: @unchecked
+          val isAbove = Expr.Compare(if low.isIncluded then CompareOp.GreaterOrEqual else CompareOp.Greater, found, lowest)
+          val isBelow = Expr.Compare(if high.isIncluded then CompareOp.LessOrEqual else CompareOp.Less, found, highest)
+          Expr.Block(setups.flatten, Expr.Both(isAbove, isBelow))
+        }
 
   /** `head :: tail`. */
   private def prepended(head: syntax.Expr, tail: syntax.Expr, hint: Option[Type], scope: Scope): Expr =

@@ -29,7 +29,9 @@ object Parser:
     case ':'             => 6
     case '+' | '-'       => 7
     case '*' | '/' | '%' => 8
-    case _               => 0
+    case _ => if operator == between then precedence("<") else 0
+
+  private val between = "between"
 
   private val scalaWords = Map("val" -> "vl", "var" -> "mt", "def" -> "fn")
 
@@ -59,6 +61,9 @@ private final class Parser(private var tokens: Vector[Token]):
 
   /** True between parentheses or square brackets, where a line can't be complete. */
   private var ignoreLines = false
+
+  /** True in a bound of `between`, unless brackets or a block inside it have begun. */
+  private var isInBound = false
 
   /** How many `_` the current expression has that no `ShortLambda` holds yet. */
   private var placeholders = 0
@@ -108,10 +113,13 @@ private final class Parser(private var tokens: Vector[Token]):
   private def here: Int = current.span.start
 
   private def withLines[T](ignored: Boolean)(body: => T): T =
-    val saved = ignoreLines
+    val saved = (ignoreLines, isInBound)
     ignoreLines = ignored
+    isInBound = false
     try body
-    finally ignoreLines = saved
+    finally
+      ignoreLines = saved._1
+      isInBound = saved._2
 
   /** Runs `body` and returns to the current state if it fails. */
   private def attempt[T](body: => T): Either[SyntaxFailure, T] =
@@ -735,6 +743,13 @@ private final class Parser(private var tokens: Vector[Token]):
     var more = true
     while more do
       infixOperator match
+        case Some("-") if endsBound => more = false
+        case Some(`between`) if precedence(between) >= minimum =>
+          advance()
+          val low = bound()
+          if !accept(Identifier("and")) then unexpected("'and' before the upper bound of 'between'")
+          val high = bound()
+          left = node(start)(Expr.Between(left, low, high))
         case Some(operator) if precedence(operator) >= minimum =>
           val operatorSpan = current.span
           advance()
@@ -746,6 +761,32 @@ private final class Parser(private var tokens: Vector[Token]):
           left = node(start)(Expr.Infix(left, operator, right))
         case _ => more = false
     left
+
+  /** Reads a bound of `between`. `+` in front of it means that it is included, and `-` behind it that it isn't. */
+  private def bound(): Bound =
+    val start = here
+    val isMarked = accept(Symbol("+"))
+    val saved = isInBound
+    isInBound = true
+    val limit = infixExpr(precedence(between) + 1)
+    isInBound = saved
+    val isExcluded = isSymbol("-") && current.span.start == previousEnd
+    if isExcluded then
+      if isMarked then fail("a bound can't have both '+' and '-'", current.span)
+      advance()
+    node(start)(Bound(limit, !isExcluded))
+
+  /** Whether the `-` here marks a bound of `between`, as in `limit- and`. It
+    * directly follows the bound, and nothing that it could subtract directly follows it.
+    */
+  private def endsBound: Boolean =
+    val next = tokens((index + 1).min(tokens.length - 1))
+    def canSubtract = next.span.start == current.span.end && (next.kind match
+      case Symbol(symbol) => symbol == "(" || symbol == "_" || prefixOperators(symbol)
+      case TokenKind.End  => false
+      case _              => true
+    )
+    isInBound && current.span.start == previousEnd && !canSubtract
 
   private def infixOperator: Option[String] =
     if !sameLine then None
