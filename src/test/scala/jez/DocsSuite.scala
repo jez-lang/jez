@@ -1,0 +1,97 @@
+package jez
+
+import java.nio.file.{Files, Path}
+
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+
+import jez.lower.BuildMode
+import jez.syntax.Parser
+
+/** Compiles and runs the code samples in `docs`, so that the pages stay true.
+  *
+  * The titles that readers see above the code blocks say what a sample must
+  * do. `docs/README.md` explains them.
+  */
+class DocsSuite extends ProgramChecks:
+  import DocsSuite.*
+
+  private val folder = Path.of("docs/src/content/docs")
+
+  private val pages: List[Path] =
+    Using.resource(Files.walk(folder))(_.iterator.asScala.filter(_.toString.matches(".*\\.mdx?")).toList.sorted)
+
+  for page <- pages do
+    val blocks = codeBlocks(Files.readString(page))
+    for (block, index) <- blocks.zipWithIndex if block.language == "jez" do
+      test(s"${folder.relativize(page)}:${block.line}") {
+        check(block, blocks.lift(index + 1).filter(_.language == "text"))
+      }
+
+  test("there are samples to check") {
+    assert(pages.exists(page => codeBlocks(Files.readString(page)).exists(_.language == "jez")))
+  }
+
+  private def check(sample: Block, after: Option[Block]): Unit =
+    val source = if definesMain(sample.code) then sample.code else s"fn main(): Unit = {\n${sample.code}\n}\n"
+    if sample.title.contains(planned) then checkPlanned(source, sample.parses)
+    else
+      after match
+        case Some(Block(_, Some("Output"), expected, _, _))            => checkRun(source, 0, expected)
+        case Some(Block(_, Some("The program stops"), expected, _, _)) => checkRun(source, 1, expected)
+        case Some(Block(_, Some("Compiler error"), expected, _, _))    =>
+          assertEquals(errorsOf(source).map(_ + "\n"), Some(expected))
+        case _ =>
+          for mode <- BuildMode.values do
+            val outcome = run(source, mode)
+            assertEquals(outcome, Outcome(0, "", ""), s"$mode: a sample that prints needs a block with its output after it")
+
+  /** Both kinds of build must print this. Hashes of objects differ each time, so
+    * any hash fits. A program that stops early doesn't free its data.
+    */
+  private def checkRun(source: String, status: Int, expected: String): Unit =
+    def withoutHashes(text: String) = text.replaceAll("@[0-9a-f]{8}", "@#")
+    def withoutLeaks(errors: String) = if status == 0 then errors else errors.replaceAll("(?m)^\\d+ objects not freed\n", "")
+    for mode <- BuildMode.values do
+      val outcome = run(source, mode)
+      assertEquals((outcome.status, withoutHashes(outcome.output + withoutLeaks(outcome.errors))), (status, withoutHashes(expected)), mode)
+
+  /** The compiler must reject the sample. As soon as it accepts it, the page has
+    * to change. The parser is ahead of the compiler, so it finds typing mistakes
+    * in the sample, unless the parser is what is missing.
+    */
+  private def checkPlanned(source: String, parses: Boolean): Unit =
+    Parser.parse(source) match
+      case Left(error) if parses => fail(error.render("test.jez", source))
+      case Right(_) if !parses   => fail("this sample can be parsed now, so remove 'not-parsed'")
+      case _                     => ()
+    if errorsOf(source).isEmpty then fail(s"this sample compiles now, so remove '$planned' and show its output")
+
+  private def errorsOf(source: String): Option[String] =
+    val executable = Files.createTempFile("jez-docs", "")
+    try Compiler().compile("test.jez", source, BuildMode.Development, executable).left.toOption
+    finally Files.deleteIfExists(executable): Unit
+
+object DocsSuite:
+
+  private val planned = "Doesn't run yet"
+
+  /** A fenced block of code. `line` is where it starts in the page. */
+  private final case class Block(language: String, title: Option[String], code: String, line: Int, parses: Boolean)
+
+  private val opening = """```(\w+)(.*)""".r
+  private val titled = """.*\btitle="([^"]*)".*""".r
+
+  private def codeBlocks(page: String): List[Block] =
+    def from(lines: List[(String, Int)]): List[Block] = lines match
+      case (opening(language, options), index) :: rest =>
+        val (code, closing) = rest.span(_._1 != "```")
+        val title = options match
+          case titled(text) => Some(text)
+          case _            => None
+        Block(language, title, code.map(_._1 + "\n").mkString, index + 1, !options.contains("not-parsed")) :: from(closing.drop(1))
+      case _ :: rest => from(rest)
+      case Nil       => Nil
+    from(page.linesIterator.zipWithIndex.toList)
+
+  private def definesMain(code: String): Boolean = code.linesIterator.exists(_.startsWith("fn main("))

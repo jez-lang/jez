@@ -5,3 +5,7 @@ project/target/
 .metals/
 .idea/
 .vscode/
+
+docs/node_modules/
+docs/dist/
+docs/.astro/
