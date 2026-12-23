@@ -205,7 +205,7 @@ private final class Lowering(mode: BuildMode, sources: Sources):
 
   /** A program can define a type with the name of one in the library, or two with the same name in different files. */
   private def uniqueName(definition: DataType): String =
-    if definition.isLibrary then s"jez.${definition.name}" else prefix(definition.origin) + definition.name
+    if definition.isLibrary then s"jez.${prefix(definition.origin)}${definition.name}" else prefix(definition.origin) + definition.name
 
   private def prefix(origin: String): String = if origin.isEmpty then "" else s"$origin:"
 

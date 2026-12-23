@@ -5,17 +5,25 @@ import java.nio.charset.StandardCharsets.UTF_8
 import scala.collection.mutable
 import scala.util.Using
 
-import jez.syntax.Parser
+import jez.syntax.{Parser, Source, Sources}
 
-/** The part of jez that is written in jez, in `library.jez`. Every program can
-  * use it without an import. Only what a program calls is compiled into it.
+/** The part of jez that is written in jez. Every program can use what is in
+  * `library.jez` without an import. The packages have a file each. Only what a program calls is compiled into it.
   *
   * Names that start with `_` are for the library itself, so programs can't use them.
   */
-final class Library private[typed] (types: Map[String, DataType], functions: Map[String, Signature]):
+final class Library private[typed] (
+    types: Map[String, DataType],
+    functions: Map[String, Signature],
+    private[typed] val packages: Map[List[String], Typer],
+    everything: List[Signature]
+):
 
   /** The types that programs can name. */
   val visibleTypes: Map[String, DataType] = types.filter((name, _) => !name.startsWith("_") && name != DataType.Option.name)
+
+  /** The names in a package that programs can import, and whether they are private. Empty if there is no such package. */
+  def definitions(path: List[String]): Option[Map[String, Boolean]] = packages.get(path).map(_.definitions)
 
   def function(name: String): Signature = functions(name)
 
@@ -24,7 +32,6 @@ final class Library private[typed] (types: Map[String, DataType], functions: Map
     * not one of the library.
     */
   val stopping: Set[String] =
-    val all = functions.values ++ types.values.flatMap(_.methods.values)
     val found = mutable.Set.empty[String]
     def stops(part: Any): Boolean = part match
       case Expr.Builtin(Operation.Stop | Operation.StopAt | Operation.Fail | Operation.Add, _, _) => true
@@ -36,12 +43,21 @@ final class Library private[typed] (types: Map[String, DataType], functions: Map
     var before = -1
     while found.size != before do
       before = found.size
-      for function <- all if stops(function.body) do found += function.name
+      for function <- everything if stops(function.body) do found += function.name
     found.toSet
 
 object Library:
+  private val files = List("library.jez" -> Nil, "io.jez" -> List("jez", "io"))
+
   lazy val standard: Library =
-    val source = String(Using.resource(getClass.getResourceAsStream("/jez/library.jez"))(_.readAllBytes()), UTF_8)
-    Parser.parse(source).left.map(List(_)).flatMap(Typer.library) match
+    val sources = files.map(_._1).foldLeft(List.empty[Source]) { (before, name) =>
+      val text = String(Using.resource(getClass.getResourceAsStream(s"/jez/$name"))(_.readAllBytes()), UTF_8)
+      before :+ Source(name, text, before.lastOption.fold(0)(_.next))
+    }
+    val (broken, parsed) = sources.zip(files.map(_._2)).partitionMap { (source, path) =>
+      Parser.parse(source.text, source.start).map(ProgramFile(_, path.mkString("."), path))
+    }
+    val checked = if broken.isEmpty then Typer.library(parsed) else Left(broken)
+    checked match
       case Right(library) => library
-      case Left(errors)   => throw IllegalStateException(errors.map(_.render("library.jez", source)).mkString("\n\n"))
+      case Left(errors)   => throw IllegalStateException(errors.map(Sources(sources).render).mkString("\n\n"))

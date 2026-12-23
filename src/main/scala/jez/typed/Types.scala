@@ -107,7 +107,8 @@ enum DataKind:
 /** A record has one case, with its own name. So has a class, whose case holds
   * the parameters that create an object. A trait has none. The parts that can
   * refer to other definitions are filled in once all of them are known.
-  * `origin` is the name of its file, or empty in the main file.
+  * `origin` is the name of its file, or empty in the main file. In the library
+  * it is the package, or empty for what needs no import.
   */
 final class DataType(
     val name: String,
@@ -134,6 +135,9 @@ final class DataType(
   def isClass: Boolean = kind == DataKind.Class
   def isTrait: Boolean = kind == DataKind.Trait
   def isTuple: Boolean = DataType.isTuple(this)
+
+  /** Whether it is in a package of the library. Programs use such a type like one of their own. */
+  def isImported: Boolean = isLibrary && origin.nonEmpty
 
   /** Whether its values are stored exactly as their only field. */
   def isTransparent: Boolean = DataType.transparent(this)

@@ -55,7 +55,7 @@ From other files, the compiler only takes those that define a name which the pro
 
 ## What needs no import
 
-Numbers, `String`, `Array`, the collections, `Result`, `Some`, `None`, `print`, `printch` and `input` are always there. Everything else in the standard library will be imported. Those parts don't run yet, and neither do values outside functions:
+Numbers, `String`, `Array`, the collections, `Result`, `Some`, `None`, `print`, `printch` and `input` are always there. Everything else in the standard library is imported, such as [`jez.io.File`](/jez/library/files/). `jez.math` doesn't run yet, and neither do values outside functions:
 
 ```jez title="Doesn't run yet"
 import jez.math.*

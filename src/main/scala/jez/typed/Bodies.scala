@@ -582,7 +582,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       def ownCompanion =
         if scope.self.isDefined || scope.unfinished.isDefined then None else scope.owner.flatMap(_.companion.get(name)).map(Meaning.Function(_, None, isExact = false))
       def function = functions.get(name).map(Meaning.Function(_, None, isExact = false))
-      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && data.isLibrary == typer.isLibrary).map(data => Meaning.Create(data.cases.head))
+      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported)).map(data => Meaning.Create(data.cases.head))
       def collection = types.get(name).filter(data => (DataType.creatable(data) || (data eq DataType.MtPriorityQueue)) && !typer.isLibrary).map(Meaning.NewCollection(_))
       def isOwnCase = types.values.exists(data => data.isEnum && !data.isLibrary && data.findCase(name).isDefined)
       def libraryCase =
@@ -1736,7 +1736,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case _                        => None
     if found.isEmpty then
       (matched.known, path) match
-        case (_, List(single)) if types.get(single).exists(_.isLibrary) => errors.notYet(s"a pattern with '$single'", span)
+        case (_, List(single)) if types.get(single).exists(data => data.isLibrary && !data.isImported) => errors.notYet(s"a pattern with '$single'", span)
         case (_, List(single)) if types.get(single).exists(data => data.isClass || data.isTrait) =>
           errors.report(s"'$single' can't be taken apart, because it isn't a record or a case. Write 'case x: $single'", span)
         case (Type.Data(definition, _), List(single)) if definition.isEnum =>
