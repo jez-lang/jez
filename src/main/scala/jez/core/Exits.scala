@@ -170,6 +170,7 @@ private final class FunctionExits(program: Program, function: Function, outcome:
   private def isStable(expr: Expr): Boolean = expr match
     case Expr.Local(name)        => !mutableLocals(name)
     case Expr.Field(place, _, _) => isStable(place)
+    case _: Expr.Global          => true
     case Expr.UnitConst | Expr.BoolConst(_) | Expr.Int32Const(_) | Expr.IntConst(_) | Expr.Float32Const(_) | Expr.Float64Const(_) |
         Expr.TextConst(_) =>
       true

@@ -7,7 +7,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 
 | Part | Works today | Decided, doesn't run yet |
 | --- | --- | --- |
-| [Basics](/jez/language/basics/) | Numbers, `Boolean`, `vl`, `mt`, blocks, `if`, tuples | `Byte` and `Short`, values outside functions |
+| [Basics](/jez/language/basics/) | Numbers, `Boolean`, `vl`, `mt`, values outside functions, blocks, `if`, tuples | `Byte` and `Short`, `vl (a, b) = ...` outside functions |
 | [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, partly applied functions | Functions inside functions, `xs: Int*`, `body: => T`, `main` with arguments or a `Result` |
 | [Records and enums](/jez/language/records-and-enums/) | `copy`, `==`, methods, companions, `match` | `vl` in a record body |
 | [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super` | Extensions, standalone objects, `==` in a trait |

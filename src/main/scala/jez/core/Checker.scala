@@ -12,6 +12,8 @@ object Checker:
     val byName = program.functions.map(f => f.name -> f).toMap
     duplicates(program.functions.map(_.name)).map(n => s"function '$n' is defined more than once")
       ++ checkEntry(program.entry, byName)
+      ++ duplicates(program.globals.map(_.name)).map(n => s"global '$n' is defined more than once")
+      ++ program.globals.flatMap(checkGlobal(_, byName))
       ++ program.functions.flatMap(f => checkFunction(f, byName, program).map(p => s"in function '${f.name}': $p"))
 
   private def checkEntry(entry: String, functions: Map[String, Function]): List[String] =
@@ -20,6 +22,10 @@ object Checker:
       case Some(f) if f.params.nonEmpty || f.result != Type.Int64 && f.result != Type.Unit =>
         List(s"entry function '$entry' must take no parameters and return Int64 or Unit")
       case Some(_) => Nil
+
+  private def checkGlobal(global: Global, functions: Map[String, Function]): Option[String] =
+    val isRight = functions.get(global.start).exists(f => f.params.isEmpty && f.result == global.tpe)
+    Option.when(!isRight)(s"global '${global.name}' needs a function without parameters that returns ${global.tpe}")
 
   private def checkFunction(function: Function, functions: Map[String, Function], program: Program): List[String] =
     val problems = List.newBuilder[String]
@@ -42,8 +48,8 @@ object Checker:
           None
 
     def checkPlace(place: Expr): Unit = place match
-      case _: Expr.Local | _: Expr.Field | _: Expr.TextConst => ()
-      case _ => problems += "a field can only be read from a local or another field"
+      case _: Expr.Local | _: Expr.Global | _: Expr.Field | _: Expr.TextConst => ()
+      case _ => problems += "a field can only be read from a local, a global or another field"
 
     def layoutAt(place: Expr, locals: Map[String, Local]): Option[Layout] =
       checkPlace(place)
@@ -98,6 +104,10 @@ object Checker:
         val local = locals.get(name)
         if local.isEmpty then problems += s"local '$name' is not defined"
         local.map(_.tpe)
+
+      case Expr.Global(name, tpe) =>
+        if !program.globals.exists(g => g.name == name && g.tpe == tpe) then problems += s"there is no global '$name' of type $tpe"
+        Some(tpe)
 
       case Expr.Let(name, value, body) =>
         typeOf(value, locals).flatMap(tpe => typeOf(body, locals.updated(name, Local(tpe, mutable = false))))

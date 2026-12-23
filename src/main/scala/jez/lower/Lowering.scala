@@ -5,7 +5,7 @@ import scala.collection.mutable
 import jez.core
 import jez.core.{BinaryOp, CheckedOp}
 import jez.core.Expr as Core
-import jez.syntax.{Sources, Span}
+import jez.syntax.{SourceError, Sources, Span}
 import jez.typed.*
 
 enum BuildMode:
@@ -34,7 +34,9 @@ object Lowering:
     */
   def lower(program: Program, mode: BuildMode, sources: Sources): Either[String, core.Program] =
     try Right(Lowering(mode, sources).program(program.main))
-    catch case unsupported: Unsupported => Left(s"${sources.main}: ${unsupported.getMessage}")
+    catch
+      case unsupported: Unsupported => Left(s"${sources.main}: ${unsupported.getMessage}")
+      case circle: Circle           => Left(sources.render(circle.error))
 
   /** The functions in `runtime.c` that programs call. */
   private object Runtime:
@@ -82,10 +84,13 @@ object Lowering:
     */
   private final case class KnownFunction(name: String, tpe: Type.Function, fields: List[core.Param])
 
+  /** A value outside of functions that depends on itself. */
+  private final class Circle(val error: SourceError) extends Exception(error.message, null, false, false)
+
   private final class Unsupported(message: String) extends Exception(message, null, false, false)
 
 private final class Lowering(mode: BuildMode, sources: Sources):
-  import Lowering.{KnownFunction, Runtime, Unsupported, largestType, placeParam}
+  import Lowering.{Circle, KnownFunction, Runtime, Unsupported, largestType, placeParam}
 
   private val library = Library.standard
 
@@ -111,6 +116,12 @@ private final class Lowering(mode: BuildMode, sources: Sources):
   /** Whether that function belongs to the library, where whole numbers always wrap around. */
   private var isInLibrary = false
 
+  /** The values outside of functions that the program reads. */
+  private val fileValues = mutable.LinkedHashMap.empty[FileValue, core.Global]
+
+  /** What the functions with `choosing` do for each case of the layout that they look at. */
+  private val choices = mutable.Map.empty[String, (String, Seq[Core])]
+
   /** The parameters of the current copy that stand for known functions. */
   private var knownFunctions = Map.empty[Variable, KnownFunction]
 
@@ -132,7 +143,40 @@ private final class Lowering(mode: BuildMode, sources: Sources):
       while waiting.nonEmpty do functions += waiting.dequeue()()
       before = progress
       finished = overCases.values.toList.map(_())
-    core.Program(functions.result() ++ finished, entry, dataTypes.layouts, dataTypes.arrays.toList, Runtime.all ++ natives.values)
+    val all = functions.result() ++ finished
+    core.Program(all, entry, dataTypes.layouts, dataTypes.arrays.toList, Runtime.all ++ natives.values, ordered(all))
+
+  /** The values outside of functions, each after those that it needs. Otherwise, they keep the order of the source. */
+  private def ordered(functions: List[core.Function]): List[core.Global] =
+    val needs = Needs(functions, choices.toMap, fileValues.values.map(global => global.name -> global.start).toMap)
+    val result = mutable.LinkedHashSet.empty[core.Global]
+    val bySource = fileValues.toList.sortBy(_._1.span.start)
+    val needed = bySource.map((_, global) => global.name -> needs.of(global)).toMap
+    for (value, global) <- bySource if needed(global.name)(global.name) do
+      throw Circle(SourceError(s"'${value.name}' can't get a value, because it needs itself for that", value.span))
+    def add(global: core.Global): Unit =
+      if !result(global) then
+        for (_, other) <- bySource if needed(global.name)(other.name) do add(other)
+        result += global
+    for (_, global) <- bySource do add(global)
+    result.toList
+
+  /** Reads a value outside of functions. */
+  private def fileValue(value: FileValue, tpe: Type): Core = value.expr match
+    // A written value is the same everywhere.
+    case _: (Expr.WholeNumber | Expr.DecimalNumber | Expr.Bool | Expr.Character | Expr.Text) => expr(value.expr)
+    case _ =>
+      val global = fileValues.getOrElseUpdate(value, {
+        val name = (if value.isLibrary then "jez." else "") + prefix(value.origin) + value.name
+        val found = coreType(tpe)
+        val start = requestOnce(s"$name (value)") {
+          typeParams = Map.empty
+          isInLibrary = value.isLibrary
+          core.Function(s"$name (value)", Nil, found, expr(value.expr))
+        }
+        core.Global(name, found, start)
+      })
+      Core.Global(global.name, global.tpe)
 
   private def progress: Int =
     requested.size + overCases.size + typesBehind.values.map(_.length).sum + lambdasBehind.values.map(_.length).sum
@@ -363,6 +407,7 @@ private final class Lowering(mode: BuildMode, sources: Sources):
     case Expr.Text(value)               => Core.TextConst(value)
     case Expr.UnitValue                 => Core.UnitConst
     case Expr.Read(variable)            => knownFunctions.get(variable).fold(Core.Local(nameFor(variable)))(functionValue)
+    case Expr.ReadValue(value, tpe)     => fileValue(value, tpe)
     case Expr.Assign(variable, value)   => Core.Assign(nameFor(variable), expr(value))
 
     case call @ Expr.Call(function, typeArgs, receiver, args, isExact) =>
@@ -564,16 +609,16 @@ private final class Lowering(mode: BuildMode, sources: Sources):
 
   /** Lets `body` read a part of `value`, which can change while it has a name. */
   private def at(value: Core)(body: Core => Core): Core = value match
-    case place: (Core.Local | Core.Field | Core.TextConst) => body(place)
+    case place: (Core.Local | Core.Global | Core.Field | Core.TextConst) => body(place)
     case _ =>
       val (before, last) = split(value)
       last match
-        case place: (Core.Local | Core.Field | Core.TextConst) => before(body(place))
-        case _                                                 => once(value)(body)
+        case place: (Core.Local | Core.Global | Core.Field | Core.TextConst) => before(body(place))
+        case _                                                               => once(value)(body)
 
   /** Whether the value is a constant, or a part of something that has a name and can't change. */
   private def isFixed(value: Core): Boolean = value match
-    case Core.Int32Const(_) | Core.IntConst(_) | Core.TextConst(_) => true
+    case Core.Int32Const(_) | Core.IntConst(_) | Core.TextConst(_) | Core.Global(_, _) => true
     case Core.Local(name)       => !mutableNames(name)
     case Core.Field(place, _, _) => isFixed(place)
     case _                      => false
@@ -675,7 +720,7 @@ private final class Lowering(mode: BuildMode, sources: Sources):
 
   /** Whether an expression is only a calculation, so that no variable changes. */
   private def changesNothing(value: Core): Boolean = value match
-    case Core.Local(_) | Core.Int32Const(_) | Core.IntConst(_) => true
+    case Core.Local(_) | Core.Global(_, _) | Core.Int32Const(_) | Core.IntConst(_) => true
     case Core.Binary(_, left, right)                          => changesNothing(left) && changesNothing(right)
     case Core.Checked(_, left, right, _)                      => changesNothing(left) && changesNothing(right)
     case Core.Convert(value, _)                               => changesNothing(value)
@@ -1239,6 +1284,7 @@ private final class Lowering(mode: BuildMode, sources: Sources):
 
   /** Evaluates the choice for the case that the data at `place` has. `name` and `params` are those of the function around it. */
   private def choosing(place: Core, choices: Seq[Core], name: String, params: List[core.Param]): Core =
+    for case core.Type.Data(layout) <- params.headOption.map(_.tpe) do this.choices(name) = (layout, choices)
     if choices.isEmpty then
       // Nothing creates such a value, so this is never reached. The call gives the result a type.
       Core.Then(Core.Stop("this value can't exist"), Core.Call(name, locals(params)))

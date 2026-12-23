@@ -44,6 +44,7 @@ object Typer:
   /** Files can refer to each other in a circle, so each step goes through all of them. */
   private def define(typers: List[Typer], shared: Shared): Unit =
     typers.foreach(_.declareTypes())
+    typers.foreach(_.declareValues())
     typers.foreach(_.findNames(typers))
     typers.foreach(_.fillInParents())
     typers.foreach(_.rejectCircles())
@@ -53,6 +54,7 @@ object Typer:
     typers.foreach(_.checkTypes())
     for check <- shared.later.toList do check()
     for complete <- shared.constructors.values.toList do complete()
+    for complete <- shared.values.values.toList do complete()
     // A check can lead to others.
     while shared.atEnd.nonEmpty do shared.atEnd.remove(0)()
 
@@ -69,8 +71,13 @@ object Typer:
     /** Checks the body of a class. Something else can need the type of a field earlier. */
     val constructors = mutable.LinkedHashMap.empty[DataType, () => Unit]
 
+    /** Checks a value outside of functions. Code that uses it can need its type earlier. */
+    val values = mutable.LinkedHashMap.empty[FileValue, () => Unit]
+
   /** A definition that a file can use, with its name in the file that has it. */
-  private final case class Origin(typer: Typer, name: String)
+  private final case class Origin(typer: Typer, name: String):
+    /** Whether the compiler knows what the definition stands for. */
+    def isKnown: Boolean = typer.ownTypes.contains(name) || typer.ownFunctions.contains(name) || typer.ownValues.contains(name)
 
   private val basicTypes =
     List(Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap
@@ -108,6 +115,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   private val sources = statements.flatMap(dataSource)
   private var ownTypes = Map.empty[String, DataType]
   private var ownFunctions = Map.empty[String, Signature]
+  private var ownValues = Map.empty[String, FileValue]
 
   /** What the file can use from other files. A name with several origins is ambiguous. */
   private var outside = Map.empty[String, List[Origin]]
@@ -115,7 +123,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   /** The types that the file can name. It can define others with the names of those in the library. */
   private var types = Map.empty[String, DataType]
   private var functions = Map.empty[String, Signature]
-  private lazy val bodies = Bodies(this, errors, types, functions)
+  private var values = Map.empty[String, FileValue]
+  private lazy val bodies = Bodies(this, errors, types, functions, values)
 
   /** The names that other files can use, and whether they are private. */
   def definitions: Map[String, Boolean] = file.tree.definitions
@@ -127,6 +136,12 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       else if isBuiltIn(name) then errors.report(s"'$name' is already a type of jez", source.span)
       else ownTypes += name -> source.data
 
+  /** Finds the values outside of functions. `fillInValues` looks at what the source says about them. */
+  private def declareValues(): Unit =
+    for case definition @ Definition.Value(_, _, syntax.Pattern.Bind(name), _, _) <- statements do
+      if ownTypes.contains(name) || ownValues.contains(name) then errors.report(s"'$name' is defined twice", definition.span)
+      else ownValues += name -> FileValue(name, origin, isLibrary, definition.span)
+
   private def isBuiltIn(name: String): Boolean = basicTypes.contains(name) || name == DataType.Array.name && !isLibrary
 
   /** Finds what the names from other files stand for. The file's own definitions
@@ -134,7 +149,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     * then the rest of its package, and the library last.
     */
   private def findNames(typers: List[Typer]): Unit =
-    val own = ownTypes.keySet ++ fileFunctions.map(_.name)
+    val own = ownTypes.keySet ++ ownValues.keySet ++ fileFunctions.map(_.name)
     def originsIn(path: List[String]) =
       for typer <- typers.filter(_.file.path == path) ++ standard.flatMap(_.packages.get(path)); (name, isPrivate) <- typer.definitions if !isPrivate || path == file.path
       yield Origin(typer, name)
@@ -179,7 +194,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       val files = outside(name).map(found => s"'${found.typer.file.name}'")
       errors.report(s"'$name' is defined in ${files.init.mkString(", ")} and ${files.last}, so it isn't clear which one is meant", span)
     // What can't be compiled yet is reported where it is defined.
-    else if outside.get(name).forall(_.exists(found => found.typer.ownTypes.contains(found.name) || found.typer.ownFunctions.contains(found.name))) then
+    else if outside.get(name).forall(_.exists(_.isKnown)) then
       errors.report(message, span)
       // The definition may be in a file that could not be read.
       for unread <- file.unread if unread.mentions(name) do errors.report(unread.error)
@@ -199,15 +214,43 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   private def fillInTypes(): Unit = for source <- sources do fillIn(source)
 
   private def declareFunctions(): Unit =
-    ownFunctions = signatures(fileFunctions, Place.File, Map.empty, ownTypes.keySet)
+    ownFunctions = signatures(fileFunctions, Place.File, Map.empty, ownTypes.keySet ++ ownValues.keySet)
+    fillInValues()
     for other <- statements do
       other match
-        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Import => ()
+        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Definition.Value | _: Import => ()
         case _ => errors.notYet(Bodies.describe(other), other.span)
 
   private def findFunctions(): Unit =
     functions = (for case (name, List(found)) <- outside; function <- found.typer.ownFunctions.get(found.name) yield name -> function)
       ++ ownFunctions
+    values = (for case (name, List(found)) <- outside; value <- found.typer.ownValues.get(found.name) yield name -> value)
+      ++ ownValues
+
+  private def fillInValues(): Unit =
+    for case definition: Definition.Value <- statements do
+      if definition.mutable then errors.report("a value outside a function can't change. Use 'vl'", definition.span)
+      if definition.modifiers(Modifier.Weak) then errors.report("only a field of a class can be 'weak'", definition.span)
+      definition.target match
+        case syntax.Pattern.Bind(name) =>
+          for value <- ownValues.get(name) if value.span == definition.span do
+            value.tpe = definition.tpe.map(typeOf(_, Map.empty))
+            var isStarted = false
+            shared.values(value) = { () =>
+              if !isStarted then
+                isStarted = true
+                value.expr = bodies.valueOf(definition.value, value.tpe, scopeFor(Place.File, Map.empty))
+                if value.tpe.isEmpty then value.tpe = Some(value.expr.tpe)
+            }
+        case target => errors.notYet("a pattern in front of a value outside a function", target.span)
+
+  /** The type of a value outside of functions. If it isn't written, it is that of what stands behind the `=`. */
+  def valueType(value: FileValue, span: Span): Type =
+    if value.tpe.isEmpty then for complete <- shared.values.get(value) do complete()
+    value.tpe.getOrElse {
+      errors.report(s"the type of '${value.name}' depends on itself here. Write it after the name", span)
+      Type.Unknown
+    }
 
   private def checkTypes(): Unit = if !isLibrary then for source <- sources do checkTraits(source)
 

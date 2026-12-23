@@ -178,6 +178,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.Float64Const(_) => all(Type.Float64)
       case Expr.Local(name) =>
         Facts(localTypes(name), if isOwned(name) then Set(name) else Set.empty, Set.empty)
+      case Expr.Global(_, tpe) => all(tpe)
       case Expr.Let(name, value, body) =>
         localTypes(name) = facts(value).tpe
         if isCounted(value) then
@@ -266,6 +267,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case other                      => other.parts.forall(staysInside)
     def isFixed(place: Expr): Boolean = place match
       case Expr.Local(root)        => !mutableLocals(root) && localTypes.contains(root)
+      case Expr.Global(_, _)       => true
       case Expr.Field(inner, _, _) => isFixed(inner)
       case _                       => false
     isFixed(start) && staysInside(body)
@@ -299,12 +301,13 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
   /** Where the value at a place is borrowed from, if it is. */
   private def originOf(place: Expr): Option[Origin] = place match
     case Expr.Local(name)        => borrowed.get(name)
+    case Expr.Global(_, _)       => Some(Origin(None, isPart = false))
     case Expr.Field(inner, _, _) => originOf(inner).map(_.copy(isPart = true))
     case _                       => None
 
   private def isPlace(expr: Expr): Boolean = expr match
-    case Expr.Local(_) | Expr.Field(_, _, _) | Expr.TextConst(_) => true
-    case _                                                       => false
+    case Expr.Local(_) | Expr.Global(_, _) | Expr.Field(_, _, _) | Expr.TextConst(_) => true
+    case _                                                                          => false
 
   // Counting
 
@@ -331,6 +334,8 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
         keepBorrowed(expr)
         Expr.Keep(expr)
 
+    // The program holds a reference to what is in a global until it ends.
+    case Expr.Global(_, _) => if isCounted(expr) then Expr.Keep(expr) else expr
     case Expr.TextConst(_) | Expr.WeakToNothing(_) => Expr.Keep(expr)
     case Expr.WeakTo(place) => finishing(place, after, expr)
 

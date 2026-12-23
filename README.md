@@ -4,7 +4,7 @@ A programming language. Work in progress.
 
 ## Status
 
-The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, characters, strings, arrays, ranges, `List`, `Vector`, `Map`, `Set` and their `Mt` versions, `Dataset`, tuples, optional values, `Result`, `?`, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, `for`, `print` and `printch`, imports from other files, and `File`. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
+The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, characters, strings, arrays, ranges, `List`, `Vector`, `Map`, `Set` and their `Mt` versions, `Dataset`, tuples, optional values, `Result`, `?`, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, `for`, `print` and `printch`, values outside functions, imports from other files, and `File`. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
 
 A source file goes through these steps, joined together in `src/main/scala/jez/Compiler.scala`:
 
@@ -22,6 +22,8 @@ Records and enum values are stored in place if they are small. Large ones, and t
 A variable keeps its object until the end of its block if a `weak` field could refer to it. Other data is freed after its last use, which no program can notice.
 
 The compiler sees the whole program, so it knows every type behind a trait and every function behind a function type. A call through either one is a choice between direct calls, not a call to an address that is looked up.
+
+Values outside functions are worked out before `main` starts. The compiler finds out which ones each value can read, also through function values and traits, and puts those first. The program holds them until it ends.
 
 To count less, functions only borrow what they just read, and data that nothing else refers to is taken apart without counting. Small objects come from jez's own lists of free memory, which are reused but not given back to the system before the program ends.
 

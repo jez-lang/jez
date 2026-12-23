@@ -18,7 +18,7 @@ final case class SourceFile(statements: List[Statement])(using val span: Span) e
       case Definition.Enum(modifiers, name, _, _, _)                          => name -> modifiers
       case Definition.Alias(modifiers, name, _, _)                            => name -> modifiers
       case Definition.Object(modifiers, name, _, _)                           => name -> modifiers
-      case Definition.Value(modifiers, _, Pattern.Bind(name), _, _)           => name -> modifiers
+      case Definition.Value(modifiers, _, Pattern.Bind(name), _, _) if name != "main" => name -> modifiers
     }
     found.map((name, modifiers) => name -> modifiers(Modifier.Private)).toMap
 
