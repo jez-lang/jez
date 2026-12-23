@@ -1,0 +1,494 @@
+// The package 'jez.graph'. What is private here can't be used by programs.
+//
+// Nothing here calls itself once per vertex, because a long chain would
+// overflow the stack.
+
+import jez.collections.{MtDisjointSet, MtKeyedQueue}
+
+// Vertices and the edges between them, both in the order in which they were
+// added. It is a collection of its vertices.
+record Graph[V](_data: _GraphData[V]) extends _Collection[V], _Keyed[V] {
+  fn size: Int = _data._size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn _toArray: Array[V] = _data._places._keys
+  fn _fresh: Array[V] = _copy(_data._places._keys)
+  fn contains(vertex: V): Boolean = _data._places._find(vertex) >= 0
+  fn isDirected: Boolean = _data._isDirected
+
+  // The order doesn't count.
+  fn ==(other: Graph[V]): Boolean =
+    isDirected == other.isDirected && size == other.size && _data._edges._keys.size == other._data._edges._keys.size &&
+      forall(vertex => other.contains(vertex)) && edges.forall((from, to) => other.hasEdge(from, to))
+  fn _hash: Int = {
+    mt result = _data._edges._keys.size
+    for (vertex : this) result += _hash(vertex)
+    result
+  }
+
+  // The vertices without edges come last.
+  fn _write(name: String): Unit = {
+    printch(name)
+    printch('(')
+    mt isFirst = true
+    for ((from, to) : edges) {
+      if (isFirst) isFirst = false
+      else printch(", ")
+      printch(from)
+      printch(if (isDirected) " -> " else " -- ")
+      printch(to)
+    }
+    for (i : 0 until size) if (_data._degree(i) == 0) {
+      if (isFirst) isFirst = false
+      else printch(", ")
+      printch(_data._vertex(i))
+    }
+    printch(')')
+  }
+
+  fn vertices: Vector[V] = Vector(_fresh)
+  fn edges: Vector[(V, V)] = Vector(for (edge : _data._edges._keys) yield (_data._vertex(_fromOf(edge)), _data._vertex(_toOf(edge))))
+  fn hasEdge(from: V, to: V): Boolean = {
+    vl first = _data._places._find(from)
+    vl second = _data._places._find(to)
+    first >= 0 && second >= 0 && _data._isConnected(first, second)
+  }
+
+  fn neighbors(vertex: V): Vector[V] = _verticesAt(_get(_data._next, _placeOf(vertex)))
+  fn predecessors(vertex: V): Vector[V] = _verticesAt(_get(_data._backwards, _placeOf(vertex)))
+
+  // How many ends of edges are at a vertex.
+  fn degree(vertex: V): Int = _data._degree(_placeOf(vertex))
+
+  fn _placeOf(vertex: V): Int = {
+    vl place = _data._places._find(vertex)
+    if (place < 0) _fail("there is no vertex '$vertex'") else place
+  }
+
+  fn _verticesAt(places: Array[Int]): Vector[V] = Vector(for (place : places) yield _data._vertex(place))
+
+  fn addVertex(vertex: V): Graph[V] = {
+    vl data = _ownedGraph(_data)
+    data._place(vertex)
+    Graph(data)
+  }
+
+  fn addEdge(from: V, to: V): Graph[V] = {
+    vl data = _ownedGraph(_data)
+    data._connect(data._place(from), data._place(to))
+    Graph(data)
+  }
+
+  fn reversed: Graph[V] =
+    if (!isDirected) this
+    else {
+      vl data = _emptyGraph[V](true)
+      for (vertex : this) data._place(vertex)
+      for (edge : _data._edges._keys) data._connect(_toOf(edge), _fromOf(edge))
+      Graph(data)
+    }
+
+  // Some of the vertices, with the edges between them.
+  fn subgraph(vertices: _Items[V]): Graph[V] = {
+    vl stays = Array.fill(size, false)
+    for (vertex : vertices._array) _set(stays, _placeOf(vertex), true)
+    _with(stays)
+  }
+
+  fn filter(f: V => Boolean): Graph[V] = {
+    vl stays = for (vertex : _fresh) yield f(vertex)
+    _with(stays)
+  }
+
+  fn partition(f: V => Boolean): (Graph[V], Graph[V]) = {
+    vl stays = for (vertex : _fresh) yield f(vertex)
+    vl others = for (one : stays) yield !one
+    (_with(stays), _with(others))
+  }
+
+  fn _with(stays: Array[Boolean]): Graph[V] = {
+    vl data = _emptyGraph[V](isDirected)
+    vl places = Array.fill(size, -1)
+    for (i : 0 until size) if (_get(stays, i)) _set(places, i, data._place(_data._vertex(i)))
+    for (edge : _data._edges._keys) {
+      vl from = _get(places, _fromOf(edge))
+      vl to = _get(places, _toOf(edge))
+      if (from >= 0 && to >= 0) data._connect(from, to)
+    }
+    Graph(data)
+  }
+
+  // Going through it
+
+  // The vertices that can be reached, the closest ones first.
+  fn breadthFirst(start: V): Vector[V] = {
+    vl place = _placeOf(start)
+    vl (order, _) = _searchWidely(_data, place, -1)
+    _verticesAt(order)
+  }
+
+  // The vertices that can be reached, following each edge as far as possible first.
+  fn depthFirst(start: V): Vector[V] = {
+    vl seen = Array.fill(size, false)
+    vl result = MtVector(_room[Int](0))
+    vl path = MtVector(_room[Int](1))
+    // Which neighbor of each vertex comes next.
+    vl nextOnes = Array.fill(size, 0)
+    vl place = _placeOf(start)
+    _set(seen, place, true)
+    result.add(place)
+    path.add(place)
+    while (path.size > 0) {
+      vl vertex = _get(path._items, path.size - 1)
+      vl neighbors = _get(_data._next, vertex)
+      vl index = _get(nextOnes, vertex)
+      if (index == neighbors.size) _resize(path._items, path.size - 1)
+      else {
+        _set(nextOnes, vertex, index + 1)
+        vl neighbor = _get(neighbors, index)
+        if (!_get(seen, neighbor)) {
+          _set(seen, neighbor, true)
+          result.add(neighbor)
+          path.add(neighbor)
+        }
+      }
+    }
+    _verticesAt(result._items)
+  }
+
+  fn reachableFrom(start: V): Set[V] = _setOf(breadthFirst(start)._toArray)
+
+  // A path with as few edges as possible, with both ends.
+  fn shortestPath(from: V, to: V): Vector[V]+ = {
+    vl start = _placeOf(from)
+    vl end = _placeOf(to)
+    vl (_, before) = _searchWidely(_data, start, end)
+    if (_get(before, end) < 0) None else Some(_verticesAt(_pathTo(before, end)))
+  }
+
+  // Components
+
+  // The groups of vertices that are connected, no matter in which direction.
+  fn components: Vector[Vector[V]] = {
+    vl groups = Array.fill(size, -1)
+    mt count = 0
+    for (start : 0 until size) if (_get(groups, start) < 0) {
+      mt waiting = _room[Int](1)
+      _push(waiting, start)
+      _set(groups, start, count)
+      while (waiting.size > 0) {
+        vl vertex = _get(waiting, waiting.size - 1)
+        _resize(waiting, waiting.size - 1)
+        for (neighbor : _get(_data._next, vertex)) if (_get(groups, neighbor) < 0) {
+          _set(groups, neighbor, count)
+          _push(waiting, neighbor)
+        }
+        if (isDirected) for (neighbor : _get(_data._backwards, vertex)) if (_get(groups, neighbor) < 0) {
+          _set(groups, neighbor, count)
+          _push(waiting, neighbor)
+        }
+      }
+      count += 1
+    }
+    _grouped(groups, count)
+  }
+
+  // The groups of vertices that can all reach each other.
+  fn stronglyConnected: Vector[Vector[V]] = if (isDirected) _grouped(_strongGroups(_data), size) else components
+
+  // Puts the vertices in the groups with these numbers, in the order of their first vertices.
+  fn _grouped(groups: Array[Int], limit: Int): Vector[Vector[V]] = {
+    vl positions = Array.fill(limit, -1)
+    mt result = _room[MtVector[V]](0)
+    for (i : 0 until size) {
+      vl group = _get(groups, i)
+      if (_get(positions, group) < 0) {
+        _set(positions, group, result.size)
+        _push(result, MtVector(_room[V](1)))
+      }
+      _get(result, _get(positions, group)).add(_data._vertex(i))
+    }
+    Vector(for (group : result) yield Vector(group._items))
+  }
+
+  // Dependencies
+
+  // All vertices, so that each edge points forward.
+  fn topologicalSort: Result[Vector[V], Cycle[V]] = {
+    if (!isDirected) _stop("'topologicalSort' needs a directed graph")
+    _layered.map(layers => layers.flatMap(layer => layer))
+  }
+
+  // Each vertex is in the first layer after those of all its predecessors.
+  fn layers: Result[Vector[Vector[V]], Cycle[V]] = {
+    if (!isDirected) _stop("'layers' needs a directed graph")
+    _layered
+  }
+
+  fn _layered: Result[Vector[Vector[V]], Cycle[V]] = {
+    // How many predecessors are not in a layer yet.
+    vl missing = Array.tabulate(size) { i => _get(_data._backwards, i).size }
+    vl layers = Array.fill(size, 0)
+    mt ready = _room[Int](0)
+    for (i : 0 until size) if (_get(missing, i) == 0) _push(ready, i)
+    mt index = 0
+    mt count = 0
+    while (index < ready.size) {
+      vl vertex = _get(ready, index)
+      vl layer = _get(layers, vertex) + 1
+      if (layer > count) count = layer
+      for (neighbor : _get(_data._next, vertex)) {
+        if (_get(layers, neighbor) < layer) _set(layers, neighbor, layer)
+        _set(missing, neighbor, _get(missing, neighbor) - 1)
+        if (_get(missing, neighbor) == 0) _push(ready, neighbor)
+      }
+      index += 1
+    }
+    if (ready.size < size) Err(Cycle(_verticesAt(_cycleIn(_data, missing))))
+    else {
+      vl result = Array.tabulate(count) { _ => MtVector(_room[V](1)) }
+      for (i : 0 until size) _get(result, _get(layers, i)).add(_data._vertex(i))
+      Ok(Vector(for (layer : result) yield Vector(layer._items)))
+    }
+  }
+
+  // Costs
+
+  // The path with the lowest sum of costs. 'cost' gives that of an edge.
+  fn cheapestPath[C: _Number](from: V, to: V, cost: (V, V) => C): Path[V, C]+ = {
+    vl start = _placeOf(from)
+    vl end = _placeOf(to)
+    vl costs = Array.fill(size, _zero[C]())
+    // The vertex before each one, itself for the start, and -1 for one that wasn't reached.
+    vl before = Array.fill(size, -1)
+    vl isDone = Array.fill(size, false)
+    vl queue = MtKeyedQueue[Int, C]()
+    queue[start] = _zero[C]()
+    _set(before, start, start)
+    while (!queue.isEmpty && !_get(isDone, end)) {
+      vl (vertex, soFar) = queue.removeHead()
+      _set(isDone, vertex, true)
+      if (vertex != end) for (neighbor : _get(_data._next, vertex)) if (!_get(isDone, neighbor)) {
+        vl more = cost(_data._vertex(vertex), _data._vertex(neighbor))
+        if (_less(more, _zero[C]())) _stop("the cost from '${_data._vertex(vertex)}' to '${_data._vertex(neighbor)}' is $more, but it must be at least 0")
+        vl total = _add(soFar, more)
+        if (_get(before, neighbor) < 0 || _less(total, _get(costs, neighbor))) {
+          _set(before, neighbor, vertex)
+          _set(costs, neighbor, total)
+          queue[neighbor] = total
+        }
+      }
+    }
+    if (_get(before, end) < 0) None else Some(Path(_verticesAt(_pathTo(before, end)), _get(costs, end)))
+  }
+
+  // The cheapest edges that connect the same vertices as all edges do.
+  fn spanningForest[C: _Number](cost: (V, V) => C): Graph[V] = {
+    if (isDirected) _stop("'spanningForest' needs an undirected graph")
+    vl costs = for (edge : _data._edges._keys) yield (edge, cost(_data._vertex(_fromOf(edge)), _data._vertex(_toOf(edge))))
+    _sort(costs, (a, b) => _less(a[1], b[1]))
+    vl data = _emptyGraph[V](false)
+    for (vertex : this) data._place(vertex)
+    vl groups = MtDisjointSet[Int]()
+    for ((edge, _) : costs) if (groups.union(_fromOf(edge), _toOf(edge))) data._connect(_fromOf(edge), _toOf(edge))
+    Graph(data)
+  }
+
+  object {
+    fn directed[V](edges: _Items[(V, V)]): Graph[V] = Graph(_graphOf(edges._array, true))
+    fn undirected[V](edges: _Items[(V, V)]): Graph[V] = Graph(_graphOf(edges._array, false))
+  }
+}
+
+// The vertices on the way around. There is an edge from each one to the next
+// one, and from the last one to the first one.
+record Cycle[V](vertices: Vector[V]) extends Error {
+  fn message: String = {
+    mt result = "there is a cycle: "
+    for (vertex : vertices) result += "$vertex -> "
+    result + "${vertices.head}"
+  }
+}
+
+// The vertices from the start to the end, and the sum of the costs between them.
+record Path[V, C](vertices: Vector[V], cost: C)
+
+// The position of a vertex in '_places' is its number, which never changes. An
+// edge is a number too, with the first vertex in its upper half. '_next' has the
+// neighbors of each vertex, and '_previous' those on the other side, if the
+// graph is directed.
+//
+// The methods that change it are only for one that nothing else refers to.
+private class _GraphData[V](
+  vl _isDirected: Boolean,
+  vl _places: _Table[V, Unit],
+  vl _edges: _Table[Long, Unit],
+  mt _next: Array[Array[Int]],
+  mt _previous: Array[Array[Int]]
+) {
+  fn _size: Int = _places._keys.size
+  fn _vertex(place: Int): V = _get(_places._keys, place)
+  fn _backwards: Array[Array[Int]] = if (_isDirected) _previous else _next
+
+  fn _degree(place: Int): Int = {
+    vl size = _get(_next, place).size
+    if (_isDirected) size + _get(_previous, place).size
+    else if (_isConnected(place, place)) size + 1
+    else size
+  }
+
+  fn _isConnected(from: Int, to: Int): Boolean =
+    _edges._find(_edgeOf(from, to)) >= 0 || (!_isDirected && _edges._find(_edgeOf(to, from)) >= 0)
+
+  fn _copied: _GraphData[V] = _GraphData(_isDirected, _places._copied, _edges._copied, _roomyCopy(_next), _roomyCopy(_previous))
+
+  // The number of a vertex, which is added if it isn't there.
+  fn _place(vertex: V): Int = {
+    vl place = _places._find(vertex)
+    if (place >= 0) place
+    else {
+      vl size = _size
+      _places._put(vertex, ())
+      _push(_next, _room[Int](0))
+      if (_isDirected) _push(_previous, _room[Int](0))
+      size
+    }
+  }
+
+  fn _connect(from: Int, to: Int): Unit = if (!_isConnected(from, to)) {
+    _edges._put(_edgeOf(from, to), ())
+    _addTo(_next, from, to)
+    if (_isDirected) _addTo(_previous, to, from)
+    else if (from != to) _addTo(_next, to, from)
+  }
+}
+
+private fn _addTo(rows: Array[Array[Int]], index: Int, place: Int): Unit = {
+  mt row = _take(rows, index)
+  if (!_isOnly(row)) row = _roomyCopy(row)
+  _push(row, place)
+  _put(rows, index, row)
+}
+
+private fn _edgeOf(from: Int, to: Int): Long = (from.toLong << 32) | to.toLong
+private fn _fromOf(edge: Long): Int = (edge >>> 32).toInt
+private fn _toOf(edge: Long): Int = (edge & 2147483647L).toInt
+
+private fn _emptyGraph[V](isDirected: Boolean): _GraphData[V] =
+  _GraphData(isDirected, _newTable[V, Unit](0), _newTable[Long, Unit](0), _room[Array[Int]](0), _room[Array[Int]](0))
+
+private fn _ownedGraph[V](data: _GraphData[V]): _GraphData[V] = if (_isOnly(data)) data else data._copied
+
+private fn _graphOf[V](edges: Array[(V, V)], isDirected: Boolean): _GraphData[V] = {
+  vl data = _emptyGraph[V](isDirected)
+  for ((from, to) : edges) data._connect(data._place(from), data._place(to))
+  data
+}
+
+// The numbers of the vertices that can be reached from 'start', the closest ones
+// first, and the vertex before each one: 'start' for itself, and -1 for those that
+// were not reached. It stops when it finds 'end'.
+private fn _searchWidely[V](data: _GraphData[V], start: Int, end: Int): (Array[Int], Array[Int]) = {
+  vl before = Array.fill(data._size, -1)
+  mt order = _room[Int](1)
+  _push(order, start)
+  _set(before, start, start)
+  mt index = 0
+  while (index < order.size && (end < 0 || _get(before, end) < 0)) {
+    vl vertex = _get(order, index)
+    for (neighbor : _get(data._next, vertex)) if (_get(before, neighbor) < 0) {
+      _set(before, neighbor, vertex)
+      _push(order, neighbor)
+    }
+    index += 1
+  }
+  (order, before)
+}
+
+private fn _pathTo(before: Array[Int], end: Int): Array[Int] = {
+  mt result = _room[Int](1)
+  mt vertex = end
+  _push(result, vertex)
+  while (_get(before, vertex) != vertex) {
+    vertex = _get(before, vertex)
+    _push(result, vertex)
+  }
+  _reverse(result)
+  result
+}
+
+// A cycle among the vertices that still miss a predecessor. Each of them has
+// one of the same kind, so going backwards leads to one that was there before.
+private fn _cycleIn[V](data: _GraphData[V], missing: Array[Int]): Array[Int] = {
+  vl steps = Array.fill(data._size, -1)
+  mt path = _room[Int](0)
+  mt vertex = 0
+  while (_get(missing, vertex) == 0) vertex += 1
+  while (_get(steps, vertex) < 0) {
+    _set(steps, vertex, path.size)
+    _push(path, vertex)
+    vl previous = _get(data._previous, vertex)
+    mt index = 0
+    while (_get(missing, _get(previous, index)) == 0) index += 1
+    vertex = _get(previous, index)
+  }
+  vl cycle = _part(path, _get(steps, vertex), path.size)
+  _reverse(cycle)
+  // It starts with the vertex that was added first.
+  mt first = 0
+  for (i : 1 until cycle.size) if (_get(cycle, i) < _get(cycle, first)) first = i
+  Array.tabulate(cycle.size) { i => _get(cycle, (first + i) % cycle.size) }
+}
+
+// The number of a group for each vertex, by Tarjan's algorithm. 'lowest' is the
+// earliest vertex in 'open' that something behind a vertex leads back to.
+private fn _strongGroups[V](data: _GraphData[V]): Array[Int] = {
+  vl size = data._size
+  vl groups = Array.fill(size, -1)
+  vl numbers = Array.fill(size, -1)
+  vl lowest = Array.fill(size, 0)
+  vl nextOnes = Array.fill(size, 0)
+  // The vertices whose group isn't known yet, and the way to the current one.
+  mt open = _room[Int](0)
+  mt path = _room[Int](0)
+  mt number = 0
+  mt group = 0
+  for (start : 0 until size) if (_get(numbers, start) < 0) {
+    _push(path, start)
+    while (path.size > 0) {
+      vl vertex = _get(path, path.size - 1)
+      if (_get(numbers, vertex) < 0) {
+        _set(numbers, vertex, number)
+        _set(lowest, vertex, number)
+        number += 1
+        _push(open, vertex)
+      }
+      vl neighbors = _get(data._next, vertex)
+      vl index = _get(nextOnes, vertex)
+      if (index < neighbors.size) {
+        _set(nextOnes, vertex, index + 1)
+        vl neighbor = _get(neighbors, index)
+        if (_get(numbers, neighbor) < 0) _push(path, neighbor)
+        else if (_get(groups, neighbor) < 0 && _get(numbers, neighbor) < _get(lowest, vertex)) _set(lowest, vertex, _get(numbers, neighbor))
+      }
+      else {
+        _resize(path, path.size - 1)
+        if (_get(lowest, vertex) == _get(numbers, vertex)) {
+          mt goesOn = true
+          while (goesOn) {
+            vl member = _get(open, open.size - 1)
+            _resize(open, open.size - 1)
+            _set(groups, member, group)
+            goesOn = member != vertex
+          }
+          group += 1
+        }
+        if (path.size > 0) {
+          vl parent = _get(path, path.size - 1)
+          if (_get(lowest, vertex) < _get(lowest, parent)) _set(lowest, parent, _get(lowest, vertex))
+        }
+      }
+    }
+  }
+  groups
+}

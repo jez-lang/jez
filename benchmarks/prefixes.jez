@@ -1,0 +1,25 @@
+// Completes words, and finds the rule with the longest prefix of a path.
+import jez.collections.PrefixMap
+
+fn round(seed: Int): Long = {
+  mt words = PrefixMap[Int]()
+  mt rules = PrefixMap[Int]()
+  mt x = seed
+  for (i : 0 until 20000) {
+    x = (x * 1309 + 13849) % 65536
+    words = words.updated("w$x", i)
+    if (i % 10 == 0) rules = rules.updated("/${x % 40}/${x % 7}", i).updated("/${x % 40}", i)
+  }
+  mt sum = 0L
+  for (i : 0 until 10000) {
+    x = (x * 1309 + 13849) % 65536
+    for ((word, value) : words.startingWith("w${x % 5000}")) sum += (value ^ word.size).toLong
+    rules.longestPrefixOf("/${x % 50}/${x % 9}/page$i") match {
+      case Some((rule, value)) => sum += (value + rule.size).toLong
+      case None                => sum += 1L
+    }
+  }
+  sum
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

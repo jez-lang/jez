@@ -1,0 +1,21 @@
+// Counts numbers and strings, joins two counters, and finds the most common values.
+import jez.collections.Counter
+
+fn round(seed: Int): Int = {
+  vl names = Array.tabulate(500) { i => "name$i" }
+  mt numbers = Counter[Int]()
+  mt words = Counter[String]()
+  mt x = seed
+  for (_ : 0 until 200000) {
+    x = (x * 1309 + 13849) % 65536
+    numbers = numbers.add(x % 5000)
+    words = words.add(names[x * (x % 7) % 500])
+  }
+  vl others = Counter.from(Vector(1, 2, 3, 4) + (0 until 20000).toVector)
+  mt sum = (numbers + others).total + numbers.intersect(others).total
+  for ((_, count) : numbers.mostCommon(10)) sum += count
+  for ((_, count) : words.mostCommon(10)) sum += count
+  sum
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

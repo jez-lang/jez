@@ -1,0 +1,27 @@
+// A part of the package 'jez.test', which only the tests have. It stands for the
+// collections that can't be changed.
+
+// How often each value was added.
+record Tally[T](_counts: Map[T, Int] = _noCounts[T]()) extends _Collection[(T, Int)], _Keyed[T], _Unordered {
+  fn _toArray: Array[(T, Int)] = _counts._toArray
+  fn _hash: Int = _counts._hash
+  fn size: Int = _counts.size
+  fn ==(other: Tally[T]): Boolean = _counts == other._counts
+  fn [](value: T): Int = _counts.get(value).getOrElse(0)
+  fn filter(f: ((T, Int)) => Boolean): Tally[T] = Tally(_counts.filter(f))
+
+  fn add(value: T, times: Int = 1): Tally[T] = {
+    _checkTimes(times)
+    Tally(_counts.updated(value, this[value] + times))
+  }
+
+  object {
+    fn from[T](values: _Items[T]): Tally[T] = {
+      mt result = Tally(_noCounts[T]())
+      for (value : values._array) result = result.add(value)
+      result
+    }
+  }
+}
+
+fn _noCounts[T](): Map[T, Int] = _mapOf(_room[(T, Int)](0))

@@ -1,0 +1,17 @@
+// Moves bookings that can overlap, and finds those at some time.
+import jez.collections.{Span, IntervalIndex}
+
+fn round(seed: Int): Long = {
+  mt bookings = IntervalIndex[Int, Int]()
+  mt x = seed
+  mt sum = 0L
+  for (i : 0 until 20000) {
+    x = (x * 1309 + 13849) % 65536
+    bookings = bookings.updated(x % 5000, Span(x, x + 1 + i % 50))
+    if (i % 4 == 0) bookings = bookings.removed(i % 5000)
+    for ((key, span) : bookings.containing(x ^ 1024)) sum += (key ^ span.end).toLong
+  }
+  sum + bookings.size.toLong
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

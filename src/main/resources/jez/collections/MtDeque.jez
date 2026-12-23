@@ -1,0 +1,104 @@
+// A part of the package 'jez.collections'.
+
+// The front is in reverse order, so both ends grow at the end of an array.
+class MtDeque[T](vl limit: Int = 2147483647) extends _Collection[T], _Changeable {
+  if (limit < 1) _stop("the limit of an MtDeque must be at least 1")
+  private mt _front = _room[T](0)
+  private mt _back = _room[T](0)
+
+  fn size: Int = _front.size + _back.size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn _fresh: Array[T] = {
+    mt result = _room[T](size)
+    for (i : _front.size - 1 to 0 by -1) _push(result, _get(_front, i))
+    for (x : _back) _push(result, x)
+    result
+  }
+
+  fn head: T = if (isEmpty) _fail("'head' needs at least one element") else this[0]
+  fn headOption: T+ = if (isEmpty) None else Some(this[0])
+  fn last: T = if (isEmpty) _fail("'last' needs at least one element") else this[-1]
+
+  fn [](index: Int): T = {
+    vl position = _position(index, size)
+    vl front = _front.size
+    if (position < front) _get(_front, front - 1 - position) else _get(_back, position - front)
+  }
+
+  fn []=(index: Int, value: T): Unit = {
+    vl position = _position(index, size)
+    vl front = _front.size
+    if (position < front) {
+      if (!_isOnly(_front)) _front = _roomyCopy(_front)
+      _set(_front, front - 1 - position, value)
+    }
+    else {
+      if (!_isOnly(_back)) _back = _roomyCopy(_back)
+      _set(_back, position - front, value)
+    }
+  }
+
+  fn add(value: T): Unit = {
+    if (size == limit) { removeHead(); () }
+    if (!_isOnly(_back)) _back = _roomyCopy(_back)
+    _push(_back, value)
+  }
+
+  fn addFirst(value: T): Unit = {
+    if (size == limit) { removeLast(); () }
+    if (!_isOnly(_front)) _front = _roomyCopy(_front)
+    _push(_front, value)
+  }
+
+  private fn _takeHead(): T = {
+    if (_front.size == 0) {
+      vl (front, back) = _splitDeque(_back)
+      _front = front
+      _back = back
+    }
+    if (!_isOnly(_front)) _front = _roomyCopy(_front)
+    _popDeque(_front)
+  }
+
+  private fn _takeLast(): T = {
+    if (_back.size == 0) {
+      vl (back, front) = _splitDeque(_front)
+      _back = back
+      _front = front
+    }
+    if (!_isOnly(_back)) _back = _roomyCopy(_back)
+    _popDeque(_back)
+  }
+
+  fn removeHead(): T = if (isEmpty) _fail("'removeHead' needs at least one element") else _takeHead()
+  fn removeLast(): T = if (isEmpty) _fail("'removeLast' needs at least one element") else _takeLast()
+  fn removeHeadOption(): T+ = if (isEmpty) None else Some(_takeHead())
+  fn removeLastOption(): T+ = if (isEmpty) None else Some(_takeLast())
+
+  fn clear(): Unit = {
+    _front = _room[T](0)
+    _back = _room[T](0)
+  }
+
+  object {
+    fn from[T](values: _Items[T]): MtDeque[T] = {
+      vl result = MtDeque[T]()
+      for (value : values._array) result.add(value)
+      result
+    }
+  }
+}
+
+// Moves half to the empty side, including one element if there is only one.
+private fn _splitDeque[T](items: Array[T]): (Array[T], Array[T]) = {
+  vl count = items.size - items.size / 2
+  (Array.tabulate(count) { i => _get(items, count - 1 - i) }, _part(items, count, items.size))
+}
+
+private fn _popDeque[T](items: Array[T]): T = {
+  vl last = items.size - 1
+  vl result = _take(items, last)
+  _resize(items, last)
+  result
+}

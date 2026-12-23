@@ -1,0 +1,103 @@
+// A part of the package 'jez.collections'.
+
+// How often each value occurs. A value that isn't there has the count 0, so one
+// whose count becomes 0 is removed. Counts can be negative.
+record Counter[T](_table: _Table[T, Int] = _newTable[T, Int](0)) extends _Collection[(T, Int)], _Keyed[T], _Unordered {
+  fn size: Int = _table._keys.size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn _fresh: Array[(T, Int)] = Array.tabulate(size) { i => (_get(_table._keys, i), _get(_table._values, i)) }
+  fn _hash: Int = _hashOf(_table)
+  fn _write(name: String): Unit = _writeEntries(_table, name)
+  fn ==(other: Counter[T]): Boolean = _sameTables(_table, other._table)
+
+  fn [](value: T): Int = _countIn(_table, value)
+  fn contains(value: T): Boolean = _table._find(value) >= 0
+  fn keys: Set[T] = _keySet(_table)
+  fn toMap: Map[T, Int] = Map(_table)
+
+  fn total: Int = {
+    mt result = 0
+    for (count : _table._values) result = _add(result, count)
+    result
+  }
+
+  fn mostCommon(count: Int): Vector[(T, Int)] = _sortedBy(pair => pair[1], reverse = true).take(count)
+
+  fn add(value: T, times: Int = 1): Counter[T] = {
+    vl table = _ownedTable(_table)
+    _addTo(table, value, times)
+    Counter(table)
+  }
+
+  fn removed(value: T): Counter[T] = {
+    vl table = _ownedTable(_table)
+    table._remove(value)
+    Counter(table)
+  }
+
+  fn +(other: Counter[T]): Counter[T] = {
+    vl table = _ownedTable(_table)
+    for ((value, count) : other) _addTo(table, value, count)
+    Counter(table)
+  }
+
+  fn -(other: Counter[T]): Counter[T] = {
+    vl table = _ownedTable(_table)
+    for ((value, count) : other) {
+      if (count == -count) _tooBig[Int]() // the smallest 'Int' has no opposite
+      _addTo(table, value, -count)
+    }
+    Counter(table)
+  }
+
+  // The larger count of each value.
+  fn union(other: Counter[T]): Counter[T] = _joined(other, (a, b) => if (a > b) a else b)
+
+  // The smaller count of each value.
+  fn intersect(other: Counter[T]): Counter[T] = _joined(other, (a, b) => if (a < b) a else b)
+
+  fn _joined(other: Counter[T], f: (Int, Int) => Int): Counter[T] = {
+    vl table = _newTable[T, Int](size)
+    for ((value, count) : this) _addTo(table, value, f(count, other[value]))
+    for ((value, count) : other) if (!contains(value)) _addTo(table, value, f(0, count))
+    Counter(table)
+  }
+
+  fn filter(f: ((T, Int)) => Boolean): Counter[T] = {
+    vl table = _newTable[T, Int](0)
+    for (pair : this) if (f(pair)) table._put(pair[0], pair[1])
+    Counter(table)
+  }
+
+  fn partition(f: ((T, Int)) => Boolean): (Counter[T], Counter[T]) = {
+    vl fitting = _newTable[T, Int](0)
+    vl others = _newTable[T, Int](0)
+    for (pair : this) if (f(pair)) fitting._put(pair[0], pair[1]) else others._put(pair[0], pair[1])
+    (Counter(fitting), Counter(others))
+  }
+
+  object {
+    fn from[T](values: _Items[T]): Counter[T] = {
+      vl table = _newTable[T, Int](0)
+      for (value : values._array) _addTo(table, value, 1)
+      Counter(table)
+    }
+  }
+}
+
+private fn _countIn[T](table: _Table[T, Int], value: T): Int = {
+  vl index = table._find(value)
+  if (index < 0) 0 else _get(table._values, index)
+}
+
+private fn _addTo[T](table: _Table[T, Int], value: T, times: Int): Unit = {
+  vl index = table._find(value)
+  if (index < 0) {
+    if (times != 0) table._put(value, times)
+  }
+  else {
+    vl count = _add(_get(table._values, index), times)
+    if (count == 0) table._remove(value) else _set(table._values, index, count)
+  }
+}

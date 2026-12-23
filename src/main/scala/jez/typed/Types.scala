@@ -62,21 +62,23 @@ object Type:
   /** The kind of collection that `container` is, but with other elements. This
     * is the result of methods such as `map`. A map stays a map only if the
     * elements are pairs, and a string stays a string only if they are
-    * characters. Those become a `Vector` otherwise, and so do a range and a
-    * priority queue, whose order doesn't fit other elements.
+    * characters. Those become a `Vector` otherwise, and so does every
+    * collection that can't be written with its elements, such as a range.
     */
   final case class Same(container: Type, element: Type) extends Type:
     def resolved: Type = container.known match
-      case Data(definition, _) =>
+      case Data(definition, args) =>
         def unless(fitting: PartialFunction[Type, Type]): Type = element.known match
           case _: (Open | Same | Param) => this
           case Unknown          => Unknown
           case found            => fitting.applyOrElse(found, _ => Data(DataType.Vector, List(element)))
         definition match
+          // Only `toSortedMap` has `Unit` here. Other methods of a sorted map give a `Vector`, because their results can have any order.
+          case DataType.SortedMap if args.head == Unit => unless { case Data(pair, args) if pair eq DataType.tuple(2) => Data(definition, args) }
           case DataType.Map | DataType.MtMap => unless { case Data(pair, args) if pair eq DataType.tuple(2) => Data(definition, args) }
           case DataType.Text                 => unless { case Char => String }
-          case DataType.Range | DataType.MtPriorityQueue => Data(DataType.Vector, List(element))
-          case _                             => Data(definition, List(element))
+          case _ if DataType.creatable(definition) => Data(definition, List(element))
+          case _                                   => Data(DataType.Vector, List(element))
       case String  => Same(Data(DataType.Text, Nil), element).resolved
       case Unknown => Unknown
       case _       => this
@@ -145,10 +147,18 @@ final class DataType(
   def isTransparent: Boolean = DataType.transparent(this)
 
   /** Whether it has elements that `for` can go through. */
-  def isCollection: Boolean = parents.exists(_.definition eq DataType.Collection)
+  def isCollection: Boolean = extendsDirectly(DataType.Collection)
 
-  /** Whether its elements have positions. */
-  def isSequence: Boolean = isCollection && !DataType.unordered(this)
+  /** Whether it has slices. In a type that finds values by a key, an index would stand for the key. */
+  def isSequence: Boolean = isCollection && !isUnordered && !extendsDirectly(DataType.Sorted) && !extendsDirectly(DataType.Keyed)
+
+  /** Whether it is a collection whose elements have no positions. */
+  def isUnordered: Boolean = extendsDirectly(DataType.Unordered)
+
+  /** Whether it is a collection whose content can change. */
+  def isChangeable: Boolean = extendsDirectly(DataType.Changeable)
+
+  private def extendsDirectly(definition: DataType): Boolean = parents.exists(_.definition eq definition)
 
   /** The type as its own members see it. */
   val self: Type.Data = Type.Data(this, typeParams.map(Type.Param(_)))
@@ -182,12 +192,20 @@ object DataType:
   val MtMap: DataType = library("MtMap", DataKind.Record, "K" -> Exact, "V" -> Exact)
   val MtSet: DataType = library("MtSet", DataKind.Record, "T" -> Exact)
 
+  val SortedMap: DataType = library("SortedMap", DataKind.Record, "K" -> Exact, "V" -> Out)
+  val SortedSet: DataType = library("SortedSet", DataKind.Record, "T" -> Exact)
   val MtPriorityQueue: DataType = library("MtPriorityQueue", DataKind.Class, "T" -> Exact)
 
   // The names of those that only the library itself can name start with `_`.
 
   /** The trait of all collections. */
   val Collection: DataType = library("_Collection", DataKind.Trait, "T" -> Out)
+
+  /** What a collection extends to say more about itself. `library.jez` explains them. */
+  val Unordered: DataType = library("_Unordered", DataKind.Trait)
+  val Keyed: DataType = library("_Keyed", DataKind.Trait, "K" -> Exact)
+  val Sorted: DataType = library("_Sorted", DataKind.Trait, "K" -> Exact)
+  val Changeable: DataType = library("_Changeable", DataKind.Trait)
 
   /** Stands for any kind of collection in a parameter. */
   val Items: DataType = library("_Items", DataKind.Record, "T" -> Out)
@@ -219,21 +237,16 @@ object DataType:
   val Decimal: DataType = library("_Decimal", DataKind.Trait)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, MtPriorityQueue, Collection, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Text, Character, Whole, Number, Integer, Decimal
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Text, Character, Whole, Number, Integer, Decimal
   )
 
-  private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, Items, Text, Character, Whole)
-  /** The collections whose elements have no positions. */
-  val unordered = scala.collection.immutable.Set(Map, Set, MtMap, MtSet, MtPriorityQueue)
+  private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, SortedMap, SortedSet, Items, Text, Character, Whole)
 
-  /** The collections that find their elements by content. */
-  val hashed = scala.collection.immutable.Set(Map, Set, MtMap, MtSet)
-
-  /** The collections that can be written with their elements, as in `List(1, 2)`. */
+  /** The collections that methods such as `map` can give. */
   val creatable = scala.collection.immutable.Set(Array, Dataset, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet)
 
-  /** The collections whose content can change. */
-  val changeable = scala.collection.immutable.Set(Array, MtList, MtVector, MtMap, MtSet, MtPriorityQueue)
+  /** The collections that can be written with their elements, as in `List(1, 2)`. */
+  val writable = creatable ++ scala.List(SortedMap, SortedSet)
 
   val largestTuple = 22
   private val tuples = (2 to largestTuple).map { size =>
@@ -319,8 +332,24 @@ final class Signature(
       Some(Variable("this", tpe, mutable = false))
     case _ => None
 
+  private var checkedBody: Expr = Expr.Invalid
+  @volatile private var bodyCheck: Option[() => Expr] = None
+
   /** Filled in once all definitions are known. */
-  var body: Expr = Expr.Invalid
+  def body: Expr =
+    if bodyCheck.isDefined then
+      // Several programs can be compiled at the same time.
+      Library.synchronized {
+        for check <- bodyCheck do
+          checkedBody = check()
+          bodyCheck = None
+      }
+    checkedBody
+
+  def body_=(expr: Expr): Unit = checkedBody = expr
+
+  /** Leaves the body until something reads it. */
+  def checkBodyLater(check: () => Expr): Unit = bodyCheck = Some(check)
 
   def parameters: List[Parameter] = params.getOrElse(Nil)
 

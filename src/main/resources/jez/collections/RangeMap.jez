@@ -1,0 +1,98 @@
+// A part of the package 'jez.collections'.
+
+// A value for everything in a span. The tree has the end and the value of each
+// span under its start. The spans are never empty and don't overlap.
+record RangeMap[T, V](_tree: _Tree[T, (T, V)] = _emptyTree[T, (T, V)]()) extends _Collection[(Span[T], V)], _Sorted[T] {
+  fn size: Int = _tree._size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn _fresh: Array[(Span[T], V)] = _entriesOf(_tree, 0, size, (start, rest) => (Span(start, rest[0]), rest[1]))
+
+  fn headOption: (Span[T], V)+ = _entryOrNone(_tree, 0).map((start, rest) => (Span(start, rest[0]), rest[1]))
+  fn last: (Span[T], V) = {
+    if (isEmpty) _stop("'last' needs at least one element")
+    vl (start, (end, value)) = _tree._entry(size - 1)
+    (Span(start, end), value)
+  }
+
+  fn [](x: T): V = get(x) match {
+    case Some(value) => value
+    case None        => _fail("there is no value for '$x'")
+  }
+
+  fn get(x: T): V+ = _entryOrNone(_tree, _lastUpTo(_tree, x)) match {
+    case Some((_, (end, value))) => if (_less(x, end)) Some(value) else None
+    case None                    => None
+  }
+
+  // The span that something got its value with, or what is left of it.
+  fn spanAt(x: T): Span[T]+ = _entryOrNone(_tree, _lastUpTo(_tree, x)) match {
+    case Some((start, (end, _))) => if (_less(x, end)) Some(Span(start, end)) else None
+    case None                    => None
+  }
+
+  fn contains(x: T): Boolean = spanAt(x).nonEmpty
+
+  // Where there are values.
+  fn keys: RangeSet[T] = RangeSet.from(_fresh.map(_[0]))
+  fn values: Vector[V] = Vector(_entriesOf(_tree, 0, size, (_, rest) => rest[1]))
+
+  // The value replaces those that were in the span.
+  fn updated(span: Span[T], value: V): RangeMap[T, V] = {
+    vl tree = _ownedTree(_tree)
+    RangeMap(_withValue(tree, span, value))
+  }
+
+  fn append(pair: (Span[T], V)): RangeMap[T, V] = updated(pair[0], pair[1])
+
+  fn removed(span: Span[T]): RangeMap[T, V] = {
+    vl tree = _ownedTree(_tree)
+    RangeMap(_withoutValues(tree, span))
+  }
+
+  fn +(other: _Items[(Span[T], V)]): RangeMap[T, V] = {
+    mt tree = _ownedTree(_tree)
+    for ((span, value) : other._array) tree = _withValue(tree, span, value)
+    RangeMap(tree)
+  }
+
+  fn filter(f: ((Span[T], V)) => Boolean): RangeMap[T, V] = {
+    vl pairs = for (pair : _fresh if f(pair)) yield pair
+    RangeMap.from(pairs)
+  }
+
+  fn partition(f: ((Span[T], V)) => Boolean): (RangeMap[T, V], RangeMap[T, V]) = {
+    mt fitting = RangeMap[T, V]()
+    mt others = RangeMap[T, V]()
+    for (pair : this) if (f(pair)) fitting = fitting.append(pair) else others = others.append(pair)
+    (fitting, others)
+  }
+
+  fn _write(name: String): Unit = {
+    printch(name)
+    printch('(')
+    mt isFirst = true
+    for ((span, value) : this) {
+      if (isFirst) isFirst = false
+      else printch(", ")
+      printch(span)
+      printch(" -> ")
+      printch(value)
+    }
+    printch(')')
+  }
+
+  object {
+    fn from[T, V](pairs: _Items[(Span[T], V)]): RangeMap[T, V] = RangeMap[T, V]() + pairs
+  }
+}
+
+// Both change the tree, so nothing else can refer to it.
+
+private fn _withoutValues[T, V](tree: _Tree[T, (T, V)], span: Span[T]): _Tree[T, (T, V)] =
+  _withoutSpan(tree, span, rest => rest[0], (rest, end) => (end, rest[1]))
+
+private fn _withValue[T, V](tree: _Tree[T, (T, V)], span: Span[T], value: V): _Tree[T, (T, V)] = {
+  vl rest = _withoutValues(tree, span)
+  if (span.isEmpty) rest else _stored(rest, span.start, (span.end, value))
+}

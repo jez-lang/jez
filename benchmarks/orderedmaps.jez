@@ -1,0 +1,19 @@
+// Changes an ordered map and goes through the entries in insertion order.
+import jez.collections.OrderedMap
+
+fn round(seed: Int): Int = {
+  mt numbers = OrderedMap[Int, Int]()
+  mt x = seed
+  for (i : 0 until 150000) {
+    x = (x * 1309 + 13849) % 65536
+    vl key = x % 10000
+    numbers = numbers.updated(key, i)
+    if (i % 5 == 0) numbers = numbers.removed((key + 1) % 10000)
+    if (i % 10 == 0) numbers = numbers.removed(numbers.head[0])
+  }
+  mt sum = numbers.size
+  for ((key, value) : numbers) sum = (sum * 31 + key + value) % 1000003
+  sum
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

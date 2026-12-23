@@ -1,0 +1,133 @@
+// A part of the package 'jez.collections'.
+
+// The table points into the slots, which keep the order of insertion.
+// The slots before the first entry and between entries may be empty.
+record OrderedMap[K, V](
+  _table: _Table[K, Int] = _newTable[K, Int](0),
+  _slots: Array[(K, V)+] = _room[(K, V)+](0),
+  _first: Int = 0
+) extends _Collection[(K, V)], _Keyed[K] {
+  fn size: Int = _table._keys.size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn _fresh: Array[(K, V)] = {
+    mt result = _room[(K, V)](size)
+    for (slot : _slots) slot match {
+      case Some(pair) => _push(result, pair)
+      case None       => ()
+    }
+    result
+  }
+  fn _write(name: String): Unit = _writeEntries(toMap._table, name)
+
+  fn [](key: K): V = get(key) match {
+    case Some(value) => value
+    case None        => _fail("there is no key '$key'")
+  }
+
+  fn get(key: K): V+ = {
+    vl index = _table._find(key)
+    if (index < 0) None
+    else _get(_slots, _get(_table._values, index)).map(_[1])
+  }
+
+  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn keys: OrderedSet[K] = OrderedSet.from(_fresh.map(_[0]))
+  fn values: Vector[V] = Vector(for (pair : _fresh) yield pair[1])
+  fn toMap: Map[K, V] = _mapOf(_fresh)
+
+  fn headOption: (K, V)+ = if (isEmpty) None else _get(_slots, _first)
+  fn last: (K, V) = (if (isEmpty) None else _get(_slots, _slots.size - 1)) match {
+    case Some(pair) => pair
+    case None       => _fail("'last' needs at least one element")
+  }
+
+  fn updated(key: K, value: V): OrderedMap[K, V] = {
+    vl first = _first
+    vl index = _table._find(key)
+    vl oldTable = _table
+    vl oldSlots = _slots
+    mt slots = _owned(oldSlots)
+    if (index < 0) {
+      vl table = _ownedTable(oldTable)
+      table._put(key, slots.size)
+      _push(slots, Some((key, value)))
+      OrderedMap(table, slots, first)
+    }
+    else {
+      _set(slots, _get(oldTable._values, index), Some((key, value)))
+      OrderedMap(oldTable, slots, first)
+    }
+  }
+
+  fn append(pair: (K, V)): OrderedMap[K, V] = updated(pair[0], pair[1])
+
+  fn removed(key: K): OrderedMap[K, V] = {
+    vl index = _table._find(key)
+    if (index < 0) this
+    else {
+      mt first = _first
+      vl position = _get(_table._values, index)
+      vl oldTable = _table
+      vl oldSlots = _slots
+      vl table = _ownedTable(oldTable)
+      vl slots = _owned(oldSlots)
+      table._remove(key)
+      _set(slots, position, None)
+      vl size = table._keys.size
+      // Close the gaps when there are more empty slots than entries.
+      if (size < slots.size - size) _compactOrderedMap(slots, size)
+      else {
+        // Skip empty slots only once at either end.
+        mt end = slots.size
+        while (end > 0 && _get(slots, end - 1).isEmpty) end -= 1
+        _resize(slots, end)
+        while (first < end && _get(slots, first).isEmpty) first += 1
+        OrderedMap(table, slots, first)
+      }
+    }
+  }
+
+  fn +(other: _Items[(K, V)]): OrderedMap[K, V] = {
+    mt result = this
+    for (pair : other._array) result = result.append(pair)
+    result
+  }
+
+  fn filter(f: ((K, V)) => Boolean): OrderedMap[K, V] = {
+    mt result = OrderedMap[K, V]()
+    for (pair : this) if (f(pair)) result = result.append(pair)
+    result
+  }
+
+  fn partition(f: ((K, V)) => Boolean): (OrderedMap[K, V], OrderedMap[K, V]) = {
+    mt fitting = OrderedMap[K, V]()
+    mt others = OrderedMap[K, V]()
+    for (pair : this) if (f(pair)) fitting = fitting.append(pair) else others = others.append(pair)
+    (fitting, others)
+  }
+
+  fn take(count: Int): OrderedMap[K, V] = {
+    mt result = OrderedMap[K, V]()
+    for (pair : this if _while(result.size < count)) result = result.append(pair)
+    result
+  }
+
+  fn drop(count: Int): OrderedMap[K, V] = OrderedMap.from(_dropped(count))
+
+  object {
+    fn from[K, V](pairs: _Items[(K, V)]): OrderedMap[K, V] = OrderedMap[K, V]() + pairs
+  }
+}
+
+private fn _compactOrderedMap[K, V](old: Array[(K, V)+], size: Int): OrderedMap[K, V] = {
+  vl table = _newTable[K, Int](size)
+  mt slots = _room[(K, V)+](size)
+  for (slot : old) slot match {
+    case Some(pair) =>
+      table._put(pair[0], slots.size)
+      _push(slots, slot)
+    case None => ()
+  }
+  OrderedMap(table, slots)
+}

@@ -45,6 +45,8 @@ export default defineConfig({
             'library/arrays',
             'library/strings',
             'library/collections',
+            'library/more-collections',
+            'library/graphs',
             'library/datasets',
             'library/files',
             { slug: 'library/concurrency', badge: planned },

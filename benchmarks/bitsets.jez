@@ -1,0 +1,24 @@
+// Finds prime numbers, and changes and combines sets of numbers.
+import jez.collections.BitSet
+
+fn primes(limit: Int): BitSet = {
+  mt result = BitSet.from(2 until limit)
+  for (i : 2 until 500) if (result.contains(i)) for (j : i * i until limit by i) result = result.removed(j)
+  result
+}
+
+fn round(seed: Int): Long = {
+  vl all = primes(250000)
+  mt numbers = BitSet()
+  mt x = seed
+  mt sum = 0L
+  for (i : 0 until 50000) {
+    x = (x * 1309 + 13849) % 65536
+    numbers = if (i % 3 == 0) numbers.removed(x ^ 77) else numbers.append(x)
+    if (i % 100 == 0) sum += (all.intersect(numbers).size + numbers.diff(all).size).toLong
+  }
+  for (number : all) sum += (number ^ seed).toLong
+  sum + all.size.toLong
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

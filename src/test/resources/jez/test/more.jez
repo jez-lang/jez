@@ -1,0 +1,5 @@
+// The package 'jez.test.more', which uses another package.
+
+import jez.test.{MtLine, Tally}
+
+fn counted[T](line: MtLine[T]): Tally[T] = Tally.from(line)

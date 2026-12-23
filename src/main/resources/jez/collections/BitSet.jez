@@ -1,0 +1,149 @@
+// A part of the package 'jez.collections'.
+
+// A set of whole numbers from 0 on, in order, with a bit for each number up to
+// the largest one. The last word is never 0, so each content has only one form.
+record BitSet(_words: Array[Long] = _room[Long](0), _count: Int = 0) extends _Collection[Int], _Sorted[Int] {
+  fn size: Int = _count
+  fn _expected: Int = _count
+  fn isEmpty: Boolean = _count == 0
+  fn _fresh: Array[Int] = {
+    mt result = _room[Int](_count)
+    for (i : 0 until _words.size) {
+      mt rest = _get(_words, i)
+      while (rest != 0L) {
+        _push(result, i * 64 + _firstIn(rest))
+        rest = rest & (rest - 1L)
+      }
+    }
+    result
+  }
+
+  fn ==(other: BitSet): Boolean = _count == other._count && _words == other._words
+
+  fn contains(number: Int): Boolean =
+    number >= 0 && number / 64 < _words.size && (_get(_words, number / 64) & _bitOf(number)) != 0L
+
+  fn headOption: Int+ = {
+    mt i = 0
+    while (i < _words.size && _get(_words, i) == 0L) i += 1
+    if (i == _words.size) None else Some(i * 64 + _firstIn(_get(_words, i)))
+  }
+
+  fn last: Int = maxOption match {
+    case Some(number) => number
+    case None         => _fail("'last' needs at least one element")
+  }
+
+  fn minOption: Int+ = headOption
+  fn maxOption: Int+ =
+    if (isEmpty) None
+    else {
+      mt number = _words.size * 64 - 1
+      while (!contains(number)) number -= 1
+      Some(number)
+    }
+
+  // Here and below, everything else is read before the words, so that this
+  // version doesn't keep them.
+  fn append(number: Int): BitSet =
+    if (contains(number)) this
+    else {
+      vl count = _count + 1
+      BitSet(_withBit(_owned(_words), number), count)
+    }
+
+  fn removed(number: Int): BitSet =
+    if (!contains(number)) this
+    else {
+      vl count = _count - 1
+      vl words = _owned(_words)
+      _set(words, number / 64, _get(words, number / 64) ^ _bitOf(number))
+      BitSet(_withoutZeros(words), count)
+    }
+
+  fn +(other: BitSet): BitSet =
+    if (_words.size < other._words.size) other + this
+    else {
+      vl words = _owned(_words)
+      for (i : 0 until other._words.size) _set(words, i, _get(words, i) | _get(other._words, i))
+      _bitSetOf(words)
+    }
+
+  // The numbers that are in both.
+  fn intersect(other: BitSet): BitSet = {
+    vl size = if (_words.size < other._words.size) _words.size else other._words.size
+    _bitSetOf(_withoutZeros(Array.tabulate(size) { i => _get(_words, i) & _get(other._words, i) }))
+  }
+
+  // Without the numbers of the other one.
+  fn diff(other: BitSet): BitSet = {
+    vl words = _owned(_words)
+    vl size = if (words.size < other._words.size) words.size else other._words.size
+    for (i : 0 until size) _set(words, i, _get(words, i) & ~_get(other._words, i))
+    _bitSetOf(_withoutZeros(words))
+  }
+
+  fn isSubsetOf(other: BitSet): Boolean = {
+    mt result = _words.size <= other._words.size
+    for (i : 0 until _words.size if _while(result)) result = (_get(_words, i) & ~_get(other._words, i)) == 0L
+    result
+  }
+
+  fn filter(f: Int => Boolean): BitSet = {
+    mt result = BitSet()
+    for (number : this) if (f(number)) result = result.append(number)
+    result
+  }
+
+  fn partition(f: Int => Boolean): (BitSet, BitSet) = {
+    vl fitting = filter(f)
+    (fitting, diff(fitting))
+  }
+
+  object {
+    fn from(numbers: _Items[Int]): BitSet = {
+      mt words = _room[Long](0)
+      for (number : numbers._array) words = _withBit(words, number)
+      _bitSetOf(words)
+    }
+  }
+}
+
+private fn _bitOf(number: Int): Long = 1L << (number % 64)
+
+// Changes the words, so nothing else can refer to them.
+private fn _withBit(words: Array[Long], number: Int): Array[Long] = {
+  if (number < 0) _stop("a BitSet can't hold $number, because it is negative")
+  mt result = words
+  while (result.size <= number / 64) _push(result, 0L)
+  _set(result, number / 64, _get(result, number / 64) | _bitOf(number))
+  result
+}
+
+private fn _withoutZeros(words: Array[Long]): Array[Long] = {
+  mt size = words.size
+  while (size > 0 && _get(words, size - 1) == 0L) size -= 1
+  _resize(words, size)
+  words
+}
+
+private fn _bitSetOf(words: Array[Long]): BitSet = {
+  mt count = 0
+  for (word : words) count += _onesIn(word)
+  BitSet(words, count)
+}
+
+// The position of the lowest bit that is 1. There must be one.
+private fn _firstIn(word: Long): Int = {
+  vl low = word.toInt
+  if (low != 0) _zeros(low) else 32 + _zeros((word >>> 32).toInt)
+}
+
+// Adds up the bits in pairs, then in groups of 4, and then in bytes. LLVM knows
+// this form and uses an instruction of the processor.
+private fn _onesIn(word: Long): Int = {
+  vl pairs = word - ((word >>> 1) & 0x5555555555555555L)
+  vl fours = (pairs & 0x3333333333333333L) + ((pairs >>> 2) & 0x3333333333333333L)
+  vl bytes = (fours + (fours >>> 4)) & 0x0F0F0F0F0F0F0F0FL
+  ((bytes * 0x0101010101010101L) >>> 56).toInt
+}

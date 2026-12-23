@@ -1,0 +1,138 @@
+// A part of the package 'jez.collections'.
+
+// A priority queue whose elements have keys. The heap holds the positions of the
+// entries in the table, and '_places' holds the place of each entry in the heap.
+// So moving something in the heap doesn't look up its key.
+class MtKeyedQueue[K, P](reverse: Boolean = false) extends _Collection[(K, P)], _Keyed[K], _Sorted[P], _Changeable, _Unordered {
+  private vl _table = _newTable[K, P](0)
+  private mt _heap = _room[Int](0)
+  private mt _places = _room[Int](0)
+
+  fn size: Int = _table._keys.size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn _fresh: Array[(K, P)] = Array.tabulate(size) { i => (_get(_table._keys, i), _get(_table._values, i)) }
+  fn _write(name: String): Unit = _writeEntries(_table, name)
+  // Whether it is the same queue, as for objects of other classes.
+  fn ==(other: MtKeyedQueue[K, P]): Boolean = _table == other._table
+  fn _hash: Int = _hash(_table)
+
+  fn [](key: K): P = _valueOf(_table, key)
+  fn get(key: K): P+ = _valueIn(_table, key)
+  fn contains(key: K): Boolean = _table._find(key) >= 0
+
+  fn []=(key: K, priority: P): Unit = {
+    vl index = _table._find(key)
+    if (index < 0) {
+      vl last = size
+      _table._put(key, priority)
+      _push(_heap, last)
+      _push(_places, last)
+      _repair(last)
+    }
+    else {
+      _set(_table._values, index, priority)
+      _repair(_get(_places, index))
+    }
+  }
+
+  private fn _next: (K, P) = {
+    vl index = _get(_heap, 0)
+    (_get(_table._keys, index), _get(_table._values, index))
+  }
+
+  fn head: (K, P) = if (isEmpty) _fail("'head' needs at least one element") else _next
+  fn headOption: (K, P)+ = if (isEmpty) None else Some(_next)
+  fn removeHead(): (K, P) = if (isEmpty) _fail("'removeHead' needs at least one element") else _takeNext()
+  fn removeHeadOption(): (K, P)+ = if (isEmpty) None else Some(_takeNext())
+
+  private fn _takeNext(): (K, P) = {
+    vl index = _get(_heap, 0)
+    vl pair = (_get(_table._keys, index), _get(_table._values, index))
+    _removeEntry(pair[0], index)
+    pair
+  }
+
+  fn remove(key: K): Unit = {
+    vl index = _table._find(key)
+    if (index >= 0) _removeEntry(key, index)
+  }
+
+  private fn _removeEntry(key: K, index: Int): Unit = {
+    vl heap = _heap
+    vl places = _places
+    vl last = heap.size - 1
+    vl place = _get(places, index)
+    if (place != last) {
+      vl moving = _get(heap, last)
+      _set(heap, place, moving)
+      _set(places, moving, place)
+    }
+    _resize(heap, last)
+    // The last table entry moves to the freed index.
+    if (index != last) {
+      vl moved = _get(places, last)
+      _set(heap, moved, index)
+      _set(places, index, moved)
+    }
+    _resize(places, last)
+    _table._remove(key)
+    if (place < last) _repair(place)
+  }
+
+  // Moves an entry up or down among four children per node.
+  private fn _repair(start: Int): Unit = {
+    vl values = _table._values
+    vl heap = _heap
+    vl places = _places
+    vl entry = _get(heap, start)
+    vl priority = _get(values, entry)
+    vl backwards = reverse
+    mt place = start
+    mt upwards = true
+    while (place > 0 && upwards) {
+      vl parent = (place - 1) / 4
+      vl other = _get(heap, parent)
+      if (_keyedQueueBefore(priority, _get(values, other), backwards)) {
+        _set(heap, place, other)
+        _set(places, other, place)
+        place = parent
+      }
+      else upwards = false
+    }
+    if (place == start) {
+      vl size = heap.size
+      mt downwards = true
+      while (size > 1 && place <= (size - 2) / 4 && downwards) {
+        vl first = place * 4 + 1
+        vl end = if (size - first < 4) size else first + 4
+        mt best = first
+        mt bestPriority = _get(values, _get(heap, first))
+        for (child : first + 1 until end) {
+          vl candidate = _get(values, _get(heap, child))
+          if (_keyedQueueBefore(candidate, bestPriority, backwards)) {
+            best = child
+            bestPriority = candidate
+          }
+        }
+        if (_keyedQueueBefore(bestPriority, priority, backwards)) {
+          vl other = _get(heap, best)
+          _set(heap, place, other)
+          _set(places, other, place)
+          place = best
+        }
+        else downwards = false
+      }
+    }
+    _set(heap, place, entry)
+    _set(places, entry, place)
+  }
+
+  fn clear(): Unit = {
+    _empty(_table)
+    _heap = _room[Int](0)
+    _places = _room[Int](0)
+  }
+}
+
+private fn _keyedQueueBefore[P](a: P, b: P, reverse: Boolean): Boolean = if (reverse) _less(b, a) else _less(a, b)

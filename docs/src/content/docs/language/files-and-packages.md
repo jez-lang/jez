@@ -74,7 +74,7 @@ From other files, the compiler only takes those that define a name which the pro
 
 ## What needs no import
 
-Numbers, `String`, `Array`, the collections, `Result`, `Some`, `None`, `print`, `printch` and `input` are always there. Everything else in the standard library is imported, such as [`jez.io.File`](/jez/library/files/) and [`jez.math`](/jez/library/time-random-math/):
+Numbers, `String`, `Array`, the usual [collections](/jez/library/collections/), `Result`, `Some`, `None`, `print`, `printch` and `input` are always there. Everything else in the standard library is imported, such as [`jez.io.File`](/jez/library/files/), [`jez.math`](/jez/library/time-random-math/), the special types in [`jez.collections`](/jez/library/more-collections/) and [`jez.graph`](/jez/library/graphs/):
 
 ```jez
 import jez.math.*

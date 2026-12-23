@@ -1,0 +1,125 @@
+// A part of the package 'jez.collections'.
+
+// A map that removes the least recently used entry when it is full.
+class MtLruCache[K, V](vl capacity: Int) extends _Collection[(K, V)], _Keyed[K], _Changeable {
+  if (capacity < 1) _stop("the capacity of an MtLruCache must be at least 1")
+  private mt _table = _newTable[K, V](0)
+  // For each entry of the table, those that were used before and after it, or -1.
+  private mt _before = _room[Int](0)
+  private mt _after = _room[Int](0)
+  private mt _oldest = -1
+  private mt _newest = -1
+
+  fn size: Int = _table._keys.size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn _fresh: Array[(K, V)] = {
+    mt result = _room[(K, V)](size)
+    mt index = _oldest
+    while (index >= 0) {
+      _push(result, (_get(_table._keys, index), _get(_table._values, index)))
+      index = _get(_after, index)
+    }
+    result
+  }
+
+  fn _write(name: String): Unit = {
+    printch(name)
+    printch('(')
+    mt isFirst = true
+    for ((key, value) : this) {
+      if (isFirst) isFirst = false
+      else printch(", ")
+      printch(key)
+      printch(" -> ")
+      printch(value)
+    }
+    printch(')')
+  }
+
+  fn [](key: K): V = {
+    vl index = _table._find(key)
+    if (index < 0) _fail("there is no key '$key'") else _usedValue(index)
+  }
+
+  fn get(key: K): V+ = {
+    vl index = _table._find(key)
+    if (index < 0) None else Some(_usedValue(index))
+  }
+
+  fn contains(key: K): Boolean = _table._find(key) >= 0
+
+  fn getOrAdd(key: K, make: () => V): V = {
+    vl index = _table._find(key)
+    if (index >= 0) _usedValue(index)
+    else {
+      // 'make' can change this cache, so the key is looked up again.
+      vl value = make()
+      this[key] = value
+      value
+    }
+  }
+
+  fn []=(key: K, value: V): Unit = {
+    vl index = _table._find(key)
+    if (index >= 0) {
+      _set(_table._values, index, value)
+      _touch(index)
+    }
+    else {
+      if (size == capacity) _removeEntry(_oldest)
+      vl place = size
+      _table._put(key, value)
+      _push(_before, _newest)
+      _push(_after, -1)
+      _link(place, _newest, -1)
+    }
+  }
+
+  fn remove(key: K): Unit = {
+    vl index = _table._find(key)
+    if (index >= 0) _removeEntry(index)
+  }
+
+  fn clear(): Unit = {
+    _table = _newTable[K, V](0)
+    _before = _room[Int](0)
+    _after = _room[Int](0)
+    _oldest = -1
+    _newest = -1
+  }
+
+  private fn _usedValue(index: Int): V = {
+    _touch(index)
+    _get(_table._values, index)
+  }
+
+  private fn _touch(index: Int): Unit = if (index != _newest) {
+    _unlink(index)
+    _link(index, _newest, -1)
+  }
+
+  private fn _unlink(index: Int): Unit = {
+    vl before = _get(_before, index)
+    vl after = _get(_after, index)
+    if (before < 0) _oldest = after else _set(_after, before, after)
+    if (after < 0) _newest = before else _set(_before, after, before)
+  }
+
+  private fn _link(index: Int, before: Int, after: Int): Unit = {
+    _set(_before, index, before)
+    _set(_after, index, after)
+    if (before < 0) _oldest = index else _set(_after, before, index)
+    if (after < 0) _newest = index else _set(_before, after, index)
+  }
+
+  private fn _removeEntry(index: Int): Unit = {
+    vl last = size - 1
+    _unlink(index)
+    // The table moves its last entry to the free place.
+    if (index != last) _link(index, _get(_before, last), _get(_after, last))
+    _table._remove(_get(_table._keys, index))
+    _resize(_before, last)
+    _resize(_after, last)
+  }
+}

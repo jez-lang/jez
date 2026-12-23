@@ -1,0 +1,17 @@
+// Sets rates for spans of time, and looks up the rate at some times.
+import jez.collections.{Span, RangeMap}
+
+fn round(seed: Int): Long = {
+  mt rates = RangeMap[Int, Int]().updated(Span(0, 70000), 0)
+  mt x = seed
+  mt sum = 0L
+  for (i : 0 until 60000) {
+    x = (x * 1309 + 13849) % 65536
+    rates = rates.updated(Span(x, x + 1 + i % 20), i)
+    sum += rates[x ^ 1024].toLong
+  }
+  for ((span, rate) : rates) sum = (sum * 31L + (span.start ^ span.end ^ rate).toLong) % 1000000007L
+  sum + rates.size.toLong
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

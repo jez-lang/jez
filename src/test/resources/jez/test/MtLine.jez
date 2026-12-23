@@ -1,0 +1,22 @@
+// The other part of 'jez.test'. It stands for the collections that can change.
+
+// Values in the order in which they were added.
+class MtLine[T](vl limit: Int = 100) extends _Collection[T], _Changeable {
+  private mt items = _room[T](4)
+  if (limit < 1) _stop("the limit of an MtLine must be at least 1")
+
+  fn _toArray: Array[T] = items
+  fn size: Int = items.size
+
+  fn add(value: T): Unit = {
+    if (items.size == limit) _stop("this MtLine is full")
+    if (!_isOnly(items)) items = _roomyCopy(items)
+    _push(items, value)
+  }
+
+  // Calls something that can stop from a function value.
+  fn addAll(values: _Items[T]): Unit = Vector(values._array).foreach(value => add(value))
+}
+
+// The other file uses this.
+private fn _checkTimes(times: Int): Unit = if (times < 1) _stop("'times' must be at least 1, not $times")

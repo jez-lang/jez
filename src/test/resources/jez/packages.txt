@@ -1,0 +1,3 @@
+jez.test test/Tally.jez
+jez.test test/MtLine.jez
+jez.test.more test/more.jez

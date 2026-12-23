@@ -1,0 +1,194 @@
+// A part of the package 'jez.collections'.
+
+// A span for each key, where the spans can overlap. The table has the span of
+// each key, and a number that tells in which order they were added. The tree
+// finds the spans in some place.
+record IntervalIndex[K, T](
+  _table: _Table[K, (Span[T], Long)] = _newTable[K, (Span[T], Long)](0),
+  _top: _SpanNode[K, T]+ = None,
+  _next: Long = 0L
+) extends _Collection[(K, Span[T])], _Keyed[K], _Sorted[T] {
+  fn size: Int = _table._keys.size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn _fresh: Array[(K, Span[T])] = {
+    vl result = MtVector(_room[(K, Span[T])](size))
+    _collectSpans(_top, _ => true, _ => true, result)
+    result._items
+  }
+
+  // The order of equal starts doesn't count.
+  fn ==(other: IntervalIndex[K, T]): Boolean = size == other.size && forall((key, span) => other.get(key) == Some(span))
+  fn _hash: Int = {
+    mt result = size
+    for (pair : this) result += _hash(pair)
+    result
+  }
+
+  fn [](key: K): Span[T] = _valueOf(_table, key)[0]
+  fn get(key: K): Span[T]+ = _valueIn(_table, key).map(_[0])
+  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn keys: Set[K] = _keySet(_table)
+
+  // The keys whose spans contain something, with these spans.
+  fn containing(x: T): Vector[(K, Span[T])] = {
+    vl result = MtVector(_room[(K, Span[T])](0))
+    _collectSpans(_top, end => _less(x, end), start => !_less(x, start), result)
+    Vector(result._items)
+  }
+
+  // The keys whose spans overlap another one, with these spans.
+  fn overlapping(span: Span[T]): Vector[(K, Span[T])] = {
+    _checkSpan(span)
+    vl result = MtVector(_room[(K, Span[T])](0))
+    if (!span.isEmpty) _collectSpans(_top, end => _less(span.start, end), start => _less(start, span.end), result)
+    Vector(result._items).filter(pair => !pair[1].isEmpty)
+  }
+
+  fn updated(key: K, span: Span[T]): IntervalIndex[K, T] = {
+    _checkSpan(span)
+    // Everything else is read before the table, so that this version doesn't keep it.
+    vl next = _next
+    vl rest = _withoutKey(_top, _table, key)
+    vl table = _ownedTable(_table)
+    table._put(key, (span, next))
+    IntervalIndex(table, Some(_inserted(rest, _SpanNode(key, span, next, None, None))), next + 1L)
+  }
+
+  fn append(pair: (K, Span[T])): IntervalIndex[K, T] = updated(pair[0], pair[1])
+
+  fn removed(key: K): IntervalIndex[K, T] =
+    if (!contains(key)) this
+    else {
+      vl next = _next
+      vl rest = _withoutKey(_top, _table, key)
+      vl table = _ownedTable(_table)
+      table._remove(key)
+      IntervalIndex(table, rest, next)
+    }
+
+  fn +(other: _Items[(K, Span[T])]): IntervalIndex[K, T] = {
+    mt result = this
+    for (pair : other._array) result = result.append(pair)
+    result
+  }
+
+  fn filter(f: ((K, Span[T])) => Boolean): IntervalIndex[K, T] = {
+    vl pairs = for (pair : _fresh if f(pair)) yield pair
+    IntervalIndex.from(pairs)
+  }
+
+  fn partition(f: ((K, Span[T])) => Boolean): (IntervalIndex[K, T], IntervalIndex[K, T]) = {
+    mt fitting = IntervalIndex[K, T]()
+    mt others = IntervalIndex[K, T]()
+    for (pair : this) if (f(pair)) fitting = fitting.append(pair) else others = others.append(pair)
+    (fitting, others)
+  }
+
+  fn _write(name: String): Unit = {
+    printch(name)
+    printch('(')
+    mt isFirst = true
+    for ((key, span) : this) {
+      if (isFirst) isFirst = false
+      else printch(", ")
+      printch(key)
+      printch(" -> ")
+      printch(span)
+    }
+    printch(')')
+  }
+
+  object {
+    fn from[K, T](pairs: _Items[(K, Span[T])]): IntervalIndex[K, T] = IntervalIndex[K, T]() + pairs
+  }
+}
+
+// A binary tree, ordered by the start of the span and then by the number. A node
+// never changes, so several versions can share it. The nodes have ranks that
+// look random, and none is above its parent's, which keeps the tree flat (a treap).
+private class _SpanNode[K, T](vl _key: K, vl _span: Span[T], vl _number: Long, vl _left: _SpanNode[K, T]+, vl _right: _SpanNode[K, T]+) extends _Sorted[T] {
+  // The latest end in this part of the tree.
+  vl _latest: T = _laterEnd(_laterEnd(_span.end, _left), _right)
+
+  fn _with(left: _SpanNode[K, T]+, right: _SpanNode[K, T]+): _SpanNode[K, T] = _SpanNode(_key, _span, _number, left, right)
+
+  fn _isBefore(start: T, number: Long): Boolean =
+    _less(_span.start, start) || (!_less(start, _span.start) && _number < number)
+}
+
+private fn _laterEnd[K, T](end: T, node: _SpanNode[K, T]+): T = node match {
+  case Some(other) => if (_less(end, other._latest)) other._latest else end
+  case None        => end
+}
+
+private fn _spanRank(number: Long): Long = {
+  vl first = (number + 1L) * -7046029254386353131L
+  vl second = (first ^ (first >>> 30)) * -4658895280553007687L
+  second ^ (second >>> 31)
+}
+
+private fn _inserted[K, T](tree: _SpanNode[K, T]+, node: _SpanNode[K, T]): _SpanNode[K, T] = tree match {
+  case None => node
+  case Some(top) =>
+    if (_spanRank(top._number) < _spanRank(node._number)) {
+      vl (before, after) = _splitSpans(tree, node._span.start, node._number)
+      node._with(before, after)
+    }
+    else if (top._isBefore(node._span.start, node._number)) top._with(top._left, Some(_inserted(top._right, node)))
+    else top._with(Some(_inserted(top._left, node)), top._right)
+}
+
+// What comes before a place, and the rest.
+private fn _splitSpans[K, T](tree: _SpanNode[K, T]+, start: T, number: Long): (_SpanNode[K, T]+, _SpanNode[K, T]+) = tree match {
+  case None => (None, None)
+  case Some(top) =>
+    if (top._isBefore(start, number)) {
+      vl (before, after) = _splitSpans(top._right, start, number)
+      (Some(top._with(top._left, before)), after)
+    }
+    else {
+      vl (before, after) = _splitSpans(top._left, start, number)
+      (before, Some(top._with(after, top._right)))
+    }
+}
+
+private fn _withoutKey[K, T](tree: _SpanNode[K, T]+, table: _Table[K, (Span[T], Long)], key: K): _SpanNode[K, T]+ =
+  _valueIn(table, key) match {
+    case Some((span, number)) => _withoutNode(tree, span.start, number)
+    case None                 => tree
+  }
+
+private fn _withoutNode[K, T](tree: _SpanNode[K, T]+, start: T, number: Long): _SpanNode[K, T]+ = tree match {
+  case None => None
+  case Some(top) =>
+    if (top._number == number) _joinedSpans(top._left, top._right)
+    else if (top._isBefore(start, number)) Some(top._with(top._left, _withoutNode(top._right, start, number)))
+    else Some(top._with(_withoutNode(top._left, start, number), top._right))
+}
+
+// Joins two trees, where everything in the first one comes before the second one.
+private fn _joinedSpans[K, T](first: _SpanNode[K, T]+, second: _SpanNode[K, T]+): _SpanNode[K, T]+ = first match {
+  case None => second
+  case Some(a) => second match {
+    case None => first
+    case Some(b) =>
+      if (_spanRank(a._number) > _spanRank(b._number)) Some(a._with(a._left, _joinedSpans(a._right, second)))
+      else Some(b._with(_joinedSpans(first, b._left), b._right))
+  }
+}
+
+// Collects the spans whose ends and starts fit, in order. If an end fits, so do
+// all later ones, and if a start fits, so do all earlier ones.
+private fn _collectSpans[K, T](tree: _SpanNode[K, T]+, endFits: T => Boolean, startFits: T => Boolean, result: MtVector[(K, Span[T])]): Unit =
+  tree match {
+    case None => ()
+    case Some(top) =>
+      if (endFits(top._latest)) {
+        _collectSpans(top._left, endFits, startFits, result)
+        if (startFits(top._span.start)) {
+          if (endFits(top._span.end)) result.add((top._key, top._span))
+          _collectSpans(top._right, endFits, startFits, result)
+        }
+      }
+  }

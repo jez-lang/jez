@@ -11,12 +11,14 @@ description: Lists, vectors, maps and sets.
 | `Vector` | `MtVector` | Fast `xs[i]`. An `MtVector` can also grow. |
 | `Map` | `MtMap` | Finding a value by its key |
 | `Set` | `MtSet` | Checking whether something is in it |
+| [`SortedMap`](#sorted-maps-and-sets) | | The same as `Map`, with the keys in order |
+| [`SortedSet`](#sorted-maps-and-sets) | | The same as `Set`, with the elements in order |
 | | [`MtPriorityQueue`](#priority-queues) | Taking out the smallest element again and again |
 | | [`Array`](/jez/library/arrays/) | Fast `xs[i]`, with a fixed size |
 
-For tables of records, see [Datasets](/jez/library/datasets/).
+For tables of records, see [Datasets](/jez/library/datasets/). [More collections](/jez/library/more-collections/), such as `Counter`, need an import.
 
-`Map` and `Set` promise no order. That lets them be as fast as possible.
+`Map` and `Set` promise no order. That lets them be as fast as possible. If you need an order, use `SortedMap` and `SortedSet`.
 
 ## Lists
 
@@ -78,6 +80,57 @@ Vector(Ann is 31)
 
 `map` on a map gives a map if the results are pairs, and a `Vector` otherwise.
 
+## Sorted maps and sets
+
+A `SortedMap` works like a `Map` and keeps its keys in order. It can also look for what is near a key:
+
+```jez
+vl prices = SortedMap(100 -> "bronze", 500 -> "gold", 250 -> "silver")
+print(prices)
+print(prices.atOrBefore(300))
+print(prices.from(250))
+print(prices.updated(1000, "platinum").last)
+```
+
+```text title="Output"
+SortedMap(100 -> bronze, 250 -> silver, 500 -> gold)
+Some((250, silver))
+SortedMap(250 -> silver, 500 -> gold)
+(1000, platinum)
+```
+
+A `SortedSet` does the same for single elements:
+
+```jez
+vl primes = SortedSet(7, 2, 5, 3)
+print(primes)
+print(primes.atOrAfter(4))
+print(primes.rank(5))
+print(primes.elementAt(-1))
+```
+
+```text title="Output"
+SortedSet(2, 3, 5, 7)
+Some(5)
+2
+7
+```
+
+The keys can be whatever `sorted` can sort: numbers, characters, strings, types that extend `Ordered`, and tuples of these. Two keys count as the same if neither comes before the other.
+
+| Method | Result |
+| --- | --- |
+| `from(key)`, `until(key)` | The part that starts at a key, or ends before it |
+| `between(start, end)` | The part from `start` up to `end`, without `end` |
+| `atOrBefore(key)`, `atOrAfter(key)` | The nearest entry in each direction, as an optional |
+| `rank(key)` | How many keys come before this one |
+| `entryAt(index)`, or `elementAt(index)` for a set | The entry at a position. Negative indexes count from the end. |
+| `head`, `last` | The first and the last entry |
+
+`filter`, `partition`, `take` and `drop` give a sorted collection again. `map`, `reversed` and `sorted` give a `Vector`, because their results can have any order. `toSortedMap` and `toSortedSet` convert other collections.
+
+Finding, adding and removing take 5 to 10 times as long as with a `Map`, so use one only if you need the order. Keeping many versions is much faster, though: `updated` copies only a small part of a `SortedMap` if something still uses the old version, but all of a `Map`.
+
 ## Adding and joining
 
 `+` joins two collections. `append` gives a new collection with one more element. A set can also drop one with `removed`.
@@ -91,6 +144,21 @@ print(Set(7, 8).removed(7))
 ```text title="Output"
 Vector(1, 2, 3, 4)
 Set(8)
+```
+
+Sets can be compared with any other collection:
+
+```jez
+vl even = Set(2, 4, 6)
+print(even.intersect(List(1, 2, 3)))
+print(even.diff(List(2, 4)))
+print(even.isSubsetOf(1 to 6))
+```
+
+```text title="Output"
+Set(2)
+Set(6)
+true
 ```
 
 ## Changing a collection
@@ -158,7 +226,7 @@ The names are Scala's, with a few exceptions: `reversed` stands for `reverse`, `
 | Taking a part | `head`, `last`, `tail`, `take`, `drop`, `takeWhile`, `dropWhile` |
 | Rearranging | `reversed`, `sorted`, `distinct`, `zip`, `zipWithIndex`, `partition`, `groupBy`, `updated` |
 | Summing up | `sum`, `min`, `max`, `join` |
-| Converting | `toList`, `toVector`, `toArray`, `toSet`, `toMap` |
+| Converting | `toList`, `toVector`, `toArray`, `toSet`, `toMap`, `toSortedSet`, `toSortedMap` |
 
 `head`, `min` and `max` stop the program if the collection is empty. `headOption`, `minOption`, `maxOption`, `find` and `indexOf` give an optional instead, such as `Int+`.
 
@@ -183,7 +251,7 @@ Vector(0, 2, 4)
 Vector(4, 3, 2, 1, 0)
 ```
 
-`Map` and `Set` have no slices, because they have no order.
+`Map` and `Set` have no slices, because they have no order. `SortedMap` and `SortedSet` have `between`, `take` and `drop` instead, because `[]` stands for a key there.
 
 ### Sorting
 

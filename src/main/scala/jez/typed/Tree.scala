@@ -4,9 +4,9 @@ import jez.syntax.Span
 
 /** What the type checker produces: a program in which every name is resolved,
   * every expression has a type, and every written number has its final value.
-  * All other definitions are reached from `main`.
+  * All other definitions are reached from `main`. `imported` are the packages of the library that its files import.
   */
-final case class Program(main: Signature)
+final case class Program(main: Signature, imported: List[List[String]])
 
 /** A value that a file defines outside of functions. `origin` is the file, as in
   * `Signature`. It has a type and an expression once something has checked it.
@@ -51,8 +51,8 @@ object Expr:
   )(val span: Span) extends Expr:
     def tpe = function.result.replace(function.typeParams.zip(typeArgs).toMap)
 
-  /** Creates a record, an enum value or an object of a class. `args` are as in `Call`. */
-  final case class Create(dataCase: DataCase, typeArgs: List[Type], args: List[Argument]) extends Expr:
+  /** Creates a record, an enum value or an object of a class. `args` are as in `Call`. `span` only matters for a class. */
+  final case class Create(dataCase: DataCase, typeArgs: List[Type], args: List[Argument], span: Span = Span(0, 0)) extends Expr:
     def tpe = Type.Data(dataCase.definition, typeArgs)
 
   /** A record like `original`, except for the fields in `args`. */

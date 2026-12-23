@@ -31,6 +31,21 @@ PROGRAMS = {
     "queues": "Queues",
     "results": "Results",
     "datasets": "Datasets",
+    "sorted": "Sorted",
+    "counters": "Counters",
+    "multimaps": "Multimaps",
+    "bimaps": "Bimaps",
+    "deques": "Deques",
+    "orderedmaps": "Orderedmaps",
+    "keyedqueues": "Keyedqueues",
+    "lrucaches": "Lrucaches",
+    "disjointsets": "Disjointsets",
+    "rangesets": "Rangesets",
+    "rangemaps": "Rangemaps",
+    "intervals": "Intervals",
+    "bitsets": "Bitsets",
+    "prefixes": "Prefixes",
+    "graphs": "Graphs",
 }
 ROUNDS = 40
 REPEATS = 3

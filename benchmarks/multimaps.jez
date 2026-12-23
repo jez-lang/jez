@@ -1,0 +1,21 @@
+// Groups numbers and strings one by one, in many small groups and a few large ones, and takes some out again.
+import jez.collections.MultiMap
+
+fn round(): Int = {
+  mt small = MultiMap[Int, Int]()
+  mt large = MultiMap[Int, String]()
+  vl names = Array.tabulate(100) { i => "name$i" }
+  mt x = 1
+  for (i : 0 until 100000) {
+    x = (x * 1309 + 13849) % 65536
+    small = small.add(x % 20000, i)
+    large = large.add(x % 8, names[x % 100])
+  }
+  for (key : 0 until 5000) small = small.removed(key * 2)
+  mt sum = small.size
+  for ((key, value) : small) sum += (key ^ value) % 100
+  for (key : 0 until 8) for (name : large[key]) sum += name.size
+  sum
+}
+
+fn main(): Unit = for (_ : 0 until 40) print(round())

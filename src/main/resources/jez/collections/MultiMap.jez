@@ -1,0 +1,124 @@
+// A part of the package 'jez.collections'.
+
+// Several values for each key, in the order in which they were added. The same
+// pair can be there several times. A key without values is removed.
+record MultiMap[K, V](_table: _Table[K, Vector[V]] = _newTable[K, Vector[V]](0), _size: Int = 0) extends _Collection[(K, V)], _Keyed[K], _Unordered {
+  fn size: Int = _size
+  fn _expected: Int = _size
+  fn isEmpty: Boolean = _size == 0
+  fn _fresh: Array[(K, V)] = {
+    vl keys = _table._keys
+    mt result = _room[(K, V)](_size)
+    for (i : 0 until keys.size) for (value : _get(_table._values, i)) _push(result, (_get(keys, i), value))
+    result
+  }
+  fn _hash: Int = _hashOf(_table)
+  fn _write(name: String): Unit = _writeEntries(_table, name)
+  fn ==(other: MultiMap[K, V]): Boolean = _size == other._size && _sameTables(_table, other._table)
+
+  fn [](key: K): Vector[V] = {
+    vl index = _table._find(key)
+    if (index < 0) Vector(_room[V](0)) else _get(_table._values, index)
+  }
+
+  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn keys: Set[K] = _keySet(_table)
+  fn toMap: Map[K, Vector[V]] = Map(_table)
+
+  // Here and below, the size is read first. A later use would keep this version,
+  // so that the table would have to be copied.
+  fn add(key: K, value: V): MultiMap[K, V] = {
+    vl size = _size + 1
+    vl table = _ownedTable(_table)
+    _addToGroup(table, key, value)
+    MultiMap(table, size)
+  }
+
+  // All values of a key.
+  fn removed(key: K): MultiMap[K, V] = {
+    vl size = _size - this[key].size
+    vl table = _ownedTable(_table)
+    table._remove(key)
+    MultiMap(table, size)
+  }
+
+  // Only the first one of several equal pairs.
+  fn removedPair(key: K, value: V): MultiMap[K, V] = {
+    vl index = _table._find(key)
+    vl position = if (index < 0) -1 else _get(_table._values, index)._positionOf(value)
+    if (position < 0) this
+    else {
+      vl size = _size - 1
+      vl table = _ownedTable(_table)
+      _removeFromGroup(table, key, index, position)
+      MultiMap(table, size)
+    }
+  }
+
+  fn +(other: _Items[(K, V)]): MultiMap[K, V] = {
+    vl size = _size + other._array.size
+    vl table = _ownedTable(_table)
+    for ((key, value) : other._array) _addToGroup(table, key, value)
+    MultiMap(table, size)
+  }
+
+  fn filter(f: ((K, V)) => Boolean): MultiMap[K, V] = {
+    vl table = _newTable[K, Vector[V]](0)
+    mt size = 0
+    for (pair : this) if (f(pair)) {
+      _addToGroup(table, pair[0], pair[1])
+      size += 1
+    }
+    MultiMap(table, size)
+  }
+
+  fn partition(f: ((K, V)) => Boolean): (MultiMap[K, V], MultiMap[K, V]) = {
+    vl fitting = _newTable[K, Vector[V]](0)
+    vl others = _newTable[K, Vector[V]](0)
+    mt size = 0
+    for (pair : this) if (f(pair)) {
+      _addToGroup(fitting, pair[0], pair[1])
+      size += 1
+    }
+    else _addToGroup(others, pair[0], pair[1])
+    (MultiMap(fitting, size), MultiMap(others, _size - size))
+  }
+
+  object {
+    fn from[K, V](pairs: _Items[(K, V)]): MultiMap[K, V] = {
+      vl table = _newTable[K, Vector[V]](0)
+      for ((key, value) : pairs._array) _addToGroup(table, key, value)
+      MultiMap(table, pairs._array.size)
+    }
+  }
+}
+
+// The group leaves the table while it changes. Otherwise, both would hold it,
+// and each new value would copy the whole group.
+private fn _addToGroup[K, V](table: _Table[K, Vector[V]], key: K, value: V): Unit = {
+  vl index = table._find(key)
+  if (index >= 0) {
+    mt group = _take(table._values, index)._items
+    if (!_isOnly(group)) group = _roomyCopy(group)
+    _push(group, value)
+    _put(table._values, index, Vector(group))
+  }
+  else {
+    mt group = _room[V](1)
+    _push(group, value)
+    table._put(key, Vector(group))
+  }
+}
+
+private fn _removeFromGroup[K, V](table: _Table[K, Vector[V]], key: K, index: Int, position: Int): Unit = {
+  vl size = _get(table._values, index).size
+  if (size == 1) table._remove(key)
+  else {
+    mt group = _take(table._values, index)._items
+    if (!_isOnly(group)) group = _roomyCopy(group)
+    vl removed = _take(group, position)
+    _move(group, group, position + 1, size, position)
+    _resize(group, size - 1)
+    _put(table._values, index, Vector(group))
+  }
+}

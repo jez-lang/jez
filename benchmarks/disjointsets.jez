@@ -1,0 +1,20 @@
+// Joins neighboring cells of a grid and measures its connected parts.
+import jez.collections.MtDisjointSet
+
+fn round(seed: Int): Long = {
+  vl width = 300
+  vl cells = MtDisjointSet[Int]()
+  mt x = seed
+  for (i : 0 until width * width) {
+    cells.add(i)
+    x = (x * 1309 + 13849) % 65536
+    if (i % width != 0 && x < 34000) cells.union(i, i - 1)
+    x = (x * 1309 + 13849) % 65536
+    if (i >= width && x < 34000) cells.union(i, i - width)
+  }
+  mt sum = cells.groupCount.toLong
+  for (i : 0 until width * width) sum += cells.groupSize(i).toLong
+  sum
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

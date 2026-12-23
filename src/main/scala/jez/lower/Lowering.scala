@@ -33,7 +33,7 @@ object Lowering:
     * generic definition compares or prints functions.
     */
   def lower(program: Program, mode: BuildMode, sources: Sources): Either[String, core.Program] =
-    try Right(Lowering(mode, sources).program(program.main))
+    try Right(Lowering(mode, sources, Library.standard.stopsWith(program.imported)).program(program.main))
     catch
       case unsupported: Unsupported => Left(s"${sources.main}: ${unsupported.getMessage}")
       case circle: Circle           => Left(sources.render(circle.error))
@@ -95,7 +95,7 @@ object Lowering:
 
   private final class Unsupported(message: String) extends Exception(message, null, false, false)
 
-private final class Lowering(mode: BuildMode, sources: Sources):
+private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   import Lowering.{Circle, KnownFunction, Runtime, Unsupported, largestType, placeParam}
 
   private val library = Library.standard
@@ -241,11 +241,11 @@ private final class Lowering(mode: BuildMode, sources: Sources):
           isInLibrary = function.isLibrary
           knownFunctions = inside
           val params = all.flatMap(p => inside.get(p).fold(List(core.Param(nameFor(p), coreType(p.tpe))))(_.fields))
-          val place = if needsPlace(function) then List(core.Param(placeParam, core.Type.Text)) else Nil
+          val place = if stops.canStop(function) then List(placeOfCall) else Nil
           core.Function(name, params ++ place, coreType(function.result), expr(body))
         }
 
-  private def needsPlace(function: Signature): Boolean = function.isLibrary && library.stopping(function.name)
+  private def placeOfCall: core.Param = core.Param(placeParam, core.Type.Text)
 
   /** Where in the program the current code was called from, as the start of a message. */
   private def callPlace(span: Span): Core = if isInLibrary then Core.Local(placeParam) else Core.TextConst(message("", span))
@@ -439,13 +439,13 @@ private final class Lowering(mode: BuildMode, sources: Sources):
         case Some(self) if args.isEmpty => complete(List(expr(self)))
         case Some(self)                 => once(expr(self))(value => complete(List(value)))
 
-    case Expr.Create(dataCase, typeArgs, args) =>
+    case Expr.Create(dataCase, typeArgs, args, span) =>
       val types = typeArgs.map(actual)
       val data = Type.Data(dataCase.definition, types)
       val params = dataCase.definition.typeParams.zip(types).toMap
       withArguments(dataCase.parameters, args)(default(_, s"${keyOf(data)}.object.${dataCase.name}", params)) { values =>
         if data.definition.isTransparent then values.head
-        else if data.definition.isClass then Core.Call(constructor(data), values)
+        else if data.definition.isClass then Core.Call(constructor(data), values ++ Option.when(stops.canStop(data.definition))(callPlace(span)))
         else Core.Make(layoutOf(data), dataCase.index, values)
       }
 
@@ -858,16 +858,12 @@ private final class Lowering(mode: BuildMode, sources: Sources):
             }
           }
         case range: Expr.MakeRange => rangeParts(range)(overRange(_, passing, and))
-        case _                     => overCollection(actual(values.tpe), expr(values), passing, and)
+        case _                     => overElements(actual(values.tpe), expr(values), passing, and)
     }
 
   /** Gives `body` a way to add the condition of a loop in the library to another one. */
   private def going(condition: Option[Core])(body: (Core => Core) => Core): Core =
     body(test => condition.fold(test)(both(test, _)))
-
-  private def overCollection(tpe: Type, values: Core, body: Core => Core, and: Core => Core): Core = tpe match
-    case data @ Type.Data(DataType.Dataset, List(element)) => overElements(Type.array(element), callMethod(data, "_toArray", values), body, and)
-    case _                                                 => overElements(tpe, values, body, and)
 
   private def overElements(tpe: Type, values: Core, body: Core => Core, and: Core => Core): Core =
     /** Goes through elements whose number can change. */
@@ -891,9 +887,6 @@ private final class Lowering(mode: BuildMode, sources: Sources):
         }
       case Type.Data(DataType.Array | DataType.Vector | DataType.Items, _) =>
         once(values)(array => once(Core.Length(array))(size => upTo(size)(index => body(Core.Element(array, index)))))
-      case Type.Data(DataType.MtPriorityQueue, _) =>
-        // A copy, so the queue can change meanwhile.
-        once(callMethod(dataOf(tpe), "_toArray", values))(array => once(Core.Length(array))(size => upTo(size)(index => body(Core.Element(array, index)))))
       case Type.Data(DataType.MtVector, _) =>
         once(values)(vector => upTo(inField(vector, 0)(Core.Length(_)))(index => body(reading(vector, 0, index))))
       case Type.Data(DataType.Set | DataType.MtSet, _) =>
@@ -920,6 +913,9 @@ private final class Lowering(mode: BuildMode, sources: Sources):
           val round = once(Core.Field(next, 0, 0))(node => Core.Then(body(Core.Load(node, 0, 0)), Core.Assign(name, Core.Load(node, 0, 1))))
           Core.LetMutable(name, Core.Load(list, 0, 0), Core.While(and(isNode), round))
         }
+      case data @ Type.Data(definition, _) if definition.isCollection =>
+        // The loop holds the array, so the collection can change meanwhile.
+        once(callMethod(data, "_toArray", values))(array => once(Core.Length(array))(size => upTo(size)(index => body(Core.Element(array, index)))))
       case other => throw IllegalArgumentException(s"$other has no elements")
 
   // Columns
@@ -1054,6 +1050,8 @@ private final class Lowering(mode: BuildMode, sources: Sources):
     case Type.Data(DataType.MtMap, args)  => callLibrary("_mtMapOf", args, expr(array))
     case Type.Data(DataType.Set, args)    => callLibrary("_setOf", args, expr(array))
     case Type.Data(DataType.MtSet, args)  => callLibrary("_mtSetOf", args, expr(array))
+    case Type.Data(DataType.SortedMap, args) => callLibrary("_sortedMapOf", args, expr(array))
+    case Type.Data(DataType.SortedSet, args) => callLibrary("_sortedSetOf", args, expr(array))
     case _                                => expr(array) // an array, or a vector, which is stored as one
 
   private def builtin(builtin: Expr.Builtin): Core =
@@ -1225,6 +1223,7 @@ private final class Lowering(mode: BuildMode, sources: Sources):
     requestOnce(s"${keyOf(data)} (new)") {
       val definition = data.definition
       val constructor = definition.constructor.get
+      isInLibrary = definition.isLibrary
       typeParams = definition.typeParams.zip(data.args).toMap
       val params = definition.cases.head.parameters.map(_.variable)
       val before = constructor.before.map(statement)
@@ -1238,7 +1237,7 @@ private final class Lowering(mode: BuildMode, sources: Sources):
       val made = Core.Let(self, Core.Make(layoutOf(data), 0, fields), after.foldRight(Core.Local(self): Core)(_(_)))
       core.Function(
         s"${keyOf(data)} (new)",
-        params.map(p => core.Param(nameFor(p), coreType(p.tpe))),
+        params.map(p => core.Param(nameFor(p), coreType(p.tpe))) ++ Option.when(stops.canStop(definition))(placeOfCall),
         coreType(data),
         before.foldRight(made: Core)(_(_))
       )
@@ -1257,7 +1256,7 @@ private final class Lowering(mode: BuildMode, sources: Sources):
     // Two variables can have one name here, if they are the same value.
     val fields = captured(lambda).flatMap { variable =>
       outerFunctions.get(variable).fold(List(core.Param(nameFor(variable), coreType(variable.tpe))))(_.fields)
-    }.distinctBy(_.name)
+    }.distinctBy(_.name) ++ Option.when(isInLibrary && stops.canStop(lambda.body))(placeOfCall)
     val outerTypes = typeParams
     val outerNames = captured(lambda).map(variable => variable -> nameFor(variable))
     val outerIsLibrary = isInLibrary
@@ -1362,7 +1361,7 @@ private final class Lowering(mode: BuildMode, sources: Sources):
       val complete = args.take(ownCount) ++ function.parameters.indices.flatMap { index =>
         known.get(index).fold(List(others.next()))(_.fields.map(field => Core.Local(field.name)))
       }
-      Core.Call(name, complete ++ Option.when(needsPlace(function))(callPlace(span)))
+      Core.Call(name, complete ++ Option.when(stops.canStop(function))(callPlace(span)))
     function.place match
       case Place.Method(DataType.Ordered) if !typeArgs.head.isInstanceOf[Type.Data] =>
         once(args.head)(left => once(args.last)(order(typeArgs.head, left, _)))
@@ -1597,7 +1596,7 @@ private final class Lowering(mode: BuildMode, sources: Sources):
       case Type.Double          => Core.Call(Runtime.hashDecimal, List(value))
       case Type.Float           => Core.Call(Runtime.hashDecimal, List(Core.Convert(value, core.Type.Float64)))
       case data @ Type.Data(definition, _) =>
-        if DataType.changeable(definition) then throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because its content can change")
+        if definition.isChangeable then throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because its content can change")
         else if definition.isCollection then callMethod(data, "_hash", value)
         else if definition.methods.contains("==") then
           throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because it has its own '=='")

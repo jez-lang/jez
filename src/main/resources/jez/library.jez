@@ -131,10 +131,29 @@ enum Result[out T, out E] {
   }
 }
 
+// These say more about a collection:
+// - '_Unordered': its elements have no positions, so it has no slices, and no
+//   methods such as 'indexOf'. Unless it is a table, it needs its own '==' and
+//   '_hash', because those of '_Collection' depend on the order.
+// - '_Keyed': it finds values of the type 'K' by their content, so it has no slices
+// - '_Sorted': its elements are in the order of the values of the type 'K', so it has no slices
+// - '_Changeable': its content can change, so it can't be a key itself
+trait _Unordered
+trait _Keyed[K]
+trait _Sorted[K]
+trait _Changeable
+
 // Any kind of collection in a parameter, as an array.
 record _Items[out T](_array: Array[T])
 
 // What all collections can do. A type that knows a faster way has its own method.
+//
+// 'for' goes through the result of '_toArray', except for the types that
+// 'overElements' in 'Lowering.scala' knows. So a type in a package needs its own
+// '_toArray' or '_fresh'. Without one, these call each other forever.
+//
+// '_Same' is a 'Vector' for a type that can't be written with its elements. If
+// 'filter' or 'partition' should keep the type, it needs its own.
 trait _Collection[out T] {
   fn size: Int = {
     mt result = 0
@@ -495,6 +514,8 @@ trait _Collection[out T] {
   fn toArray: Array[T] = _fresh
   fn toSet: Set[T] = _setOf(_toArray)
   fn toMap: _ToMap[T] = _toMap(_toArray)
+  fn toSortedSet: SortedSet[T] = _sortedSetOf(_toArray)
+  fn toSortedMap: _ToSortedMap[T] = _toSortedMap(_toArray)
   fn toDataset: Dataset[T] = _datasetOf(_toArray)
 
   // 'xs[start:end:step]', with Python's rules.
@@ -562,7 +583,7 @@ fn _sliceSize(start: Int, end: Int, step: Int): Int =
 
 // Arrays
 
-record Array[T]() extends _Collection[T] {
+record Array[T]() extends _Collection[T], _Changeable {
   fn _expected: Int = size
   fn _toArray: Array[T] = this
   fn _fresh: Array[T] = _copy(this)
@@ -868,7 +889,7 @@ record Vector[out T](_items: Array[T]) extends _Collection[T] {
 // The same array if nothing else refers to it, or else a copy.
 fn _owned[T](items: Array[T]): Array[T] = if (_isOnly(items)) items else _roomyCopy(items)
 
-class MtVector[T](mt _items: Array[T]) extends _Collection[T] {
+class MtVector[T](mt _items: Array[T]) extends _Collection[T], _Changeable {
   fn size: Int = _items.size
   fn _expected: Int = _items.size
   fn _toArray: Array[T] = _items
@@ -926,7 +947,7 @@ class MtVector[T](mt _items: Array[T]) extends _Collection[T] {
 
 class _Node[T](mt _value: T, mt _next: _Node[T]+)
 
-class MtList[T](mt _start: _Node[T]+, mt _end: _Node[T]+, mt _size: Int) extends _Collection[T] {
+class MtList[T](mt _start: _Node[T]+, mt _end: _Node[T]+, mt _size: Int) extends _Collection[T], _Changeable {
   fn size: Int = _size
   fn _expected: Int = _size
   fn isEmpty: Boolean = _size == 0
@@ -1028,7 +1049,7 @@ class MtPriorityQueue[T](
   // other buckets, the first one always comes before the rest of the bucket.
   mt _knowsHead: Boolean,
   mt _random: Long
-) extends _Collection[T] {
+) extends _Collection[T], _Changeable, _Unordered {
   fn size: Int = _size
   fn _expected: Int = _size
   fn isEmpty: Boolean = _size == 0
@@ -1491,7 +1512,7 @@ fn _keysOf[T](items: Array[T]): _Table[T, Unit] = {
 fn _setOf[T](items: Array[T]): Set[T] = Set(_keysOf(items))
 fn _mtSetOf[T](items: Array[T]): MtSet[T] = MtSet(_keysOf(items))
 
-record Map[K, out V](_table: _Table[K, V]) extends _Collection[(K, V)] {
+record Map[K, out V](_table: _Table[K, V]) extends _Collection[(K, V)], _Keyed[K], _Unordered {
   fn size: Int = _table._keys.size
   fn _expected: Int = size
   fn isEmpty: Boolean = size == 0
@@ -1516,7 +1537,7 @@ record Map[K, out V](_table: _Table[K, V]) extends _Collection[(K, V)] {
   }
 }
 
-record MtMap[K, V](_table: _Table[K, V]) extends _Collection[(K, V)] {
+record MtMap[K, V](_table: _Table[K, V]) extends _Collection[(K, V)], _Keyed[K], _Changeable, _Unordered {
   fn size: Int = _table._keys.size
   fn _expected: Int = size
   fn isEmpty: Boolean = size == 0
@@ -1550,7 +1571,13 @@ fn _empty[K, V](table: _Table[K, V]): Unit = {
   table._values = _room[V](0)
 }
 
-record Set[T](_table: _Table[T, Unit]) extends _Collection[T] {
+fn _commonKeys[T](table: _Table[T, Unit], items: Array[T]): _Table[T, Unit] = {
+  vl result = _newTable[T, Unit](0)
+  for (x : items) if (table._find(x) >= 0) result._put(x, ())
+  result
+}
+
+record Set[T](_table: _Table[T, Unit]) extends _Collection[T], _Keyed[T], _Unordered {
   fn size: Int = _table._keys.size
   fn _expected: Int = size
   fn _toArray: Array[T] = _table._keys
@@ -1576,6 +1603,18 @@ record Set[T](_table: _Table[T, Unit]) extends _Collection[T] {
     Set(table)
   }
 
+  // The elements that are in both.
+  fn intersect(other: _Items[T]): Set[T] = Set(_commonKeys(_table, other._array))
+
+  // Without the elements of the other one.
+  fn diff(other: _Items[T]): Set[T] = {
+    vl table = _ownedTable(_table)
+    for (x : other._array) table._remove(x)
+    Set(table)
+  }
+
+  fn isSubsetOf(other: _Items[T]): Boolean = _commonKeys(_table, other._array)._keys.size == size
+
   fn +(other: _Items[T]): Set[T] = {
     vl table = _ownedTable(_table)
     for (x : other._array) table._put(x, ())
@@ -1583,7 +1622,7 @@ record Set[T](_table: _Table[T, Unit]) extends _Collection[T] {
   }
 }
 
-record MtSet[T](_table: _Table[T, Unit]) extends _Collection[T] {
+record MtSet[T](_table: _Table[T, Unit]) extends _Collection[T], _Keyed[T], _Changeable, _Unordered {
   fn size: Int = _table._keys.size
   fn _expected: Int = size
   fn _toArray: Array[T] = _table._keys
@@ -1604,6 +1643,620 @@ record MtSet[T](_table: _Table[T, Unit]) extends _Collection[T] {
     vl table = _table._copied
     table._remove(value)
     MtSet(table)
+  }
+
+  // The elements that are in both.
+  fn intersect(other: _Items[T]): MtSet[T] = MtSet(_commonKeys(_table, other._array))
+
+  // Without the elements of the other one.
+  fn diff(other: _Items[T]): MtSet[T] = {
+    vl table = _table._copied
+    for (x : other._array) table._remove(x)
+    MtSet(table)
+  }
+
+  fn isSubsetOf(other: _Items[T]): Boolean = _commonKeys(_table, other._array)._keys.size == size
+}
+
+// Sorted maps and sets
+
+// How many keys a part of a tree can have, and how many it needs unless it is the root.
+fn _largestNode: Int = 63
+fn _smallestNode: Int = 31
+
+// A B-tree: the keys are in order, and those of the child 'i' are between the
+// keys 'i - 1' and 'i'. A leaf has no children. Several versions of a map can
+// share parts, so a part is copied before it changes, unless only its parent
+// refers to it. '_size' counts all entries, also those of the children.
+//
+// The methods that change a tree are only for one that nothing else refers to.
+class _Tree[K, V](mt _keys: Array[K], mt _values: Array[V], mt _children: Array[_Tree[K, V]], mt _size: Int) {
+  fn _isLeaf: Boolean = _children.size == 0
+
+  fn _copied: _Tree[K, V] = {
+    vl children = if (_isLeaf) _room[_Tree[K, V]](0) else _roomyCopy(_children)
+    _Tree(_roomyCopy(_keys), _roomyCopy(_values), children, _size)
+  }
+
+  // The position of the first key that doesn't come before this one.
+  fn _seek(key: K): Int = {
+    mt low = 0
+    mt high = _keys.size
+    while (low < high) {
+      vl middle = (low + high) / 2
+      if (_less(_get(_keys, middle), key)) low = middle + 1 else high = middle
+    }
+    low
+  }
+
+  // Whether the key is where '_seek' found its place.
+  fn _isAt(position: Int, key: K): Boolean = position < _keys.size && !_less(key, _get(_keys, position))
+
+  fn _find(key: K): V+ = {
+    vl position = _seek(key)
+    if (_isAt(position, key)) Some(_get(_values, position))
+    else if (_isLeaf) None
+    else _get(_children, position)._find(key)
+  }
+
+  // How many keys come before this one.
+  fn _countBefore(key: K): Int = {
+    vl position = _seek(key)
+    if (_isLeaf) position
+    else {
+      mt result = position
+      for (i : 0 until position) result += _get(_children, i)._size
+      vl child = _get(_children, position)
+      result + (if (_isAt(position, key)) child._size else child._countBefore(key))
+    }
+  }
+
+  fn _entry(index: Int): (K, V) =
+    if (_isLeaf) (_get(_keys, index), _get(_values, index))
+    else {
+      mt position = 0
+      mt rest = index
+      while (rest > _get(_children, position)._size) {
+        rest -= _get(_children, position)._size + 1
+        position += 1
+      }
+      vl child = _get(_children, position)
+      if (rest == child._size) (_get(_keys, position), _get(_values, position)) else child._entry(rest)
+    }
+
+  // Makes something of the entries from 'start' up to 'end', and puts it in 'items' from its beginning.
+  fn _fill[T](items: Array[T], start: Int, end: Int, make: (K, V) => T): Unit = {
+    mt index = 0
+    for (i : 0 to _keys.size) {
+      if (!_isLeaf) {
+        vl child = _get(_children, i)
+        if (index < end && index + child._size > start) child._fill(items, start - index, end - index, make)
+        index += child._size
+      }
+      if (i < _keys.size) {
+        if (index >= start && index < end) _put(items, index - start, make(_get(_keys, i), _get(_values, i)))
+        index += 1
+      }
+    }
+  }
+
+  // Takes a child out of its place, which must be filled again.
+  fn _takeChild(position: Int): _Tree[K, V] = {
+    vl child = _take(_children, position)
+    if (_isOnly(child)) child else child._copied
+  }
+
+  // Returns whether the key is new. This tree must have room for another key.
+  fn _store(key: K, value: V): Boolean = {
+    mt position = _seek(key)
+    if (!_isLeaf && !_isAt(position, key) && _get(_children, position)._keys.size == _largestNode) {
+      _splitChild(position)
+      if (_less(_get(_keys, position), key)) position += 1
+    }
+    vl isNew =
+      if (_isAt(position, key)) {
+        _set(_values, position, value)
+        false
+      }
+      else if (_isLeaf) {
+        _push(_keys, key)
+        _moveLastTo(_keys, position)
+        _push(_values, value)
+        _moveLastTo(_values, position)
+        true
+      }
+      else {
+        vl child = _takeChild(position)
+        vl result = child._store(key, value)
+        _put(_children, position, child)
+        result
+      }
+    if (isNew) _size += 1
+    isNew
+  }
+
+  // Splits a full child in two, with the key in the middle between them.
+  fn _splitChild(position: Int): Unit = {
+    vl left = _takeChild(position)
+    vl middle = _smallestNode
+    vl children = if (left._isLeaf) _room[_Tree[K, V]](0) else _cutOff(left._children, middle + 1)
+    vl right = _Tree(_cutOff(left._keys, middle + 1), _cutOff(left._values, middle + 1), children, 0)
+    right._size = right._keys.size
+    for (child : right._children) right._size += child._size
+    left._size -= right._size + 1
+    _push(_keys, _removeAt(left._keys, middle))
+    _moveLastTo(_keys, position)
+    _push(_values, _removeAt(left._values, middle))
+    _moveLastTo(_values, position)
+    _put(_children, position, left)
+    _push(_children, right)
+    _moveLastTo(_children, position + 1)
+  }
+
+  // Removes a key, which must be there. Before this goes to a child, the child
+  // gets more keys than it needs, so that it can lose one.
+  fn _remove(key: K): Unit = {
+    vl position = _seek(key)
+    _size -= 1
+    if (_isLeaf) {
+      _removeAt(_keys, position)
+      _removeAt(_values, position)
+    }
+    else if (!_isAt(position, key)) _removeBelow(_refill(position), key)
+    else if (_canLose(position)) {
+      vl child = _takeChild(position)
+      _replace(position, child._removeLast())
+      _put(_children, position, child)
+    }
+    else if (_canLose(position + 1)) {
+      vl child = _takeChild(position + 1)
+      _replace(position, child._removeFirst())
+      _put(_children, position + 1, child)
+    }
+    else {
+      _merge(position)
+      _removeBelow(position, key)
+    }
+    ()
+  }
+
+  fn _canLose(position: Int): Boolean = _get(_children, position)._keys.size > _smallestNode
+
+  fn _replace(position: Int, entry: (K, V)): Unit = {
+    _set(_keys, position, entry[0])
+    _set(_values, position, entry[1])
+  }
+
+  fn _removeBelow(position: Int, key: K): Unit = {
+    vl child = _takeChild(position)
+    child._remove(key)
+    _put(_children, position, child)
+  }
+
+  fn _removeFirst(): (K, V) = {
+    _size -= 1
+    if (_isLeaf) (_removeAt(_keys, 0), _removeAt(_values, 0))
+    else {
+      vl position = _refill(0)
+      vl child = _takeChild(position)
+      vl result = child._removeFirst()
+      _put(_children, position, child)
+      result
+    }
+  }
+
+  fn _removeLast(): (K, V) = {
+    _size -= 1
+    if (_isLeaf) (_removeAt(_keys, _keys.size - 1), _removeAt(_values, _values.size - 1))
+    else {
+      vl position = _refill(_keys.size)
+      vl child = _takeChild(position)
+      vl result = child._removeLast()
+      _put(_children, position, child)
+      result
+    }
+  }
+
+  // Makes sure that a child can lose a key. Returns where the child is then.
+  fn _refill(position: Int): Int =
+    if (_canLose(position)) position
+    else if (position > 0 && _canLose(position - 1)) {
+      _moveRight(position - 1)
+      position
+    }
+    else if (position < _keys.size && _canLose(position + 1)) {
+      _moveLeft(position)
+      position
+    }
+    else {
+      vl left = if (position < _keys.size) position else position - 1
+      _merge(left)
+      left
+    }
+
+  // Moves an entry from a child to the next one. It goes through the key between them.
+  fn _moveRight(position: Int): Unit = {
+    vl left = _takeChild(position)
+    vl right = _takeChild(position + 1)
+    _push(right._keys, _take(_keys, position))
+    _moveLastTo(right._keys, 0)
+    _put(_keys, position, _removeAt(left._keys, left._keys.size - 1))
+    _push(right._values, _take(_values, position))
+    _moveLastTo(right._values, 0)
+    _put(_values, position, _removeAt(left._values, left._values.size - 1))
+    mt moved = 1
+    if (!left._isLeaf) {
+      vl child = _removeAt(left._children, left._children.size - 1)
+      moved += child._size
+      _push(right._children, child)
+      _moveLastTo(right._children, 0)
+    }
+    left._size -= moved
+    right._size += moved
+    _put(_children, position, left)
+    _put(_children, position + 1, right)
+  }
+
+  fn _moveLeft(position: Int): Unit = {
+    vl left = _takeChild(position)
+    vl right = _takeChild(position + 1)
+    _push(left._keys, _take(_keys, position))
+    _put(_keys, position, _removeAt(right._keys, 0))
+    _push(left._values, _take(_values, position))
+    _put(_values, position, _removeAt(right._values, 0))
+    mt moved = 1
+    if (!right._isLeaf) {
+      vl child = _removeAt(right._children, 0)
+      moved += child._size
+      _push(left._children, child)
+    }
+    left._size += moved
+    right._size -= moved
+    _put(_children, position, left)
+    _put(_children, position + 1, right)
+  }
+
+  // Joins a child, the key after it, and the next child.
+  fn _merge(position: Int): Unit = {
+    vl left = _takeChild(position)
+    vl right = _removeAt(_children, position + 1)
+    _push(left._keys, _removeAt(_keys, position))
+    for (key : right._keys) _push(left._keys, key)
+    _push(left._values, _removeAt(_values, position))
+    for (value : right._values) _push(left._values, value)
+    for (child : right._children) _push(left._children, child)
+    left._size += right._size + 1
+    _put(_children, position, left)
+  }
+}
+
+// Moves the last element to an earlier position, and those behind it up.
+fn _moveLastTo[T](items: Array[T], position: Int): Unit = {
+  mt from = items.size - 1
+  if (position < from) {
+    vl moving = _take(items, from)
+    while (from > position) {
+      _put(items, from, _take(items, from - 1))
+      from -= 1
+    }
+    _put(items, position, moving)
+  }
+}
+
+fn _removeAt[T](items: Array[T], position: Int): T = {
+  vl result = _take(items, position)
+  _move(items, items, position + 1, items.size, position)
+  _resize(items, items.size - 1)
+  result
+}
+
+// Moves the elements from 'start' on to a new array.
+fn _cutOff[T](items: Array[T], start: Int): Array[T] = {
+  vl count = items.size - start
+  vl result = _room[T](count * 2)
+  _resize(result, count)
+  _move(items, result, start, items.size, 0)
+  _resize(items, start)
+  result
+}
+
+fn _emptyTree[K, V](): _Tree[K, V] = _Tree(_room[K](0), _room[V](0), _room[_Tree[K, V]](0), 0)
+
+// The same tree if nothing else refers to it, or else a copy, which shares its children.
+fn _ownedTree[K, V](tree: _Tree[K, V]): _Tree[K, V] = if (_isOnly(tree)) tree else tree._copied
+
+// These two change the tree, so nothing else can refer to it.
+fn _stored[K, V](tree: _Tree[K, V], key: K, value: V): _Tree[K, V] =
+  if (tree._keys.size < _largestNode) {
+    tree._store(key, value)
+    tree
+  }
+  else {
+    vl size = tree._size
+    mt children = _room[_Tree[K, V]](2)
+    _push(children, tree)
+    vl root = _Tree(_room[K](1), _room[V](1), children, size)
+    root._splitChild(0)
+    root._store(key, value)
+    root
+  }
+
+fn _removed[K, V](tree: _Tree[K, V], key: K): _Tree[K, V] = {
+  tree._remove(key)
+  if (tree._keys.size == 0 && !tree._isLeaf) _get(tree._children, 0) else tree
+}
+
+// Makes a tree from keys that are in order and different from each other.
+fn _treeOf[K, V](keys: Array[K], values: Array[V]): _Tree[K, V] = {
+  // One more than the entries that a tree of this height can have.
+  mt room = _largestNode.toLong + 1
+  while (room <= keys.size.toLong) room *= _largestNode.toLong + 1
+  _treeOfPart(keys, values, 0, keys.size, room)
+}
+
+fn _treeOfPart[K, V](keys: Array[K], values: Array[V], start: Int, end: Int, room: Long): _Tree[K, V] = {
+  vl below = room / (_largestNode.toLong + 1)
+  if (below == 1L) _Tree(_part(keys, start, end), _part(values, start, end), _room[_Tree[K, V]](0), end - start)
+  else {
+    // Each child takes one entry more than it keeps, for the key behind it. The last one has none.
+    vl total = (end - start).toLong + 1
+    vl count = (total + below - 1) / below
+    mt ownKeys = _room[K](count.toInt)
+    mt ownValues = _room[V](count.toInt)
+    mt children = _room[_Tree[K, V]](count.toInt)
+    mt first = start
+    for (i : 1 to count.toInt) {
+      vl last = start + (total * i.toLong / count).toInt - 1
+      _push(children, _treeOfPart(keys, values, first, last, below))
+      if (last < end) {
+        _push(ownKeys, _get(keys, last))
+        _push(ownValues, _get(values, last))
+      }
+      first = last + 1
+    }
+    _Tree(ownKeys, ownValues, children, end - start)
+  }
+}
+
+// Something for each entry from 'start' up to 'end', cut short at the ends.
+fn _entriesOf[K, V, T](tree: _Tree[K, V], start: Int, end: Int, make: (K, V) => T): Array[T] = {
+  vl first = if (start < 0) 0 else start
+  vl last = if (end > tree._size) tree._size else end
+  vl count = if (first < last) last - first else 0
+  vl result = _room[T](count)
+  _resize(result, count)
+  if (count > 0) tree._fill(result, first, last, make)
+  result
+}
+
+fn _partOfTree[K, V](tree: _Tree[K, V], start: Int, end: Int): _Tree[K, V] =
+  if (start <= 0 && end >= tree._size) tree
+  else _treeOf(_entriesOf(tree, start, end, (key, _) => key), _entriesOf(tree, start, end, (_, value) => value))
+
+fn _entryOrNone[K, V](tree: _Tree[K, V], index: Int): (K, V)+ =
+  if (index < 0 || index >= tree._size) None else Some(tree._entry(index))
+
+// The position of the last key that is this one or before it, or -1.
+fn _lastUpTo[K, V](tree: _Tree[K, V], key: K): Int = {
+  vl index = tree._countBefore(key)
+  if (index < tree._size && !_less(key, tree._entry(index)[0])) index else index - 1
+}
+
+// Of several pairs with the same key, the last one counts.
+fn _sortedTreeOf[K, V](pairs: Array[(K, V)]): _Tree[K, V] = {
+  mt isRising = true
+  mt index = 1
+  while (isRising && index < pairs.size) {
+    isRising = _less(_get(pairs, index - 1)[0], _get(pairs, index)[0])
+    index += 1
+  }
+  vl items = if (isRising) pairs else _copy(pairs)
+  if (!isRising) {
+    if (_hasRank[K]()) _sortNumbers(items, pair => _rank(pair[0]), false, false)
+    else _sort(items, (a, b) => _less(a[0], b[0]))
+  }
+  mt keys = _room[K](items.size)
+  mt values = _room[V](items.size)
+  for ((key, value) : items) {
+    if (keys.size > 0 && !_less(_get(keys, keys.size - 1), key)) _set(values, values.size - 1, value)
+    else {
+      _push(keys, key)
+      _push(values, value)
+    }
+  }
+  _treeOf(keys, values)
+}
+
+fn _sortedMapOf[K, V](pairs: Array[(K, V)]): SortedMap[K, V] = SortedMap(_sortedTreeOf(pairs))
+fn _sortedSetOf[T](items: Array[T]): SortedSet[T] = {
+  mt isRising = true
+  mt index = 1
+  while (isRising && index < items.size) {
+    isRising = _less(_get(items, index - 1), _get(items, index))
+    index += 1
+  }
+  vl sorted = if (isRising) items else items.sorted
+  mt keys = _room[T](sorted.size)
+  mt values = _room[Unit](sorted.size)
+  for (x : sorted) if (keys.size == 0 || _less(_get(keys, keys.size - 1), x)) {
+    _push(keys, x)
+    _push(values, ())
+  }
+  SortedSet(_treeOf(keys, values))
+}
+
+record SortedMap[K, out V](_tree: _Tree[K, V]) extends _Collection[(K, V)], _Sorted[K] {
+  fn size: Int = _tree._size
+  fn _expected: Int = _tree._size
+  fn isEmpty: Boolean = _tree._size == 0
+  fn _fresh: Array[(K, V)] = _entriesOf(_tree, 0, size, (key, value) => (key, value))
+  fn [](key: K): V = _tree._find(key) match {
+    case Some(value) => value
+    case None        => _fail("there is no key '$key'")
+  }
+  fn get(key: K): V+ = _tree._find(key)
+  fn contains(key: K): Boolean = _tree._find(key).nonEmpty
+  fn keys: SortedSet[K] = {
+    vl keys = _entriesOf(_tree, 0, size, (key, _) => key)
+    SortedSet(_treeOf(keys, Array.fill(keys.size, ())))
+  }
+  fn values: Vector[V] = Vector(_entriesOf(_tree, 0, size, (_, value) => value))
+
+  fn updated(key: K, value: V): SortedMap[K, V] = {
+    vl tree = _ownedTree(_tree)
+    SortedMap(_stored(tree, key, value))
+  }
+
+  fn append(pair: (K, V)): SortedMap[K, V] = updated(pair[0], pair[1])
+
+  fn +(other: _Items[(K, V)]): SortedMap[K, V] =
+    if (isEmpty) _sortedMapOf(other._array)
+    else {
+      mt tree = _ownedTree(_tree)
+      for ((key, value) : other._array) tree = _stored(tree, key, value)
+      SortedMap(tree)
+    }
+
+  fn removed(key: K): SortedMap[K, V] =
+    if (!contains(key)) this
+    else {
+      vl tree = _ownedTree(_tree)
+      SortedMap(_removed(tree, key))
+    }
+
+  // By key
+
+  fn from(key: K): SortedMap[K, V] = drop(rank(key))
+  fn until(key: K): SortedMap[K, V] = take(rank(key))
+  fn between(start: K, end: K): SortedMap[K, V] = SortedMap(_partOfTree(_tree, rank(start), rank(end)))
+  fn atOrBefore(key: K): (K, V)+ = _entryOrNone(_tree, _lastUpTo(_tree, key))
+  fn atOrAfter(key: K): (K, V)+ = _entryOrNone(_tree, rank(key))
+
+  // By position
+
+  fn rank(key: K): Int = _tree._countBefore(key)
+  fn entryAt(index: Int): (K, V) = _tree._entry(_position(index, size))
+  fn headOption: (K, V)+ = _entryOrNone(_tree, 0)
+  fn last: (K, V) = if (isEmpty) _fail("'last' needs at least one element") else _tree._entry(size - 1)
+  fn take(count: Int): SortedMap[K, V] = SortedMap(_partOfTree(_tree, 0, count))
+  fn drop(count: Int): SortedMap[K, V] = SortedMap(_partOfTree(_tree, count, size))
+  fn tail: SortedMap[K, V] = if (isEmpty) _fail("'tail' needs at least one element") else drop(1)
+  fn takeWhile(f: ((K, V)) => Boolean): SortedMap[K, V] = take(_countWhile(f))
+  fn dropWhile(f: ((K, V)) => Boolean): SortedMap[K, V] = drop(_countWhile(f))
+  fn _countWhile(f: ((K, V)) => Boolean): Int = {
+    mt result = 0
+    while (result < size && f(_tree._entry(result))) result += 1
+    result
+  }
+
+  fn filter(f: ((K, V)) => Boolean): SortedMap[K, V] = {
+    vl pairs = for (pair : _fresh if f(pair)) yield pair
+    _sortedMapOf(pairs)
+  }
+
+  fn partition(f: ((K, V)) => Boolean): (SortedMap[K, V], SortedMap[K, V]) = {
+    mt fitting = _room[(K, V)](0)
+    mt others = _room[(K, V)](0)
+    for (pair : this) if (f(pair)) _push(fitting, pair) else _push(others, pair)
+    (_sortedMapOf(fitting), _sortedMapOf(others))
+  }
+
+  fn _write(name: String): Unit = {
+    printch(name)
+    printch('(')
+    mt isFirst = true
+    for ((key, value) : this) {
+      if (isFirst) isFirst = false
+      else printch(", ")
+      printch(key)
+      printch(" -> ")
+      printch(value)
+    }
+    printch(')')
+  }
+}
+
+record SortedSet[T](_tree: _Tree[T, Unit]) extends _Collection[T], _Sorted[T] {
+  fn size: Int = _tree._size
+  fn _expected: Int = _tree._size
+  fn isEmpty: Boolean = _tree._size == 0
+  fn _fresh: Array[T] = _entriesOf(_tree, 0, size, (value, _) => value)
+  fn contains(value: T): Boolean = _tree._find(value).nonEmpty
+  fn toSortedSet: SortedSet[T] = this
+
+  fn append(value: T): SortedSet[T] = {
+    vl tree = _ownedTree(_tree)
+    SortedSet(_stored(tree, value, ()))
+  }
+
+  fn +(other: _Items[T]): SortedSet[T] =
+    if (isEmpty) _sortedSetOf(other._array)
+    else {
+      mt tree = _ownedTree(_tree)
+      for (x : other._array) tree = _stored(tree, x, ())
+      SortedSet(tree)
+    }
+
+  fn removed(value: T): SortedSet[T] =
+    if (!contains(value)) this
+    else {
+      vl tree = _ownedTree(_tree)
+      SortedSet(_removed(tree, value))
+    }
+
+  // The elements that are in both.
+  fn intersect(other: _Items[T]): SortedSet[T] = {
+    vl common = for (x : other._array if contains(x)) yield x
+    _sortedSetOf(common)
+  }
+
+  // Without the elements of the other one.
+  fn diff(other: _Items[T]): SortedSet[T] = {
+    mt tree = _ownedTree(_tree)
+    for (x : other._array) if (tree._find(x).nonEmpty) tree = _removed(tree, x)
+    SortedSet(tree)
+  }
+
+  fn isSubsetOf(other: _Items[T]): Boolean = intersect(other).size == size
+
+  // By value
+
+  fn from(value: T): SortedSet[T] = drop(rank(value))
+  fn until(value: T): SortedSet[T] = take(rank(value))
+  fn between(start: T, end: T): SortedSet[T] = SortedSet(_partOfTree(_tree, rank(start), rank(end)))
+  fn atOrBefore(value: T): T+ = _elementOrNone(_lastUpTo(_tree, value))
+  fn atOrAfter(value: T): T+ = _elementOrNone(rank(value))
+  fn _elementOrNone(index: Int): T+ = if (index < 0 || index >= size) None else Some(_tree._entry(index)[0])
+
+  // By position
+
+  fn rank(value: T): Int = _tree._countBefore(value)
+  fn elementAt(index: Int): T = _tree._entry(_position(index, size))[0]
+  fn headOption: T+ = _elementOrNone(0)
+  fn last: T = if (isEmpty) _fail("'last' needs at least one element") else _tree._entry(size - 1)[0]
+  fn minOption: T+ = _elementOrNone(0)
+  fn maxOption: T+ = _elementOrNone(size - 1)
+  fn take(count: Int): SortedSet[T] = SortedSet(_partOfTree(_tree, 0, count))
+  fn drop(count: Int): SortedSet[T] = SortedSet(_partOfTree(_tree, count, size))
+  fn tail: SortedSet[T] = if (isEmpty) _fail("'tail' needs at least one element") else drop(1)
+  fn takeWhile(f: T => Boolean): SortedSet[T] = take(_countWhile(f))
+  fn dropWhile(f: T => Boolean): SortedSet[T] = drop(_countWhile(f))
+  fn _countWhile(f: T => Boolean): Int = {
+    mt result = 0
+    while (result < size && f(_tree._entry(result)[0])) result += 1
+    result
+  }
+
+  fn filter(f: T => Boolean): SortedSet[T] = {
+    vl fitting = for (x : _fresh if f(x)) yield x
+    _sortedSetOf(fitting)
+  }
+
+  fn partition(f: T => Boolean): (SortedSet[T], SortedSet[T]) = {
+    mt fitting = _room[T](0)
+    mt others = _room[T](0)
+    for (x : this) if (f(x)) _push(fitting, x) else _push(others, x)
+    (_sortedSetOf(fitting), _sortedSetOf(others))
   }
 }
 

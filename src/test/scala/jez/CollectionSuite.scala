@@ -353,6 +353,16 @@ class CollectionSuite extends ProgramChecks:
   )
 
   testBody(
+    "compare the elements of sets",
+    """vl a = Set(1, 2, 3)
+      |vl b = MtSet(3, 4)
+      |print("${a.intersect(b)} ${b.intersect(a)} ${a.intersect(List(2, 2, 9))} ${a.intersect(Nil)}")
+      |print("${a.diff(b)} ${b.diff(a)} ${a.diff(a)} ${a.diff(1 to 2)} $a $b")
+      |print("${a.isSubsetOf(1 to 5)} ${a.isSubsetOf(b)} ${Set(3).isSubsetOf(b)} ${b.isSubsetOf(List(3, 4, 4))} ${Set[Int]().isSubsetOf(b)}")
+      |print(a.isSubsetOf(List(1, 1, 2)))""".stripMargin
+  )("Set(3) MtSet(3) Set(2) Set()", "Set(1, 2) MtSet(4) Set() Set(3) Set(1, 2, 3) MtSet(3, 4)", "true false true true true", "false")
+
+  testBody(
     "change a collection while going through it",
     """vl xs = MtVector("a", "b")
       |for (x : xs) if (xs.size < 5) xs.add(x + "!")

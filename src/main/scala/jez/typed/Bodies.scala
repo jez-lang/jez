@@ -598,7 +598,7 @@ private final class Bodies(
         Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadValue(value, tpe))
       }
       def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported)).map(data => Meaning.Create(data.cases.head))
-      def collection = types.get(name).filter(data => (DataType.creatable(data) || (data eq DataType.MtPriorityQueue)) && !typer.isLibrary).map(Meaning.NewCollection(_))
+      def collection = types.get(name).filter(data => (DataType.writable(data) || (data eq DataType.MtPriorityQueue)) && !typer.isLibrary).map(Meaning.NewCollection(_))
       def isOwnCase = types.values.exists(data => data.isEnum && !data.isLibrary && data.findCase(name).isDefined)
       def libraryCase =
         if isOwnCase then None
@@ -743,9 +743,13 @@ private final class Bodies(
         .orElse(Option.when(name == "copy" && definition.isRecord && !definition.isLibrary)(Meaning.Copy(receiver, data)))
   }
 
+  /** Whether a record of the library has fields that only the library uses. */
+  private def hidesContent(record: DataType): Boolean =
+    record.isLibrary && (!record.isImported || record.cases.head.parameters.exists(_.variable.name.startsWith("_")))
+
   /** Whether a program can't use a member of a type of the library. */
   private def isHidden(definition: DataType, name: String): Boolean =
-    definition.isLibrary && !typer.isLibrary && (name.startsWith("_") || (definition eq DataType.Dataset) && !Datasets.visible(name) || DataType.unordered(definition) && Bodies.needsPositions(name))
+    definition.isLibrary && !typer.isLibrary && (name.startsWith("_") || (definition eq DataType.Dataset) && !Datasets.visible(name) || definition.isUnordered && Bodies.needsPositions(name))
 
   private def variable(name: String, span: Span, entry: Entry): Option[Variable] = entry match
     case Entry.Defined(variable) => Some(variable)
@@ -1087,6 +1091,9 @@ private final class Bodies(
       case "_toMap" =>
         val array = value(0)
         Some(Expr.FromArray(array, Type.Same(Type.Data(DataType.Map, List(Type.Unit, Type.Unit)), element(array))))
+      case "_toSortedMap" =>
+        val array = value(0)
+        Some(Expr.FromArray(array, Type.Same(Type.Data(DataType.SortedMap, List(Type.Unit, Type.Unit)), element(array))))
       case _ => None
 
   /** The text that a string with values in it stands for. */
@@ -1204,7 +1211,7 @@ private final class Bodies(
         tpe match
           case Type.Same(container, element) if element.known.isInstanceOf[Type.Param] =>
             container.known match
-              case Type.Data(DataType.Map | DataType.MtMap | DataType.Text, _) | Type.String =>
+              case Type.Data(DataType.Map | DataType.MtMap | DataType.SortedMap | DataType.Text, _) | Type.String =>
                 errors.notYet(s"collecting values of the type parameter '${element.show}' from ${container.show}", span)
               case _ => ()
           case _ => ()
@@ -1334,10 +1341,10 @@ private final class Bodies(
       val element = function.owner.filter(owner => (owner eq DataType.Collection) || (owner eq DataType.Option)).map(owner => replacements(owner.typeParams.head))
       for tpe <- if sortsBy then own else element if tpe.known != Type.Unknown do
         name match
-          case "sorted" | DataType.MtPriorityQueue.name | "min" | "max" | "minOption" | "maxOption" if !isOrdered(tpe) =>
+          case "sorted" | DataType.MtPriorityQueue.name | "min" | "max" | "minOption" | "maxOption" | "toSortedSet" if !isOrdered(tpe) =>
             wrong(s"${tpe.show} doesn't extend Ordered[${tpe.show}]")
           case "sum" if !tpe.isNumber => wrong(s"${tpe.show} is not a number")
-          case "toMap" if !Members.dataOf(tpe).exists(_.definition eq DataType.tuple(2)) => wrong(s"${tpe.show} is not a pair")
+          case "toMap" | "toSortedMap" if !Members.dataOf(tpe).exists(_.definition eq DataType.tuple(2)) => wrong(s"${tpe.show} is not a pair")
           case "distinct"                                                                => typer.checkKey(tpe, span)
           case "contains" | "indexOf" if Members.holdsFunction(tpe)                      => errors.report("functions can't be compared", span)
           case _                                                                         => ()
@@ -1362,11 +1369,15 @@ private final class Bodies(
     val typeParams = dataCase.definition.typeParams
     val typeArgs = typeArguments(dataCase.name, typeParams, written, span)
     typer.checkRequirements(typeParams, typeArgs, typeParams.zip(typeArgs).toMap, span)
+    typer.checkKeys(dataCase.definition, typeArgs, span)
     useHint(Type.Data(dataCase.definition, typeArgs), hint)
-    val typedArgs = args.fold(Nil) {
-      arguments(dataCase.name, dataCase.parameters, dataCase.fieldTypes(typeArgs), _, Some(dataCase.name), span, scope)
-    }
-    Expr.Create(dataCase, typeArgs, typedArgs)
+    // What is inside a type of the library is hidden here too.
+    val isInside = (parameter: Parameter) => dataCase.definition.isLibrary && !typer.isLibrary && parameter.name.startsWith("_")
+    val (params, fieldTypes) = dataCase.parameters.zip(dataCase.fieldTypes(typeArgs)).filterNot((parameter, _) => isInside(parameter)).unzip
+    val typedArgs = args.fold(Nil)(arguments(dataCase.name, params, fieldTypes, _, Some(dataCase.name), span, scope))
+    if dataCase.parameters.exists(parameter => isInside(parameter) && !parameter.hasDefault) then
+      errors.report(s"a ${dataCase.name} can't be created like this", span)
+    Expr.Create(dataCase, typeArgs, typedArgs, span)
 
   /** Types the arguments of a call. `needsAll` is the name to use when one
     * without a default is missing, or empty if they can all be left out.
@@ -1758,7 +1769,7 @@ private final class Bodies(
     val found = path match
       case List(single) =>
         val own = scope.owner.filter(_.isEnum).flatMap(_.findCase(single))
-        caseOf(matched, single).orElse(own).orElse(types.get(single).filter(data => data.isRecord && !data.isLibrary).map(_.cases.head))
+        caseOf(matched, single).orElse(own).orElse(types.get(single).filter(data => data.isRecord && !hidesContent(data)).map(_.cases.head))
       case List(typeName, caseName) => types.get(typeName).filter(_.isEnum).flatMap(_.findCase(caseName))
       case _                        => None
     if found.isEmpty then
@@ -1766,6 +1777,8 @@ private final class Bodies(
         case (_, List(single)) if types.get(single).exists(data => data.isLibrary && !data.isImported) => errors.notYet(s"a pattern with '$single'", span)
         case (_, List(single)) if types.get(single).exists(data => data.isClass || data.isTrait) =>
           errors.report(s"'$single' can't be taken apart, because it isn't a record or a case. Write 'case x: $single'", span)
+        case (_, List(single)) if types.get(single).exists(data => data.isImported && data.isRecord) =>
+          errors.report(s"'$single' can't be taken apart, because its content is hidden", span)
         case (Type.Data(definition, _), List(single)) if definition.isEnum =>
           errors.report(s"'${definition.name}' has no case '$single'", span)
         case (_, List(single)) => undefined(single, Some(matched), span): Unit

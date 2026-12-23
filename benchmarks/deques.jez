@@ -1,0 +1,30 @@
+// Visits a tree breadth first, then keeps a limited queue of recent values.
+import jez.collections.MtDeque
+
+fn round(seed: Int): Long = {
+  vl nodes = MtDeque[Int]()
+  nodes.add(1)
+  mt sum = 0L
+  while (nodes.nonEmpty) {
+    vl node = nodes.removeHead()
+    sum += (node + seed).toLong
+    if (node < 262144) {
+      nodes.add(node * 2)
+      nodes.add(node * 2 + 1)
+    }
+  }
+
+  vl recent = MtDeque[Int](1024)
+  for (i : 0 until 400000) {
+    vl value = (i + seed) % 4096
+    if (i % 3 == 0) recent.addFirst(value) else recent.add(value)
+    if (i % 8 == 0) sum += recent.head.toLong + recent.last.toLong
+  }
+  while (recent.nonEmpty) {
+    sum += recent.removeHead().toLong
+    sum -= recent.removeLast().toLong
+  }
+  sum
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

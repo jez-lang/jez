@@ -1,0 +1,36 @@
+// Finds the shortest paths from one vertex to all others in a graph.
+import jez.collections.MtKeyedQueue
+
+fn round(seed: Int): Int = {
+  vl size = 20000
+  mt x = seed + 1
+  vl targets = Array.fill(size * 6, 0)
+  vl costs = Array.fill(size * 6, 0)
+  for (i : 0 until size) {
+    for (edge : 0 until 6) {
+      vl index = i * 6 + edge
+      x = x * 1103515245 + 12345
+      targets[index] = if (edge == 0) (i + 1) % size else (x >>> 8) % size
+      x = x * 1103515245 + 12345
+      costs[index] = 1 + (x >>> 8) % 100
+    }
+  }
+  vl distances = Array.fill(size, 2147483647)
+  vl queue = MtKeyedQueue[Int, Int]()
+  distances[0] = 0
+  queue[0] = 0
+  while (queue.nonEmpty) {
+    vl (node, distance) = queue.removeHead()
+    for (index : node * 6 until node * 6 + 6) {
+      vl next = targets[index]
+      vl total = distance + costs[index]
+      if (total < distances[next]) {
+        distances[next] = total
+        queue[next] = total
+      }
+    }
+  }
+  distances.sum
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

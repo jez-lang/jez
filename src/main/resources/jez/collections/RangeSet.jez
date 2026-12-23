@@ -1,0 +1,167 @@
+// A part of the package 'jez.collections'.
+
+// Everything in some spans. The tree has the end of each span under its start.
+// The spans are never empty, and there is a gap between any two of them. So each
+// content has only one form.
+record RangeSet[T](_tree: _Tree[T, T] = _emptyTree[T, T]()) extends _Collection[Span[T]], _Sorted[T] {
+  fn size: Int = _tree._size
+  fn _expected: Int = size
+  fn isEmpty: Boolean = size == 0
+  fn _fresh: Array[Span[T]] = _entriesOf(_tree, 0, size, (start, end) => Span(start, end))
+
+  fn headOption: Span[T]+ = _entryOrNone(_tree, 0).map((start, end) => Span(start, end))
+  fn last: Span[T] = {
+    if (isEmpty) _stop("'last' needs at least one element")
+    vl (start, end) = _tree._entry(size - 1)
+    Span(start, end)
+  }
+
+  fn contains(x: T): Boolean = spanAt(x).nonEmpty
+
+  // The span that something is in.
+  fn spanAt(x: T): Span[T]+ = _entryOrNone(_tree, _lastUpTo(_tree, x)) match {
+    case Some((start, end)) => if (_less(x, end)) Some(Span(start, end)) else None
+    case None               => None
+  }
+
+  // Whether all of a span is in this set.
+  fn covers(span: Span[T]): Boolean = {
+    _checkSpan(span)
+    span.isEmpty || (spanAt(span.start) match {
+      case Some(around) => !_less(around.end, span.end)
+      case None         => false
+    })
+  }
+
+  fn overlaps(span: Span[T]): Boolean = {
+    vl (first, end) = _entriesIn(_tree, span, end => end)
+    first < end
+  }
+
+  fn append(span: Span[T]): RangeSet[T] = {
+    vl tree = _ownedTree(_tree)
+    RangeSet(_withSpan(tree, span))
+  }
+
+  fn removed(span: Span[T]): RangeSet[T] = {
+    vl tree = _ownedTree(_tree)
+    RangeSet(_withoutPart(tree, span))
+  }
+
+  fn +(other: _Items[Span[T]]): RangeSet[T] = {
+    mt tree = _ownedTree(_tree)
+    for (span : other._array) tree = _withSpan(tree, span)
+    RangeSet(tree)
+  }
+
+  // What is in both.
+  fn intersect(other: _Items[Span[T]]): RangeSet[T] = {
+    mt tree = _emptyTree[T, T]()
+    for (span : other._array) {
+      vl (first, last) = _entriesIn(_tree, span, end => end)
+      for (i : first until last) {
+        vl (start, end) = _tree._entry(i)
+        tree = _withSpan(tree, Span(_later(start, span.start), _earlier(end, span.end)))
+      }
+    }
+    RangeSet(tree)
+  }
+
+  // Without what is in the other one.
+  fn diff(other: _Items[Span[T]]): RangeSet[T] = {
+    mt tree = _ownedTree(_tree)
+    for (span : other._array) tree = _withoutPart(tree, span)
+    RangeSet(tree)
+  }
+
+  fn isSubsetOf(other: _Items[Span[T]]): Boolean = {
+    vl all = RangeSet[T]() + other
+    forall(span => all.covers(span))
+  }
+
+  // The parts of a span that are not in this set.
+  fn gaps(within: Span[T]): RangeSet[T] = {
+    vl (first, last) = _entriesIn(_tree, within, end => end)
+    mt tree = _withSpan(_emptyTree[T, T](), within)
+    for (i : first until last) {
+      vl (start, end) = _tree._entry(i)
+      tree = _withoutPart(tree, Span(start, end))
+    }
+    RangeSet(tree)
+  }
+
+  fn filter(f: Span[T] => Boolean): RangeSet[T] = {
+    vl spans = for (span : _fresh if f(span)) yield span
+    RangeSet.from(spans)
+  }
+
+  fn partition(f: Span[T] => Boolean): (RangeSet[T], RangeSet[T]) = {
+    mt fitting = _emptyTree[T, T]()
+    mt others = _emptyTree[T, T]()
+    for (span : this) if (f(span)) fitting = _withSpan(fitting, span) else others = _withSpan(others, span)
+    (RangeSet(fitting), RangeSet(others))
+  }
+
+  object {
+    fn from[T](spans: _Items[Span[T]]): RangeSet[T] = RangeSet[T]() + spans
+  }
+}
+
+private fn _earlier[T](a: T, b: T): T = if (_less(b, a)) b else a
+private fn _later[T](a: T, b: T): T = if (_less(a, b)) b else a
+
+// The functions below are also for 'RangeMap', whose tree has more than the end
+// of a span under its start.
+
+// Which entries overlap a span: the position of the first one, and the one after the last.
+private fn _entriesIn[T, V](tree: _Tree[T, V], span: Span[T], endOf: V => T): (Int, Int) = {
+  _checkSpan(span)
+  if (span.isEmpty) (0, 0)
+  else {
+    vl next = tree._countBefore(span.start)
+    vl first = if (next > 0 && _less(span.start, endOf(tree._entry(next - 1)[1]))) next - 1 else next
+    (first, tree._countBefore(span.end))
+  }
+}
+
+// Both change the tree, so nothing else can refer to it.
+
+// Joins the span with those that it overlaps or touches.
+private fn _withSpan[T](tree: _Tree[T, T], span: Span[T]): _Tree[T, T] = {
+  _checkSpan(span)
+  if (span.isEmpty) tree
+  else {
+    mt start = span.start
+    mt end = span.end
+    mt result = tree
+    mt position = tree._countBefore(start)
+    if (position > 0 && !_less(tree._entry(position - 1)[1], start)) position -= 1
+    while (position < result._size && !_less(end, result._entry(position)[0])) {
+      vl (otherStart, otherEnd) = result._entry(position)
+      start = _earlier(start, otherStart)
+      end = _later(end, otherEnd)
+      result = _removed(result, otherStart)
+    }
+    _stored(result, start, end)
+  }
+}
+
+private fn _withoutPart[T](tree: _Tree[T, T], span: Span[T]): _Tree[T, T] =
+  _withoutSpan(tree, span, end => end, (_, end) => end)
+
+// Cuts a span out. 'withEnd' gives an entry another end.
+private fn _withoutSpan[T, V](tree: _Tree[T, V], span: Span[T], endOf: V => T, withEnd: (V, T) => V): _Tree[T, V] = {
+  vl (first, last) = _entriesIn(tree, span, endOf)
+  mt result = tree
+  mt position = first
+  for (_ : first until last) {
+    vl (start, value) = result._entry(position)
+    if (_less(start, span.start)) {
+      result = _stored(result, start, withEnd(value, span.start))
+      position += 1
+    }
+    else result = _removed(result, start)
+    if (_less(span.end, endOf(value))) result = _stored(result, span.end, value)
+  }
+  result
+}

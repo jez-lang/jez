@@ -1,0 +1,24 @@
+// Changes a map and looks up keys and values in both directions.
+import jez.collections.BiMap
+
+fn round(seed: Int): Int = {
+  mt numbers = BiMap[Int, Int]()
+  mt x = seed
+  for (i : 0 until 100000) {
+    x = (x * 1309 + 13849) % 65536
+    vl key = x % 10000
+    numbers = numbers.updated(key, key * 2 + i / 10000 % 2)
+    if (i % 5 == 0) numbers = numbers.removed((key + 1) % 10000)
+  }
+  vl inverse = numbers.inverse
+  mt sum = numbers.size
+  for (key : 0 until 10000) {
+    if (numbers.contains(key)) {
+      vl value = numbers[key]
+      sum += value + inverse[value]
+    }
+  }
+  sum
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

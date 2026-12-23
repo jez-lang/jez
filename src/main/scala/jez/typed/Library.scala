@@ -3,67 +3,169 @@ package jez.typed
 import java.nio.charset.StandardCharsets.UTF_8
 
 import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-import jez.syntax.{Parser, Source, Sources}
+import jez.syntax.{Import, Parser, Source, SourceError, Sources}
+import jez.typed.Typer.LibraryFile
 
 /** The part of jez that is written in jez. Every program can use what is in
-  * `library.jez` without an import. The packages have a file each. Only what a program calls is compiled into it.
+  * `library.jez` without an import. The packages have files of their own, which
+  * are only read when a program imports them. The code of a function is only
+  * checked when a program calls it, and only then is it compiled into the program.
   *
   * Names that start with `_` are for the library itself, so programs can't use them.
   */
-final class Library private[typed] (
-    types: Map[String, DataType],
-    functions: Map[String, Signature],
-    private[typed] val packages: Map[List[String], Typer],
-    everything: List[Signature]
-):
+final class Library private (core: LibraryFile):
 
   /** The types that programs can name. */
-  val visibleTypes: Map[String, DataType] = types.filter((name, _) => !name.startsWith("_") && name != DataType.Option.name)
+  val visibleTypes: Map[String, DataType] = core.types.filter((name, _) => !name.startsWith("_") && name != DataType.Option.name)
+
+  def function(name: String): Signature = core.functions(name)
 
   /** The names in a package that programs can import, and whether they are private. Empty if there is no such package. */
-  def definitions(path: List[String]): Option[Map[String, Boolean]] = packages.get(path).map(_.definitions)
+  def definitions(path: List[String]): Option[Map[String, Boolean]] =
+    Option(filesIn(path)).filter(_.nonEmpty).map(_.flatMap(_.definitions).toMap)
 
-  def function(name: String): Signature = functions(name)
+  /** The packages that something has imported so far. */
+  private val packages = mutable.LinkedHashMap.empty[List[String], Library.Package]
+  private val stops = mutable.Map.empty[Set[List[String]], Stops]
 
-  /** The names of the functions and methods that can stop the program. They get the
-    * place of their call, so that the message can name a line of the program and
-    * not one of the library.
-    */
-  val stopping: Set[String] =
-    val found = mutable.Set.empty[String]
-    def stops(part: Any): Boolean = part match
-      case Expr.Builtin(Operation.Stop | Operation.StopAt | Operation.Fail | Operation.Add | Operation.TooBig(_), _, _) => true
-      case call: Expr.Call    => found(call.function.name) || call.receiver.exists(stops) || call.args.exists(stops)
-      case _: (DataType | Signature | DataCase | Variable | Type) => false
-      case parts: Iterable[?] => parts.exists(stops)
-      case part: Product      => part.productIterator.exists(stops)
-      case _                  => false
-    var before = -1
-    while found.size != before do
-      before = found.size
-      for function <- everything if stops(function.body) do found += function.name
-    found.toSet
+  private[typed] def filesIn(path: List[String]): List[LibraryFile] = Library.synchronized {
+    if Library.packageFiles.contains(path) && !packages.contains(path) then load(path)
+    packages.get(path).toList.flatMap(_.files)
+  }
+
+  /** Reads a package together with those that it imports, because they can import each other. */
+  private def load(path: List[String]): Unit =
+    val parsed = mutable.LinkedHashMap.empty[List[String], List[ProgramFile]]
+    val waiting = mutable.Queue(path)
+    def importsOf(files: List[ProgramFile]) = files.flatMap(_.tree.statements).collect { case one: Import => one.path }.distinct
+    while waiting.nonEmpty do
+      val next = waiting.dequeue()
+      if !parsed.contains(next) && !packages.contains(next) then
+        parsed(next) = Library.packageFiles(next).map(Library.parse(_, next))
+        waiting ++= importsOf(parsed(next))
+    // The compiled program tells definitions apart by their package, also private ones.
+    for (path, files) <- parsed do
+      val names = files.flatMap(_.tree.definitions.keys)
+      val twice = names.diff(names.distinct)
+      if twice.nonEmpty then throw IllegalStateException(s"two files of '${path.mkString(".")}' define ${twice.mkString(", ")}")
+    val checked = Typer.library(parsed.values.flatten.toList, core :: packages.values.flatMap(_.files).toList, Library.fail).groupBy(_.path)
+    for (path, files) <- parsed do packages(path) = Library.Package(checked(path), importsOf(files))
+
+  /** Tells what can stop a program that imports these packages. */
+  def stopsWith(imported: List[List[String]]): Stops = Library.synchronized {
+    val needed = mutable.LinkedHashSet.empty[List[String]]
+    def add(path: List[String]): Unit = if filesIn(path).nonEmpty && needed.add(path) then packages(path).imports.foreach(add)
+    imported.foreach(add)
+    stops.getOrElseUpdate(needed.toSet, Stops((core :: needed.toList.flatMap(packages(_).files)).flatMap(_.signatures)))
+  }
+
+  /** Checks all code of the library, for the tests. */
+  def checkAll(): Unit =
+    val files = core :: Library.packageFiles.keys.toList.flatMap(filesIn)
+    for file <- files; signature <- file.signatures do signature.body: Unit
+
+/** Finds the functions and methods of the library that can stop the program.
+  * They get the place of their call, so that the message can name a line of the
+  * program and not one of the library. `signatures` are those that the program could reach.
+  */
+final class Stops private[typed] (signatures: List[Signature]):
+
+  /** A function, or a class whose objects are created. */
+  private type Part = Signature | DataType
+
+  private val methodsByName = signatures.filter(_.self.isDefined).groupBy(_.name)
+  private val decided = mutable.Map.empty[Part, Boolean]
+
+  def canStop(function: Signature): Boolean = function.isLibrary && Library.synchronized(decide(function))
+
+  /** Whether creating an object can stop the program. */
+  def canStop(definition: DataType): Boolean = definition.isLibrary && Library.synchronized(decide(definition))
+
+  /** Whether code of the library can stop the program. */
+  def canStop(code: Expr): Boolean = Library.synchronized {
+    val uses = Uses(code)
+    uses.stops || uses.parts.exists(decide)
+  }
+
+  /** Looks only at what `start` uses, because reading code means that it must be checked. */
+  private def decide(start: Part): Boolean =
+    val used = mutable.LinkedHashMap.empty[Part, Set[Part]]
+    val waiting = mutable.Queue(start)
+    def spread(): Unit =
+      val found = used.collect { case (part, parts) if !decided.contains(part) && parts.exists(decided.getOrElse(_, false)) => part }.toList
+      for part <- found do decided(part) = true
+      if found.nonEmpty then spread()
+    while waiting.nonEmpty && !decided.contains(start) do
+      val part = waiting.dequeue()
+      if !used.contains(part) then
+        if !decided.contains(part) then
+          val uses = Uses(codeOf(part))
+          used(part) = uses.parts.toSet
+          if uses.stops then decided(part) = true else waiting ++= uses.parts
+        if decided.getOrElse(part, false) then spread()
+    // Nothing that is left leads to something that stops.
+    if !decided.contains(start) then for part <- used.keys if !decided.contains(part) do decided(part) = false
+    decided(start)
+
+  private def codeOf(part: Part): Any = part match
+    case function: Signature  => function.body
+    case definition: DataType => definition.constructor.map(made => (made.before, made.after))
+
+  /** What some code calls and creates, and whether it can stop the program by itself. */
+  private final class Uses(code: Any):
+    var stops = false
+    val parts = mutable.LinkedHashSet.empty[Part]
+    visit(code)
+
+    private def visit(part: Any): Unit = part match
+      case Expr.Builtin(Operation.Stop | Operation.StopAt | Operation.Fail | Operation.Add | Operation.TooBig(_), _, _) => stops = true
+      case call: Expr.Call =>
+        parts += call.function
+        parts ++= behind(call.function)
+        call.receiver.foreach(visit)
+        call.args.foreach(visit)
+      case Expr.Create(dataCase, _, args, _) =>
+        parts += dataCase.definition
+        args.foreach(visit)
+      case _: (DataType | Signature | DataCase | Variable | Type) => ()
+      case parts: Iterable[?] => parts.foreach(visit)
+      case part: Product      => part.productIterator.foreach(visit)
+      case _                  => ()
+
+  /** A call of a trait's method can lead to any type that extends the trait. */
+  private def behind(function: Signature): List[Signature] = function.owner.filter(_.isTrait).toList.flatMap { owner =>
+    methodsByName.getOrElse(function.name, Nil).filter(_.owner.exists(one => Members.ancestors(one.self).exists(_.definition eq owner)))
+  }
 
 object Library:
-  private val files = List(
-    "library.jez" -> Nil,
-    "io.jez" -> List("jez", "io"),
-    "math.jez" -> List("jez", "math"),
-    "precise.jez" -> List("jez", "math", "precise"),
-    "vector.jez" -> List("jez", "math", "vector")
-  )
 
-  lazy val standard: Library =
-    val sources = files.map(_._1).foldLeft(List.empty[Source]) { (before, name) =>
-      val text = String(Using.resource(getClass.getResourceAsStream(s"/jez/$name"))(_.readAllBytes()), UTF_8)
-      before :+ Source(name, text, before.lastOption.fold(0)(_.next))
-    }
-    val (broken, parsed) = sources.zip(files.map(_._2)).partitionMap { (source, path) =>
-      Parser.parse(source.text, source.start).map(ProgramFile(_, path.mkString("."), path))
-    }
-    val checked = if broken.isEmpty then Typer.library(parsed) else Left(broken)
-    checked match
-      case Right(library) => library
-      case Left(errors)   => throw IllegalStateException(errors.map(Sources(sources).render).mkString("\n\n"))
+  private final class Package(val files: List[LibraryFile], val imports: List[List[String]])
+
+  /** The files of each package. Every `packages.txt` on the class path counts,
+    * so the tests can have packages of their own.
+    */
+  private lazy val packageFiles: Map[List[String], List[String]] =
+    val lists = getClass.getClassLoader.getResources("jez/packages.txt").asScala.toList
+    val lines = lists.flatMap(list => String(Using.resource(list.openStream())(_.readAllBytes()), UTF_8).linesIterator)
+    lines.map(_.trim).filter(_.nonEmpty).distinct.sorted.map { line =>
+      val Array(path, file) = line.split(" +"): @unchecked
+      path.split('.').toList -> file
+    }.groupMap(_._1)(_._2)
+
+  /** The files that have been read. */
+  private val sources = mutable.ListBuffer.empty[Source]
+
+  private def parse(file: String, path: List[String]): ProgramFile =
+    val text = String(Using.resource(getClass.getResourceAsStream(s"/jez/$file"))(_.readAllBytes()), UTF_8)
+    val source = Source(file, text, sources.lastOption.fold(0)(_.next))
+    sources += source
+    Parser.parse(text, source.start).fold(error => fail(List(error)), ProgramFile(_, path.mkString("."), path))
+
+  /** An error in the library is one of the compiler. */
+  private def fail(errors: List[SourceError]): Nothing =
+    throw IllegalStateException(errors.map(Sources(sources.toList).render).mkString("\n\n"))
+
+  lazy val standard: Library = synchronized(Library(Typer.library(List(parse("library.jez", Nil)), Nil, fail).head))

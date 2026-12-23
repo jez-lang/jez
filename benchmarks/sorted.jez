@@ -1,0 +1,27 @@
+// Adds to sorted maps, finds and removes keys, and goes through them in order.
+fn round(seed: Int): Int = {
+  vl names = Array.tabulate(2000) { i => "name${i * 7919 % 2003}" }
+  mt numbers = SortedMap[Int, Int]()
+  mt words = SortedMap[String, Int]()
+  mt x = seed
+  for (i : 0 until 50000) {
+    x = (x * 1309 + 13849) % 65536
+    numbers = numbers.updated(x, i)
+    vl name = names[x % 2000]
+    words = words.updated(name, words.get(name).getOrElse(0) + 1)
+  }
+  mt sum = 0
+  for (i : 0 until 50000) {
+    x = (x * 1309 + 13849) % 65536
+    numbers.atOrAfter(x) match {
+      case Some((key, value)) => sum += key ^ value
+      case None               => ()
+    }
+    if (i % 2 == 0) numbers = numbers.removed(x)
+  }
+  for ((key, value) : numbers) sum = sum * 31 + (key ^ value)
+  for ((name, count) : words) sum = sum * 31 + name.size + count
+  sum
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

@@ -1,0 +1,26 @@
+// Builds a graph with 20,000 vertices, searches it, puts it in layers, and finds a cheap path.
+import jez.graph.Graph
+
+fn round(seed: Int): Long = {
+  vl size = 20000
+  mt x = seed
+  mt graph = Graph.directed((1 until size).map(i => (i - 1, i)))
+  for (i : 0 until 60000) {
+    x = (x * 1309 + 13849) % 65536
+    vl from = x % (size - 300)
+    graph = graph.addEdge(from, from + 1 + i % 299)
+  }
+  vl layers = graph.layers match {
+    case Ok(all) => all.size
+    case Err(_)  => 0
+  }
+  vl cost = graph.cheapestPath(0, size - 1, (a, b) => 1 + (a ^ b) % 100) match {
+    case Some(path) => path.cost
+    case None       => 0
+  }
+  mt sum = 0L
+  for ((vertex, i) : graph.breadthFirst(0).zipWithIndex) sum += (vertex ^ i).toLong
+  sum + layers.toLong * 31L + cost.toLong + graph.stronglyConnected.size.toLong
+}
+
+fn main(): Unit = for (i : 0 until 40) print(round(i))

@@ -30,22 +30,39 @@ object Typer:
     val typers = files.zipWithIndex.map((file, index) => Typer(file, isMain = index == 0, shared, Some(Library.standard)))
     define(typers, shared)
     val main = typers.head.main()
-    main.map(Program(_)).filter(_ => shared.errors.count == 0).toRight(shared.errors.all)
+    val imported = files.flatMap(_.tree.statements).collect { case one: Import if one.path.head == "jez" => one.path }.distinct
+    main.map(Program(_, imported)).filter(_ => shared.errors.count == 0).toRight(shared.errors.all)
 
-  /** Checks the files of the library, whose definitions fill in those of `DataType`. The first one needs no import. */
-  private[typed] def library(files: List[ProgramFile]): Either[List[SourceError], Library] =
+  /** Checks files of the library, which can use what is in `others`. The file
+    * without a package fills in the definitions of `DataType`. The code of most
+    * functions is only checked when something reads it, so `fail` can also be called later.
+    */
+  private[typed] def library(files: List[ProgramFile], others: List[LibraryFile], fail: List[SourceError] => Nothing): List[LibraryFile] =
     val shared = Shared()
-    val typers = files.zipWithIndex.map((file, index) => Typer(file, isMain = index == 0, shared, None))
-    define(typers, shared)
-    val everything = typers.flatMap(typer => typer.ownFunctions.values ++ typer.ownTypes.values.flatMap(_.methods.values))
-    def library = Library(typers.head.types, typers.head.functions, typers.tail.map(typer => typer.file.path -> typer).toMap, everything)
-    if shared.errors.count == 0 then Right(library) else Left(shared.errors.all)
+    shared.fail = fail
+    val typers = files.map(file => Typer(file, isMain = file.path.isEmpty, shared, None))
+    define(typers, shared, others.map(_.typer))
+    if shared.errors.count > 0 then fail(shared.errors.all)
+    typers.map(LibraryFile(_))
+
+  /** A checked file of the library. */
+  private[typed] final class LibraryFile(private[Typer] val typer: Typer):
+    def path: List[String] = typer.file.path
+    def types: Map[String, DataType] = typer.ownTypes
+    def functions: Map[String, Signature] = typer.ownFunctions
+
+    /** The names that other files can use, and whether they are private. */
+    def definitions: Map[String, Boolean] = typer.definitions
+
+    /** All functions and methods. */
+    def signatures: List[Signature] =
+      functions.values.toList ++ types.values.flatMap(data => data.methods.values ++ data.companion.values)
 
   /** Files can refer to each other in a circle, so each step goes through all of them. */
-  private def define(typers: List[Typer], shared: Shared): Unit =
+  private def define(typers: List[Typer], shared: Shared, others: List[Typer] = Nil): Unit =
     typers.foreach(_.declareTypes())
     typers.foreach(_.declareValues())
-    typers.foreach(_.findNames(typers))
+    typers.foreach(_.findNames(others ++ typers))
     typers.foreach(_.fillInParents())
     typers.foreach(_.rejectCircles())
     typers.foreach(_.fillInTypes())
@@ -55,8 +72,7 @@ object Typer:
     for check <- shared.later.toList do check()
     for complete <- shared.constructors.values.toList do complete()
     for complete <- shared.values.values.toList do complete()
-    // A check can lead to others.
-    while shared.atEnd.nonEmpty do shared.atEnd.remove(0)()
+    shared.finish()
 
   /** What the files of a program have in common. */
   private[typed] final class Shared:
@@ -67,6 +83,12 @@ object Typer:
 
     /** What can only be checked once every open type is known. */
     val atEnd = ListBuffer.empty[() => Unit]
+
+    /** Runs the checks in `atEnd`, which can lead to others. */
+    def finish(): Unit = while atEnd.nonEmpty do atEnd.remove(0)()
+
+    /** Reports errors in the library, which stop the compiler. */
+    var fail: List[SourceError] => Nothing = errors => throw IllegalStateException(errors.mkString("\n"))
 
     /** Checks the body of a class. Something else can need the type of a field earlier. */
     val constructors = mutable.LinkedHashMap.empty[DataType, () => Unit]
@@ -151,7 +173,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   private def findNames(typers: List[Typer]): Unit =
     val own = ownTypes.keySet ++ ownValues.keySet ++ fileFunctions.map(_.name)
     def originsIn(path: List[String]) =
-      for typer <- typers.filter(_.file.path == path) ++ standard.flatMap(_.packages.get(path)); (name, isPrivate) <- typer.definitions if !isPrivate || path == file.path
+      for typer <- typers.filter(_.file.path == path) ++ standard.toList.flatMap(_.filesIn(path).map(_.typer)); (name, isPrivate) <- typer.definitions if !isPrivate || path == file.path
       yield Origin(typer, name)
     def grouped(found: List[(String, Origin)]) = found.distinct.groupMap(_._1)(_._2)
 
@@ -177,9 +199,10 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       found <- originsIn(one.path) if !listed.contains(found.name)
     yield found.name -> found
 
-    // The packages of the library can use the rest of it.
-    val nearby = if isLibrary && file.path.nonEmpty then originsIn(Nil) else originsIn(file.path)
-    outside = grouped(nearby.map(found => found.name -> found))
+    // The packages of the library can use what needs no import too.
+    val everywhere = if isLibrary && file.path.nonEmpty then originsIn(Nil) else Nil
+    outside = grouped(everywhere.map(found => found.name -> found))
+      ++ grouped(originsIn(file.path).map(found => found.name -> found))
       ++ grouped(all) ++ named.filterNot(one => isBuiltIn(one._1)).groupMapReduce(_._1)(one => List(one._2))((first, _) => first) -- own
     types = standard.fold(Map.empty)(_.visibleTypes) -- outside.keys
       ++ (for case (name, List(found)) <- outside; data <- found.typer.ownTypes.get(found.name) yield name -> data)
@@ -278,7 +301,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
         parents: List[syntax.Type],
         members: List[syntax.Statement]
     ) =
-      val known = if isLibrary then DataType.known.find(_.name == name) else None
+      val known = if isLibrary && isMain then DataType.known.find(_.name == name) else None
       Some(DataSource(known.getOrElse(DataType(name, openTypeParams(typeParams), kind, isLibrary, origin)), typeParams, cases, parents, members, statement.span))
 
     statement match
@@ -572,7 +595,18 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     later += { () =>
       val locals = signature.parameters.map(p => p.name -> Entry.Defined(p.variable)).toMap
       val scope = scopeFor(place, typeNames).copy(names = locals, self = signature.self, ending = Some(Ending(Some(signature.result))))
-      for body <- function.body do signature.body = bodies.complete(body, signature.result, scope)
+      for body <- function.body do
+        def checked = bodies.complete(body, signature.result, scope)
+        // How an object is stored depends on whether a method reads a parameter without `vl` or `mt`.
+        val isNeeded = signature.owner.exists(_.fields.exists(_.access == Access.Unmarked))
+        if !isLibrary || isNeeded then signature.body = checked
+        else
+          signature.checkBodyLater { () =>
+            val result = checked
+            shared.finish()
+            if errors.count > 0 then shared.fail(errors.all)
+            result
+          }
     }
     signature
 
@@ -610,6 +644,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     case syntax.Type.Named(List("_SameText"), List(element)) if isLibrary => Type.Same(Type.String, typeOf(element, typeNames))
     case syntax.Type.Named(List("_ToMap"), List(element)) if isLibrary =>
       Type.Same(Type.Data(DataType.Map, List(Type.Unit, Type.Unit)), typeOf(element, typeNames))
+    case syntax.Type.Named(List("_ToSortedMap"), List(element)) if isLibrary =>
+      Type.Same(Type.Data(DataType.SortedMap, List(Type.Unit, Type.Unit)), typeOf(element, typeNames))
     case syntax.Type.Named(List(name), args) if types.contains(name) =>
       val data = types(name)
       val typeArgs = args.map(typeOf(_, typeNames))
@@ -638,9 +674,17 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       Type.Function(params.map(typeOf(_, typeNames)), typeOf(result, typeNames))
     case syntax.Type.Optional(value) => Type.option(typeOf(value, typeNames))
 
-  /** Reports later if the keys of a map or the elements of a set can't be told apart by their content. */
+  /** Reports later if the keys of a map or the elements of a set can't be told apart by their content, or have no order. */
   def checkKeys(data: DataType, args: List[Type], span: Span): Unit =
-    if DataType.hashed(data) && !isLibrary then whenKnown(checkKey(args.head, span))
+    if !isLibrary then
+      for parent <- Members.ancestors(Type.Data(data, args)) do
+        if parent.definition eq DataType.Keyed then whenKnown(checkKey(parent.args.head, span))
+        else if parent.definition eq DataType.Sorted then
+          whenKnown {
+            val key = parent.args.head
+            if key.known != Type.Unknown && !bodies.isOrdered(key) then
+              errors.report(s"${key.show} can't be what a ${data.name} is sorted by, because it doesn't extend Ordered[${key.show}]", span)
+          }
 
   def checkKey(tpe: Type, span: Span): Unit =
     for reason <- keyProblem(tpe) do errors.report(s"${tpe.show} can't be the key of a map or an element of a set, because $reason", span)
@@ -650,7 +694,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   private def keyProblem(tpe: Type): Option[String] =
     def problem(tpe: Type): Option[String] = tpe.known match
       case _: Type.Function => Some("functions can't be compared")
-      case Type.Data(data, _) if DataType.changeable(data) => Some(s"the content of ${tpe.show} can change")
+      case Type.Data(data, _) if data.isChangeable => Some(s"the content of ${tpe.show} can change")
       case Type.Data(data, _) if !data.isLibrary && data.methods.contains("==") => Some(s"${tpe.show} has its own '=='")
       case Type.Data(data, args) if data.isLibrary => args.flatMap(problem).headOption
       case _ => None
