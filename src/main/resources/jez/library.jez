@@ -474,6 +474,7 @@ trait _Collection[out T] {
   fn toArray: Array[T] = _fresh
   fn toSet: Set[T] = _setOf(_toArray)
   fn toMap: _ToMap[T] = _toMap(_toArray)
+  fn toDataset: Dataset[T] = _datasetOf(_toArray)
 
   // 'xs[start:end:step]', with Python's rules.
   fn _slice(start: Int+, end: Int+, step: Int+): _Same[T] = {
@@ -1699,3 +1700,677 @@ fn _character_is_letter(character: Char): Boolean = _native
 fn _character_is_space(character: Char): Boolean = _native
 fn _character_upper(character: Char): Char = _native
 fn _character_lower(character: Char): Char = _native
+
+// Datasets
+
+// The rows of a dataset, stored by column. There is an array for each field of
+// 'T', or only one if 'T' is not a record or a tuple. The compiler knows how to
+// make, read and fill the columns: '_columns[T](room)', '_row(columns, i)',
+// '_putRow(columns, i, value)', '_resizeColumns(columns, size)', and
+// '_copyRows(from, rows, start, size, to, target)', which leaves out 'rows' to
+// copy neighboring rows.
+record _Columns[T]()
+
+// Up to 1024 rows, which go through a chain together. They are the ones from
+// '_start' on in '_columns', or in what '_rows' chooses from them if it isn't empty.
+// '_isShared' tells that all batches of the chain have the same columns.
+record _Batch[T](_columns: _Columns[T], _rows: Array[Int], _start: Int, _size: Int, _isShared: Boolean) {
+  fn _isDense: Boolean = _rows.size == 0
+  fn _at(index: Int): Int = if (_isDense) _start + index else _get(_rows, _start + index)
+}
+
+// A chain of steps that runs only when something needs the rows. '_run' hands
+// them to a function in batches, for as long as that returns true.
+class Dataset[T](vl _run: (_Batch[T] => Boolean) => Unit) extends _Collection[T] {
+  fn _filter(f: (_Columns[T], Int) => Boolean): Dataset[T] = {
+    vl run = _run
+    Dataset(next => run(batch => _pass(_chosen(batch, f), next)))
+  }
+
+  fn _map[B](f: (_Columns[T], Int) => B): Dataset[B] = {
+    vl run = _run
+    Dataset(next => run(batch => next(_mapped(batch, f))))
+  }
+
+  fn _sortedWith[K](key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Dataset[T] = {
+    vl run = _run
+    Dataset(next => {
+      vl all = _choose(run)
+      _scanRows(all._columns, _sortedRows(all, key, isBefore), next)
+    })
+  }
+
+  fn _groupedBy[K](key: (_Columns[T], Int) => K): _Grouped[K, T] = _Grouped(_run, batch => _keysIn(batch, key))
+
+  // '_map' with windows. 'prepare' gets all rows, and 'f' what it returns.
+  fn _mapWith[W, B](prepare: (_Columns[T], Int) => W, f: (_Columns[T], Int, W) => B): Dataset[B] = {
+    vl run = _run
+    Dataset(next => {
+      vl all = _gather(run)
+      vl columns = all._columns
+      vl windows = prepare(columns, all._size)
+      _scan(columns, all._size, batch => next(_mapped(batch, (rows, i) => f(rows, i, windows))))
+    })
+  }
+
+  // Runs the chain and keeps the rows.
+  fn collect(): Dataset[T] = {
+    vl all = _gather(_run)
+    vl columns = all._columns
+    vl size = all._size
+    Dataset(next => _scan(columns, size, next))
+  }
+
+  fn toVector: Vector[T] = Vector(_toArray)
+  fn toArray: Array[T] = _toArray
+  fn _fresh: Array[T] = _toArray
+
+  fn _toArray: Array[T] = {
+    vl result = MtVector(_room[T](0))
+    _run(batch => {
+      vl columns = batch._columns
+      for (i : 0 until batch._size) _push(result._items, _row(columns, batch._at(i)))
+      true
+    })
+    result._items
+  }
+
+  fn size: Int = {
+    vl result = _Count(0)
+    _run(batch => {
+      result._value += batch._size
+      true
+    })
+    result._value
+  }
+
+  fn isEmpty: Boolean = headOption match {
+    case Some(_) => false
+    case None    => true
+  }
+
+  fn headOption: T+ = {
+    vl first = take(1)._toArray
+    if (first.size == 0) None else Some(_get(first, 0))
+  }
+
+  fn take(count: Int): Dataset[T] = {
+    vl run = _run
+    Dataset(next =>
+      if (count > 0) {
+        vl left = _Count(count)
+        run(batch => {
+          vl size = if (batch._size < left._value) batch._size else left._value
+          left._value -= size
+          next(_Batch(batch._columns, batch._rows, batch._start, size, batch._isShared)) && left._value > 0
+        })
+      }
+    )
+  }
+}
+
+class _Count(mt _value: Int)
+
+fn _pass[T](batch: _Batch[T], next: _Batch[T] => Boolean): Boolean = if (batch._size == 0) true else next(batch)
+
+// The rows of a batch that 'f' accepts.
+fn _chosen[T](batch: _Batch[T], f: (_Columns[T], Int) => Boolean): _Batch[T] = {
+  vl columns = batch._columns
+  vl start = batch._start
+  vl size = batch._size
+  vl chosen = _room[Int](size)
+  mt count = 0
+  if (batch._isDense) {
+    for (row : start until start + size) {
+      _put(chosen, count, row)
+      if (f(columns, row)) count += 1
+    }
+  }
+  else {
+    vl rows = batch._rows
+    for (i : start until start + size) {
+      vl row = _get(rows, i)
+      _put(chosen, count, row)
+      if (f(columns, row)) count += 1
+    }
+  }
+  _resize(chosen, count)
+  _Batch(columns, chosen, 0, count, batch._isShared)
+}
+
+fn _mapped[T, B](batch: _Batch[T], f: (_Columns[T], Int) => B): _Batch[B] = {
+  vl columns = batch._columns
+  vl start = batch._start
+  vl size = batch._size
+  vl result = _columns[B](size)
+  if (batch._isDense) for (i : 0 until size) _putRow(result, i, f(columns, start + i))
+  else {
+    vl rows = batch._rows
+    for (i : 0 until size) _putRow(result, i, f(columns, _get(rows, start + i)))
+  }
+  _resizeColumns(result, size)
+  _Batch(result, _room[Int](0), 0, size, false)
+}
+
+fn _keysIn[T, K](batch: _Batch[T], key: (_Columns[T], Int) => K): Array[K] = {
+  mt result = _room[K](batch._size)
+  vl columns = batch._columns
+  for (i : 0 until batch._size) _push(result, key(columns, batch._at(i)))
+  result
+}
+
+// Hands on neighboring rows.
+fn _scan[T](columns: _Columns[T], size: Int, next: _Batch[T] => Boolean): Unit = {
+  vl none = _room[Int](0)
+  mt start = 0
+  mt goesOn = true
+  while (goesOn && start < size) {
+    vl count = if (size - start < 1024) size - start else 1024
+    goesOn = next(_Batch(columns, none, start, count, true))
+    start += count
+  }
+}
+
+fn _scanRows[T](columns: _Columns[T], rows: Array[Int], next: _Batch[T] => Boolean): Unit = {
+  vl size = rows.size
+  mt start = 0
+  mt goesOn = true
+  while (goesOn && start < size) {
+    vl count = if (size - start < 1024) size - start else 1024
+    goesOn = next(_Batch(columns, rows, start, count, true))
+    start += count
+  }
+}
+
+// All rows of a chain.
+class _Gathered[T](mt _columns: _Columns[T], mt _size: Int, mt _capacity: Int) {
+  fn _makeRoom(size: Int): Unit = if (size > _capacity) {
+    vl capacity = if (size > _capacity * 2) size else _capacity * 2
+    vl larger = _columns[T](capacity)
+    _copyRows(_columns, 0, _size, larger, 0)
+    _resizeColumns(larger, _size)
+    _columns = larger
+    _capacity = capacity
+  }
+
+  fn _addRow(row: T): Unit = {
+    _makeRoom(_size + 1)
+    vl columns = _columns
+    _putRow(columns, _size, row)
+    _size += 1
+    _resizeColumns(columns, _size)
+  }
+
+  fn _add(batch: _Batch[T]): Unit = {
+    vl size = _size + batch._size
+    _makeRoom(size)
+    vl columns = _columns
+    if (batch._isDense) _copyRows(batch._columns, batch._start, batch._size, columns, _size)
+    else _copyRows(batch._columns, batch._rows, batch._start, batch._size, columns, _size)
+    _resizeColumns(columns, size)
+    _size = size
+  }
+}
+
+fn _gather[T](run: (_Batch[T] => Boolean) => Unit): _Gathered[T] = {
+  vl result = _Gathered(_columns[T](0), 0, 0)
+  run(batch => {
+    result._add(batch)
+    true
+  })
+  result
+}
+
+// All rows of a chain, as the indexes of rows in some columns. This only copies
+// the columns if they differ between the batches.
+class _Chosen[T](vl _columns: _Columns[T], vl _rows: Array[Int])
+
+class _Choosing[T](mt _columns: _Columns[T], mt _rows: Array[Int], vl _others: _Gathered[T]) {
+  fn _add(batch: _Batch[T]): Unit =
+    if (batch._isShared) {
+      if (_rows.size == 0) _columns = batch._columns
+      for (i : 0 until batch._size) _push(_rows, batch._at(i))
+    }
+    else _others._add(batch)
+}
+
+fn _choose[T](run: (_Batch[T] => Boolean) => Unit): _Chosen[T] = {
+  vl result = _Choosing(_columns[T](0), _room[Int](0), _Gathered(_columns[T](0), 0, 0))
+  run(batch => {
+    result._add(batch)
+    true
+  })
+  vl others = result._others
+  if (others._size == 0) _Chosen(result._columns, result._rows)
+  else _Chosen(others._columns, Array.tabulate(others._size) { i => i })
+}
+
+fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Array[Int] = {
+  vl columns = all._columns
+  vl pairs = for (row : all._rows) yield (key(columns, row), row)
+  _sort(pairs, (a, b) => isBefore(a[0], b[0]))
+  for (pair : pairs) yield pair[1]
+}
+
+// Reading CSV files
+
+record _CsvError(message: String) extends Error
+
+// Makes a dataset of a file. 'names' and 'types' describe the fields of 'T'.
+// 'make' reads the current row, and gets the place of each field in it.
+fn _readCsv[T](
+  path: String,
+  delimiter: String = ",",
+  header: Boolean = true,
+  nullValue: String = "",
+  ignoreInvalidRows: Boolean = false,
+  names: Array[String],
+  types: Array[String],
+  make: Array[Int] => T
+): Result[Dataset[T], Error] =
+  if (delimiter.isEmpty || delimiter.contains("\"") || delimiter.contains("\n") || delimiter.contains("\r"))
+    Err(_CsvError("the delimiter can't be empty or have quotes or line breaks in it"))
+  else {
+    vl problem = _csv_open(path, delimiter, nullValue)
+    if (problem.nonEmpty) Err(_CsvError("can't read '$path': $problem"))
+    else {
+      vl rows = _Gathered(_columns[T](0), 0, 0)
+      vl error = _readRows(path, header, ignoreInvalidRows, names, types, make, rows)
+      _csv_close()
+      if (error.nonEmpty) Err(_CsvError(error))
+      else {
+        vl columns = rows._columns
+        vl size = rows._size
+        Ok(Dataset(next => _scan(columns, size, next)))
+      }
+    }
+  }
+
+// Returns what is wrong, or an empty string.
+fn _readRows[T](
+  path: String,
+  header: Boolean,
+  ignoreInvalidRows: Boolean,
+  names: Array[String],
+  types: Array[String],
+  make: Array[Int] => T,
+  rows: _Gathered[T]
+): String = {
+  vl places = Array.tabulate(names.size) { i => i }
+  mt width = names.size
+  mt error = ""
+  if (header) {
+    width = _csv_next()
+    if (width == -1) error = "$path is empty, but needs a header"
+    else if (width < 0) error = "$path:${_csv_line()}: a quote is not closed or has text behind it"
+    else {
+      vl found = Array.tabulate(width) { i => _csv_text(i) }
+      for (i : 0 until names.size) {
+        vl place = found._positionOf(_get(names, i))
+        if (place < 0 && error.isEmpty) error = "$path:${_csv_line()}: the header has no column '${_get(names, i)}'"
+        _set(places, i, place)
+      }
+    }
+  }
+  mt goesOn = error.isEmpty
+  while (goesOn) {
+    vl count = _csv_next()
+    if (count == -1) goesOn = false
+    else {
+      mt problem = ""
+      if (count == -2) problem = "a quote is not closed or has text behind it"
+      else if (count != width) problem = "expected $width values, found $count"
+      else {
+        vl row = make(places)
+        vl failed = _csv_failed()
+        if (failed < 0) rows._addRow(row)
+        else {
+          vl field = places._positionOf(failed)
+          problem = "'${_csv_text(failed)}' in the column '${_get(names, field)}' is not ${_get(types, field)}"
+        }
+      }
+      if (problem.nonEmpty && !ignoreInvalidRows) {
+        error = "$path:${_csv_line()}: $problem"
+        goesOn = false
+      }
+    }
+  }
+  error
+}
+
+// Written in C, in 'csv.c'. They work on the file that is open.
+
+fn _csv_open(path: String, delimiter: String, nullValue: String): String = _native
+fn _csv_close(): Unit = _native
+fn _csv_next(): Int = _native
+fn _csv_line(): Int = _native
+fn _csv_failed(): Int = _native
+fn _csv_is_null(field: Int): Boolean = _native
+fn _csv_text(field: Int): String = _native
+fn _csv_whole(field: Int, bits: Int): Long = _native
+fn _csv_decimal(field: Int): Double = _native
+fn _csv_boolean(field: Int): Boolean = _native
+fn _csv_character(field: Int): Char = _native
+
+fn _datasetOf[T](items: Array[T]): Dataset[T] = {
+  vl size = items.size
+  vl columns = _columns[T](size)
+  for (i : 0 until size) _putRow(columns, i, _get(items, i))
+  _resizeColumns(columns, size)
+  Dataset(next => _scan(columns, size, next))
+}
+
+// The result of 'groupBy'. '_keys' gives the key of each row in a batch.
+class _Grouped[K, T](_run: (_Batch[T] => Boolean) => Unit, _keys: _Batch[T] => Array[K]) {
+  fn toMap: Map[K, Vector[T]] = {
+    vl groups = _newTable[K, MtVector[T]](0)
+    vl keys = _keys
+    _run(batch => {
+      vl columns = batch._columns
+      vl found = keys(batch)
+      for (i : 0 until batch._size) {
+        vl key = _get(found, i)
+        vl index = groups._find(key)
+        vl row = _row(columns, batch._at(i))
+        if (index < 0) {
+          vl group = MtVector(_room[T](1))
+          group.add(row)
+          groups._put(key, group)
+        }
+        else _get(groups._values, index).add(row)
+      }
+      true
+    })
+    mt values = _room[Vector[T]](groups._values.size)
+    for (group : groups._values) _push(values, Vector(group._items))
+    Map(_Table(groups._groups, groups._keys, values, groups._lastGroup))
+  }
+
+  // Gives each key with its result. 'first' starts the state of a group with its
+  // first row, 'update' adds another row, and 'finish' makes the result.
+  fn _aggregate[A, R](first: (_Columns[T], Int) => A, update: (A, _Columns[T], Int) => A, finish: (K, A) => R): Dataset[(K, R)] = {
+    vl run = _run
+    vl keys = _keys
+    Dataset(next => {
+      vl groups = _newTable[K, A](0)
+      run(batch => {
+        vl columns = batch._columns
+        vl found = keys(batch)
+        for (i : 0 until batch._size) {
+          vl key = _get(found, i)
+          vl row = batch._at(i)
+          vl index = groups._find(key)
+          if (index < 0) groups._put(key, first(columns, row))
+          else {
+            vl states = groups._values
+            _put(states, index, update(_take(states, index), columns, row))
+          }
+        }
+        true
+      })
+      vl found = groups._keys
+      vl states = groups._values
+      vl size = found.size
+      vl results = _columns[(K, R)](size)
+      for (i : 0 until size) {
+        vl key = _get(found, i)
+        _putRow(results, i, (key, finish(key, _get(states, i))))
+      }
+      _resizeColumns(results, size)
+      _scan(results, size, next)
+    })
+  }
+}
+
+// The rows of 'agg', without the keys that 'toMap' needs.
+fn _withoutKey[K, R](keyed: Dataset[(K, R)]): Dataset[R] = {
+  vl run = keyed._run
+  Dataset(next => run(batch => next(_Batch(_secondColumns(batch._columns), batch._rows, batch._start, batch._size, batch._isShared))))
+}
+
+fn _distinctOf[T](value: T): _Table[T, Boolean] = {
+  vl result = _newTable[T, Boolean](0)
+  result._put(value, true)
+  result
+}
+
+fn _distinctWith[T](found: _Table[T, Boolean], value: T): _Table[T, Boolean] = {
+  if (found._find(value) < 0) found._put(value, true)
+  found
+}
+
+fn _distinctCount[T](found: _Table[T, Boolean]): Int = found._keys.size
+
+// Joins
+
+// The rows with each key, as positions in the chosen ones. '_first' has the first
+// one, and '_next' the one after each, or -1.
+class _Lookup[K](_first: _Table[K, Int], vl _next: Array[Int]) {
+  fn _find(key: K): Int = {
+    vl index = _first._find(key)
+    if (index < 0) -1 else _get(_first._values, index)
+  }
+}
+
+fn _lookup[T, K](chosen: _Chosen[T], key: (_Columns[T], Int) => K): _Lookup[K] = {
+  vl columns = chosen._columns
+  vl rows = chosen._rows
+  vl first = _newTable[K, Int](0)
+  vl next = Array.fill(rows.size, -1)
+  mt i = rows.size - 1
+  while (i >= 0) {
+    vl value = key(columns, _get(rows, i))
+    vl index = first._find(value)
+    if (index < 0) first._put(value, i)
+    else {
+      _set(next, i, _get(first._values, index))
+      _set(first._values, index, i)
+    }
+    i -= 1
+  }
+  _Lookup(first, next)
+}
+
+// Pairs of rows that belong together. A right row can be -1 in 'leftJoin'.
+class _Matches(mt _left: Array[Int], mt _right: Array[Int]) {
+  fn _add(left: Int, right: Int): Unit = {
+    _push(_left, left)
+    _push(_right, right)
+  }
+
+  fn _clear(): Unit = {
+    _left = _room[Int](1024)
+    _right = _room[Int](1024)
+  }
+}
+
+fn _joined[T, U, K](
+  left: Dataset[T],
+  right: Dataset[U],
+  leftKey: (_Columns[T], Int) => K,
+  rightKey: (_Columns[U], Int) => K,
+  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+): Dataset[(T, U)] = {
+  vl run = left._run
+  Dataset(next => {
+    vl others = _choose(right._run)
+    vl lookup = _lookup(others, rightKey)
+    vl matches = _Matches(_room[Int](1024), _room[Int](1024))
+    vl goesOn = _Count(1)
+    run(batch => {
+      vl columns = batch._columns
+      mt i = 0
+      while (goesOn._value > 0 && i < batch._size) {
+        vl row = batch._at(i)
+        mt other = lookup._find(leftKey(columns, row))
+        while (other >= 0) {
+          vl found = _get(others._rows, other)
+          if (fits(columns, row, others._columns, found)) matches._add(row, found)
+          other = _get(lookup._next, other)
+        }
+        i += 1
+        if (matches._left.size >= 1024 || i == batch._size && matches._left.size > 0) {
+          vl pairs = _pairColumns(columns, matches._left, others._columns, matches._right)
+          if (!next(_Batch(pairs, _room[Int](0), 0, matches._left.size, false))) goesOn._value = 0
+          matches._clear()
+        }
+      }
+      goesOn._value > 0
+    })
+  })
+}
+
+fn _leftJoined[T, U, K](
+  left: Dataset[T],
+  right: Dataset[U],
+  leftKey: (_Columns[T], Int) => K,
+  rightKey: (_Columns[U], Int) => K,
+  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+): Dataset[(T, U+)] = {
+  vl run = left._run
+  Dataset(next => {
+    vl others = _choose(right._run)
+    vl lookup = _lookup(others, rightKey)
+    vl matches = _Matches(_room[Int](1024), _room[Int](1024))
+    vl goesOn = _Count(1)
+    run(batch => {
+      vl columns = batch._columns
+      mt i = 0
+      while (goesOn._value > 0 && i < batch._size) {
+        vl row = batch._at(i)
+        mt other = lookup._find(leftKey(columns, row))
+        mt isAlone = true
+        while (other >= 0) {
+          vl found = _get(others._rows, other)
+          if (fits(columns, row, others._columns, found)) {
+            matches._add(row, found)
+            isAlone = false
+          }
+          other = _get(lookup._next, other)
+        }
+        if (isAlone) matches._add(row, -1)
+        i += 1
+        if (matches._left.size >= 1024 || i == batch._size) {
+          vl size = matches._left.size
+          vl found = _columns[U+](size)
+          for (j : 0 until size) {
+            vl other = _get(matches._right, j)
+            _putRow(found, j, if (other < 0) None else Some(_row(others._columns, other)))
+          }
+          _resizeColumns(found, size)
+          vl pairs = _pairColumns(columns, matches._left, found, Array.tabulate(size) { j => j })
+          if (!next(_Batch(pairs, _room[Int](0), 0, size, false))) goesOn._value = 0
+          matches._clear()
+        }
+      }
+      goesOn._value > 0
+    })
+  })
+}
+
+// Windows
+
+// The order in which a window goes through all rows. '_starts' tells where a
+// partition starts, and '_changes' where a row differs from the one before it in
+// what the window is ordered by.
+class _Window(vl _rows: Array[Int], vl _starts: Array[Boolean], vl _changes: Array[Boolean])
+
+fn _window[T, P, O](
+  columns: _Columns[T],
+  size: Int,
+  partition: (_Columns[T], Int) => P,
+  order: (_Columns[T], Int) => O,
+  isBefore: (O, O) => Boolean
+): _Window = {
+  vl groups = _newTable[P, Boolean](0)
+  mt found = _room[(Int, O, Int)](size)
+  for (i : 0 until size) {
+    vl key = partition(columns, i)
+    vl known = groups._find(key)
+    vl group = if (known < 0) groups._keys.size else known
+    if (known < 0) groups._put(key, true)
+    _push(found, (group, order(columns, i), i))
+  }
+  _sort(found, (a, b) => a[0] < b[0] || a[0] == b[0] && isBefore(a[1], b[1]))
+  vl starts = Array.tabulate(size) { i => i == 0 || _get(found, i)[0] != _get(found, i - 1)[0] }
+  vl changes = Array.tabulate(size) { i => _get(starts, i) || isBefore(_get(found, i - 1)[1], _get(found, i)[1]) }
+  _Window(for (entry : found) yield entry[2], starts, changes)
+}
+
+fn _rowNumbers(window: _Window): Array[Int] = {
+  vl rows = window._rows
+  vl result = Array.fill(rows.size, 0)
+  mt number = 0
+  for (i : 0 until rows.size) {
+    number = if (_get(window._starts, i)) 1 else number + 1
+    _set(result, _get(rows, i), number)
+  }
+  result
+}
+
+fn _ranks(window: _Window): Array[Int] = {
+  vl rows = window._rows
+  vl result = Array.fill(rows.size, 0)
+  mt number = 0
+  mt rank = 0
+  for (i : 0 until rows.size) {
+    number = if (_get(window._starts, i)) 1 else number + 1
+    if (_get(window._changes, i)) rank = number
+    _set(result, _get(rows, i), rank)
+  }
+  result
+}
+
+// The value in the row before each one ('lag'), or in the row after it ('lead').
+fn _neighbors[T, V](columns: _Columns[T], window: _Window, value: (_Columns[T], Int) => V, isLead: Boolean): Array[V+] = {
+  vl rows = window._rows
+  vl size = rows.size
+  mt none: V+ = None
+  vl result = Array.fill(size, none)
+  for (i : 1 until size) {
+    if (!_get(window._starts, i)) {
+      vl before = _get(rows, i - 1)
+      vl after = _get(rows, i)
+      if (isLead) _set(result, before, Some(value(columns, after)))
+      else _set(result, after, Some(value(columns, before)))
+    }
+  }
+  result
+}
+
+// As in Spark, the result for a row covers its partition up to the last row that
+// is equal to it in the order.
+fn _windowAggregate[T, A, R](
+  columns: _Columns[T],
+  window: _Window,
+  first: (_Columns[T], Int) => A,
+  update: (A, _Columns[T], Int) => A,
+  finish: A => R
+): Array[R] = {
+  vl rows = window._rows
+  vl size = rows.size
+  vl results = _room[R](size)
+  vl states = _room[A](1)
+  mt start = 0
+  while (start < size) {
+    mt end = start
+    while (end < size && (end == start || !_get(window._changes, end))) {
+      vl row = _get(rows, end)
+      if (_get(window._starts, end)) {
+        vl state = first(columns, row)
+        if (states.size == 0) {
+          _put(states, 0, state)
+          _resize(states, 1)
+        }
+        else _set(states, 0, state)
+      }
+      else _put(states, 0, update(_take(states, 0), columns, row))
+      end += 1
+    }
+    vl result = finish(_get(states, 0))
+    for (i : start until end) _put(results, _get(rows, i), result)
+    start = end
+  }
+  _resize(results, size)
+  results
+}

@@ -186,13 +186,22 @@ object DataType:
   /** A part of a priority queue. */
   val Bucket: DataType = library("_Bucket", DataKind.Class, "T" -> Exact)
 
+  /** Rows that are stored by column, in a chain of steps that runs only when it is needed. */
+  val Dataset: DataType = library("Dataset", DataKind.Class, "T" -> Exact)
+
+  /** An array for each field of the rows. */
+  val Columns: DataType = library("_Columns", DataKind.Record, "T" -> Exact)
+
+  /** The result of `groupBy`. */
+  val Grouped: DataType = library("_Grouped", DataKind.Class, "K" -> Exact, "T" -> Exact)
+
   /** The methods of basic types. */
   val Text: DataType = library("_Text", DataKind.Record)
   val Character: DataType = library("_Character", DataKind.Record)
   val Whole: DataType = library("_Whole", DataKind.Record)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, MtPriorityQueue, Collection, Items, Table, Node, Bucket, Text, Character, Whole
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, MtPriorityQueue, Collection, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Text, Character, Whole
   )
 
   private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, Items, Text, Character, Whole)
@@ -203,7 +212,7 @@ object DataType:
   val hashed = scala.collection.immutable.Set(Map, Set, MtMap, MtSet)
 
   /** The collections that can be written with their elements, as in `List(1, 2)`. */
-  val creatable = scala.collection.immutable.Set(Array, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet)
+  val creatable = scala.collection.immutable.Set(Array, Dataset, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet)
 
   /** The collections whose content can change. */
   val changeable = scala.collection.immutable.Set(Array, MtList, MtVector, MtMap, MtSet, MtPriorityQueue)

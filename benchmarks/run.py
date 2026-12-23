@@ -30,6 +30,7 @@ PROGRAMS = {
     "sorting": "Sorting",
     "queues": "Queues",
     "results": "Results",
+    "datasets": "Datasets",
 }
 ROUNDS = 40
 REPEATS = 3
