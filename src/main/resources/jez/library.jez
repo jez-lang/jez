@@ -10,6 +10,27 @@ trait Ordered[in T] {
   fn compare(other: T): Int
 }
 
+// What 'jez.math' works with. Only the basic types extend these.
+trait _Number
+trait _Integer
+trait _Decimal
+
+// Whether a decimal is not a number.
+fn _isNaN[T](x: T): Boolean = {
+  vl value = _convert[Double](x)
+  value != value
+}
+
+// Stops the program if a function has no result, unless the input was already not a number.
+fn _answer[T](name: String, x: T, result: T): T = {
+  if (_isNaN(result) && !_isNaN(x)) _stop("'$name' has no result for $x")
+  result
+}
+fn _answers[T](name: String, x: T, y: T, result: T): T = {
+  if (_isNaN(result) && !_isNaN(x) && !_isNaN(y)) _stop("'$name' has no result for $x and $y")
+  result
+}
+
 enum Option[out T] {
   case Some(value: T)
   case None

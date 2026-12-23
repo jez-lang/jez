@@ -1,0 +1,212 @@
+function,kind,version,"ns per number, or as named"
+,machine,Intel(R) Xeon(R) Processor @ 2.10GHz; Ubuntu clang version 18.1.3 (1ubuntu1); glibc 2.39,
+sin,double,C library,17.85
+sin,double,exact,11.36
+sin,double,exact with FMA,7.87
+sin,float,C library,8.88
+sin,float,exact,5.23
+sin,float,exact with FMA,4.0
+cos,double,C library,16.43
+cos,double,exact,11.26
+cos,double,exact with FMA,8.06
+cos,float,C library,12.34
+cos,float,exact,11.65
+cos,float,exact with FMA,5.12
+tan,double,C library,19.25
+tan,double,exact,73.84
+tan,double,exact with FMA,42.44
+tan,float,C library,16.22
+tan,float,exact,8.33
+tan,float,exact with FMA,6.32
+asin,double,C library,17.22
+asin,double,exact,13.5
+asin,double,exact with FMA,13.65
+asin,float,C library,12.01
+asin,float,exact,8.27
+asin,float,exact with FMA,6.06
+acos,double,C library,21.27
+acos,double,exact,18.9
+acos,double,exact with FMA,14.95
+acos,float,C library,9.5
+acos,float,exact,6.65
+acos,float,exact with FMA,4.99
+atan,double,C library,10.6
+atan,double,exact,9.75
+atan,double,exact with FMA,25.02
+atan,float,C library,11.89
+atan,float,exact,8.03
+atan,float,exact with FMA,6.49
+exp,double,C library,5.78
+exp,double,exact,9.6
+exp,double,exact with FMA,5.04
+exp,float,C library,3.62
+exp,float,exact,6.01
+exp,float,exact with FMA,4.97
+exp2,double,C library,3.41
+exp2,double,exact,6.97
+exp2,double,exact with FMA,5.08
+exp2,float,C library,3.01
+exp2,float,exact,5.21
+exp2,float,exact with FMA,3.58
+exp10,double,C library,5.07
+exp10,double,exact,11.82
+exp10,double,exact with FMA,7.27
+exp10,float,C library,3.74
+exp10,float,exact,10.54
+exp10,float,exact with FMA,4.42
+expm1,double,C library,24.58
+expm1,double,exact,15.89
+expm1,double,exact with FMA,9.48
+expm1,float,C library,16.18
+expm1,float,exact,6.43
+expm1,float,exact with FMA,5.04
+log,double,C library,5.12
+log,double,exact,14.91
+log,double,exact with FMA,5.72
+log,float,C library,4.93
+log,float,exact,8.88
+log,float,exact with FMA,5.92
+log2,double,C library,6.26
+log2,double,exact,10.7
+log2,double,exact with FMA,8.53
+log2,float,C library,2.57
+log2,float,exact,3.3
+log2,float,exact with FMA,2.92
+log10,double,C library,7.99
+log10,double,exact,20.72
+log10,double,exact with FMA,5.58
+log10,float,C library,5.53
+log10,float,exact,3.65
+log10,float,exact with FMA,3.2
+log1p,double,C library,11.93
+log1p,double,exact,8.07
+log1p,double,exact with FMA,6.48
+log1p,float,C library,14.54
+log1p,float,exact,7.38
+log1p,float,exact with FMA,11.64
+cbrt,double,C library,20.63
+cbrt,double,exact,24.25
+cbrt,double,exact with FMA,13.12
+cbrt,float,C library,19.15
+cbrt,float,exact,7.2
+cbrt,float,exact with FMA,5.44
+sinh,double,C library,18.1
+sinh,double,exact,13.76
+sinh,double,exact with FMA,13.56
+sinh,float,C library,17.08
+sinh,float,exact,16.56
+sinh,float,exact with FMA,4.73
+cosh,double,C library,8.82
+cosh,double,exact,18.07
+cosh,double,exact with FMA,12.46
+cosh,float,C library,5.36
+cosh,float,exact,10.16
+cosh,float,exact with FMA,4.75
+tanh,double,C library,15.7
+tanh,double,exact,14.53
+tanh,double,exact with FMA,12.55
+tanh,float,C library,22.22
+tanh,float,exact,6.03
+tanh,float,exact with FMA,4.28
+asinh,double,C library,13.16
+asinh,double,exact,29.61
+asinh,double,exact with FMA,11.7
+asinh,float,C library,10.37
+asinh,float,exact,11.93
+asinh,float,exact with FMA,12.23
+acosh,double,C library,7.94
+acosh,double,exact,12.65
+acosh,double,exact with FMA,10.28
+acosh,float,C library,6.78
+acosh,float,exact,13.19
+acosh,float,exact with FMA,12.22
+atanh,double,C library,29.1
+atanh,double,exact,29.03
+atanh,double,exact with FMA,24.33
+atanh,float,C library,21.99
+atanh,float,exact,8.34
+atanh,float,exact with FMA,7.08
+erf,double,C library,22.07
+erf,double,exact,25.45
+erf,double,exact with FMA,11.07
+erf,float,C library,20.88
+erf,float,exact,9.54
+erf,float,exact with FMA,5.91
+erfc,double,C library,17.5
+erfc,double,exact,35.53
+erfc,double,exact with FMA,17.9
+erfc,float,C library,15.65
+erfc,float,exact,11.94
+erfc,float,exact with FMA,9.2
+tgamma,double,C library,68.97
+tgamma,double,exact,45.96
+tgamma,double,exact with FMA,44.58
+tgamma,float,C library,67.06
+tgamma,float,exact,29.29
+tgamma,float,exact with FMA,21.81
+lgamma,double,C library,16.16
+lgamma,double,exact,21.6
+lgamma,double,exact with FMA,16.87
+lgamma,float,C library,19.08
+lgamma,float,exact,14.17
+lgamma,float,exact with FMA,12.35
+sinpi,double,exact,13.68
+sinpi,double,exact with FMA,22.96
+sinpi,float,exact,6.38
+sinpi,float,exact with FMA,8.08
+cospi,double,exact,16.91
+cospi,double,exact with FMA,15.23
+cospi,float,exact,5.74
+cospi,float,exact with FMA,7.42
+tanpi,double,exact,14.53
+tanpi,double,exact with FMA,25.29
+tanpi,float,exact,8.85
+tanpi,float,exact with FMA,5.49
+pow,double,C library,16.51
+pow,double,exact,60.81
+pow,double,exact with FMA,22.31
+pow,float,C library,7.68
+pow,float,exact,24.3
+pow,float,exact with FMA,10.33
+atan2,double,C library,26.78
+atan2,double,exact,22.42
+atan2,double,exact with FMA,20.03
+atan2,float,C library,26.34
+atan2,float,exact,8.3
+atan2,float,exact with FMA,6.29
+hypot,double,C library,17.92
+hypot,double,exact,14.24
+hypot,double,exact with FMA,10.68
+hypot,float,C library,1.9
+hypot,float,exact,3.68
+hypot,float,exact with FMA,3.49
+sin,vector,narrow,4.9
+sin,vector,wide,2.69
+sin,vector,"wide, float",2.83
+sin,vector,largest error,1.0
+sin,vector,% not closest,3.06
+cos,vector,narrow,4.95
+cos,vector,wide,2.69
+cos,vector,"wide, float",2.72
+cos,vector,largest error,1.0
+cos,vector,% not closest,3.07
+exp,vector,narrow,2.39
+exp,vector,wide,1.46
+exp,vector,"wide, float",1.58
+exp,vector,largest error,1.0
+exp,vector,% not closest,9.8
+log,vector,narrow,2.94
+log,vector,wide,2.03
+log,vector,"wide, float",2.11
+log,vector,largest error,1.0
+log,vector,% not closest,1.99
+tanh,vector,narrow,3.6
+tanh,vector,wide,2.29
+tanh,vector,"wide, float",2.27
+tanh,vector,largest error,2.0
+tanh,vector,% not closest,8.2
+sqrt,vector,narrow,0.92
+sqrt,vector,wide,0.92
+sqrt,vector,"wide, float",0.24
+sqrt,vector,largest error,0.0
+sqrt,vector,% not closest,0.0

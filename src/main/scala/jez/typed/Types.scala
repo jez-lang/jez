@@ -12,6 +12,8 @@ sealed abstract class Type:
   final def isWhole: Boolean = known == Type.Int || known == Type.Long
   final def isNumber: Boolean = isWhole || known == Type.Float || known == Type.Double
 
+  final def isDecimal: Boolean = isNumber && !isWhole
+
   /** Whether `<` and the like work on values of this type. */
   final def isOrdered: Boolean = isNumber || known == Type.Char || known == Type.String
 
@@ -211,8 +213,13 @@ object DataType:
   val Character: DataType = library("_Character", DataKind.Record)
   val Whole: DataType = library("_Whole", DataKind.Record)
 
+  /** The traits that stand for basic types in 'jez.math'. */
+  val Number: DataType = library("_Number", DataKind.Trait)
+  val Integer: DataType = library("_Integer", DataKind.Trait)
+  val Decimal: DataType = library("_Decimal", DataKind.Trait)
+
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, MtPriorityQueue, Collection, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Text, Character, Whole
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, MtPriorityQueue, Collection, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Text, Character, Whole, Number, Integer, Decimal
   )
 
   private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, Items, Text, Character, Whole)

@@ -1,0 +1,84 @@
+// The package 'jez.math.precise'. Every result is the 'Double' or 'Float' that is
+// closest to the exact one, so it is the same on every system. The functions that
+// start with '_exact_' come from CORE-MATH, which has a version for each type.
+
+// Roots, powers and logarithms
+
+fn cbrt[T: _Decimal](x: T): T = _answer("cbrt", x, _exact_cbrt(x))
+fn pow[T: _Decimal](x: T, exponent: T): T = _answers("pow", x, exponent, _exact_pow(x, exponent))
+// The longest side of a triangle with a right angle.
+fn hypot[T: _Decimal](a: T, b: T): T = _answers("hypot", a, b, _exact_hypot(a, b))
+fn exp[T: _Decimal](x: T): T = _answer("exp", x, _exact_exp(x))
+fn exp2[T: _Decimal](x: T): T = _answer("exp2", x, _exact_exp2(x))
+fn exp10[T: _Decimal](x: T): T = _answer("exp10", x, _exact_exp10(x))
+// 'exp(x) - 1' and 'log(1 + x)', which are also precise for an 'x' close to 0.
+fn expm1[T: _Decimal](x: T): T = _answer("expm1", x, _exact_expm1(x))
+fn log1p[T: _Decimal](x: T): T = _answer("log1p", x, _exact_log1p(x))
+fn log[T: _Decimal](x: T): T = _answer("log", x, _exact_log(x))
+fn log2[T: _Decimal](x: T): T = _answer("log2", x, _exact_log2(x))
+fn log10[T: _Decimal](x: T): T = _answer("log10", x, _exact_log10(x))
+
+// Angles, in radians
+
+fn sin[T: _Decimal](x: T): T = _answer("sin", x, _exact_sin(x))
+fn cos[T: _Decimal](x: T): T = _answer("cos", x, _exact_cos(x))
+fn tan[T: _Decimal](x: T): T = _answer("tan", x, _exact_tan(x))
+fn asin[T: _Decimal](x: T): T = _answer("asin", x, _exact_asin(x))
+fn acos[T: _Decimal](x: T): T = _answer("acos", x, _exact_acos(x))
+fn atan[T: _Decimal](x: T): T = _answer("atan", x, _exact_atan(x))
+// The angle of the point (x, y), from -pi to pi.
+fn atan2[T: _Decimal](y: T, x: T): T = _answers("atan2", y, x, _exact_atan2(y, x))
+
+// Angles in half turns: 'sinpi(x)' is 'sin(pi * x)' without the error in 'pi'.
+
+fn sinpi[T: _Decimal](x: T): T = _answer("sinpi", x, _exact_sinpi(x))
+fn cospi[T: _Decimal](x: T): T = _answer("cospi", x, _exact_cospi(x))
+fn tanpi[T: _Decimal](x: T): T = _answer("tanpi", x, _exact_tanpi(x))
+
+// Hyperbolic functions
+
+fn sinh[T: _Decimal](x: T): T = _answer("sinh", x, _exact_sinh(x))
+fn cosh[T: _Decimal](x: T): T = _answer("cosh", x, _exact_cosh(x))
+fn tanh[T: _Decimal](x: T): T = _answer("tanh", x, _exact_tanh(x))
+fn asinh[T: _Decimal](x: T): T = _answer("asinh", x, _exact_asinh(x))
+fn acosh[T: _Decimal](x: T): T = _answer("acosh", x, _exact_acosh(x))
+fn atanh[T: _Decimal](x: T): T = _answer("atanh", x, _exact_atanh(x))
+
+// Statistics
+
+fn erf[T: _Decimal](x: T): T = _answer("erf", x, _exact_erf(x))
+fn erfc[T: _Decimal](x: T): T = _answer("erfc", x, _exact_erfc(x))
+fn gamma[T: _Decimal](x: T): T = _answer("gamma", x, _exact_tgamma(x))
+fn logGamma[T: _Decimal](x: T): T = _answer("logGamma", x, _exact_lgamma(x))
+
+private fn _exact_cbrt[T](x: T): T = _native
+private fn _exact_pow[T](a: T, b: T): T = _native
+private fn _exact_hypot[T](a: T, b: T): T = _native
+private fn _exact_exp[T](x: T): T = _native
+private fn _exact_exp2[T](x: T): T = _native
+private fn _exact_exp10[T](x: T): T = _native
+private fn _exact_expm1[T](x: T): T = _native
+private fn _exact_log1p[T](x: T): T = _native
+private fn _exact_log[T](x: T): T = _native
+private fn _exact_log2[T](x: T): T = _native
+private fn _exact_log10[T](x: T): T = _native
+private fn _exact_sin[T](x: T): T = _native
+private fn _exact_cos[T](x: T): T = _native
+private fn _exact_tan[T](x: T): T = _native
+private fn _exact_asin[T](x: T): T = _native
+private fn _exact_acos[T](x: T): T = _native
+private fn _exact_atan[T](x: T): T = _native
+private fn _exact_atan2[T](a: T, b: T): T = _native
+private fn _exact_sinpi[T](x: T): T = _native
+private fn _exact_cospi[T](x: T): T = _native
+private fn _exact_tanpi[T](x: T): T = _native
+private fn _exact_sinh[T](x: T): T = _native
+private fn _exact_cosh[T](x: T): T = _native
+private fn _exact_tanh[T](x: T): T = _native
+private fn _exact_asinh[T](x: T): T = _native
+private fn _exact_acosh[T](x: T): T = _native
+private fn _exact_atanh[T](x: T): T = _native
+private fn _exact_erf[T](x: T): T = _native
+private fn _exact_erfc[T](x: T): T = _native
+private fn _exact_tgamma[T](x: T): T = _native
+private fn _exact_lgamma[T](x: T): T = _native

@@ -12,16 +12,16 @@ trait ProgramChecks extends munit.FunSuite:
   /** Development builds also check that the program frees all its data, and
     * report on the standard error if it doesn't.
     */
-  private def compiler(mode: BuildMode): Compiler =
-    Compiler(checkMemory = mode == BuildMode.Development)
+  private def compiler(mode: BuildMode, options: List[String]): Compiler =
+    Compiler(checkMemory = mode == BuildMode.Development, options = options)
 
-  protected def run(source: String, mode: BuildMode, packages: Packages = Packages.none)(using munit.Location): Outcome =
+  protected def run(source: String, mode: BuildMode, packages: Packages = Packages.none, options: List[String] = Nil)(using munit.Location): Outcome =
     val folder = Files.createTempDirectory("jez-test")
     val executable = folder.resolve("program")
     val output = folder.resolve("output")
     val errors = folder.resolve("errors")
     try
-      compiler(mode).compile("test.jez", source, mode, executable, packages).left.foreach(problems => fail("\n" + problems))
+      compiler(mode, options).compile("test.jez", source, mode, executable, packages).left.foreach(problems => fail("\n" + problems))
       val process = ProcessBuilder(executable.toString).directory(folder.toFile).redirectOutput(output.toFile).redirectError(errors.toFile).start()
       val status = process.waitFor()
       Outcome(status, Files.readString(output), Files.readString(errors))

@@ -74,10 +74,14 @@ From other files, the compiler only takes those that define a name which the pro
 
 ## What needs no import
 
-Numbers, `String`, `Array`, the collections, `Result`, `Some`, `None`, `print`, `printch` and `input` are always there. Everything else in the standard library is imported, such as [`jez.io.File`](/jez/library/files/). `jez.math` doesn't run yet:
+Numbers, `String`, `Array`, the collections, `Result`, `Some`, `None`, `print`, `printch` and `input` are always there. Everything else in the standard library is imported, such as [`jez.io.File`](/jez/library/files/) and [`jez.math`](/jez/library/time-random-math/):
 
-```jez title="Doesn't run yet"
+```jez
 import jez.math.*
 
-fn main(): Unit = print(sqrt(2.0))
+fn main(): Unit = print(sqrt(2))
+```
+
+```text title="Output"
+1.4142135623730951
 ```

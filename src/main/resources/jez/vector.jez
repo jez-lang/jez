@@ -1,0 +1,67 @@
+// The package 'jez.math.vector': functions for whole arrays, which use the SIMD
+// instructions of the processor. They are in 'vector.c' and 'math.c'. A result can
+// differ from the closest one in the last digit, but is the same on every system.
+
+fn sqrt[T: _Decimal](numbers: Array[T]): Array[T] = {
+  vl results = _sameSize(numbers)
+  _check("sqrt", numbers, _vector_sqrt(numbers, results))
+  results
+}
+
+fn exp[T: _Decimal](numbers: Array[T]): Array[T] = {
+  vl results = _sameSize(numbers)
+  _check("exp", numbers, _vector_exp(numbers, results))
+  results
+}
+
+fn log[T: _Decimal](numbers: Array[T]): Array[T] = {
+  vl results = _sameSize(numbers)
+  _check("log", numbers, _vector_log(numbers, results))
+  results
+}
+
+fn sin[T: _Decimal](numbers: Array[T]): Array[T] = {
+  vl results = _sameSize(numbers)
+  _check("sin", numbers, _vector_sin(numbers, results))
+  results
+}
+
+fn cos[T: _Decimal](numbers: Array[T]): Array[T] = {
+  vl results = _sameSize(numbers)
+  _check("cos", numbers, _vector_cos(numbers, results))
+  results
+}
+
+fn tanh[T: _Decimal](numbers: Array[T]): Array[T] = {
+  vl results = _sameSize(numbers)
+  _check("tanh", numbers, _vector_tanh(numbers, results))
+  results
+}
+
+// Adds the numbers in another order than 'numbers.sum', which is faster.
+fn sum[T: _Decimal](numbers: Array[T]): T = _convert[T](_math_sum(numbers))
+
+// The sum of the products of the elements with the same index.
+fn dot[T: _Decimal](a: Array[T], b: Array[T]): T = {
+  if (a.size != b.size) _stop("'dot' needs arrays of the same size, but got ${a.size} and ${b.size}")
+  _convert[T](_math_dot(a, b))
+}
+
+// An array whose elements are still to be written.
+private fn _sameSize[T](numbers: Array[T]): Array[T] = {
+  vl results = _room[T](numbers.size)
+  _resize(results, numbers.size)
+  results
+}
+
+private fn _check[T](name: String, numbers: Array[T], missing: Int): Unit =
+  if (missing >= 0) _stop("'$name' has no result for ${_get(numbers, missing)}")
+
+private fn _vector_sqrt[T](numbers: Array[T], results: Array[T]): Int = _native
+private fn _vector_exp[T](numbers: Array[T], results: Array[T]): Int = _native
+private fn _vector_log[T](numbers: Array[T], results: Array[T]): Int = _native
+private fn _vector_sin[T](numbers: Array[T], results: Array[T]): Int = _native
+private fn _vector_cos[T](numbers: Array[T], results: Array[T]): Int = _native
+private fn _vector_tanh[T](numbers: Array[T], results: Array[T]): Int = _native
+private fn _math_sum[T](numbers: Array[T]): Double = _native
+private fn _math_dot[T](a: Array[T], b: Array[T]): Double = _native

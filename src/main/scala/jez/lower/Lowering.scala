@@ -73,6 +73,12 @@ object Lowering:
       External(hashDecimal, List(CoreType.Float64), CoreType.Int32)
     )
 
+  /** What the names of functions from CORE-MATH start with. */
+  val exact = "cr_"
+
+  /** What the names of functions in `vector.c` start with. */
+  val vector = "jez_vector_"
+
   /** Types with more parts than this come from a definition that uses itself with ever larger types. */
   private val largestType = 300
 
@@ -212,8 +218,16 @@ private final class Lowering(mode: BuildMode, sources: Sources):
   private def request(function: Signature, typeArgs: List[Type], known: Map[Variable, KnownFunction] = Map.empty): String =
     function.body match
       case Expr.Native(_) =>
-        val name = s"jez${function.name}"
-        natives.getOrElseUpdate(name, core.External(name, function.parameters.map(p => coreType(p.variable.tpe)), coreType(function.result)))
+        // C has a function for each type.
+        val isFloat = typeArgs.exists(_.known == Type.Float)
+        val suffix = if isFloat then "f" else ""
+        val name = function.name match
+          case s"_llvm_$name"  => s"llvm.$name.${if isFloat then "f32" else "f64"}"
+          case s"_exact_$name" => s"${Lowering.exact}$name$suffix"
+          case s"_c_$name"     => name + suffix
+          case name            => s"jez$name$suffix"
+        def typeOf(tpe: Type) = coreType(tpe.replace(function.typeParams.zip(typeArgs).toMap))
+        natives.getOrElseUpdate(name, core.External(name, function.parameters.map(p => typeOf(p.variable.tpe)), typeOf(function.result)))
         name
       case body =>
         val all = function.self.toList ++ function.parameters.map(_.variable)
@@ -519,6 +533,10 @@ private final class Lowering(mode: BuildMode, sources: Sources):
     // Only one of the branches is compiled.
     case Expr.If(Expr.Builtin(Operation.HasRank(tpe), _, _), thenBranch, elseBranch) =>
       expr(if hasRank(actual(tpe)) then thenBranch else elseBranch)
+    case Expr.If(Expr.Builtin(Operation.IsDecimal(tpe), _, _), thenBranch, elseBranch) =>
+      expr(if actual(tpe).isDecimal then thenBranch else elseBranch)
+    case Expr.If(Expr.Builtin(Operation.IsFloat(tpe), _, _), thenBranch, elseBranch) =>
+      expr(if actual(tpe) == Type.Float then thenBranch else elseBranch)
     case Expr.If(condition, thenBranch, elseBranch) => Core.If(expr(condition), expr(thenBranch), expr(elseBranch))
     case pass: Expr.PassUp                          => passUp(pass)
     case Expr.Match(value, cases)                   => once(expr(value))(matching(_, cases))
@@ -1068,6 +1086,11 @@ private final class Lowering(mode: BuildMode, sources: Sources):
       case Operation.Less => once(expr(arg(0)))(left => once(expr(arg(1)))(right => isBefore(actual(arg(0).tpe), left, right)))
       case Operation.Hash => hash(actual(arg(0).tpe), expr(arg(0)))
       case Operation.HasRank(tpe) => Core.BoolConst(hasRank(actual(tpe)))
+      case Operation.IsDecimal(tpe) => Core.BoolConst(actual(tpe).isDecimal)
+      case Operation.IsFloat(tpe)   => Core.BoolConst(actual(tpe) == Type.Float)
+      case Operation.TooBig(tpe) =>
+        if mode == BuildMode.Release then Core.UnitConst
+        else Core.Call(Runtime.stop, List(Core.Local(placeParam), Core.TextConst(tooBig(actual(tpe)))))
       case Operation.Rank         => rank(actual(arg(0).tpe), expr(arg(0)))
       case Operation.Add  => adding(actual(builtin.tpe), expr(arg(0)), expr(arg(1)))
       case Operation.Zero =>
@@ -1770,8 +1793,8 @@ private final class Lowering(mode: BuildMode, sources: Sources):
     * in the new whole type stops the program.
     */
   private def conversion(convert: Expr.Convert): Core =
-    val from = convert.value.tpe.known
-    val to = convert.tpe
+    val from = actual(convert.value.tpe)
+    val to = actual(convert.tpe)
     val value = expr(convert.value)
     val converted = Core.Convert(value, coreType(to))
     val alwaysFits = from == to || !to.isWhole || from == Type.Int
