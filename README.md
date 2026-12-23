@@ -58,7 +58,7 @@ Without `--release`, a whole number that gets too big stops the program. With it
 
 ## Documentation
 
-The pages in `docs` describe the whole decided language and mark what doesn't run yet. [docs/README.md](docs/README.md) explains how to build the site and how its samples are tested.
+The documentation is at https://miloszszymczak.github.io/jez/. The pages in `docs` describe the whole decided language and mark what doesn't run yet. [docs/README.md](docs/README.md) explains how to build the site and how its samples are tested.
 
 ## Speed
 

@@ -164,7 +164,7 @@ print("c")
 abc
 ```
 
-`"$name"` and `"${a + b}"` put values into a string. [Strings and characters](/library/strings/) has more about them.
+`"$name"` and `"${a + b}"` put values into a string. [Strings and characters](/jez/library/strings/) has more about them.
 
 ## Tuples
 

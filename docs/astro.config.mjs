@@ -9,6 +9,9 @@ const grammar = JSON.parse(readFileSync(new URL('./src/jez.tmLanguage.json', imp
 const planned = { text: 'Planned', variant: 'caution' };
 
 export default defineConfig({
+  // GitHub Pages serves the site from here, so links in the pages start with `/jez/`.
+  site: 'https://miloszszymczak.github.io',
+  base: '/jez',
   integrations: [
     starlight({
       title: 'jez',

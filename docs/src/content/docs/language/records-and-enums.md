@@ -27,7 +27,7 @@ true
 
 There is no `new`. A record that holds an array is still a record, but the content of that array can change.
 
-The compiler can store small records in place, without giving them their own memory. See [Memory](/language/memory/).
+The compiler can store small records in place, without giving them their own memory. See [Memory](/jez/language/memory/).
 
 ### Methods and operators
 

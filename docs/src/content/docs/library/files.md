@@ -7,7 +7,7 @@ description: Reading and writing files.
 This page describes decided parts of jez that don't run yet.
 :::
 
-`File` is in `jez.io`. Reading and writing can fail, so both give a [`Result`](/language/errors/).
+`File` is in `jez.io`. Reading and writing can fail, so both give a [`Result`](/jez/language/errors/).
 
 ```jez title="Doesn't run yet"
 import jez.io.File

@@ -12,7 +12,7 @@ description: Lists, vectors, maps and sets.
 | `Map` | `MtMap` | Finding a value by its key |
 | `Set` | `MtSet` | Checking whether something is in it |
 | | [`MtPriorityQueue`](#priority-queues) | Taking out the smallest element again and again |
-| | [`Array`](/library/arrays/) | Fast `xs[i]`, with a fixed size |
+| | [`Array`](/jez/library/arrays/) | Fast `xs[i]`, with a fixed size |
 
 `Map` and `Set` promise no order. That lets them be as fast as possible.
 
