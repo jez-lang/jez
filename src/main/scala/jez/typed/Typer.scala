@@ -6,8 +6,8 @@ import scala.collection.mutable.ListBuffer
 import jez.syntax
 import jez.syntax.{Definition, Modifier, ParamKind, SourceError, SourceFile, Span, Variance}
 
-/** Looks up names and checks types. It covers numbers, `Boolean`, functions,
-  * function values, records, enums, classes, traits, generics, blocks, `if`, `while`, `match` and printing, and
+/** Looks up names and checks types. It covers numbers, `Boolean`, characters, strings,
+  * arrays, ranges, functions, function values, records, enums, classes, traits, generics, blocks, `if`, `while`, `for`, `match` and printing, and
   * reports everything else that the parser accepts as "can't be compiled yet".
   */
 object Typer:
@@ -19,14 +19,17 @@ object Typer:
     program.filter(_ => errors.count == 0).toRight(errors.all)
 
   private val basicTypes =
-    List(Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit).map(t => t.name -> t).toMap
+    List(Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap
 
   /** Decided for jez, but without code to run them yet. */
   private val laterTypes = Set(
-    "Byte", "Short", "Char", "String", "Array", "List", "Vector", "Map", "Set", "MtList", "MtVector", "MtMap", "MtSet", "Result", "Future", "Shared",
+    "Byte", "Short", "List", "Vector", "Map", "Set", "MtList", "MtVector", "MtMap", "MtSet", "Result", "Future", "Shared",
     "Ordered", "Error"
   )
   private[typed] val laterNames = laterTypes ++ Set("Some", "None", "Ok", "Err", "Nil", "input")
+
+  /** Types with members of their own. A file can define another `Range`. */
+  private[typed] val builtIn = List(DataType.Array, DataType.Range).map(data => data.name -> data).toMap
 
   /** The type parameters that can be named at some place. */
   private[typed] type TypeNames = Map[String, TypeParam]
@@ -65,7 +68,7 @@ private final class Typer(errors: Errors):
     for source <- sources do
       val name = source.data.name
       if types.contains(name) then errors.report(s"'$name' is defined twice", source.span)
-      else if basicTypes.contains(name) then errors.report(s"'$name' is already a type of jez", source.span)
+      else if basicTypes.contains(name) || name == DataType.Array.name then errors.report(s"'$name' is already a type of jez", source.span)
       else types += name -> source.data
 
     val fileFunctions = file.statements.collect { case function: Definition.Function => function }
@@ -331,7 +334,7 @@ private final class Typer(errors: Errors):
           val (mark, direction) = if param.variance == Variance.Out then ("out", "comes out") else ("in", "goes in")
           errors.report(s"'$name' is marked '$mark', so it can only be the type of what $direction", tpe.span)
       case syntax.Type.Named(List(name), args) =>
-        for data <- types.get(name); (param, arg) <- data.typeParams.zip(args) do
+        for data <- types.get(name).orElse(builtIn.get(name)); (param, arg) <- data.typeParams.zip(args) do
           val inside = param.variance match
             case Variance.Out   => place
             case Variance.In    => opposite
@@ -417,8 +420,8 @@ private final class Typer(errors: Errors):
     case syntax.Type.Named(List(name), args) if typeNames.contains(name) =>
       if args.nonEmpty then errors.report(s"'$name' takes no type arguments", tpe.span)
       Type.Param(typeNames(name))
-    case syntax.Type.Named(List(name), args) if types.contains(name) =>
-      val data = types(name)
+    case syntax.Type.Named(List(name), args) if types.contains(name) || builtIn.contains(name) =>
+      val data = types.getOrElse(name, builtIn(name))
       val typeArgs = args.map(typeOf(_, typeNames))
       if args.length == data.typeParams.length then
         checkRequirements(data.typeParams, typeArgs, data.typeParams.zip(typeArgs).toMap, tpe.span)

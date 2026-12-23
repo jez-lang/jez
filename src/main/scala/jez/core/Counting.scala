@@ -21,35 +21,36 @@ import scala.collection.mutable
 object Counting:
 
   def insert(program: Program): Program =
-    if !program.layouts.exists(l => program.isCounted(Type.Data(l.name))) then program
-    else
-      val ownership = Ownership(program)
-      // A function that turns out to need an argument can make its callers need theirs.
-      var result = List.empty[Function]
-      var before = -1
-      while ownership.size != before do
-        before = ownership.size
-        result = program.functions.map(FunctionCounting(program, ownership, _).insert())
-      program.copy(functions = result)
+    val ownership = Ownership(program)
+    // A function that turns out to need an argument can make its callers need theirs.
+    var result = List.empty[Function]
+    var before = -1
+    while ownership.size != before do
+      before = ownership.size
+      result = program.functions.map(FunctionCounting(program, ownership, _).insert())
+    program.copy(functions = result)
 
 /** Knows which parameters functions take over. All others are borrowed. */
 private final class Ownership(program: Program):
-  private val taken = mutable.Set.empty[(String, Int)]
+  private val taken = mutable.Set.from(for external <- program.externals; index <- external.takes yield external.name -> index)
+  private val externals = program.externals.map(e => e.name -> e).toMap
   private val byName = program.functions.map(f => f.name -> f).toMap
   private val reachable = mutable.Map.empty[String, Set[String]]
 
   def size: Int = taken.size
   def takes(function: String, param: Int): Boolean = taken(function -> param)
   def take(function: String, param: Int): Unit = taken += function -> param
-  def function(name: String): Function = byName(name)
+  def result(function: String): Type = externals.get(function).fold(byName(function).result)(_.result)
+  def isExternal(function: String): Boolean = externals.contains(function)
 
   /** Whether a call of `from` can lead to a call of `to`. */
   def leadsTo(from: String, to: String): Boolean =
-    reachable.getOrElseUpdate(from, {
+    !isExternal(from) && reachable.getOrElseUpdate(from, {
       val found = mutable.Set.empty[String]
       val waiting = mutable.Queue(from)
       while waiting.nonEmpty do
-        for callee <- Ownership.callees(byName(waiting.dequeue()).body) if found.add(callee) do waiting.enqueue(callee)
+        for callee <- Ownership.callees(byName(waiting.dequeue()).body) if byName.contains(callee) && found.add(callee) do
+          waiting.enqueue(callee)
       found.toSet
     })(to)
 
@@ -75,10 +76,13 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
     */
   private case class Facts(tpe: Type, owned: Set[String], changed: Set[String])
 
-  /** What a borrowed name stands for: a parameter, or a part of one. */
-  private case class Origin(param: Int, isPart: Boolean)
+  /** What a borrowed name stands for: a parameter, a part of one, or something
+    * else that stays alive for as long as the name exists.
+    */
+  private case class Origin(param: Option[Int], isPart: Boolean)
 
   private val known = IdentityHashMap[Expr, Facts]()
+  private val quiet = IdentityHashMap[Expr, Boolean]()
   private val localTypes = mutable.Map.empty[String, Type]
   private val mutableLocals = mutable.Set.empty[String]
   private val borrowed = mutable.Map.empty[String, Origin]
@@ -92,7 +96,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
     for (param, index) <- function.params.zipWithIndex do
       localTypes(param.name) = param.tpe
       if program.isCounted(param.tpe) && !ownership.takes(function.name, index) then
-        borrowed(param.name) = Origin(index, isPart = false)
+        borrowed(param.name) = Origin(Some(index), isPart = false)
     val used = facts(function.body).owned
     val unused = function.params.map(_.name).filter(name => isOwned(name) && !used(name))
     function.copy(body = dropping(unused, count(function.body, Set.empty, isLast = true)))
@@ -130,7 +134,9 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
         Facts(localTypes(name), if isOwned(name) then Set(name) else Set.empty, Set.empty)
       case Expr.Let(name, value, body) =>
         localTypes(name) = facts(value).tpe
-        for origin <- originOf(value) if isCounted(value) do borrowed(name) = origin
+        if isCounted(value) then
+          for origin <- originOf(value) do borrowed(name) = origin
+          if isHeld(value, body) then borrowed(name) = Origin(None, isPart = true)
         val result = all(facts(body).tpe, value, body)
         result.copy(owned = facts(value).owned ++ (facts(body).owned - name))
       case Expr.LetMutable(name, value, body) =>
@@ -146,7 +152,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.Binary(op, left, right)     => all(if op.isComparison then Type.Bool else facts(left).tpe, left, right)
       case Expr.Checked(_, left, right, _)  => all(facts(left).tpe, left, right)
       case Expr.Convert(value, to)          => all(to, value)
-      case Expr.Call(name, args)            => all(ownership.function(name).result, args*)
+      case Expr.Call(name, args)            => all(ownership.result(name), args*)
       case Expr.CaseOf(place)               => all(Type.Int32, place)
       case Expr.Write(value)                => all(Type.Unit, value)
       case Expr.WriteText(_) | Expr.Stop(_) => all(Type.Unit)
@@ -158,6 +164,20 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.Store(place, _, _, value)      => all(Type.Unit, place, value)
       case Expr.WriteIdentity(place)           => all(Type.Unit, place)
       case Expr.Same(left, right)              => all(Type.Bool, left, right)
+      case Expr.NewArray(element, capacity, _) => all(Type.Array(element), capacity)
+      case Expr.Append(name, value) =>
+        val result = all(Type.Unit, value)
+        result.copy(changed = result.changed + name)
+      case Expr.Element(place, index) =>
+        facts(place).tpe match
+          case Type.Array(element) => all(element, place, index)
+          case other               => throw IllegalArgumentException(s"$other has no elements")
+      case Expr.SetElement(place, index, value)  => all(Type.Unit, place, index, value)
+      case Expr.Length(place)                    => all(Type.Int32, place)
+      case Expr.ByteLength(place)                => all(Type.Int32, place)
+      case Expr.ByteAt(place, index)             => all(Type.Int32, place, index)
+      case Expr.TextConst(_)                     => all(Type.Text)
+      case Expr.StopAtIndex(_, index, size)      => all(Type.Unit, index, size)
       case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted
 
   private def fieldType(place: Expr, caseIndex: Int, index: Int): Type = facts(place).tpe match
@@ -166,6 +186,56 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
 
   private def alreadyCounted: Nothing = throw IllegalArgumentException("references are already counted")
 
+  /** Whether a name for `value` in `body` can do without counting, because
+    * what `value` is read from keeps it alive. That goes for a constant, and
+    * for something that can change if `body` changes no references.
+    */
+  private def isHeld(value: Expr, body: Expr): Boolean = value match
+    case Expr.TextConst(_)                       => true
+    case Expr.Load(_, _, _) | Expr.Element(_, _) => isQuiet(body)
+    case _                                       => false
+
+  private def isQuiet(expr: Expr): Boolean =
+    def partsAre: Boolean = expr.productIterator.forall {
+      case part: Expr     => isQuiet(part)
+      case parts: List[?] => parts.forall { case part: Expr => isQuiet(part); case _ => true }
+      case _              => true
+    }
+    def find: Boolean = expr match
+      case Expr.Call(name, _)             => ownership.isExternal(name) && partsAre
+      case Expr.Append(_, _)              => false
+      case Expr.Let(name, value, _) =>
+        for tpe <- typeAt(value) do localTypes(name) = tpe
+        partsAre
+      // The locals inside are not known yet, so this can't ask for the type of what is written.
+      case Expr.Assign(name, _)           => localTypes.get(name).exists(!program.isCounted(_)) && partsAre
+      case Expr.Store(place, caseIndex, index, _) =>
+        typeAt(place).exists {
+          case Type.Data(name) => !program.isCounted(program.layout(name).get.cases(caseIndex)(index))
+          case _               => false
+        } && partsAre
+      case Expr.SetElement(place, _, _) =>
+        typeAt(place).exists {
+          case Type.Array(element) => !program.isCounted(element)
+          case _                   => false
+        } && partsAre
+      case _ => partsAre
+    val found = quiet.get(expr)
+    if quiet.containsKey(expr) then found
+    else
+      val result = find
+      quiet.put(expr, result)
+      result
+
+  /** The type of what is read from a place, if its local is already known. */
+  private def typeAt(place: Expr): Option[Type] = place match
+    case Expr.Local(name) => localTypes.get(name)
+    case Expr.Field(inner, caseIndex, index) =>
+      typeAt(inner).collect { case Type.Data(name) => program.layout(name).get.cases(caseIndex)(index) }
+    case Expr.Load(inner, caseIndex, index) => typeAt(Expr.Field(inner, caseIndex, index))
+    case Expr.Element(inner, _)             => typeAt(inner).collect { case Type.Array(element) => element }
+    case _                                  => None
+
   /** Where the value at a place is borrowed from, if it is. */
   private def originOf(place: Expr): Option[Origin] = place match
     case Expr.Local(name)        => borrowed.get(name)
@@ -173,22 +243,22 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
     case _                       => None
 
   private def isPlace(expr: Expr): Boolean = expr match
-    case Expr.Local(_) | Expr.Field(_, _, _) => true
-    case _                                   => false
+    case Expr.Local(_) | Expr.Field(_, _, _) | Expr.TextConst(_) => true
+    case _                                                       => false
 
   // Counting
 
   /** Borrowed data has to be kept when something wants to own it. */
   private def keepBorrowed(place: Expr): Unit =
-    for origin <- originOf(place) do
+    for origin <- originOf(place); index <- origin.param do
       // Taking a parameter over costs nothing then. For a part of it, it pays
       // off when the function builds the same kind of data, since the old data
       // is often not needed any more.
-      val isWorthTaking = !origin.isPart || (function.params(origin.param).tpe match
+      val isWorthTaking = !origin.isPart || (function.params(index).tpe match
         case Type.Data(name) => created(name)
         case _               => false
       )
-      if isWorthTaking then ownership.take(function.name, origin.param)
+      if isWorthTaking then ownership.take(function.name, index)
 
   /** `after` holds the locals that are still needed after the expression. The
     * result gives up all others that the expression reads. `isLast` is true if
@@ -201,7 +271,36 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
         keepBorrowed(expr)
         Expr.Keep(expr)
 
-    case Expr.Field(_, _, _) | Expr.Load(_, _, _) | Expr.CaseOf(_) | Expr.Same(_, _) | Expr.WriteIdentity(_) =>
+    case Expr.TextConst(_) => Expr.Keep(expr)
+
+    case Expr.Element(place, index) =>
+      val read = Expr.Element(place, count(index, after ++ facts(place).owned))
+      finishing(place, after, if isCounted(expr) then Expr.Keep(read) else read)
+    case Expr.ByteAt(place, index) =>
+      finishing(place, after, Expr.ByteAt(place, count(index, after ++ facts(place).owned)))
+
+    case Expr.SetElement(place, index, value) =>
+      val held = after ++ facts(place).owned
+      val countedIndex = count(index, held ++ facts(value).owned)
+      val countedValue = count(value, held)
+      val changed =
+        if !isCounted(value) then Expr.SetElement(place, countedIndex, countedValue)
+        else
+          withTemporary(countedIndex) { at =>
+            withTemporary(countedValue) { replacement =>
+              withTemporary(Expr.Element(place, at)) { old =>
+                Expr.Then(Expr.SetElement(place, at, replacement), Expr.Drop(old))
+              }
+            }
+          }
+      finishing(place, after, changed)
+
+    case Expr.Append(name, value)                => Expr.Append(name, count(value, after))
+    case Expr.NewArray(element, capacity, isFull) => Expr.NewArray(element, count(capacity, after), isFull)
+    case Expr.StopAtIndex(message, index, size)  => two(index, size, after)(Expr.StopAtIndex(message, _, _))
+
+    case Expr.Field(_, _, _) | Expr.Load(_, _, _) | Expr.CaseOf(_) | Expr.Same(_, _) | Expr.WriteIdentity(_) | Expr.Length(_) |
+        Expr.ByteLength(_) =>
       val finished = facts(expr).owned -- after
       val read =
         if isCounted(expr) then
@@ -225,7 +324,14 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       val finished = facts(place).owned -- after
       if finished.isEmpty then stored else Expr.Then(stored, dropping(finished, Expr.UnitConst))
 
-    case Expr.Let(name, value, body) if borrowed.contains(name) => Expr.Let(name, value, count(body, after, isLast))
+    case Expr.Let(name, value, body) if borrowed.contains(name) =>
+      value match
+        case Expr.Element(place, index) =>
+          val held = after ++ facts(place).owned
+          val read = Expr.Element(place, count(index, held ++ facts(body).owned))
+          Expr.Let(name, read, finishing(place, after, count(body, held)))
+        case Expr.Load(place, _, _) => Expr.Let(name, value, finishing(place, after, count(body, after ++ facts(place).owned)))
+        case _                      => Expr.Let(name, value, count(body, after, isLast))
 
     case let: Expr.Let =>
       opening(let, after, isLast).orElse(later(let).map(count(_, after, isLast))).getOrElse {
@@ -377,35 +483,19 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
   /** Makes an expression read the local `to` instead of `from`. */
   private def reading(expr: Expr, from: String, to: String): Expr =
     def change(part: Expr): Expr = part match
-      case Expr.Local(name)                       => Expr.Local(if name == from then to else name)
-      case Expr.Let(name, value, body)            => Expr.Let(name, change(value), change(body))
-      case Expr.LetMutable(name, value, body)     => Expr.LetMutable(name, change(value), change(body))
-      case Expr.Assign(name, value)               => Expr.Assign(name, change(value))
-      case Expr.Then(first, second)               => Expr.Then(change(first), change(second))
-      case Expr.If(condition, yes, no)            => Expr.If(change(condition), change(yes), change(no))
-      case Expr.While(condition, body)            => Expr.While(change(condition), change(body))
-      case Expr.Binary(op, left, right)           => Expr.Binary(op, change(left), change(right))
-      case Expr.Checked(op, left, right, message) => Expr.Checked(op, change(left), change(right), message)
-      case Expr.Convert(value, to)                => Expr.Convert(change(value), to)
-      case Expr.Write(value)                      => Expr.Write(change(value))
-      case Expr.Call(name, args)                  => Expr.Call(name, args.map(change))
-      case Expr.Make(name, caseIndex, fields)     => Expr.Make(name, caseIndex, fields.map(change))
-      case Expr.Field(place, caseIndex, index)    => Expr.Field(change(place), caseIndex, index)
-      case Expr.Load(place, caseIndex, index)     => Expr.Load(change(place), caseIndex, index)
-      case Expr.Store(place, caseIndex, index, value) => Expr.Store(change(place), caseIndex, index, change(value))
-      case Expr.WriteIdentity(place)              => Expr.WriteIdentity(change(place))
-      case Expr.Same(left, right)                 => Expr.Same(change(left), change(right))
-      case Expr.CaseOf(place)                     => Expr.CaseOf(change(place))
-      case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted
-      case Expr.UnitConst | Expr.BoolConst(_) | Expr.Int32Const(_) | Expr.IntConst(_) | Expr.Float32Const(_) |
-          Expr.Float64Const(_) | Expr.WriteText(_) | Expr.Stop(_) =>
-        part
+      case Expr.Local(name) => Expr.Local(if name == from then to else name)
+      case other            => other.mapParts(change)
     change(expr)
 
   private def isRootOf(name: String, place: Expr): Boolean = place match
     case Expr.Local(root)        => root == name
     case Expr.Field(inner, _, _) => isRootOf(name, inner)
     case _                       => false
+
+  /** Gives up the locals of a place after `result`, if nothing needs them afterwards. */
+  private def finishing(place: Expr, after: Set[String], result: Expr): Expr =
+    val finished = facts(place).owned -- after
+    if finished.isEmpty then result else withTemporary(result)(value => dropping(finished, value))
 
   private def dropping(names: Iterable[String], result: Expr): Expr =
     names.toList.sorted.foldRight(result)((name, rest) => Expr.Then(Expr.Drop(Expr.Local(name)), rest))

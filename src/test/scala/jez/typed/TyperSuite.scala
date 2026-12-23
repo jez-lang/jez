@@ -56,6 +56,32 @@ class TyperSuite extends munit.FunSuite:
   testBodyError("«printch()", "'printch' takes one value")
   testBodyError("print(«())", "this has no value to print")
 
+  // Arrays, strings and loops
+  testBodyError("vl x = «Array", "'Array' is a type. Create a value with parentheses")
+  testBodyError("vl x = «Array()", "can't tell which type 'T' stands for here. Write the type of the value")
+  testBodyError("vl x = «Array(1, true)", "the elements of this array have different types, Int and Boolean")
+  testBodyError("vl x: Array[Int] = Array(1, «true)", "expected Int, found Boolean")
+  testBodyError("vl x = «Array.of(1)", "'Array' has no 'of'")
+  testBodyError("vl x = Array.fill(«1.5, 0)", "expected Int, found Double. Convert it with '.toInt'")
+  testBodyError("vl x = «Array.fill(3)", "this call of 'fill' needs a value for 'value'")
+  testBodyError("vl x = Array(1); x[«true]", "expected Int, found Boolean")
+  testBodyError("vl x = Array(1); x[0] = «true", "expected Int, found Boolean")
+  testBodyError("vl x = Array(1); «x.size()", "'size' is called without parentheses")
+  testBodyError("vl x = Array(1); «x.length", "Array[Int] has no member 'length'")
+  testBodyError("vl x = \"a\"; «x[0] = 'b'", "the characters of a String can't be changed")
+  testBodyError(
+    "vl x = «\"a\" + 1",
+    "'+' joins a String only with another String, but has String and Int. Write the value inside the string, as in \"Total: $n\""
+  )
+  testBodyError("vl x = «\"a\" * 2", "'*' doesn't work on String")
+  testBodyError("vl x = («(a: Int) => a).toString", "a function can't be printed")
+  testBodyError("for (i : «5) print(i)", "'for' can't go through Int")
+  testBodyError("for (i : «0.5 to 2) print(i)", "'to' doesn't work on Double")
+  testBodyError("vl n = 1L; for (i : «0.toInt to n) print(i)", s"'to' needs the same type on both sides, but has Int and Long. $twoTypes")
+  testBodyError("for (i : 0 to 5 if «i) print(i)", "expected Boolean, found Int")
+  testBodyError("for (i : 0 to 5) «i = 1", "'i' can't be changed. Only an 'mt' can")
+  testError("«record Array(x: Int)\nfn main(): Unit = ()", "'Array' is already a type of jez")
+
   // Types
   testBodyError("vl x: Int = «true", "expected Int, found Boolean")
   testBodyError("vl x = 1; vl y: Double = «x", "expected Double, found Int. Convert it with '.toDouble'")
@@ -101,12 +127,12 @@ class TyperSuite extends munit.FunSuite:
   testError("«fn main(a: Int): Unit = ()", "a 'main' with parameters can't be compiled yet")
 
   // Parts of jez that come later
-  testBodyError("vl x = «\"text\"", "a string outside 'print' and 'printch' can't be compiled yet")
-  testBodyError("«for (i : 0 to 5) print(i)", "'for' can't be compiled yet")
+  testBodyError("vl x = «for (i : 0 to 5) yield i", "'yield' over a range can't be compiled yet")
+  testBodyError("vl x = «0L to 5", "a range of Long outside 'for' can't be compiled yet")
   testBodyError("vl x = «(1, 2)", "a tuple can't be compiled yet")
   testBodyError("«fn f(): Int = 1", "a function inside a function can't be compiled yet")
   testBodyError("«List(1)", "'List' can't be compiled yet")
-  testError("fn main(): Unit = ()\nfn f(a: «String): Int = 1", "the type 'String' can't be compiled yet")
+  testError("fn main(): Unit = ()\nfn f(a: «Byte): Int = 1", "the type 'Byte' can't be compiled yet")
   testError("fn main(): Unit = ()\n«object P { fn f(): Int = 1 }", "an object can't be compiled yet")
   testError("fn main(): Unit = ()\nfn f[T: «Ordered](a: T): Int = 1", "the type 'Ordered' can't be compiled yet")
   testError("fn main(): Unit = ()\nfn f(«a: Int*): Int = 1", "a parameter with '*' can't be compiled yet")
