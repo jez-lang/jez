@@ -11,6 +11,7 @@ description: Lists, vectors, maps and sets.
 | `Vector` | `MtVector` | Fast `xs[i]`. An `MtVector` can also grow. |
 | `Map` | `MtMap` | Finding a value by its key |
 | `Set` | `MtSet` | Checking whether something is in it |
+| | [`MtPriorityQueue`](#priority-queues) | Taking out the smallest element again and again |
 | | [`Array`](/library/arrays/) | Fast `xs[i]`, with a fixed size |
 
 `Map` and `Set` promise no order. That lets them be as fast as possible.
@@ -113,6 +114,36 @@ MtVector()
 ```
 
 An `MtMap` changes with `ages["Ann"] = 32`. `append` makes a new collection here too.
+
+## Priority queues
+
+An `MtPriorityQueue` gives its elements back in order, the smallest first. Give it a function to say what decides the order, as for `sorted`, and `reverse = true` to get the largest first.
+
+```jez
+record Task(name: String, due: Int)
+
+fn main(): Unit = {
+  vl tasks = MtPriorityQueue[Task](_.due)
+  tasks.add(Task("Write", 3))
+  tasks.add(Task("Plan", 1))
+  tasks.add(Task("Publish", 7))
+  print(tasks.head)
+  print(tasks.removeHead())
+  print(tasks.removeHead())
+  print(tasks.size)
+}
+```
+
+```text title="Output"
+Task(Plan, 1)
+Task(Plan, 1)
+Task(Write, 3)
+1
+```
+
+`dequeue()` and `pop()` do the same as `removeHead()`. All three stop the program if the queue is empty, while `removeHeadOption()` gives an optional.
+
+Elements with the same priority come out in no particular order, and `for` and `print` promise no order either. Methods such as `map` and `filter` give a `Vector`. Two priority queues can't be compared with `==`.
 
 ## Methods
 

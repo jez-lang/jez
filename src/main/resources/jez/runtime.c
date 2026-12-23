@@ -293,6 +293,15 @@ void *jez_grow_array(Array *array, int64_t element_size) {
   int64_t capacity = array->capacity < 4 ? 8 : (int64_t)array->capacity * 2;
   if (capacity > INT32_MAX) capacity = INT32_MAX;
   if (capacity == array->length) out_of_memory();
+#ifndef JEZ_CHECK_MEMORY
+  // Large memory often grows without a copy, because the system only moves its addresses.
+  if (!is_small((int64_t)sizeof(Array) + array->capacity * element_size)) {
+    array = realloc(array, (size_t)((int64_t)sizeof(Array) + capacity * element_size));
+    if (array == NULL) out_of_memory();
+    array->capacity = (int32_t)capacity;
+    return array;
+  }
+#endif
   Array *larger = jez_new_array(capacity, element_size, array->number, array->length);
   memcpy(larger + 1, array + 1, (size_t)(array->length * element_size));
   jez_release_sized(array, (int64_t)sizeof(Array) + array->capacity * element_size);

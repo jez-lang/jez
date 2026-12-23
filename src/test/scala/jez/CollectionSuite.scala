@@ -71,6 +71,121 @@ class CollectionSuite extends ProgramChecks:
     "Vector(3, 1, 2, 1) Array(3, 1, 2, 1) 3 9 List(1, 2, 3)"
   )
 
+  // All values are worked out before the text is written.
+  testProgram(
+    "show the latest content of a collection in a string",
+    """fn change(ages: MtMap[String, Int], seen: MtSet[Int], list: MtList[Int], queue: MtPriorityQueue[Int]): Int = {
+      |  ages["Ann"] = 31
+      |  seen.remove(1)
+      |  list.add(3)
+      |  queue.pop()
+      |}
+      |fn main(): Unit = {
+      |  vl xs = MtVector(1, 2, 3)
+      |  print("$xs ${xs.removeAt(0)} $xs")
+      |  vl text = "${xs.size} $xs ${xs.removeAt(0)} ${xs.size}"
+      |  xs.add(4)
+      |  print(text)
+      |  vl ages = MtMap("Ann" -> 30)
+      |  vl seen = MtSet(1)
+      |  vl list = MtList(1, 2)
+      |  vl queue = MtPriorityQueue[Int]()
+      |  queue.add(5)
+      |  print("$ages $seen $list $queue ${change(ages, seen, list, queue)}")
+      |}""".stripMargin
+  )(
+    "MtVector(2, 3) 1 MtVector(2, 3)",
+    "2 MtVector(3) 2 1",
+    "MtMap(Ann -> 31) MtSet() MtList(1, 2, 3) MtPriorityQueue() 5"
+  )
+
+  testBody(
+    "use a priority queue",
+    """vl people = MtPriorityQueue[Person](_.age)
+      |for (person : List(Person("Ann", 30), Person("Bob", 20), Person("Cid", 40), Person("Dan", 10))) people.add(person)
+      |print("${people.size} ${people.head.name} ${people.removeHead().name} ${people.dequeue().name} ${people.pop().name}")
+      |print(people)
+      |print("${people.removeHeadOption()} ${people.removeHeadOption()} ${people.headOption} ${people.isEmpty}")
+      |vl largest = MtPriorityQueue[Int](reverse = true)
+      |(1 to 5).foreach(n => largest.add(n))
+      |print("${largest.head} ${largest.sum} ${largest.map(_ * 2).sorted} ${largest.contains(3)} ${largest.toVector.sorted}")
+      |for (n : largest) if (n < 5) largest.pop()
+      |print(largest)
+      |vl versions: MtPriorityQueue[Version] = MtPriorityQueue()
+      |versions.add(Version(2, 1))
+      |versions.add(Version(1, 9))
+      |print(versions.head)
+      |versions.clear()
+      |print(versions)
+      |vl equal = MtPriorityQueue[String](_.size)
+      |for (i : 10 until 100) equal.add("$i")
+      |equal.add("a")
+      |equal.add("abc")
+      |print("${equal.pop()} ${equal.pop().size} ${equal.size}")""".stripMargin
+  )(
+    "4 Dan Dan Bob Ann",
+    "MtPriorityQueue(Person(Cid, 40))",
+    "Some(Person(Cid, 40)) None None true",
+    "5 15 Vector(2, 4, 6, 8, 10) true Vector(1, 2, 3, 4, 5)",
+    "MtPriorityQueue(1)",
+    "Version(1, 9)",
+    "MtPriorityQueue()",
+    "a 2 90"
+  )
+
+  // Each queue goes through random changes together with a sorted vector.
+  testProgram(
+    "keep a priority queue in order",
+    """record Item(name: String, level: Int)
+      |fn different(range: Int, reverse: Boolean, steps: Int, growing: Int): Int = {
+      |  vl queue = MtPriorityQueue[Item](_.level, reverse = reverse)
+      |  vl plain = MtPriorityQueue[Int](reverse = reverse)
+      |  mt sorted = Vector[Int]()
+      |  mt next = 7L
+      |  mt result = 0
+      |  for (step : 0 until steps) {
+      |    next = next * 48271L % 2147483647L
+      |    vl choice = (next / 7L % 100L).toInt
+      |    vl level = (next / 1000L % range.toLong).toInt
+      |    if (choice < growing) {
+      |      queue.add(Item("item $step", level))
+      |      plain.add(level)
+      |      sorted = sorted.append(level).sorted(reverse = reverse)
+      |    }
+      |    else if (sorted.nonEmpty) {
+      |      if (choice % 3 == 0 && (queue.head.level != sorted.head || plain.head != sorted.head)) result += 1
+      |      vl item = queue.removeHead()
+      |      if (item.level != sorted.head || !item.name.startsWith("item ") || plain.pop() != sorted.head) result += 1
+      |      sorted = sorted.drop(1)
+      |    }
+      |    if (queue.size != sorted.size) result += 1
+      |  }
+      |  if (plain.toVector.sorted(reverse = reverse) != sorted) result += 1
+      |  while (sorted.nonEmpty) {
+      |    if (queue.dequeue().level != sorted.head || plain.removeHeadOption() != Some(sorted.head)) result += 1
+      |    sorted = sorted.drop(1)
+      |  }
+      |  if (queue.nonEmpty || plain.headOption != None) result += 1
+      |  queue.add(Item("last", 1))
+      |  queue.clear()
+      |  if (queue.size != 0) result += 1
+      |  result
+      |}
+      |
+      |fn main(): Unit = {
+      |  for (range : Vector(1, 2, 20, 1000000), reverse : Vector(false, true), growing : Vector(48, 60, 90)) {
+      |    vl found = different(range, reverse, 2000, growing)
+      |    if (found > 0) print("$range $reverse $growing: $found")
+      |  }
+      |  print("done")
+      |}""".stripMargin
+  )("done")
+
+  testStop("MtPriorityQueue[Int]().head")("1: 'head' needs at least one element")
+  testStop("MtPriorityQueue[Int]().removeHead()")("1: 'removeHead' needs at least one element")
+  testStop("MtPriorityQueue[Int]().dequeue()")("1: 'dequeue' needs at least one element")
+  testStop("MtPriorityQueue[Int]().pop()")("1: 'pop' needs at least one element")
+
   testBody(
     "sort",
     """vl people = List(Person("Ann", 30), Person("Bob", 20), Person("Cid", 30), Person("Dan", 20))
@@ -102,6 +217,46 @@ class CollectionSuite extends ProgramChecks:
     "true true",
     "List(1.5, 2.5, NaN)"
   )
+
+  // Sorting by a pair compares elements, while numbers alone are sorted by their bits. Both must give the same.
+  testProgram(
+    "sort numbers of all kinds",
+    """fn different[T: Ordered](xs: Vector[T]): Int = {
+      |  vl things = xs.zipWithIndex.map(p => (p[0], "n${p[1]}"))
+      |  vl up = things.sorted(p => (p[0], 0))
+      |  vl down = things.sorted(p => (p[0], 0), reverse = true)
+      |  mt result = 0
+      |  if ("${things.sorted(_[0])}" != "$up") result += 1
+      |  if ("${things.sorted(_[0], reverse = true)}" != "$down") result += 1
+      |  if ("${things.sorted(_[0]).reversed}" != "${up.reversed}") result += 1
+      |  if ("${things.sorted(_[0], reverse = true).reversed}" != "${down.reversed}") result += 1
+      |  if ("${xs.sorted}" != "${up.map(_[0])}") result += 1
+      |  if ("${xs.sorted(reverse = true)}" != "${down.map(_[0])}") result += 1
+      |  if ("${xs.sorted.reversed}" != "${up.map(_[0]).reversed}") result += 1
+      |  if ("${xs.sorted(reverse = true).reversed}" != "${down.map(_[0]).reversed}") result += 1
+      |  result
+      |}
+      |
+      |fn main(): Unit = {
+      |  mt numbers = Vector(0, -1, 2147483647, -2147483647 - 1)
+      |  mt next = 1L
+      |  for (_ : 0 until 700) {
+      |    next = next * 48271L % 2147483647L
+      |    numbers = numbers.append(next.toInt - 1073741824)
+      |  }
+      |  for (size : Vector(0, 1, 2, 11, 47, 48, 49, 95, 96, 97, 700)) {
+      |    vl some = numbers.take(size)
+      |    vl longs = some.map(n => n.toLong * 4000000000L)
+      |    vl doubles = some.map(n => if (n % 5 == 0) -0.0 else if (n % 7 == 0) 0.0 else if (n % 11 == 0) 0.0 / 0.0 else if (n % 13 == 0) n.toDouble / 0.0 else n.toDouble / 1000.0)
+      |    vl counts = Vector(different(some), different(some.map(_ % 10)), different(some.map(_ % 300)), different(longs), different(doubles), different(doubles.map(_.toFloat)), different(some.map(n => (n & 1023).toChar)))
+      |    if (counts.sum > 0) print("$size: $counts")
+      |  }
+      |  print("${numbers.sorted.take(2)} ${numbers.sorted[-1]}")
+      |  vl grown = MtVector[String]()
+      |  for (i : 0 until 20000) grown.add("$i")
+      |  print("${(0 until 20000).forall(i => grown[i] == i.toString)}")
+      |}""".stripMargin
+  )("Vector(-2147483648, -1073693553) 2147483647", "true")
 
   testBody(
     "indexes from the end and slices",

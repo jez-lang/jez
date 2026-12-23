@@ -17,6 +17,17 @@ print("Hi $name, two cost \$${price * 2}")
 Hi Ann, two cost $10
 ```
 
+All values are worked out first, and then the text is put together. So a collection that changes on the way is shown with its latest content, wherever it stands in the string:
+
+```jez
+vl xs = MtVector(1, 2, 3)
+print("$xs is left after taking out ${xs.removeAt(0)}")
+```
+
+```text title="Output"
+MtVector(2, 3) is left after taking out 1
+```
+
 Special characters are written as in Scala: `\n`, `\t`, `\"`, `\\` and `\u0041`.
 
 ## Several lines

@@ -479,7 +479,7 @@ private final class Typer(errors: Errors, standard: Option[Library]):
 
   /** Reports later if the keys of a map or the elements of a set can't be told apart by their content. */
   def checkKeys(data: DataType, args: List[Type], span: Span): Unit =
-    if DataType.unordered(data) && !isLibrary then whenKnown(checkKey(args.head, span))
+    if DataType.hashed(data) && !isLibrary then whenKnown(checkKey(args.head, span))
 
   def checkKey(tpe: Type, span: Span): Unit =
     def problem(tpe: Type): Option[String] = tpe.known match

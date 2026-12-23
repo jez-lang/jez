@@ -218,6 +218,12 @@ enum Operation:
   case Less
   case Hash
 
+  /** Whether `Rank` works for values of a type. This is known when a function is compiled. */
+  case HasRank(tpe: Type)
+
+  /** A `Long` that has the same order as the number or character that it is made from. */
+  case Rank
+
   /** `+` on numbers, which stops the program where the library was called if the result is too big. */
   case Add
   case Zero
