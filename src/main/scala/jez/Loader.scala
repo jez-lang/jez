@@ -9,7 +9,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 import jez.syntax.{Import, ImportSelector, Node, Parser, Source, SourceError, SourceFile, Sources, TextPiece}
-import jez.typed.{ProgramFile, UnreadFile}
+import jez.typed.{Library, ProgramFile, UnreadFile}
 
 /** Where a program finds its other files. */
 trait Packages:
@@ -89,7 +89,7 @@ private final class Loader(packages: Packages):
         case Right(tree) =>
           val imports = tree.statements.collect { case one: Import => one }
           val byName = imports.flatMap(imported(_, file.path))
-          val open = file.path :: imports.filter(_.selectors.exists(_.isInstanceOf[ImportSelector.All])).map(_.path)
+          val open = file.path :: imports.filter(one => one.path.head != "jez" && one.selectors.exists(_.isInstanceOf[ImportSelector.All])).map(_.path)
           val candidates = open.distinct.flatMap(filesIn).filter(_ ne file)
           val names = mentions(tree) -- file.defined.keys
           val byMention = candidates.filter(other => names.exists(other.offers(_, file.path)))
@@ -99,13 +99,26 @@ private final class Loader(packages: Packages):
     val found = errors.toList.distinct.sortBy(_.span.start)
     Loaded(Sources(sources.toList), if found.isEmpty then Right(result.toList) else Left(found))
 
+  private def nameIn(selector: ImportSelector): Option[String] = selector match
+    case ImportSelector.Named(name)      => Some(name)
+    case ImportSelector.Renamed(name, _) => Some(name)
+    case ImportSelector.Hidden(name)     => Some(name)
+    case ImportSelector.All()            => None
+
   /** Returns the files with the definitions that an import names. Reports what doesn't exist. */
   private def imported(one: Import, from: List[String]): List[File] =
     val path = one.path
     val shown = path.mkString(".")
     def report(message: String, node: Node): Unit = errors += SourceError(message, node.span)
+    def missing(name: String) = s"the package '$shown' has no '$name'"
+    def hidden(name: String) = s"'$name' is private in the package '$shown'"
     if path.head == "jez" then
-      report(s"the package '$shown' can't be compiled yet", one)
+      Library.standard.definitions(path) match
+        case None => report(s"the package '$shown' can't be compiled yet", one)
+        case Some(definitions) =>
+          for selector <- one.selectors; name <- nameIn(selector) do
+            if !definitions.contains(name) then report(missing(name), selector)
+            else if definitions(name) then report(hidden(name), selector)
       Nil
     else if filesIn(path).isEmpty then
       if filesIn(path.init).exists(_.offers(path.last, from)) then report(s"an import from '$shown', which is not a package, can't be compiled yet", one)
@@ -113,12 +126,7 @@ private final class Loader(packages: Packages):
       Nil
     else
       one.selectors.flatMap { selector =>
-        val name = selector match
-          case ImportSelector.Named(name)      => Some(name)
-          case ImportSelector.Renamed(name, _) => Some(name)
-          case ImportSelector.Hidden(name)     => Some(name)
-          case ImportSelector.All()            => None
-        name.toList.flatMap { name =>
+        nameIn(selector).toList.flatMap { name =>
           val found = filesIn(path).filter(_.offers(name, from))
           val unread = filesIn(path).flatMap(_.tree.left.toOption)
           found match
@@ -127,10 +135,10 @@ private final class Loader(packages: Packages):
               val files = found.map(file => s"'${file.source.name}'")
               report(s"'$name' is defined in ${files.init.mkString(", ")} and ${files.last}, so it isn't clear which one is meant", selector)
             case Nil if name == "main"                              => report("'main' can't be imported", selector)
-            case Nil if filesIn(path).exists(_.defined.contains(name)) => report(s"'$name' is private in the package '$shown'", selector)
+            case Nil if filesIn(path).exists(_.defined.contains(name)) => report(hidden(name), selector)
             case Nil if unread.nonEmpty                             => errors ++= unread // one of them may define it
             case Nil if filesIn(path :+ name).nonEmpty              => report(s"an import of the package '$shown.$name' can't be compiled yet", selector)
-            case Nil                                                => report(s"the package '$shown' has no '$name'", selector)
+            case Nil                                                => report(missing(name), selector)
           if selector.isInstanceOf[ImportSelector.Hidden] then Nil else found
         }
       }

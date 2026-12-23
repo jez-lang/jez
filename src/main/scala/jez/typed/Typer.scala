@@ -32,12 +32,14 @@ object Typer:
     val main = typers.head.main()
     main.map(Program(_)).filter(_ => shared.errors.count == 0).toRight(shared.errors.all)
 
-  /** Checks the source of the library, whose definitions fill in those of `DataType`. */
-  private[typed] def library(file: SourceFile): Either[List[SourceError], Library] =
+  /** Checks the files of the library, whose definitions fill in those of `DataType`. The first one needs no import. */
+  private[typed] def library(files: List[ProgramFile]): Either[List[SourceError], Library] =
     val shared = Shared()
-    val typer = Typer(ProgramFile(file), isMain = true, shared, None)
-    define(List(typer), shared)
-    if shared.errors.count == 0 then Right(typer.library) else Left(shared.errors.all)
+    val typers = files.zipWithIndex.map((file, index) => Typer(file, isMain = index == 0, shared, None))
+    define(typers, shared)
+    val everything = typers.flatMap(typer => typer.ownFunctions.values ++ typer.ownTypes.values.flatMap(_.methods.values))
+    def library = Library(typers.head.types, typers.head.functions, typers.tail.map(typer => typer.file.path -> typer).toMap, everything)
+    if shared.errors.count == 0 then Right(library) else Left(shared.errors.all)
 
   /** Files can refer to each other in a circle, so each step goes through all of them. */
   private def define(typers: List[Typer], shared: Shared): Unit =
@@ -115,7 +117,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   private var functions = Map.empty[String, Signature]
   private lazy val bodies = Bodies(this, errors, types, functions)
 
-  def library: Library = Library(types, functions)
+  /** The names that other files can use, and whether they are private. */
+  def definitions: Map[String, Boolean] = file.tree.definitions
 
   private def declareTypes(): Unit =
     for source <- sources do
@@ -133,7 +136,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   private def findNames(typers: List[Typer]): Unit =
     val own = ownTypes.keySet ++ fileFunctions.map(_.name)
     def originsIn(path: List[String]) =
-      for typer <- typers if typer.file.path == path; (name, isPrivate) <- typer.file.tree.definitions if !isPrivate || path == file.path
+      for typer <- typers.filter(_.file.path == path) ++ standard.flatMap(_.packages.get(path)); (name, isPrivate) <- typer.definitions if !isPrivate || path == file.path
       yield Origin(typer, name)
     def grouped(found: List[(String, Origin)]) = found.distinct.groupMap(_._1)(_._2)
 
@@ -159,7 +162,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       found <- originsIn(one.path) if !listed.contains(found.name)
     yield found.name -> found
 
-    outside = grouped(originsIn(file.path).map(found => found.name -> found))
+    // The packages of the library can use the rest of it.
+    val nearby = if isLibrary && file.path.nonEmpty then originsIn(Nil) else originsIn(file.path)
+    outside = grouped(nearby.map(found => found.name -> found))
       ++ grouped(all) ++ named.filterNot(one => isBuiltIn(one._1)).groupMapReduce(_._1)(one => List(one._2))((first, _) => first) -- own
     types = standard.fold(Map.empty)(_.visibleTypes) -- outside.keys
       ++ (for case (name, List(found)) <- outside; data <- found.typer.ownTypes.get(found.name) yield name -> data)

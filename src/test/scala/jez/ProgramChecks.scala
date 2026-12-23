@@ -22,11 +22,12 @@ trait ProgramChecks extends munit.FunSuite:
     val errors = folder.resolve("errors")
     try
       compiler(mode).compile("test.jez", source, mode, executable, packages).left.foreach(problems => fail("\n" + problems))
-      val process = ProcessBuilder(executable.toString).redirectOutput(output.toFile).redirectError(errors.toFile).start()
+      val process = ProcessBuilder(executable.toString).directory(folder.toFile).redirectOutput(output.toFile).redirectError(errors.toFile).start()
       val status = process.waitFor()
       Outcome(status, Files.readString(output), Files.readString(errors))
     finally
-      for file <- List(executable, output, errors) do Files.deleteIfExists(file)
+      // The program can have written files too.
+      Files.list(folder).forEach(Files.delete(_))
       Files.delete(folder)
 
   protected def lines(expected: Seq[String]): String = expected.map(_ + "\n").mkString

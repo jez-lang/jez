@@ -3,13 +3,9 @@ title: Files
 description: Reading and writing files.
 ---
 
-:::caution[Planned]
-This page describes decided parts of jez that don't run yet.
-:::
+`File` is in `jez.io`. Reading and writing can fail, so both give a [`Result`](/jez/language/errors/) with an `Error`.
 
-`File` is in `jez.io`. Reading and writing can fail, so both give a [`Result`](/jez/language/errors/).
-
-```jez title="Doesn't run yet"
+```jez
 import jez.io.File
 
 fn copyNotes(): Result[Unit, Error] = {
@@ -18,10 +14,53 @@ fn copyNotes(): Result[Unit, Error] = {
   Ok(())
 }
 
-fn main(): Unit = copyNotes() match {
-  case Ok(_)  => print("Copied")
-  case Err(_) => print("That didn't work")
+fn main(): Unit = {
+  File("notes.txt").write("Buy milk")
+  copyNotes() match {
+    case Ok(_)      => print("Copied")
+    case Err(error) => print(error.message)
+  }
+  print(File("copy.txt").read())
+  print(File("missing.txt").read().mapErr(_.message))
 }
 ```
 
-A file closes itself as soon as nothing uses it. You can also call `close()`.
+```text title="Output"
+Copied
+Ok(Buy milk)
+Err(can't read 'missing.txt': No such file or directory)
+```
+
+`File("notes.txt")` only names a file, so it never fails. A path that doesn't start with `/` counts from the folder in which the program is started. `path` gives it back.
+
+## Reading
+
+`read()` gives the whole text. The file has to be in UTF-8. To read a table, use [`Dataset.readCsv`](/jez/library/datasets/).
+
+## Writing
+
+The first `write` creates the file, or replaces what is in it. Further ones on the same `File` add to it. After `close()`, the next `write` starts over:
+
+```jez
+import jez.io.File
+
+fn save(): Result[String, Error] = {
+  vl log = File("log.txt")
+  for (i : 1 to 3) log.write("line $i\n")?
+  print(log.read()?.trim)
+  log.close()
+  log.write("new")?
+  log.read()
+}
+
+fn main(): Unit = print(save())
+```
+
+```text title="Output"
+line 1
+line 2
+line 3
+Ok(new)
+```
+
+You don't have to call `close()`. A file is never left open: once `write` gives `Ok`, the system has the text, even if the program stops right after it.

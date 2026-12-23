@@ -1,8 +1,6 @@
 // Reads CSV files for `Dataset.readCsv`, as RFC 4180 describes them. Only one
 // file is read at a time, and 'library.jez' goes through it row by row.
 
-#include <errno.h>
-
 typedef struct {
   const char *start;
   int32_t length;
@@ -23,43 +21,12 @@ static struct {
   int32_t failed;    // the first field of the row that didn't fit its type, or -1
 } csv;
 
-static char *copy_of(const Text *text) {
-  char *copy = malloc((size_t)text->length + 1);
-  if (copy == NULL) out_of_memory();
-  memcpy(copy, text->bytes, (size_t)text->length);
-  copy[text->length] = 0;
-  return copy;
-}
-
 // Returns an empty text, or why the file can't be read.
 Text *jez_csv_open(const Text *path, const Text *delimiter, const Text *null_value) {
-  char *name = copy_of(path);
-  // A 0 inside the name would cut it short and could open another file.
-  FILE *file = strlen(name) == (size_t)path->length ? fopen(name, "rb") : (errno = ENOENT, NULL);
-  int error = file == NULL ? errno : 0;
-  free(name);
-  size_t size = 0, capacity = 1 << 16;
-  char *bytes = NULL;
-  if (error == 0) {
-    bytes = malloc(capacity);
-    if (bytes == NULL) out_of_memory();
-    size_t count;
-    while ((count = fread(bytes + size, 1, capacity - size, file)) > 0) {
-      size += count;
-      if (size == capacity) {
-        capacity *= 2;
-        bytes = realloc(bytes, capacity);
-        if (bytes == NULL) out_of_memory();
-      }
-    }
-    if (ferror(file)) error = errno;
-    fclose(file);
-  }
-  if (error != 0) {
-    free(bytes);
-    const char *reason = strerror(error);
-    return text_of(reason, (int64_t)strlen(reason));
-  }
+  char *bytes;
+  size_t size;
+  int error = read_file(path, &bytes, &size);
+  if (error != 0) return reason_of(error);
   csv.bytes = bytes;
   csv.at = bytes;
   csv.end = bytes + size;
@@ -166,26 +133,6 @@ static void fail_at(int32_t field) {
 bool jez_csv_is_null(int32_t field) {
   CsvField found = csv.fields[field];
   return !found.is_quoted && found.length == csv.null_length && memcmp(found.start, csv.null_value, (size_t)found.length) == 0;
-}
-
-static bool is_utf8(const unsigned char *b, int32_t length) {
-  int32_t i = 0;
-  while (i < length) {
-    if (b[i] < 0x80) {
-      i++;
-      continue;
-    }
-    int32_t more = b[i] >= 0xC2 && b[i] < 0xE0 ? 1 : (b[i] & 0xF0) == 0xE0 ? 2 : b[i] >= 0xF0 && b[i] < 0xF5 ? 3 : 0;
-    if (more == 0 || length - i <= more) return false;
-    for (int32_t j = 1; j <= more; j++)
-      if ((b[i + j] & 0xC0) != 0x80) return false;
-    // No longer forms of small numbers, no halves of pairs, and nothing above 10FFFF.
-    if ((b[i] == 0xE0 && b[i + 1] < 0xA0) || (b[i] == 0xED && b[i + 1] > 0x9F) || (b[i] == 0xF0 && b[i + 1] < 0x90) ||
-        (b[i] == 0xF4 && b[i + 1] > 0x8F))
-      return false;
-    i += more + 1;
-  }
-  return true;
 }
 
 Text *jez_csv_text(int32_t field) {
