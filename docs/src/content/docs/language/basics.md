@@ -170,10 +170,15 @@ abc
 
 A tuple holds a few values of different types. Read it by index, or take it apart.
 
-```jez title="Doesn't run yet"
+```jez
 vl pair = (1, "one")
 print(pair[0])
 
 vl (id, name) = pair
 print("$id is $name")
+```
+
+```text title="Output"
+1
+1 is one
 ```

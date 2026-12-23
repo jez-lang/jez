@@ -70,12 +70,33 @@ Book(20)
 
 There is no `given` or `using`.
 
-`Ordered` is the built-in trait for types that have an order. It asks for one method, `compare`.
+`Ordered` is the built-in trait for types that have an order. It asks for one method, `compare`, which gives a negative number, 0 or a positive number. Numbers and strings have an order already.
 
-```jez title="Doesn't run yet"
+```jez
 fn largest[T: Ordered](a: T, b: T): T = if (a > b) a else b
 
 fn main(): Unit = print(largest(1, 2))
+```
+
+```text title="Output"
+2
+```
+
+```jez
+record Version(major: Int, minor: Int) extends Ordered[Version] {
+  fn compare(other: Version): Int =
+    if (major != other.major) major - other.major else minor - other.minor
+}
+
+fn main(): Unit = {
+  print(Version(1, 9) < Version(2, 0))
+  print(List(Version(2, 0), Version(1, 9)).sorted)
+}
+```
+
+```text title="Output"
+true
+List(Version(1, 9), Version(2, 0))
 ```
 
 ## `in` and `out`

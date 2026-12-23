@@ -72,4 +72,19 @@ print(Array(1, 2) == Array(1, 2))
 true
 ```
 
-Arrays will also get slices and the methods that all [collections](/library/collections/) share, such as `map` and `sorted`. Until then, `for` with [`yield`](/language/loops/#yield) builds a new array.
+## Methods and slices
+
+Arrays have the methods that all [collections](/library/collections/#methods) share, and [slices](/library/collections/#indexes-and-slices). Both give a new array.
+
+```jez
+vl xs = Array(3, 1, 2)
+print(xs.sorted)
+print(xs.map(_ * 10))
+print(xs[1:])
+```
+
+```text title="Output"
+Array(1, 2, 3)
+Array(30, 10, 20)
+Array(1, 2)
+```

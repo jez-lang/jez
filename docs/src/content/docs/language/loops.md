@@ -5,7 +5,7 @@ description: for, while, yield and ranges.
 
 ## `for`
 
-`for` goes through a range, an array or the characters of a string. `:` means "in".
+`for` goes through a range, a [collection](/library/collections/) or the characters of a string. `:` means "in".
 
 ```jez
 for (i : 1 to 3) printch("$i ")
@@ -60,9 +60,13 @@ Array(30, 40)
 
 For a range, it gives a `Vector`:
 
-```jez title="Doesn't run yet"
+```jez
 vl squares = for (i : 1 to 3) yield i * i
 print(squares)
+```
+
+```text title="Output"
+Vector(1, 4, 9)
 ```
 
 ## Ranges
@@ -97,11 +101,16 @@ print(sum)
 28
 ```
 
-`print` will show the numbers of a range, as in `Range(1, 2, 3)`, and `==` will compare them:
+`print` shows the numbers of a range, and `==` compares them:
 
-```jez title="Doesn't run yet"
+```jez
 print(1 to 3)
 print((1 to 3) == (1 until 4))
+```
+
+```text title="Output"
+Range(1, 2, 3)
+true
 ```
 
 ## `while`

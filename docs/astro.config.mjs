@@ -31,7 +31,7 @@ export default defineConfig({
             'language/classes-and-traits',
             'language/generics',
             'language/loops',
-            { slug: 'language/errors', badge: planned },
+            'language/errors',
             { slug: 'language/files-and-packages', badge: planned },
             'language/memory',
           ],
@@ -41,7 +41,7 @@ export default defineConfig({
           items: [
             'library/arrays',
             'library/strings',
-            { slug: 'library/collections', badge: planned },
+            'library/collections',
             { slug: 'library/files', badge: planned },
             { slug: 'library/concurrency', badge: planned },
             { slug: 'library/time-random-math', badge: planned },

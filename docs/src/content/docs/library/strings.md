@@ -88,20 +88,55 @@ true
 true
 ```
 
-## Planned methods
+## Slices
 
-These are decided, but don't run yet.
+`[]` works as in Python. An index can count from the end, and a slice gives a part of the string.
+
+```jez
+vl word = "żółw"
+print(word[-1])
+print(word[1:3])
+print(word[::-1])
+```
+
+```text title="Output"
+w
+ół
+włóż
+```
+
+## Methods
 
 **On strings:** `toUpperCase`, `toLowerCase`, `trim`, `split`, `contains`, `startsWith`, `endsWith`, `indexOf`, `replace`, `take`, `drop`, `isEmpty`, `nonEmpty`, `toInt`, `toLong` and `toDouble`.
 
 - `split(",")` gives a `Vector`.
 - `"42".toInt` gives an `Int+`, because the text may not be a number.
-- `[]` also takes slices as in Python, which give a part of the string.
+- `indexOf` gives an `Int+` too, which is `None` if the text isn't there.
 
 **On characters:** `isDigit`, `isLetter`, `isWhitespace`, `toUpper` and `toLower`. `65.toChar` turns a number into a character.
 
-```jez title="Doesn't run yet"
+```jez
 for (part : "a, b, c".split(",")) print(part.trim.toUpperCase)
+```
+
+```text title="Output"
+A
+B
+C
+```
+
+```jez
+print("42".toInt)
+print("forty".toInt)
+print('7'.isDigit)
+print(65.toChar)
+```
+
+```text title="Output"
+Some(42)
+None
+true
+A
 ```
 
 ## Input
