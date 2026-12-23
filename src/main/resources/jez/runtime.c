@@ -113,3 +113,51 @@ _Noreturn void jez_stop(const char *message, int64_t length) {
   fputc('\n', stderr);
   exit(1);
 }
+
+// Memory. A program that is compiled with JEZ_CHECK_MEMORY never reuses memory,
+// overwrites what it frees, and reports data that it did not free.
+
+#ifdef JEZ_CHECK_MEMORY
+static int64_t live_objects = 0;
+
+__attribute__((destructor)) static void report_live_objects(void) {
+  if (live_objects != 0) fprintf(stderr, "%lld objects not freed\n", (long long)live_objects);
+}
+#endif
+
+static void out_of_memory(void) { jez_stop("out of memory", 13); }
+
+void *jez_allocate(int64_t size) {
+  // The smallest objects have a field that takes no space.
+  void *data = malloc(size < 16 ? 16 : (size_t)size);
+  if (data == NULL) out_of_memory();
+#ifdef JEZ_CHECK_MEMORY
+  live_objects++;
+#endif
+  return data;
+}
+
+void jez_release(void *data) {
+#ifdef JEZ_CHECK_MEMORY
+  live_objects--;
+  memset(data, 0xDD, 16);
+#else
+  free(data);
+#endif
+}
+
+// Objects that nothing refers to any more, but that are not freed yet.
+static void **dead = NULL;
+static size_t dead_count = 0;
+static size_t dead_capacity = 0;
+
+void jez_push_dead(void *data) {
+  if (dead_count == dead_capacity) {
+    dead_capacity = dead_capacity == 0 ? 256 : dead_capacity * 2;
+    dead = realloc(dead, dead_capacity * sizeof *dead);
+    if (dead == NULL) out_of_memory();
+  }
+  dead[dead_count++] = data;
+}
+
+void *jez_pop_dead(void) { return dead_count == 0 ? NULL : dead[--dead_count]; }

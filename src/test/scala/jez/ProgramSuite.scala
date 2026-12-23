@@ -1,36 +1,8 @@
 package jez
 
-import java.nio.file.Files
-
-import jez.lower.BuildMode
 import jez.lower.BuildMode.{Development, Release}
 
-/** Compiles jez programs to native executables and compares what they print. */
-class ProgramSuite extends munit.FunSuite:
-
-  private final case class Outcome(status: Int, output: String, errors: String)
-
-  private def run(source: String, mode: BuildMode)(using munit.Location): Outcome =
-    val folder = Files.createTempDirectory("jez-test")
-    val executable = folder.resolve("program")
-    val output = folder.resolve("output")
-    val errors = folder.resolve("errors")
-    try
-      Compiler().compile("test.jez", source, mode, executable).left.foreach(problems => fail("\n" + problems))
-      val process = ProcessBuilder(executable.toString).redirectOutput(output.toFile).redirectError(errors.toFile).start()
-      val status = process.waitFor()
-      Outcome(status, Files.readString(output), Files.readString(errors))
-    finally
-      for file <- List(executable, output, errors) do Files.deleteIfExists(file)
-      Files.delete(folder)
-
-  private def lines(expected: Seq[String]): String = expected.map(_ + "\n").mkString
-
-  /** Runs both kinds of build, which must print the same. */
-  private def testProgram(name: String, source: String)(expected: String*)(using munit.Location): Unit =
-    test(name) {
-      for mode <- BuildMode.values do assertEquals(run(source, mode), Outcome(0, lines(expected), ""), mode)
-    }
+class ProgramSuite extends ProgramChecks:
 
   /** Prints each expression on its own line. */
   private def testPrinted(name: String)(expected: (String, String)*)(using munit.Location): Unit =

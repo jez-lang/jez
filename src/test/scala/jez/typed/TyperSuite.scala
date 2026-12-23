@@ -107,9 +107,118 @@ class TyperSuite extends munit.FunSuite:
   testBodyError("«fn f(): Int = 1", "a function inside a function can't be compiled yet")
   testBodyError("«List(1)", "'List' can't be compiled yet")
   testError("fn main(): Unit = ()\nfn f(a: «String): Int = 1", "the type 'String' can't be compiled yet")
-  testError("fn main(): Unit = ()\n«record P(x: Int)", "a record can't be compiled yet")
-  testError("fn main(): Unit = ()\nfn f[«T](a: Int): Int = 1", "a function with type parameters can't be compiled yet")
+  testError("fn main(): Unit = ()\n«class P(x: Int)", "a class can't be compiled yet")
+  testError("fn main(): Unit = ()\nfn f[T: «Ordered](a: T): Int = 1", "a requirement on a type parameter can't be compiled yet")
   testError("fn main(): Unit = ()\nfn f(«a: Int*): Int = 1", "a parameter with '*' can't be compiled yet")
+
+  /** The code becomes the body of `main`, next to a few types. */
+  private def testDataError(marked: String, message: String)(using munit.Location): Unit =
+    testError(
+      s"""fn main(): Unit = {
+         |  $marked
+         |}
+         |record Point(x: Double, y: Double = 0) {
+         |  fn +(other: Point): Point = other
+         |  fn half: Point = this
+         |  fn dot(other: Point): Double = 1
+         |  private fn secret(): Int = 1
+         |  object { fn origin(): Point = Point(0) }
+         |}
+         |enum Shape { case Circle(center: Point, r: Double); case Rect(w: Double, h: Double); case Empty }
+         |enum Color { case Red, Green }
+         |enum Opt[T] { case Some(value: T); case None }
+         |record Pair[A, B](first: A, second: B)
+         |fn same[T](a: T, b: T): T = a
+         |fn shape(): Shape = Shape.Empty
+         |fn some(): Opt[Color] = Opt.None
+         |""".stripMargin,
+      message
+    )
+
+  // Records and enums
+  testDataError("«Point()", "this call of 'Point' needs a value for 'x'")
+  testDataError("Point(«true)", "expected Double, found Boolean")
+  testDataError("Point(1, 2, «3)", "'Point' takes 2 arguments, not 3")
+  testDataError("vl p = «Point", "'Point' is a type. Create a value with parentheses")
+  testDataError("vl p = «Shape", "'Shape' is a type, not a value")
+  testDataError("vl p = «Shape.Circle", "'Circle' is a case with fields. Create a value with parentheses")
+  testDataError("«Color.Red()", "'Red' is called without parentheses")
+  testDataError("«Color.Blue", "'Color' has no 'Blue'")
+  testDataError("«Point.middle()", "'Point' has no 'middle'")
+  testDataError("«Red", "'Red' is not defined")
+  testDataError("«Point(1).z", "Point has no member 'z'")
+  testDataError("«Point(1).half()", "'half' is called without parentheses")
+  testDataError("«Point(1).dot", "'dot' is a function. Call it with parentheses")
+  testDataError("«Point(1).secret()", "'secret' is private")
+  testDataError("mt p = Point(1); «p.x = 2", "'x' can't be changed, because it is a field of a record. Use 'copy'")
+  testDataError("Point(1).copy(«z = 2)", "'copy' has no parameter 'z'")
+  testDataError("«Point(1) - Point(2)", "'-' doesn't work on Point")
+  testDataError("«-Point(1)", "'-' doesn't work on Point")
+  testDataError("«Point(1) < Point(2)", "'<' doesn't work on Point")
+  testDataError("«Point(1) dot Point(2)", "'dot' needs a dot and parentheses, because it is not marked 'infix'")
+  testDataError("Point(1) + «2", "expected Point, found Int")
+  testDataError("«Point(1) == Color.Red", "'==' needs the same type on both sides, but has Point and Color")
+  testDataError("«Point(1)[0]", "'[]' doesn't work on Point")
+  testDataError("«this", "'this' can only be used in a method")
+  testError("fn main(): Unit = ()\nrecord P(x: Int) {}\n«record P(y: Int) {}", "'P' is defined twice")
+  testError("fn main(): Unit = ()\n«record Int(x: Double)", "'Int' is already a type of jez")
+  testError("fn main(): Unit = ()\nrecord P(x: Int)\n«fn P(): Int = 1", "'P' is defined twice")
+  testError("fn main(): Unit = ()\nrecord P(x: Int) { «fn x: Int = 1 }", "'x' is defined twice")
+  testError("fn main(): Unit = ()\nenum E { case A; «case A }", "the case 'A' is defined twice")
+  testError("fn main(): Unit = ()\nrecord P(x: Int) { «fn ==(other: Int): Boolean = true }", "'==' must take one P and return Boolean")
+  testError("fn main(): Unit = ()\nrecord P(x: Int) { «vl y = x }", "a 'vl' in a type can't be compiled yet")
+  testError("fn main(): Unit = ()\nrecord P(x: Int) extends «Q", "a type that extends a trait can't be compiled yet")
+  testError("fn main(): Unit = ()\nrecord P(x: Int) { object { fn f(): Int = «x } }", "'x' is not defined")
+
+  // Matching
+  testDataError("«shape() match { case Shape.Empty => 1 }", "this 'match' has no case for Shape.Circle(_, _)")
+  testDataError(
+    "«shape() match { case Shape.Circle(Point(0, _), _) => 1; case Shape.Rect(_, _) => 2; case Shape.Empty => 3 }",
+    "this 'match' has no case for Shape.Circle(Point(_, _), _)"
+  )
+  testDataError("«some() match { case Opt.None => 1; case Opt.Some(Color.Red) => 2 }", "this 'match' has no case for Opt.Some(Color.Green)")
+  testDataError("«some() match { case Opt.None => 1; case Opt.Some(c) if c == Color.Red => 2 }", "this 'match' has no case for Opt.Some(_)")
+  testDataError("«true match { case true => 1 }", "this 'match' has no case for false")
+  testDataError("«5 match { case 1 => 1; case 5 => 2 }", "this 'match' doesn't cover every value. Add a 'case _'")
+  private val unreachable = "this case can never be reached, because the ones above it cover everything it does"
+  testDataError("5 match { case _ => 1; case «1 => 2 }", unreachable)
+  testDataError("5 match { case 1 | 2 => 1; case «2 => 2; case _ => 3 }", unreachable)
+  testDataError("some() match { case Opt.None => 1; case Opt.Some(Color.Red | Color.Green) => 2; case «_ => 3 }", unreachable)
+  testDataError("shape() match { case Shape.Rect(_, _) => 1; case «Shape.Rect(1, _) => 2; case _ => 3 }", unreachable)
+  testDataError("shape() match { case «Circle(_, _) => 1; case _ => 2 }", "'Circle' is not defined. Write 'Shape.Circle'")
+  testDataError("shape() match { case «Shape.Circle(_) => 1; case _ => 2 }", "'Shape.Circle' has 2 fields, but this pattern has 1")
+  testDataError("shape() match { case «Shape.Circle => 1; case _ => 2 }", "'Shape.Circle' has fields, so its pattern needs parentheses")
+  testDataError("shape() match { case «Shape.Empty() => 1; case _ => 2 }", "'Shape.Empty' has no fields, so its pattern has no parentheses")
+  testDataError("shape() match { case «Color.Red => 1; case _ => 2 }", "this pattern fits Color, but the value is Shape")
+  testDataError("shape() match { case «5 => 1; case _ => 2 }", "this pattern fits Int, but the value is Shape")
+  testDataError("shape() match { case Shape.Rect(a, «a) => 1; case _ => 2 }", "'a' is defined twice in this pattern")
+  testDataError("some() match { case «Opt.Some(x) | Opt.None => 1 }", "a pattern with '|' can't give names to values")
+  testDataError("vl x = «shape() match { case Shape.Empty => 1; case _ => true }", "the cases of this 'match' have different types, Int and Boolean")
+  testDataError("vl x: Int = shape() match { case Shape.Empty => 1; case _ => «true }", "expected Int, found Boolean")
+  testDataError("vl «Shape.Rect(w, h) = shape()", "this pattern doesn't fit every value. Use 'match'")
+  testDataError("shape() match { case «(a, b) => 1; case _ => 2 }", "a tuple pattern can't be compiled yet")
+
+  // Generics
+  testDataError("vl x = «Opt.None", "can't tell which type 'T' stands for here. Write the type of the value")
+  testDataError("same(«1, true)", "expected Boolean, found Int")
+  testDataError("same(Color.Red, «1)", "expected Color, found Int")
+  testDataError("«same[Int, Int](1, 2)", "'same' takes 1 type argument, not 2")
+  testDataError("vl x: Pair[Int, Int] = Pair(1, «true)", "expected Int, found Boolean")
+  testDataError("vl y = Pair(1, true); vl x: Pair[Int, Int] = «y", "expected Pair[Int, Int], found Pair[Int, Boolean]")
+  testDataError("vl x: «Pair[Int] = Pair(1, 2)", "'Pair' takes 2 type arguments, not 1")
+  testDataError("vl x: Opt[Int] = Opt.Some(«2.5)", "expected Int, found Double. Convert it with '.toInt'")
+  testError("fn main(): Unit = ()\nfn f[T](a: T): T = «1", "expected T, found Int")
+  testError("fn main(): Unit = ()\nfn f[T](a: T): T = «a + a", "'+' doesn't work on T")
+  testError("fn main(): Unit = ()\nfn f[T, «T](a: T): T = a", "the type parameter 'T' is defined twice")
+  testError("fn main[«T](): Unit = ()", "'main' can't have type parameters")
+
+  // Variance
+  private val out = "'T' is marked 'out', so it can only be the type of what comes out"
+  private val in = "'T' is marked 'in', so it can only be the type of what goes in"
+  testError("fn main(): Unit = ()\nrecord B[out T](v: T) { fn or(other: «T): T = v }", out)
+  testError("fn main(): Unit = ()\nrecord B[in T](v: «T)", in)
+  testError("fn main(): Unit = ()\nrecord C[T](v: T)\nrecord B[out T](v: C[«T])", out)
+  testError("fn main(): Unit = ()\nrecord B[in T]() { fn f(v: T): Int = 1; fn g(): «T = g() }", in)
 
   test("one mistake gives one error, and separate mistakes are all reported") {
     val source = "fn main(): Unit = {\nvl a = x + 1\nvl b: Int = a * 2\nprint(b)\nprint(y)\n}"

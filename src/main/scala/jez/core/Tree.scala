@@ -5,7 +5,26 @@ package jez.core
   * This is not the jez language. It holds only what a CPU offers directly, so
   * that it does not decide anything about jez's syntax, types or library.
   */
-final case class Program(functions: List[Function], entry: String)
+final case class Program(functions: List[Function], entry: String, layouts: List[Layout] = Nil):
+
+  private val layoutsByName = layouts.map(l => l.name -> l).toMap
+
+  def layout(name: String): Option[Layout] = layoutsByName.get(name)
+
+  /** Whether values of this type hold references to the heap, which have to be counted. */
+  def isCounted(tpe: Type): Boolean = tpe match
+    case Type.Data(name) =>
+      val layout = layoutsByName(name)
+      layout.boxed || layout.cases.exists(_.exists(isCounted))
+    case _ => false
+
+/** Data made of several values. Each case lists the types of its fields, and a
+  * value holds the fields of one case. Data without a choice has one case.
+  *
+  * Boxed data lives on the heap behind a counted reference. Other data is
+  * stored in place, so it can't contain itself without a box on the way.
+  */
+final case class Layout(name: String, cases: List[List[Type]], boxed: Boolean)
 
 final case class Function(
     name: String,
@@ -18,6 +37,9 @@ final case class Param(name: String, tpe: Type)
 
 enum Type:
   case Bool, Int32, Int64, Float32, Float64
+
+  /** The data that the program's layout with this name describes. */
+  case Data(name: String)
 
   /** A type with a single value, for code that only has an effect. It takes no space. */
   case Unit
@@ -70,6 +92,26 @@ enum Expr:
 
   /** Evaluates `args` from first to last. */
   case Call(function: String, args: List[Expr])
+
+  /** Data holding the given fields, which are evaluated from first to last. */
+  case Make(layout: String, caseIndex: Int, fields: List[Expr])
+
+  /** Reads a field of data that has the given case. `place` is a `Local` or
+    * another `Field`, so that a path of fields is read without counting the
+    * references along it.
+    */
+  case Field(place: Expr, caseIndex: Int, index: Int)
+
+  /** The index of the case that the data at `place` has, as an `Int32`. */
+  case CaseOf(place: Expr)
+
+  /** Evaluates `value` and adds one to the count of each reference in it.
+    * `jez.core.Counting` inserts this and `Drop`.
+    */
+  case Keep(value: Expr)
+
+  /** Gives up the references in `value`, and frees the data that nothing refers to any more. */
+  case Drop(value: Expr)
 
   /** Writes a number or a `Bool` to the standard output, as text. */
   case Write(value: Expr)

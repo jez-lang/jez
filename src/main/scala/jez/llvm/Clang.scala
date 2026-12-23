@@ -7,9 +7,9 @@ import java.nio.file.{Files, Path}
 import scala.util.Using
 
 /** Runs `clang`, which optimizes LLVM text and links it into an executable
-  * together with `runtime.c`.
+  * together with `runtime.c`. `options` are added to the call.
   */
-final class Clang(command: String = "clang"):
+final class Clang(command: String = "clang", options: List[String] = Nil):
 
   /** Returns clang's error output if it fails. */
   def link(llvmText: String, executable: Path): Either[String, Unit] =
@@ -19,8 +19,7 @@ final class Clang(command: String = "clang"):
     try
       Files.writeString(source, llvmText)
       Files.write(runtime, Clang.runtime)
-      val process = ProcessBuilder(
-        command,
+      val arguments = List(
         "-O2",
         "-Wno-override-module", // the text names no target, so clang uses the host's
         "-o",
@@ -28,7 +27,8 @@ final class Clang(command: String = "clang"):
         source.toString,
         runtime.toString,
         "-lm" // the remainder of decimal numbers is a function in C's math library
-      ).redirectErrorStream(true).redirectOutput(log.toFile).start()
+      )
+      val process = ProcessBuilder((command :: options ::: arguments)*).redirectErrorStream(true).redirectOutput(log.toFile).start()
       val status = process.waitFor()
       if status == 0 then Right(())
       else Left(s"$command failed with status $status:\n${String(Files.readAllBytes(log), UTF_8)}")
