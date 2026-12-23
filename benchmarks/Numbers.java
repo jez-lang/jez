@@ -8,8 +8,8 @@ class Numbers {
     var numbers = new ArrayList<Integer>();
     int next = 1;
     for (int i = 0; i < 300000; i++) {
-      next = (next * 1103515 + 12345) % 1000003;
-      numbers.add(next);
+      next = next * 1103515245 + 12345;
+      numbers.add((next >>> 8) % 1000003);
     }
     // Loops are faster here than Java's streams.
     var thirds = new ArrayList<Integer>(numbers.size());

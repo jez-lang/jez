@@ -10,8 +10,8 @@ class Tables {
     var counts = new HashMap<Integer, Integer>();
     int next = 1;
     for (int i = 0; i < 300000; i++) {
-      next = (next * 1103515 + 12345) % 1000003;
-      int key = next % 50000;
+      next = next * 1103515245 + 12345;
+      int key = (next >>> 8) % 50000;
       counts.put(key, increased(counts.get(key)));
     }
     for (int i = 0; i < 50000; i += 3) counts.remove(i);

@@ -8,8 +8,8 @@ fn round(words: Vector[String]): Int = {
   vl counts = MtMap[Int, Int]()
   mt next = 1
   for (_ : 0 until 300000) {
-    next = (next * 1103515 + 12345) % 1000003
-    vl key = next % 50000
+    next = next * 1103515245 + 12345
+    vl key = (next >>> 8) % 50000
     counts[key] = increased(counts.get(key))
   }
   for (i : 0 until 50000 by 3) counts.remove(i)
