@@ -23,6 +23,7 @@ object Checker:
 
   private def checkFunction(function: Function, functions: Map[String, Function], program: Program): List[String] =
     val problems = List.newBuilder[String]
+    val externals = program.externals.map(e => e.name -> e).toMap
     problems ++= duplicates(function.params.map(_.name)).map(n => s"parameter '$n' is defined more than once")
 
     def expect(expr: Expr, expected: Type, locals: Map[String, Local], what: String): Unit =
@@ -40,10 +41,12 @@ object Checker:
           typeOf(right, locals): Unit
           None
 
+    def checkPlace(place: Expr): Unit = place match
+      case _: Expr.Local | _: Expr.Field | _: Expr.TextConst => ()
+      case _ => problems += "a field can only be read from a local or another field"
+
     def layoutAt(place: Expr, locals: Map[String, Local]): Option[Layout] =
-      place match
-        case _: Expr.Local | _: Expr.Field => ()
-        case _                             => problems += "a field can only be read from a local or another field"
+      checkPlace(place)
       typeOf(place, locals).flatMap {
         case Type.Data(name) =>
           val layout = program.layout(name)
@@ -51,6 +54,16 @@ object Checker:
           layout
         case other =>
           problems += s"$other has no fields"
+          None
+      }
+
+    /** Checks that the place holds an array, and returns the type of its elements. */
+    def elementAt(place: Expr, locals: Map[String, Local]): Option[Type] =
+      checkPlace(place)
+      typeOf(place, locals).flatMap {
+        case Type.Array(element) => Some(element)
+        case other =>
+          problems += s"$other has no elements"
           None
       }
 
@@ -142,6 +155,48 @@ object Checker:
           case None      => typeOf(value, locals): Unit
         Some(Type.Unit)
 
+      case Expr.NewArray(element, capacity, isFull) =>
+        if !program.arrays.contains(element) then problems += s"the program doesn't list arrays of $element"
+        if isFull && program.isCounted(element) then problems += s"a full array can't have elements of type $element"
+        expect(capacity, Type.Int32, locals, "capacity")
+        Some(Type.Array(element))
+
+      case Expr.Append(name, value) =>
+        locals.get(name) match
+          case Some(Local(Type.Array(element), true)) => expect(value, element, locals, s"new element of '$name'")
+          case _ => problems += s"'$name' is not a mutable local with an array"
+        Some(Type.Unit)
+
+      case Expr.Element(place, index) =>
+        expect(index, Type.Int32, locals, "index")
+        elementAt(place, locals)
+
+      case Expr.SetElement(place, index, value) =>
+        expect(index, Type.Int32, locals, "index")
+        for element <- elementAt(place, locals) do expect(value, element, locals, "new element")
+        Some(Type.Unit)
+
+      case Expr.Length(place) =>
+        checkPlace(place)
+        typeOf(place, locals).foreach {
+          case Type.Array(_) | Type.Text => ()
+          case other                     => problems += s"$other has no length"
+        }
+        Some(Type.Int32)
+
+      case Expr.ByteLength(place) =>
+        checkPlace(place)
+        expect(place, Type.Text, locals, "text")
+        Some(Type.Int32)
+
+      case Expr.ByteAt(place, index) =>
+        checkPlace(place)
+        expect(place, Type.Text, locals, "text")
+        expect(index, Type.Int32, locals, "index")
+        Some(Type.Int32)
+
+      case Expr.TextConst(_) => Some(Type.Text)
+
       case Expr.Same(left, right) =>
         for (first, second) <- layoutAt(left, locals).zip(layoutAt(right, locals)) do
           if first != second then problems += s"'${first.name}' and '${second.name}' can't be the same data"
@@ -170,8 +225,8 @@ object Checker:
       case Expr.Write(value) =>
         for tpe <- typeOf(value, locals) do
           tpe match
-            case Type.Unit | Type.Data(_) => problems += s"$tpe can't be written"
-            case _                        => ()
+            case Type.Unit | Type.Data(_) | Type.Array(_) | Type.Text => problems += s"$tpe can't be written"
+            case _ => ()
         Some(Type.Unit)
 
       case Expr.WriteIdentity(place) =>
@@ -179,6 +234,18 @@ object Checker:
         Some(Type.Unit)
 
       case Expr.WriteText(_) | Expr.Stop(_) => Some(Type.Unit)
+
+      case Expr.StopAtIndex(_, index, size) =>
+        expect(index, Type.Int32, locals, "index")
+        expect(size, Type.Int32, locals, "size")
+        Some(Type.Unit)
+
+      case Expr.Call(name, args) if externals.contains(name) =>
+        val callee = externals(name)
+        if args.length != callee.params.length then
+          problems += s"call to '$name' has ${args.length} arguments, expected ${callee.params.length}"
+        for ((arg, tpe), index) <- args.zip(callee.params).zipWithIndex do expect(arg, tpe, locals, s"argument $index of '$name'")
+        Some(callee.result)
 
       case Expr.Call(name, args) =>
         functions.get(name) match

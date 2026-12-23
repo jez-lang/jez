@@ -4,23 +4,25 @@ A programming language. Work in progress.
 
 ## Status
 
-The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, and `print` and `printch`, which also take written strings with values inside. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
+The compiler, written in Scala 3, turns a small part of jez into native executables: numbers, `Boolean`, characters, strings, arrays, ranges, functions, function values, records, enums, classes, traits, `match`, generics, blocks, `vl` and `mt`, `if`, `while`, `for`, and `print` and `printch`. The parser reads the whole decided syntax, and everything that can't run yet is reported as "can't be compiled yet".
 
 A source file goes through these steps, joined together in `src/main/scala/jez/Compiler.scala`:
 
 - `jez/syntax`: the lexer and the parser, which build the syntax tree
 - `jez/typed`: looks up names, checks types and finds missing cases
 - `jez/lower`: turns jez's rules, such as those for overflow, into machine operations, and makes a copy of generic code for each type
-- `jez/core`: the internal program tree, a check that it is well formed, and reference counting
+- `jez/core`: the internal program tree, a check that it is well formed, loops without needless index checks, and reference counting
 - `jez/llvm`: LLVM text output and the call to `clang`
 
 `src/main/resources/jez/runtime.c` is linked into every program. It prints numbers, hands out memory and stops the program on an error.
 
-Records and enum values are stored in place if they are small. Large ones, and types that contain themselves, live on the heap. The program counts the references to them and frees them as soon as nothing uses them. Objects of a class always live there. Objects that refer to each other in a circle are never freed, because `weak` can't be compiled yet.
+Records and enum values are stored in place if they are small. Large ones, and types that contain themselves, live on the heap. The program counts the references to them and frees them as soon as nothing uses them. Objects of a class, arrays and strings always live there. Objects that refer to each other in a circle are never freed, because `weak` can't be compiled yet.
 
 The compiler sees the whole program, so it knows every type behind a trait and every function behind a function type. A call through either one is a choice between direct calls, not a call to an address that is looked up.
 
 To count less, functions only borrow what they just read, and data that nothing else refers to is taken apart without counting. Small objects come from jez's own lists of free memory, which are reused but not given back to the system before the program ends.
+
+An index outside an array always stops the program, in release builds too. Loops over a range test their indexes once, before they start, where the compiler can see that this is enough.
 
 ## Build
 

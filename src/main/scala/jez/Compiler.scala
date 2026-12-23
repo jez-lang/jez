@@ -2,7 +2,7 @@ package jez
 
 import java.nio.file.Path
 
-import jez.core.{Checker, Counting, Program}
+import jez.core.{Checker, Counting, Loops, Program}
 import jez.llvm.{Clang, Emitter}
 import jez.lower.{BuildMode, Lowering}
 import jez.syntax.Parser
@@ -25,5 +25,5 @@ final class Compiler(clang: Clang = Clang(), checkMemory: Boolean = false):
     Checker.check(program) match
       case Nil =>
         val options = if checkMemory then List("-DJEZ_CHECK_MEMORY") else Nil
-        clang.link(Emitter.emit(Counting.insert(program), checkMemory), executable, options)
+        clang.link(Emitter.emit(Counting.insert(Loops.simplify(program)), checkMemory), executable, options)
       case problems => Left(problems.mkString("\n"))

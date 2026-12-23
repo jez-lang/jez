@@ -22,6 +22,9 @@ PROGRAMS = {
     "steps": "Steps",
     "shapes": "Shapes",
     "functions": "Functions",
+    "sieve": "Sieve",
+    "matrix": "Matrix",
+    "words": "Words",
 }
 ROUNDS = 40
 REPEATS = 3

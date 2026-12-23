@@ -16,6 +16,10 @@ object Expr:
   final case class DecimalNumber(value: Double, tpe: Type) extends Expr
   final case class Bool(value: Boolean) extends Expr:
     def tpe = Type.Boolean
+  final case class Character(codePoint: Int) extends Expr:
+    def tpe = Type.Char
+  final case class Text(value: String) extends Expr:
+    def tpe = Type.String
   case object UnitValue extends Expr:
     def tpe = Type.Unit
   final case class Read(variable: Variable) extends Expr:
@@ -64,6 +68,47 @@ object Expr:
   /** Uses a value as the trait `tpe`, which its type extends. */
   final case class AsTrait(value: Expr, tpe: Type) extends Expr
 
+  /** `Array(1, 2)`. */
+  final case class MakeArray(element: Type, elements: List[Expr]) extends Expr:
+    def tpe = Type.array(element)
+
+  /** `Array.fill` and `Array.tabulate`. `value` is evaluated for each element, with its position in `index`. */
+  final case class FillArray(element: Type, size: Expr, index: Variable, value: Expr) extends Expr:
+    def tpe = Type.array(element)
+
+  /** An element of an array, or a character of a string. */
+  final case class Element(target: Expr, index: Expr, tpe: Type)(val span: Span) extends Expr
+  final case class ChangeElement(array: Expr, index: Expr, value: Expr)(val span: Span) extends Expr:
+    def tpe = Type.Unit
+
+  /** The number of elements or characters. */
+  final case class Size(target: Expr) extends Expr:
+    def tpe = Type.Int
+
+  /** The text that the pieces make together. */
+  final case class Format(pieces: List[PrintPiece]) extends Expr:
+    def tpe = Type.String
+
+  /** `+` on two strings. */
+  final case class Join(left: Expr, right: Expr) extends Expr:
+    def tpe = Type.String
+
+  /** The numbers from `start` to `end`, which are both `Int` or both `Long`. A `step` has the same type. */
+  final case class MakeRange(start: Expr, end: Expr, includesEnd: Boolean, step: Option[Expr])(val span: Span) extends Expr:
+    def tpe = Type.range
+
+  /** Evaluates `body` for each number of a range, element of an array or character of a string. */
+  final case class ForEach(variable: Variable, values: Expr, body: Expr) extends Expr:
+    def tpe = Type.Unit
+
+  /** The array of the values that `Collect` adds to `result` in `body`.
+    * `size` is an array with the same number of elements, if there is one.
+    */
+  final case class Collected(result: Variable, element: Type, size: Option[Expr], body: Expr) extends Expr:
+    def tpe = result.tpe
+  final case class Collect(result: Variable, value: Expr) extends Expr:
+    def tpe = Type.Unit
+
   /** `-` on a number. */
   final case class Negate(operand: Expr)(val span: Span) extends Expr:
     def tpe = operand.tpe
@@ -76,7 +121,7 @@ object Expr:
   final case class Arithmetic(op: ArithmeticOp, left: Expr, right: Expr)(val span: Span) extends Expr:
     def tpe = left.tpe
 
-  /** An operator on two values of the same type. Other types than numbers have only `==` and `!=`. */
+  /** An operator on two values of the same type. Types that aren't ordered have only `==` and `!=`. */
   final case class Compare(op: CompareOp, left: Expr, right: Expr) extends Expr:
     def tpe = Type.Boolean
 
@@ -121,7 +166,7 @@ enum Pattern:
   case Bind(variable: Variable, pattern: Pattern)
   case Fits(dataCase: DataCase, fields: List[Pattern])
 
-  /** A written number or `Boolean`. */
+  /** A written number, `Boolean`, character or string. */
   case Is(value: Expr)
 
   /** What is behind the trait `outer` has the type `tpe` and fits `pattern`. */

@@ -11,6 +11,9 @@ sealed abstract class Type:
   final def isWhole: Boolean = known == Type.Int || known == Type.Long
   final def isNumber: Boolean = isWhole || known == Type.Float || known == Type.Double
 
+  /** Whether `<` and the like work on values of this type. */
+  final def isOrdered: Boolean = isNumber || known == Type.Char || known == Type.String
+
   final def replace(params: Map[TypeParam, Type]): Type = known match
     case param: Type.Param            => params.getOrElse(param.param, param)
     case Type.Data(definition, args)  => Type.Data(definition, args.map(_.replace(params)))
@@ -37,8 +40,13 @@ object Type:
   case object Double extends Basic("Double")
   case object Boolean extends Basic("Boolean")
   case object Unit extends Basic("Unit")
+  case object Char extends Basic("Char")
+  case object String extends Basic("String")
 
-  /** A record, an enum, a class or a trait. */
+  def array(element: Type): Type = Data(DataType.Array, List(element))
+  val range: Type = Data(DataType.Range, Nil)
+
+  /** A record, an enum, a class, a trait, or one of the types in the companion of `DataType`. */
   final case class Data(definition: DataType, args: List[Type]) extends Type
   final case class Function(params: List[Type], result: Type) extends Type
 
@@ -61,7 +69,7 @@ final class TypeParam(val name: String, val variance: jez.syntax.Variance):
 final class Variable(val name: String, val tpe: Type, val mutable: Boolean)
 
 enum DataKind:
-  case Record, Enum, Class, Trait
+  case Record, Enum, Class, Trait, Array, Range
 
 /** A record has one case, with its own name. So has a class, whose case holds
   * the parameters that create an object. A trait has none. The parts that can
@@ -96,6 +104,10 @@ final class DataType(val name: String, val typeParams: List[TypeParam], val kind
     param
 
   def findCase(name: String): Option[DataCase] = cases.find(_.name == name)
+
+object DataType:
+  val Array: DataType = DataType("Array", List(TypeParam("T", jez.syntax.Variance.Exact)), DataKind.Array)
+  val Range: DataType = DataType("Range", Nil, DataKind.Range)
 
 enum Access:
   case Public, Private

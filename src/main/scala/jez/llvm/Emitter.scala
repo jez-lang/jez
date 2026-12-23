@@ -16,8 +16,54 @@ object Emitter:
     val texts = Texts()
     val layouts = Layouts(program)
     val functions = program.functions.map(f => FunctionEmitter(program, layouts, texts, checkMemory).emit(f))
-    val counting = if program.layouts.exists(_.boxed) then List(references, freeLists, FunctionEmitter(program, layouts, texts, checkMemory).freeing) else Nil
-    (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program), texts.definitions, declarations)).mkString("\n")
+    val counting = List(references, freeLists, FunctionEmitter(program, layouts, texts, checkMemory).freeing)
+    val externals = program.externals.map { external =>
+      def shown(tpe: Type) = if tpe == Type.Bool then "i1 zeroext" else layouts.typeName(tpe)
+      val result = external.result match
+        case Type.Bool => "zeroext i1"
+        case Type.Unit => "void"
+        case other     => layouts.typeName(other)
+      s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})\n"
+    }
+    (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program), texts.definitions, externals.mkString, declarations, metadata)).mkString("\n")
+
+  /** Tells LLVM that writing an element of an array never changes the length
+    * of one, so that loops don't have to read the length again. The same goes
+    * for elements of different basic types. Data in place can hold any of them.
+    */
+  private val metadata: String =
+    """!0 = !{!"jez"}
+      |!1 = !{!"length", !0}
+      |!2 = !{!"element", !0}
+      |!3 = !{!1, !1, i64 0}
+      |!4 = !{!2, !2, i64 0}
+      |!5 = !{i32 0, i32 -2147483648}
+      |!6 = !{!"reference", !2}
+      |!7 = !{!6, !6, i64 0}
+      |!8 = !{!"int32", !2}
+      |!9 = !{!8, !8, i64 0}
+      |!10 = !{!"int64", !2}
+      |!11 = !{!10, !10, i64 0}
+      |!12 = !{!"float32", !2}
+      |!13 = !{!12, !12, i64 0}
+      |!14 = !{!"float64", !2}
+      |!15 = !{!14, !14, i64 0}
+      |""".stripMargin
+  private[llvm] val lengthTag = "!tbaa !3"
+  private[llvm] def elementTag(isReference: Boolean, element: Type): String =
+    val number = element match
+      case _ if isReference => 7
+      case Type.Int32       => 9
+      case Type.Int64       => 11
+      case Type.Float32     => 13
+      case Type.Float64     => 15
+      case _                => 4
+    s"!tbaa !$number"
+
+  /** Where the elements of an array and the bytes of a text start. Before them are the reference count, the number
+    * that tells `jez_free` what this is, the length, and the capacity of an array or the number of characters of a text.
+    */
+  private[llvm] val headerSize = 16
 
   /** The C `main` that the operating system starts. An `Int64` result of the
     * entry function becomes the exit status, of which Unix keeps only the
@@ -51,6 +97,10 @@ object Emitter:
       "declare void @jez_write_float32(float)",
       "declare void @jez_write_float64(double)",
       "declare void @jez_stop(ptr, i64) cold noreturn",
+      "declare void @jez_stop_at_index(ptr, i64, i32, i32) cold noreturn",
+      "declare noalias nonnull ptr @jez_new_array(i64, i64, i32, i32)",
+      "declare nonnull ptr @jez_grow_array(ptr, i64) cold",
+      "declare void @jez_release_sized(ptr, i64)",
       "declare noalias nonnull ptr @jez_allocate(i64)",
       "declare void @jez_release(ptr)",
       "declare noalias nonnull ptr @jez_refill(i64) cold",
@@ -172,13 +222,17 @@ private final class Layouts(program: Program):
   /** The number of the first case of each boxed layout. */
   private val firstNumbers: Map[String, Int] =
     val boxed = program.layouts.filter(_.boxed)
-    boxed.map(_.name).zip(boxed.scanLeft(0)(_ + _.cases.length)).toMap
+    boxed.map(_.name).zip(boxed.scanLeft(1)(_ + _.cases.length)).toMap
 
   def layout(tpe: Type): Layout = tpe match
     case Type.Data(name) => program.layout(name).get
     case other           => throw IllegalArgumentException(s"$other has no layout")
 
   def number(layout: Layout, caseIndex: Int): Int = firstNumbers(layout.name) + caseIndex
+
+  /** Texts always have the number 0, which `runtime.c` relies on. */
+  private val firstArray = program.layouts.filter(_.boxed).map(_.cases.length).sum + 1
+  def arrayNumber(element: Type): Int = firstArray + program.arrays.indexOf(element)
 
   def typeName(tpe: Type): String = tpe match
     case Type.Unit    => "{}"
@@ -187,6 +241,7 @@ private final class Layouts(program: Program):
     case Type.Int64   => "i64"
     case Type.Float32 => "float"
     case Type.Float64 => "double"
+    case Type.Array(_) | Type.Text => "ptr"
     case Type.Data(name) => if layout(tpe).boxed then "ptr" else s"%\"jez.${escaped(name)}\""
 
   def boxName(layout: Layout, caseIndex: Int): String = s"%\"jez.${escaped(layout.name)}.$caseIndex\""
@@ -209,11 +264,12 @@ private final class Layouts(program: Program):
   })
 
   /** The size and the alignment in bytes, which are the same on all 64-bit systems that jez runs on. */
-  private def sizeOf(tpe: Type): (Int, Int) = tpe match
+  def sizeOf(tpe: Type): (Int, Int) = tpe match
     case Type.Unit                 => (0, 1)
     case Type.Bool                 => (1, 1)
     case Type.Int32 | Type.Float32 => (4, 4)
     case Type.Int64 | Type.Float64 => (8, 8)
+    case Type.Array(_) | Type.Text => (8, 8)
     case Type.Data(_) =>
       val data = layout(tpe)
       if data.boxed then (8, 8)
@@ -240,7 +296,8 @@ private final class Layouts(program: Program):
         val InPlace(slots, _, hasIndex) = inPlace(data)
         val fields = slots.map(slot => s"${typeName(slot)} ${blank(slot)}")
         (if hasIndex then "i32 0" :: fields else fields).mkString("{ ", ", ", " }")
-    case _ => "zeroinitializer"
+    case Type.Array(_) | Type.Text => plainAddress(0)
+    case _                         => "zeroinitializer"
 
   /** What stands for a case without fields in boxed data. */
   def plainAddress(caseIndex: Int): String = s"inttoptr (i64 ${caseIndex * 2L + 1} to ptr)"
@@ -261,6 +318,10 @@ private final class Layouts(program: Program):
 /** The constant texts of a program, each stored once. */
 private final class Texts:
   private val names = mutable.LinkedHashMap.empty[String, String]
+  private val objects = mutable.LinkedHashMap.empty[String, String]
+
+  /** A text as an object. The program itself holds one reference to it, so it is never freed. */
+  def constant(text: String): String = objects.getOrElseUpdate(text, s"@object${objects.size}")
 
   /** The address and the length in bytes, as call arguments. */
   def arguments(text: String): String =
@@ -270,6 +331,10 @@ private final class Texts:
   def definitions: String =
     names.map { (text, name) =>
       s"$name = private unnamed_addr constant [${text.getBytes(UTF_8).length} x i8] c\"${Emitter.escaped(text)}\"\n"
+    }.mkString + objects.map { (text, name) =>
+      val bytes = text.getBytes(UTF_8).length
+      val fields = s"i32 1, i32 0, i32 $bytes, i32 ${text.codePointCount(0, text.length)}, [$bytes x i8] c\"${Emitter.escaped(text)}\""
+      s"$name = internal global { i32, i32, i32, i32, [$bytes x i8] } { $fields }, align 16\n"
     }.mkString
 
 private final class FunctionEmitter(program: Program, layouts: Layouts, texts: Texts, checkMemory: Boolean):
@@ -290,6 +355,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
   private val unit = Value("zeroinitializer", Type.Unit)
   private val resultTypes = program.functions.map(f => f.name -> f.result).toMap
+  private val externals = program.externals.map(e => e.name -> e).toMap
   private val out = StringBuilder()
 
   /** Memory is reserved at the start of the function, so that loops don't reserve it again. */
@@ -397,6 +463,16 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       val from = expr(value, locals)
       convert(from, to)
 
+    case Expr.Call(name, args) if externals.contains(name) =>
+      val argValues = args.map(expr(_, locals)).map(v => if v.tpe == Type.Bool then s"i1 zeroext ${v.text}" else v.typed)
+      externals(name).result match
+        case Type.Unit =>
+          line(s"call void @$name(${argValues.mkString(", ")})")
+          unit
+        case result =>
+          val shown = if result == Type.Bool then "zeroext i1" else typeName(result)
+          register(result, s"call $shown @$name(${argValues.mkString(", ")})")
+
     case Expr.Call(name, args) =>
       val argValues = args.map(expr(_, locals))
       val result = resultTypes(name)
@@ -416,6 +492,65 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       val data = expr(place, locals)
       line(s"store ${stored.typed}, ptr ${fieldAddress(data.text, layouts.layout(data.tpe), caseIndex, index)}")
       unit
+    case Expr.TextConst(text) => Value(texts.constant(text), Type.Text)
+
+    case Expr.NewArray(element, capacity, isFull) =>
+      val room = expr(capacity, locals)
+      val size = convert(room, Type.Int64)
+      val array = register(
+        Type.Array(element),
+        s"call ptr @jez_new_array(${size.typed}, i64 ${layouts.sizeOf(element)._1}, i32 ${layouts.arrayNumber(element)}, i32 ${if isFull then room.text else "0"})"
+      )
+      array
+
+    case Expr.Append(name, value) =>
+      val added = expr(value, locals)
+      val (address, element) = locals(name) match
+        case Local.Mutable(address, Type.Array(element)) => (address, element)
+        case _ => throw IllegalArgumentException(s"local '$name' is not a mutable array")
+      val id = freshId()
+      val before = currentBlock
+      val array = register(Type.Array(element), s"load ptr, ptr $address")
+      val length = header(array, 2, Emitter.lengthTag)
+      val capacity = header(array, 3, Emitter.lengthTag)
+      val isFull = register(Type.Bool, s"icmp eq ${length.typed}, ${capacity.text}")
+      line(s"br ${isFull.typed}, label %grow$id, label %append$id")
+      startBlock(s"grow$id")
+      val grown = register(array.tpe, s"call ptr @jez_grow_array(${array.typed}, i64 ${layouts.sizeOf(element)._1})")
+      line(s"store ${grown.typed}, ptr $address")
+      line(s"br label %append$id")
+      startBlock(s"append$id")
+      val target = register(array.tpe, s"phi ptr [ ${array.text}, %$before ], [ ${grown.text}, %grow$id ]")
+      line(s"store ${added.typed}, ptr ${elementAddress(target, element, length)}, align ${layouts.sizeOf(element)._2}, ${elementTag(element)}")
+      val more = register(Type.Int32, s"add ${length.typed}, 1")
+      line(s"store ${more.typed}, ptr ${headerAddress(target, 2)}, ${Emitter.lengthTag}")
+      unit
+
+    case Expr.Element(place, index) =>
+      val array = expr(place, locals)
+      val Type.Array(element) = array.tpe: @unchecked
+      loadElement(array, element, expr(index, locals))
+
+    case Expr.SetElement(place, index, value) =>
+      val at = expr(index, locals)
+      val stored = expr(value, locals)
+      val array = expr(place, locals)
+      line(s"store ${stored.typed}, ptr ${elementAddress(array, stored.tpe, at)}, align ${layouts.sizeOf(stored.tpe)._2}, ${elementTag(stored.tpe)}")
+      unit
+
+    case Expr.Length(place) =>
+      val data = expr(place, locals)
+      header(data, if data.tpe == Type.Text then 3 else 2, Emitter.lengthTag)
+    case Expr.ByteLength(place) => header(expr(place, locals), 2, Emitter.lengthTag)
+    case Expr.ByteAt(place, index) =>
+      val text = expr(place, locals)
+      val at = convert(expr(index, locals), Type.Int64)
+      val address = s"%r${freshId()}"
+      line(s"$address = getelementptr inbounds i8, ptr ${register(text.tpe, s"getelementptr inbounds i8, ${text.typed}, i64 ${Emitter.headerSize}").text}, ${at.typed}")
+      val byte = s"%r${freshId()}"
+      line(s"$byte = load i8, ptr $address, ${elementTag(Type.Bool)}")
+      register(Type.Int32, s"zext i8 $byte to i32")
+
     case Expr.Same(left, right) =>
       val first = expr(left, locals)
       val second = expr(right, locals)
@@ -452,10 +587,37 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       line(s"call void @jez_write_identity(${expr(place, locals).typed})")
       unit
 
+    case Expr.StopAtIndex(message, index, size) =>
+      val at = expr(index, locals)
+      val limit = expr(size, locals)
+      line(s"call void @jez_stop_at_index(${texts.arguments(message)}, ${at.typed}, ${limit.typed})")
+      line("unreachable")
+      startBlock(s"after${freshId()}")
+      unit
+
     case Expr.Stop(message) =>
       stop(message)
       startBlock(s"after${freshId()}") // never reached, but the code that follows needs a block
       unit
+
+  private def headerAddress(data: Value, position: Int): String =
+    register(data.tpe, s"getelementptr inbounds i32, ${data.typed}, i64 $position").text
+
+  private def header(data: Value, position: Int, tag: String): Value =
+    val address = headerAddress(data, position)
+    val name = s"%r${freshId()}"
+    // The range lets LLVM turn the two halves of a bounds check into one.
+    line(s"$name = load i32, ptr $address, $tag, !range !5")
+    Value(name, Type.Int32)
+
+  private def elementAddress(array: Value, element: Type, index: Value): String =
+    val start = register(array.tpe, s"getelementptr inbounds i8, ${array.typed}, i64 ${Emitter.headerSize}")
+    register(array.tpe, s"getelementptr inbounds ${typeName(element)}, ${start.typed}, ${convert(index, Type.Int64).typed}").text
+
+  private def elementTag(element: Type): String = Emitter.elementTag(typeName(element) == "ptr", element)
+
+  private def loadElement(array: Value, element: Type, index: Value): Value =
+    register(element, s"load ${typeName(element)}, ptr ${elementAddress(array, element, index)}, align ${layouts.sizeOf(element)._2}, ${elementTag(element)}")
 
   private def make(layout: Layout, caseIndex: Int, fields: List[Value]): Value =
     val tpe = Type.Data(layout.name)
@@ -566,7 +728,8 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
   /** Calls `use` with each boxed reference that a value holds. */
   private def eachReference(value: Value)(use: String => Unit): Unit =
-    if program.isCounted(value.tpe) then
+    if value.tpe == Type.Text || value.tpe.isInstanceOf[Type.Array] then use(value.text)
+    else if program.isCounted(value.tpe) then
       val layout = layouts.layout(value.tpe)
       if layout.boxed then use(value.text)
       else
@@ -588,6 +751,35 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void @jez_give_up(ptr $reference)"))
       release("%data", layout, caseIndex)
       line("br label %next")
+    for element <- program.arrays do
+      val number = layouts.arrayNumber(element)
+      startBlock(s"case$number")
+      val array = Value("%data", Type.Array(element))
+      if program.isCounted(element) then
+        val length = header(array, 2, Emitter.lengthTag)
+        line(s"br label %test$number")
+        startBlock(s"test$number")
+        line(s"%index$number = phi i32 [ 0, %case$number ], [ %following$number, %element$number.end ]")
+        val index = Value(s"%index$number", Type.Int32)
+        val isInside = register(Type.Bool, s"icmp slt ${index.typed}, ${length.text}")
+        line(s"br ${isInside.typed}, label %element$number, label %freed$number")
+        startBlock(s"element$number")
+        eachReference(loadElement(array, element, index))(reference => line(s"call void @jez_give_up(ptr $reference)"))
+        line(s"br label %element$number.end")
+        startBlock(s"element$number.end")
+        line(s"%following$number = add i32 ${index.text}, 1")
+        line(s"br label %test$number")
+        startBlock(s"freed$number")
+      val capacity = convert(header(array, 3, Emitter.lengthTag), Type.Int64)
+      val bytes = register(Type.Int64, s"mul ${capacity.typed}, ${layouts.sizeOf(element)._1}")
+      val size = register(Type.Int64, s"add ${bytes.typed}, ${Emitter.headerSize}")
+      line(s"call void @jez_release_sized(ptr %data, ${size.typed})")
+      line("br label %next")
+    startBlock("case0")
+    val textSize = register(Type.Int64, s"add ${convert(header(Value("%data", Type.Text), 2, Emitter.lengthTag), Type.Int64).typed}, ${Emitter.headerSize}")
+    line(s"call void @jez_release_sized(ptr %data, ${textSize.typed})")
+    line("br label %next")
+    val numbers = 0 :: cases.map(_._3) ++ program.arrays.map(layouts.arrayNumber)
     s"""define internal void @jez_free(ptr %first) noinline {
        |entry:
        |  br label %loop
@@ -595,7 +787,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
        |  %data = phi ptr [ %first, %entry ], [ %other, %pop ]
        |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
        |  %number = load i32, ptr %position
-       |  switch i32 %number, label %impossible [ ${cases.map((_, _, number) => s"i32 $number, label %case$number").mkString(" ")} ]
+       |  switch i32 %number, label %impossible [ ${numbers.map(number => s"i32 $number, label %case$number").mkString(" ")} ]
        |impossible:
        |  unreachable
        |${out}next:
@@ -661,6 +853,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       case BinaryOp.SignedLessOrEqual     => result("icmp sle")
       case BinaryOp.SignedGreater         => result("icmp sgt")
       case BinaryOp.SignedGreaterOrEqual  => result("icmp sge")
+      case BinaryOp.UnsignedLess          => result("icmp ult")
       case BinaryOp.DecimalEqual          => result("fcmp oeq")
       case BinaryOp.DecimalNotEqual       => result("fcmp une")
       case BinaryOp.DecimalLess           => result("fcmp olt")

@@ -6,14 +6,15 @@ import jez.core.{Layout, Type}
 
 /** Collects the layouts of a program, and decides which data lives on the heap. */
 private final class DataTypes:
+  import DataTypes.mostInPlace
 
   private val cases = mutable.LinkedHashMap.empty[String, List[List[Type]]]
   private val unfinished = mutable.Set.empty[String]
   private val shared = mutable.Set.empty[String]
   private val open = mutable.Set.empty[String]
 
-  /** Data in place holds at most this many values, so that passing it around stays cheap. */
-  private val mostInPlace = 8
+  /** The types of the elements of all arrays. */
+  val arrays = mutable.LinkedHashSet.empty[Type]
 
   /** The same for data whose cases come from all over the program. It counts
     * every slot, because these cases seldom have the same types.
@@ -91,3 +92,8 @@ private final class DataTypes:
 
     cases.keys.foreach(visit(_): Unit)
     cases.map((name, cases) => Layout(name, cases, boxed(name))).toList
+
+private object DataTypes:
+
+  /** Data in place holds at most this many values, so that passing it around stays cheap. */
+  val mostInPlace = 8

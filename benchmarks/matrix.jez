@@ -1,0 +1,23 @@
+// Multiplies matrices, which are arrays of arrays.
+fn matrix(n: Int, seed: Int): Array[Array[Double]] =
+  Array.tabulate(n) { i => Array.tabulate(n) { j => ((i * seed + j) % 10).toDouble } }
+
+fn multiply(a: Array[Array[Double]], b: Array[Array[Double]]): Array[Array[Double]] = {
+  vl n = a.size
+  vl result = Array.fill(n, Array.fill(n, 0.0))
+  for (i : 0 until n, k : 0 until n, j : 0 until n) result[i][j] += a[i][k] * b[k][j]
+  result
+}
+
+fn trace(a: Array[Array[Double]]): Double = {
+  mt sum = 0.0
+  for (i : 0 until a.size) sum += a[i][i]
+  sum
+}
+
+fn round(): Double = {
+  vl a = matrix(250, 3)
+  trace(multiply(a, matrix(250, 7)))
+}
+
+fn main(): Unit = for (_ : 0 until 40) print(round())

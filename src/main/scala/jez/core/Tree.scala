@@ -5,7 +5,14 @@ package jez.core
   * This is not the jez language. It holds only what a CPU offers directly, so
   * that it does not decide anything about jez's syntax, types or library.
   */
-final case class Program(functions: List[Function], entry: String, layouts: List[Layout] = Nil):
+final case class Program(
+    functions: List[Function],
+    entry: String,
+    layouts: List[Layout] = Nil,
+    /** The types that arrays in the program have as their elements. */
+    arrays: List[Type] = Nil,
+    externals: List[External] = Nil
+):
 
   private val layoutsByName = layouts.map(l => l.name -> l).toMap
 
@@ -16,7 +23,8 @@ final case class Program(functions: List[Function], entry: String, layouts: List
     case Type.Data(name) =>
       val layout = layoutsByName(name)
       layout.boxed || layout.cases.exists(_.exists(isCounted))
-    case _ => false
+    case Type.Array(_) | Type.Text => true
+    case _                         => false
 
 /** Data made of several values. Each case lists the types of its fields, and a
   * value holds the fields of one case. Data without a choice has one case.
@@ -35,11 +43,24 @@ final case class Function(
 
 final case class Param(name: String, tpe: Type)
 
+/** A function in `runtime.c`. It borrows its arguments, except those whose
+  * indexes are in `takes`, and its result belongs to the caller.
+  */
+final case class External(name: String, params: List[Type], result: Type, takes: Set[Int] = Set.empty)
+
 enum Type:
   case Bool, Int32, Int64, Float32, Float64
 
   /** The data that the program's layout with this name describes. */
   case Data(name: String)
+
+  /** A counted reference to elements that lie next to each other on the heap.
+    * Everything that refers to an array sees its changes.
+    */
+  case Array(element: Type)
+
+  /** A counted reference to text in UTF-8, which never changes while something else refers to it. */
+  case Text
 
   /** A type with a single value, for code that only has an effect. It takes no space. */
   case Unit
@@ -113,6 +134,34 @@ enum Expr:
     */
   case Store(place: Expr, caseIndex: Int, index: Int, value: Expr)
 
+  /** An array with room for `capacity` elements, an `Int32` that is not negative.
+    * If `isFull` is set, it has that many elements, and each one must be set
+    * before it is read. Such elements must not hold references. Otherwise it is
+    * empty, and `Append` adds the elements.
+    */
+  case NewArray(element: Type, capacity: Expr, isFull: Boolean)
+
+  /** Evaluates `value` and adds it to the array in the mutable local `name`,
+    * which must hold the only reference to it.
+    */
+  case Append(name: String, value: Expr)
+
+  /** Reads an element of the array at `place`. The index must be in range. Like `Load`, this is not a place. */
+  case Element(place: Expr, index: Expr)
+
+  /** Evaluates `index` and `value`, and changes an element of the array at `place`. */
+  case SetElement(place: Expr, index: Expr, value: Expr)
+
+  /** The number of elements of an array, or of characters in a text, as an `Int32`. */
+  case Length(place: Expr)
+
+  /** The number of bytes in the text at `place`, as an `Int32`. */
+  case ByteLength(place: Expr)
+
+  /** One byte of the text at `place`, from 0 to 255, as an `Int32`. The index must be in range. */
+  case ByteAt(place: Expr, index: Expr)
+  case TextConst(value: String)
+
   /** Whether the places `left` and `right` hold references to the same boxed data. */
   case Same(left: Expr, right: Expr)
 
@@ -145,6 +194,52 @@ enum Expr:
     * error. Its type is `Unit`, so that it can stand in a branch without a result.
     */
   case Stop(message: String)
+
+  /** Like `Stop`, for an index that is out of range. The message goes on with the index and the size, both `Int32`. */
+  case StopAtIndex(message: String, index: Expr, size: Expr)
+
+  /** The expressions directly inside this one, in the order in which they are written here. */
+  def parts: List[Expr] =
+    productIterator.flatMap {
+      case part: Expr    => List(part)
+      case many: List[?] => many.collect { case part: Expr => part }
+      case _             => Nil
+    }.toList
+
+  /** The same expression with each of its `parts` changed. */
+  def mapParts(change: Expr => Expr): Expr = this match
+    case Let(name, value, body)               => Let(name, change(value), change(body))
+    case LetMutable(name, value, body)        => LetMutable(name, change(value), change(body))
+    case Assign(name, value)                  => Assign(name, change(value))
+    case Then(first, second)                  => Then(change(first), change(second))
+    case If(condition, yes, no)               => If(change(condition), change(yes), change(no))
+    case While(condition, body)               => While(change(condition), change(body))
+    case Binary(op, left, right)              => Binary(op, change(left), change(right))
+    case Checked(op, left, right, message)    => Checked(op, change(left), change(right), message)
+    case Convert(value, to)                   => Convert(change(value), to)
+    case Call(name, args)                     => Call(name, args.map(change))
+    case Make(name, caseIndex, fields)        => Make(name, caseIndex, fields.map(change))
+    case Field(place, caseIndex, index)       => Field(change(place), caseIndex, index)
+    case Load(place, caseIndex, index)        => Load(change(place), caseIndex, index)
+    case Store(place, caseIndex, index, value) => Store(change(place), caseIndex, index, change(value))
+    case NewArray(element, capacity, isFull)  => NewArray(element, change(capacity), isFull)
+    case Append(name, value)                  => Append(name, change(value))
+    case Element(place, index)                => Element(change(place), change(index))
+    case SetElement(place, index, value)      => SetElement(change(place), change(index), change(value))
+    case Length(place)                        => Length(change(place))
+    case ByteLength(place)                    => ByteLength(change(place))
+    case ByteAt(place, index)                 => ByteAt(change(place), change(index))
+    case Same(left, right)                    => Same(change(left), change(right))
+    case CaseOf(place)                        => CaseOf(change(place))
+    case Keep(value)                          => Keep(change(value))
+    case Drop(value)                          => Drop(change(value))
+    case Open(data, caseIndex, names, body)   => Open(data, caseIndex, names, change(body))
+    case Write(value)                         => Write(change(value))
+    case WriteIdentity(place)                 => WriteIdentity(change(place))
+    case StopAtIndex(message, index, size)    => StopAtIndex(message, change(index), change(size))
+    case UnitConst | BoolConst(_) | Int32Const(_) | IntConst(_) | Float32Const(_) | Float64Const(_) | TextConst(_) | Local(_) |
+        WriteText(_) | Stop(_) =>
+      this
 
 /** Operations on two values of the same type. The names spell out the exact
   * behavior (wrapping on overflow, signed comparison), so jez's own operators
@@ -179,6 +274,7 @@ enum BinaryOp(val accepts: Type => Boolean, val isComparison: Boolean = false):
   case SignedLessOrEqual extends BinaryOp(_.isWhole, isComparison = true)
   case SignedGreater extends BinaryOp(_.isWhole, isComparison = true)
   case SignedGreaterOrEqual extends BinaryOp(_.isWhole, isComparison = true)
+  case UnsignedLess extends BinaryOp(_.isWhole, isComparison = true)
 
   /** Decimal comparisons are false when an operand is not a number, except `DecimalNotEqual`. */
   case DecimalEqual extends BinaryOp(_.isDecimal, isComparison = true)

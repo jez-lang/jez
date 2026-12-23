@@ -1,0 +1,45 @@
+// Finds primes in an array of Booleans, and sorts numbers in an array.
+fn primes(n: Int): Int = {
+  vl isComposite = Array.fill(n + 1, false)
+  mt count = 0
+  for (i : 2 to n) {
+    if (!isComposite[i]) {
+      count += 1
+      for (j : i + i to n by i) isComposite[j] = true
+    }
+  }
+  count
+}
+
+fn sort(xs: Array[Int], from: Int, to: Int): Unit = {
+  vl middle = xs[(from + to) / 2]
+  mt i = from
+  mt j = to
+  while (i <= j) {
+    while (xs[i] < middle) i += 1
+    while (xs[j] > middle) j -= 1
+    if (i <= j) {
+      vl old = xs[i]
+      xs[i] = xs[j]
+      xs[j] = old
+      i += 1
+      j -= 1
+    }
+  }
+  if (from < j) sort(xs, from, j)
+  if (i < to) sort(xs, i, to)
+}
+
+fn round(): Long = {
+  mt seed = 42L
+  vl numbers = Array.fill(200000, {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    seed.toInt
+  })
+  sort(numbers, 0, numbers.size - 1)
+  mt sum = primes(1000000).toLong
+  for (i : 0 until numbers.size by 1000) sum += numbers[i].toLong
+  sum
+}
+
+fn main(): Unit = for (_ : 0 until 40) print(round())

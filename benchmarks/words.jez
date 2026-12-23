@@ -1,0 +1,31 @@
+// Builds strings, goes through their characters, and keeps and compares them.
+fn word(n: Int): String = {
+  mt result = ""
+  mt rest = n
+  while (rest > 0) {
+    result += "abcdefghij"[rest % 10].toString
+    rest /= 10
+  }
+  result
+}
+
+fn vowels(text: String): Int = {
+  mt count = 0
+  for (c : text) if (c == 'a' || c == 'e' || c == 'i') count += 1
+  count
+}
+
+fn round(): Int = {
+  vl words = Array.tabulate(20000) { i => word(i * 7919 % 100003) }
+  mt text = ""
+  mt smallest = words[0]
+  mt same = 0
+  for (w : words) {
+    text += "$w, "
+    if (w < smallest) smallest = w
+    if (w == "ab" + "cd") same += 1
+  }
+  vowels(text) + text.size + smallest.size + same
+}
+
+fn main(): Unit = for (_ : 0 until 40) print(round())

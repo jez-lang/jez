@@ -1,5 +1,10 @@
 // The part of every jez program that is written in C. The compiler links it in.
 
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#else
+#include <malloc.h>
+#endif
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -7,11 +12,36 @@
 #include <stdlib.h>
 #include <string.h>
 
-void jez_write_text(const char *text, int64_t length) {
-  fwrite(text, 1, (size_t)length, stdout);
+// Where the functions below write to: the standard output, or the text that is
+// being put together between `jez_begin_text` and `jez_end_text`.
+static bool is_capturing = false;
+static char *captured = NULL;
+static size_t captured_length = 0;
+static size_t captured_capacity = 0;
+
+static void out_of_memory(void);
+
+static void put(const char *text, size_t length) {
+  if (!is_capturing) {
+    fwrite(text, 1, length, stdout);
+    return;
+  }
+  if (captured_capacity - captured_length < length) {
+    captured_capacity = (captured_length + length) * 2;
+    captured = realloc(captured, captured_capacity);
+    if (captured == NULL) out_of_memory();
+  }
+  memcpy(captured + captured_length, text, length);
+  captured_length += length;
 }
 
-void jez_write_bool(bool value) { fputs(value ? "true" : "false", stdout); }
+static void put_text(const char *text) { put(text, strlen(text)); }
+
+static void put_char(char c) { put(&c, 1); }
+
+void jez_write_text(const char *text, int64_t length) { put(text, (size_t)length); }
+
+void jez_write_bool(bool value) { put_text(value ? "true" : "false"); }
 
 void jez_write_int64(int64_t value) {
   char buffer[20];
@@ -23,7 +53,7 @@ void jez_write_int64(int64_t value) {
     rest /= 10;
   } while (rest != 0);
   if (value < 0) *--start = '-';
-  fwrite(start, 1, (size_t)(buffer + sizeof buffer - start), stdout);
+  put(start, (size_t)(buffer + sizeof buffer - start));
 }
 
 // Writes a hash of an object's address. Objects start at a multiple of 16, and
@@ -32,7 +62,9 @@ void jez_write_identity(const void *data) {
   uint32_t hash = (uint32_t)((uintptr_t)data >> 4);
   hash = (hash ^ hash >> 16) * 0x45d9f3bu;
   hash = (hash ^ hash >> 16) * 0x45d9f3bu;
-  printf("%08x", hash ^ hash >> 16);
+  char text[9];
+  snprintf(text, sizeof text, "%08x", hash ^ hash >> 16);
+  put(text, 8);
 }
 
 // Writes a positive number the way Scala does, given as `%e` text such as "1.250e+03".
@@ -51,18 +83,22 @@ static void write_scientific(char *text) {
   bool plain = exponent >= -3 && exponent < 7;
   int whole = plain ? exponent + 1 : 1;  // how many digits stand before the point
   if (whole <= 0) {
-    fputs("0.", stdout);
-    for (int i = whole; i < 0; i++) putchar('0');
-    fwrite(digits, 1, (size_t)count, stdout);
+    put_text("0.");
+    for (int i = whole; i < 0; i++) put_char('0');
+    put(digits, (size_t)count);
   } else {
-    for (int i = 0; i < whole; i++) putchar(i < count ? digits[i] : '0');
-    putchar('.');
+    for (int i = 0; i < whole; i++) put_char(i < count ? digits[i] : '0');
+    put_char('.');
     if (count > whole)
-      fwrite(digits + whole, 1, (size_t)(count - whole), stdout);
+      put(digits + whole, (size_t)(count - whole));
     else
-      putchar('0');
+      put_char('0');
   }
-  if (!plain) printf("E%d", exponent);
+  if (!plain) {
+    char mark[16];
+    snprintf(mark, sizeof mark, "E%d", exponent);
+    put_text(mark);
+  }
 }
 
 // Changes "1.25e+03" to "1.26e+03". Returns false if all digits are 9.
@@ -85,19 +121,19 @@ static bool reads_back(const char *text, double value, bool single) {
 // two digits because Scala does: the smallest double is 4.9E-324.
 static void write_decimal(double value, bool single) {
   if (isnan(value)) {
-    fputs("NaN", stdout);
+    put_text("NaN");
     return;
   }
   if (signbit(value)) {
-    putchar('-');
+    put_char('-');
     value = -value;
   }
   if (isinf(value)) {
-    fputs("Infinity", stdout);
+    put_text("Infinity");
     return;
   }
   if (value == 0) {
-    fputs("0.0", stdout);
+    put_text("0.0");
     return;
   }
   char text[32];
@@ -120,6 +156,13 @@ _Noreturn void jez_stop(const char *message, int64_t length) {
   fflush(stdout);
   fwrite(message, 1, (size_t)length, stderr);
   fputc('\n', stderr);
+  exit(1);
+}
+
+_Noreturn void jez_stop_at_index(const char *message, int64_t length, int32_t index, int32_t size) {
+  fflush(stdout);
+  fwrite(message, 1, (size_t)length, stderr);
+  fprintf(stderr, "there is no element %d, because the size is %d\n", index, size);
   exit(1);
 }
 
@@ -193,4 +236,213 @@ void jez_grow_dead(void) {
   if (jez_dead_start == NULL) out_of_memory();
   jez_dead_top = jez_dead_start + used;
   jez_dead_end = jez_dead_start + capacity;
+}
+
+// Memory for arrays and texts, whose size is only known when the program runs.
+
+// Whether the size classes are for objects of this size.
+static bool is_small(int64_t size) {
+#ifdef JEZ_CHECK_MEMORY
+  (void)size;
+  return false;
+#else
+  return size <= 256;
+#endif
+}
+
+static void *new_sized(int64_t size) {
+  if (is_small(size)) {
+    int64_t size_class = (size + 15) / 16;
+    void *first = jez_free_lists[size_class];
+    if (first == NULL) return jez_refill(size_class);
+    jez_free_lists[size_class] = *(void **)first;
+    return first;
+  }
+  return jez_allocate(size);
+}
+
+void jez_release_sized(void *data, int64_t size) {
+  if (is_small(size)) {
+    int64_t size_class = (size + 15) / 16;
+    *(void **)data = jez_free_lists[size_class];
+    jez_free_lists[size_class] = data;
+    return;
+  }
+  jez_release(data);
+}
+
+// How arrays and texts start. The compiler's code relies on this.
+typedef struct {
+  int32_t references;
+  int32_t number;  // tells the compiler's code what this is, and is 0 for a text
+  int32_t length;  // of a text, in bytes
+  int32_t capacity;
+} Array;
+
+void *jez_new_array(int64_t capacity, int64_t element_size, int32_t number, int32_t length) {
+  Array *array = new_sized((int64_t)sizeof(Array) + capacity * element_size);
+  *array = (Array){1, number, length, (int32_t)capacity};
+  return array;
+}
+
+// Moves the elements of an array that nothing else refers to into a larger one.
+void *jez_grow_array(Array *array, int64_t element_size) {
+  int64_t capacity = array->capacity < 4 ? 8 : (int64_t)array->capacity * 2;
+  if (capacity > INT32_MAX) capacity = INT32_MAX;
+  if (capacity == array->length) out_of_memory();
+  Array *larger = jez_new_array(capacity, element_size, array->number, array->length);
+  memcpy(larger + 1, array + 1, (size_t)(array->length * element_size));
+  jez_release_sized(array, (int64_t)sizeof(Array) + array->capacity * element_size);
+  return larger;
+}
+
+// Texts
+
+typedef struct {
+  int32_t references;
+  int32_t number;
+  int32_t length;  // in bytes
+  int32_t characters;
+  char bytes[];
+} Text;
+
+static int64_t text_size(int64_t length) { return (int64_t)sizeof(Text) + length; }
+
+static Text *new_text(int64_t length, int64_t characters) {
+  if (length > INT32_MAX) jez_stop("a string can't have more than 2147483647 bytes", 46);
+  Text *text = new_sized(text_size(length));
+  text->references = 1;
+  text->number = 0;
+  text->length = (int32_t)length;
+  text->characters = (int32_t)characters;
+  return text;
+}
+
+static int32_t count_characters(const char *bytes, size_t length) {
+  int32_t count = 0;
+  // All bytes of a character except the first look like 10xxxxxx.
+  for (size_t i = 0; i < length; i++) count += (bytes[i] & 0xC0) != 0x80;
+  return count;
+}
+
+void jez_write_string(const Text *text) { put(text->bytes, (size_t)text->length); }
+
+static size_t encode(int32_t c, char *bytes) {
+  if (c < 0x80) {
+    bytes[0] = (char)c;
+    return 1;
+  }
+  if (c < 0x800) {
+    bytes[0] = (char)(0xC0 | c >> 6);
+    bytes[1] = (char)(0x80 | (c & 0x3F));
+    return 2;
+  }
+  if (c < 0x10000) {
+    bytes[0] = (char)(0xE0 | c >> 12);
+    bytes[1] = (char)(0x80 | (c >> 6 & 0x3F));
+    bytes[2] = (char)(0x80 | (c & 0x3F));
+    return 3;
+  }
+  bytes[0] = (char)(0xF0 | c >> 18);
+  bytes[1] = (char)(0x80 | (c >> 12 & 0x3F));
+  bytes[2] = (char)(0x80 | (c >> 6 & 0x3F));
+  bytes[3] = (char)(0x80 | (c & 0x3F));
+  return 4;
+}
+
+void jez_write_character(int32_t c) {
+  char bytes[4];
+  put(bytes, encode(c, bytes));
+}
+
+void jez_begin_text(void) {
+  is_capturing = true;
+  captured_length = 0;
+}
+
+Text *jez_end_text(void) {
+  is_capturing = false;
+  Text *text = new_text((int64_t)captured_length, count_characters(captured, captured_length));
+  if (captured_length > 0) memcpy(text->bytes, captured, captured_length);
+  return text;
+}
+
+// Decodes the character that starts at a position in bytes.
+int32_t jez_character_from(const Text *text, int32_t position) {
+  const unsigned char *b = (const unsigned char *)text->bytes + position;
+  if (b[0] < 0x80) return b[0];
+  if (b[0] < 0xE0) return (b[0] & 0x1F) << 6 | (b[1] & 0x3F);
+  if (b[0] < 0xF0) return (b[0] & 0x0F) << 12 | (b[1] & 0x3F) << 6 | (b[2] & 0x3F);
+  return (b[0] & 0x07) << 18 | (b[1] & 0x3F) << 12 | (b[2] & 0x3F) << 6 | (b[3] & 0x3F);
+}
+
+// Finds a character by its index, which must be in range.
+int32_t jez_character_at(const Text *text, int32_t index) {
+  int32_t position = 0;
+  for (;; position++)
+    if ((text->bytes[position] & 0xC0) != 0x80 && index-- == 0) return jez_character_from(text, position);
+}
+
+bool jez_text_equal(const Text *a, const Text *b) {
+  return a == b || (a->length == b->length && memcmp(a->bytes, b->bytes, (size_t)a->length) == 0);
+}
+
+// Returns a negative number, 0 or a positive number. The order of the bytes is the order of the characters.
+int32_t jez_text_compare(const Text *a, const Text *b) {
+  int order = memcmp(a->bytes, b->bytes, (size_t)(a->length < b->length ? a->length : b->length));
+  return order != 0 ? order : (a->length > b->length) - (a->length < b->length);
+}
+
+// The memory that a large text really has, which can be more than it needs.
+static int64_t large_room(Text *text) {
+#ifdef __APPLE__
+  return (int64_t)malloc_size(text);
+#else
+  return (int64_t)malloc_usable_size(text);
+#endif
+}
+
+// Takes over `a`. If nothing else refers to it, the bytes are added at its end,
+// with some room for more, so that adding to a text again and again stays fast.
+static inline Text *add_bytes(Text *a, const char *bytes, int32_t more, int32_t characters) {
+  int64_t length = (int64_t)a->length + more;
+  int64_t before = text_size(a->length);
+  int64_t after = text_size(length);
+  bool is_only = a->references == 1;
+  int64_t room = !is_only ? 0 : is_small(before) ? (before + 15) / 16 * 16 : large_room(a);
+  if (after <= room) {
+    memcpy(a->bytes + a->length, bytes, (size_t)more);
+    a->length = (int32_t)length;
+    a->characters += characters;
+    return a;
+  }
+  Text *joined;
+  if (is_only && !is_small(after) && length < INT32_MAX / 2) {
+    joined = jez_allocate(after + after / 2);
+    *joined = (Text){1, 0, (int32_t)length, a->characters + characters};
+  } else {
+    joined = new_text(length, (int64_t)a->characters + characters);
+  }
+  memcpy(joined->bytes, a->bytes, (size_t)a->length);
+  memcpy(joined->bytes + a->length, bytes, (size_t)more);
+  if (is_only)
+    jez_release_sized(a, before);
+  else
+    a->references--;
+  return joined;
+}
+
+Text *jez_text_join(Text *a, const Text *b) { return add_bytes(a, b->bytes, b->length, b->characters); }
+
+Text *jez_text_join_character(Text *a, int32_t c) {
+  // The most common case: a small text with room left in its size class.
+  int64_t before = text_size(a->length);
+  if (a->references == 1 && c < 0x80 && is_small(before) && before % 16 != 0) {
+    a->bytes[a->length++] = (char)c;
+    a->characters++;
+    return a;
+  }
+  char bytes[4];
+  size_t length = encode(c, bytes);
+  return add_bytes(a, bytes, (int32_t)length, 1);
 }

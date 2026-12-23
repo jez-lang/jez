@@ -86,12 +86,10 @@ private object Bodies:
     case _: Definition.Enum | _: Definition.EnumCase => "an enum"
     case _: Definition.Object | _: Definition.Companion => "an object"
     case _: Definition.Extension    => "an extension"
-    case _: syntax.Expr.Character   => "a character"
     case _: syntax.Expr.Tuple       => "a tuple"
     case _: syntax.Expr.This        => "'this'"
     case _: syntax.Expr.Brackets    => "'[...]' after a value"
     case _: syntax.Expr.PassUp      => "'?'"
-    case _: syntax.Expr.For         => "'for'"
     case _: syntax.Expr.Match       => "'match'"
     case _ => "this"
 
@@ -108,6 +106,9 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case Create(dataCase: DataCase)
     case Copy(receiver: Expr, data: Type.Data)
     case Print(endsLine: Boolean)
+
+    /** `Array` itself, or one of `Array.fill` and `Array.tabulate`. */
+    case NewArray(function: Option[String])
 
   private def invalid(message: String, span: Span): Expr =
     errors.report(message, span)
@@ -230,7 +231,11 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         lambdaBody(body, needed, inner)
       }
     case syntax.Expr.ShortLambda(count, body) =>
-      lambda(List.fill(count)((None, None, expr.span)), hint, expr.span, scope) { (params, needed, inner) =>
+      // In `add(5, _)`, the called function tells the type.
+      val fromCall = body match
+        case syntax.Expr.Call(_, args) => args.map(_.value).collect { case syntax.Expr.Placeholder(index) => index }.toSet
+        case _                         => Set.empty[Int]
+      lambda(List.fill(count)((None, None, expr.span)), hint, expr.span, scope, fromCall) { (params, needed, inner) =>
         lambdaBody(body, needed, inner.copy(placeholders = params))
       }
     case syntax.Expr.MatchLambda(cases) =>
@@ -243,16 +248,26 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     case syntax.Expr.Placeholder(index) =>
       scope.placeholders.lift(index).filter(_.tpe.known != Type.Unknown).fold(Expr.Invalid)(Expr.Read(_))
 
-    case _: syntax.Expr.Text =>
-      notYet("a string outside 'print' and 'printch'", expr.span)
+    case syntax.Expr.Character(codePoint)                                => Expr.Character(codePoint)
+    case syntax.Expr.Text(Nil)                                           => Expr.Text("")
+    case syntax.Expr.Text(List(TextPiece.Characters(text)))              => Expr.Text(text)
+    case _: syntax.Expr.Text                                             => format(expr, scope)
+    case loop: syntax.Expr.For                                           => forLoop(loop, hint, scope)
     case _ => notYet(describe(expr), expr.span)
 
   // Function values
 
-  /** Types a function value. `params` have their written types. `body` gets the
+  /** Types a function value. `params` have their written types. The types of
+    * those whose index is in `later` can also come from the body. `body` gets the
     * parameters, the result type that the surroundings need, and the scope.
     */
-  private def lambda(params: List[(Option[String], Option[Type], Span)], hint: Option[Type], span: Span, scope: Scope)(
+  private def lambda(
+      params: List[(Option[String], Option[Type], Span)],
+      hint: Option[Type],
+      span: Span,
+      scope: Scope,
+      later: Set[Int] = Set.empty
+  )(
       body: (List[Variable], Option[Type], Scope) => Expr
   ): Expr =
     val (neededParams, neededResult) = hint.map(_.known) match
@@ -263,8 +278,9 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
           (params.map(_ => Some(Type.Unknown)), Some(Type.Unknown))
       case Some(Type.Unknown) => (params.map(_ => Some(Type.Unknown)), Some(Type.Unknown))
       case _                  => (params.map(_ => None), None)
-    val variables = params.zip(neededParams).map { case ((name, written, place), needed) =>
-      val tpe = written.orElse(needed.filter(!_.known.isInstanceOf[Type.Open])).getOrElse {
+    val variables = params.zip(neededParams).zipWithIndex.map { case (((name, written, place), needed), index) =>
+      def fromBody = Option.when(later(index))(needed.getOrElse(inference.open(TypeParam("_", Variance.Exact), place)))
+      val tpe = written.orElse(needed.filter(!_.known.isInstanceOf[Type.Open])).orElse(fromBody).getOrElse {
         val example = name.fold("'(x: Int) => ...'")(name => s"'($name: Int) => ...'")
         errors.report(s"can't tell the type of ${name.fold("this parameter")(n => s"'$n'")}. Write it, as in $example", place)
         Type.Unknown
@@ -436,7 +452,8 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         case Some(entry) => Meaning.Value(variable(name, expr.span, entry).fold(Expr.Invalid)(Expr.Read(_)))
         case None =>
           ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(record).getOrElse {
-            if name == "print" || name == "printch" then Meaning.Print(endsLine = name == "print")
+            if name == DataType.Array.name then Meaning.NewArray(None)
+            else if name == "print" || name == "printch" then Meaning.Print(endsLine = name == "print")
             else if types.contains(name) then Meaning.Value(invalid(s"'$name' is a type, not a value", expr.span))
             else Meaning.Value(undefined(name, hint, expr.span))
           }
@@ -448,18 +465,38 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         Meaning.Value(invalid(s"'$typeName' has no '$name'", expr.span))
       }
 
+    case syntax.Expr.Select(target @ syntax.Expr.Name(DataType.Array.name), name) if isArrayName(target, scope) =>
+      if name == "fill" || name == "tabulate" then Meaning.NewArray(Some(name))
+      else Meaning.Value(invalid(s"'Array' has no '$name'", expr.span))
+
     case syntax.Expr.Select(target: syntax.Expr.Super, name) => replaced(target, name, scope)
 
     case syntax.Expr.Select(target, name) =>
       val receiver = infer(target, None, scope)
       if isUnknown(receiver) then Meaning.Value(Expr.Invalid)
       else
-        val conversion = if receiver.tpe.isNumber then conversions.get(name) else None
+        val conversion =
+          if receiver.tpe.isNumber then conversions.get(name)
+          else if receiver.tpe.known == Type.Char && name == "toInt" then Some(Type.Int)
+          else None
         conversion.map(tpe => Meaning.Value(Expr.Convert(receiver, tpe)(expr.span)))
           .orElse(member(receiver, name, expr.span, scope))
+          .orElse(Option.when(name == "size" && hasSize(receiver.tpe))(Meaning.Value(Expr.Size(receiver))))
+          .orElse(Option.when(name == "toString")(Meaning.Value(text(receiver, target))))
           .getOrElse(Meaning.Value(invalid(s"${receiver.tpe.show} has no member '$name'", expr.span)))
 
     case _ => Meaning.Value(infer(expr, None, scope))
+
+  private def isArrayName(name: syntax.Expr, scope: Scope): Boolean = name match
+    case syntax.Expr.Name(DataType.Array.name) => meaning(name, None, scope) == Meaning.NewArray(None)
+    case _                                     => false
+
+  private def hasSize(tpe: Type): Boolean = tpe.known == Type.String || elementOf(tpe).isDefined
+
+  /** The type of the elements, if the type is an array. */
+  private def elementOf(tpe: Type): Option[Type] = tpe.known match
+    case Type.Data(DataType.Array, List(element)) => Some(element)
+    case _                                        => None
 
   /** The finished method that `super` stands for. */
   private def replaced(target: syntax.Expr.Super, name: String, scope: Scope): Meaning =
@@ -565,7 +602,8 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         invalid(s"'$name' is $what. Create a value with parentheses", expr.span)
       case Meaning.Function(function, receiver, isExact) if canBeFunction || needsFunction(hint) =>
         functionValue(function, receiver, isExact, typeArgs, expr.span, hint, scope)
-      case Meaning.Function(_, _, _) | Meaning.Print(_) | Meaning.Copy(_, _) =>
+      case Meaning.NewArray(None) => invalid(s"'$name' is a type. Create a value with parentheses", expr.span)
+      case Meaning.Function(_, _, _) | Meaning.Print(_) | Meaning.Copy(_, _) | Meaning.NewArray(_) =>
         invalid(s"'$name' is a function. Call it with parentheses", expr.span)
 
   private def needsFunction(hint: Option[Type]): Boolean = hint.map(_.known).exists {
@@ -580,7 +618,11 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case _ =>
         val receiver = infer(brackets.target, None, scope)
         brackets.index match
-          case Some(index) => operator("[]", receiver, Some(index), brackets.span, scope)
+          case Some(index) =>
+            val element = if receiver.tpe.known == Type.String then Some(Type.Char) else elementOf(receiver.tpe)
+            element match
+              case Some(tpe) => Expr.Element(receiver, check(index, Type.Int, scope), tpe)(brackets.span)
+              case None      => operator("[]", receiver, Some(index), brackets.span, scope)
           case None =>
             if isUnknown(receiver) then Expr.Invalid else invalid("this takes no type arguments", brackets.span)
 
@@ -593,9 +635,10 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
           case Some(_) => ownMethod.exists(_.signature.ownTypeParams.nonEmpty)
           case None =>
             val function = scope.owner.filter(_ => scope.self.isEmpty).flatMap(_.companion.get(name)).orElse(functions.get(name))
-            function.fold(types.contains(name) || hint.exists(caseOf(_, name).isDefined) || scope.owner.exists(_.findCase(name).isDefined))(f => f.params.isDefined || f.ownTypeParams.nonEmpty)
+            function.fold(types.contains(name) || name == DataType.Array.name || hint.exists(caseOf(_, name).isDefined) || scope.owner.exists(_.findCase(name).isDefined))(f => f.params.isDefined || f.ownTypeParams.nonEmpty)
       }
     case syntax.Expr.Select(syntax.Expr.Name(typeName), _) if isTypeName(typeName, scope) => true
+    case syntax.Expr.Select(target, _) if isArrayName(target, scope) => true
     case syntax.Expr.Select(target, name) =>
       // Only methods with type parameters of their own take types. The receiver is typed again later.
       types.values.exists(_.methods.get(name).exists(_.ownTypeParams.nonEmpty))
@@ -623,13 +666,14 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         val record = definition.cases.head
         Expr.Copy(receiver, record, arguments("copy", record.parameters, record.fieldTypes(args), call.args, None, call.span, scope))
       case Meaning.Print(endsLine) => print(name, endsLine, call, scope)
+      case Meaning.NewArray(function) => newArray(function, typeArgs, call, hint, scope)
       case Meaning.Value(value) =>
         def report(value: Expr): Unit =
           val what = value match
-            case _: Expr.Convert => s"'$name' is called without parentheses"
+            case _: Expr.Convert | _: Expr.Size | _: Expr.Format => s"'$name' is called without parentheses"
             case _: Expr.Read | _: Expr.Field | _: Expr.ReadObject => s"'$name' is a value, not a function"
             case _ => "this is a value, not a function"
-          errors.report(what, if value.isInstanceOf[Expr.Convert] then call.span else target.span)
+          errors.report(what, if Set("size", "toString")(name) || value.isInstanceOf[Expr.Convert] then call.span else target.span)
         called(value).getOrElse {
           if !isUnknown(value) then report(value)
           ignoreArguments(call.args, scope)
@@ -637,6 +681,149 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case Meaning.Function(_, _, _) | Meaning.Create(_) =>
         errors.report(s"'$name' is called without parentheses", call.span)
         ignoreArguments(call.args, scope)
+
+  // Arrays and strings
+
+  private def newArray(
+      function: Option[String],
+      written: Option[List[Type]],
+      call: syntax.Expr.Call,
+      hint: Option[Type],
+      scope: Scope
+  ): Expr =
+    val List(element) = typeArguments(function.getOrElse("Array"), DataType.Array.typeParams, written, call.span): @unchecked
+    useHint(Type.array(element), hint)
+    def filled(name: String, value: Type)(build: (Expr, Expr) => Expr): Expr =
+      val params = List("size" -> Type.Int, (if name == "fill" then "value" else "function") -> value)
+        .map((name, tpe) => Parameter(Variable(name, tpe, mutable = false), hasDefault = false))
+      val args = arguments(name, params, params.map(_.variable.tpe), call.args, Some(name), call.span, scope)
+      params.flatMap(param => args.find(_.parameter eq param)) match
+        case List(size, value) if !isUnknown(size.value) && !isUnknown(value.value) => build(size.value, value.value)
+        case _                                                                    => Expr.Invalid
+    def index = Variable("index", Type.Int, mutable = false)
+    function match
+      case Some("fill") => filled("fill", element)(Expr.FillArray(element, _, index, _))
+      case Some(name) =>
+        filled(name, Type.Function(List(Type.Int), element)) {
+          case (size, Expr.Lambda(List(param), body)) => Expr.FillArray(element, size, param, body)
+          case (size, function) =>
+            // The function comes from an expression, which must run only once and after the size.
+            val (setup, read) = named(function)
+            val (sizeSetup, readSize) = named(size)
+            val position = index
+            Expr.Block(sizeSetup ++ setup, Expr.FillArray(element, readSize, position, Expr.CallValue(read, List(Expr.Read(position)), element)))
+        }
+      case None =>
+        for arg <- call.args do
+          if arg.name.isDefined then errors.report("the elements of an array have no names", arg.span)
+          if arg.spread then errors.notYet("an argument with '*'", arg.span)
+        val values = call.args.map(_.value)
+        if element.known.isInstanceOf[Type.Open] then
+          val typed =
+            if values.isEmpty then Nil else sameType(together(values.map(_ -> scope), None), "the elements of this array", call.span)
+          if typed.isEmpty && values.nonEmpty then Expr.Invalid
+          else
+            for first <- typed.headOption do inference.same(element, first.tpe): Unit
+            Expr.MakeArray(element, typed)
+        else Expr.MakeArray(element, values.map(check(_, element, scope)))
+
+  /** The text that a string with values in it stands for. */
+  private def format(value: syntax.Expr, scope: Scope): Expr =
+    val pieces = printed(value, scope)
+    val isBroken = pieces.exists {
+      case PrintPiece.Value(value) => isUnknown(value)
+      case _                       => false
+    }
+    if isBroken then Expr.Invalid else Expr.Format(pieces)
+
+  private def text(value: Expr, source: syntax.Expr): Expr =
+    if value.tpe.known == Type.String then value
+    else if isPrintable(value, source.span) then Expr.Format(List(PrintPiece.Value(value)))
+    else Expr.Invalid
+
+  /** Reports a value that can't be written as text. */
+  private def isPrintable(value: Expr, span: Span): Boolean =
+    if value.tpe.known == Type.Unit then errors.report("this has no value to print", span)
+    val holdsFunction = Members.holdsFunction(value.tpe)
+    if holdsFunction then errors.report("a function can't be printed", span)
+    value.tpe.known != Type.Unit && !holdsFunction
+
+  // Loops
+
+  /** A range that is written out, such as `0 until n by 2`, or nothing if this is something else. */
+  private def range(expr: syntax.Expr, scope: Scope): Option[Expr] =
+    def ends(expr: syntax.Expr, step: Option[syntax.Expr]): Option[Expr] = expr match
+      case syntax.Expr.Infix(start, word @ ("to" | "until"), end) =>
+        val typed = together((start :: end :: step.toList).map(_ -> scope), None)
+        val first = typed.head
+        if typed.exists(isUnknown) then Some(Expr.Invalid)
+        else if Members.dataOf(first.tpe).isDefined then None
+        else
+          typed.find(!_.tpe.isWhole).map(wrong => wrongOperand(word, wrong.tpe, expr.span)).orElse {
+            typed.tail.find(_.tpe.known != first.tpe.known).map(other => differentOperands(word, first.tpe, other.tpe, expr.span))
+          }.orElse(Some(Expr.MakeRange(first, typed(1), includesEnd = word == "to", typed.lift(2))(expr.span)))
+      case _ => None
+    expr match
+      case syntax.Expr.Infix(inner, "by", step) => ends(inner, Some(step))
+      case _                                    => ends(expr, None)
+
+  private def forLoop(loop: syntax.Expr.For, hint: Option[Type], scope: Scope): Expr =
+    /** `body` gets the scope inside all the loops. */
+    def loops(sources: List[syntax.ForSource], first: Option[Expr], scope: Scope)(body: Scope => Expr): Expr = sources match
+      case Nil => body(scope)
+      case source :: others =>
+        val values = first.getOrElse(this.values(source.values, scope))
+        val element = values.tpe.known match
+          case Type.String => Some(Type.Char)
+          case Type.Data(DataType.Range, _) =>
+            values match
+              case range: Expr.MakeRange => Some(range.start.tpe)
+              case _                     => Some(Type.Int)
+          case Type.Unknown => Some(Type.Unknown)
+          case tpe =>
+            val found = elementOf(tpe)
+            if found.isEmpty then errors.report(s"'for' can't go through ${tpe.show}", source.values.span)
+            found.orElse(Some(Type.Unknown))
+        val errorsBefore = errors.count
+        val (pattern, inner) = patternScope(source.target, element.get, mutable = false, scope)
+        if errors.count == errorsBefore && element.get.known != Type.Unknown && Coverage.missing(List(pattern), element.get).isDefined then
+          errors.report("this pattern doesn't fit every value", source.target.span)
+        val filters = source.filters.map(check(_, Type.Boolean, inner))
+        val rest = loops(others, None, inner)(body)
+        val filtered = filters.foldRight(rest)((filter, body) => Expr.If(filter, body, Expr.UnitValue))
+        val (variable, complete) = pattern match
+          case Pattern.Bind(variable, Pattern.Anything) => (variable, filtered)
+          case Pattern.Anything                         => (Variable("_", element.get, mutable = false), filtered)
+          case _ =>
+            val variable = Variable("element", element.get, mutable = false)
+            (variable, Expr.Block(List(Statement.TakeApart(pattern, Expr.Read(variable))), filtered))
+        if isUnknown(values) || element.get.known == Type.Unknown then Expr.Invalid else Expr.ForEach(variable, values, complete)
+
+    if !loop.yields then loops(loop.sources, None, scope)(check(loop.body, Type.Unit, _))
+    else
+      val first = loop.sources.head
+      val (setup, values) = named(this.values(first.values, scope))
+      val neededElement = hint.flatMap(elementOf).filter(!_.known.isInstanceOf[Type.Open])
+      if !isUnknown(values) && elementOf(values.tpe).isEmpty then
+        val what = if values.tpe.known == Type.String then "a string" else "a range"
+        if hasSize(values.tpe) || values.tpe.known == Type.range then errors.notYet(s"'yield' over $what", loop.span)
+      var element: Type = Type.Unknown
+      var result = Variable("result", Type.Unknown, mutable = true)
+      val body = loops(loop.sources, Some(values), scope) { inner =>
+        val value = lambdaBody(loop.body, neededElement, inner)
+        element = neededElement.getOrElse(value.tpe)
+        if element.known == Type.Unit then errors.report("this has no value to collect", loop.body.span)
+        result = Variable("result", Type.array(element), mutable = true)
+        Expr.Collect(result, value)
+      }
+      if isUnknown(body) || element.known == Type.Unknown then Expr.Invalid
+      else
+        val size = Option.when(loop.sources.length == 1 && first.filters.isEmpty)(values)
+        val collected = Expr.Collected(result, element, size, body)
+        if setup.isEmpty then collected else Expr.Block(setup, collected)
+
+  /** What a `for` goes through. */
+  private def values(expr: syntax.Expr, scope: Scope): Expr = range(expr, scope).getOrElse(infer(expr, None, scope))
 
   /** Still finds the errors inside the arguments of a call that has one itself. */
   private def ignoreArguments(args: List[syntax.Argument], scope: Scope): Expr =
@@ -798,8 +985,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       }
     case _ =>
       val typed = infer(value, None, scope)
-      if typed.tpe.known == Type.Unit then errors.report("this has no value to print", value.span)
-      if Members.holdsFunction(typed.tpe) then errors.report("a function can't be printed", value.span)
+      isPrintable(typed, value.span): Unit
       List(PrintPiece.Value(typed))
 
   // Operators
@@ -842,6 +1028,8 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       else
         operands(left, right, hint, scope) match
           case Left(data)                     => operator(symbol, data, Some(right), infix.span, scope)
+          case Right((leftValue, rightValue)) if op == ArithmeticOp.Add && List(leftValue, rightValue).exists(_.tpe.known == Type.String) =>
+            joined(leftValue, rightValue, infix.span)
           case Right((leftValue, rightValue)) => arithmeticOn(op, infix, leftValue, rightValue)
     else if comparisons.contains(symbol) then
       val op = comparisons(symbol)
@@ -858,10 +1046,24 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         operands(left, right, None, scope) match
           case Left(data) => operator(symbol, data, Some(right), infix.span, scope)
           case Right((leftValue, rightValue)) =>
-            wrongOperands(symbol, leftValue, rightValue, _.isNumber, sameTypes = true, infix.span)
+            wrongOperands(symbol, leftValue, rightValue, _.isOrdered, sameTypes = true, infix.span)
               .getOrElse(Expr.Compare(op, leftValue, rightValue))
     else if symbol == "::" then notYet("'::'", infix.span)
+    else if symbol == "to" || symbol == "until" || symbol == "by" then
+      range(infix, scope) match
+        case Some(range: Expr.MakeRange) if range.start.tpe.known == Type.Long => notYet("a range of Long outside 'for'", infix.span)
+        case Some(range)                                                      => range
+        case None                                                             => infixMethod(infix, scope)
     else infixMethod(infix, scope)
+
+  private def joined(left: Expr, right: Expr, span: Span): Expr =
+    if isUnknown(left) || isUnknown(right) then Expr.Invalid
+    else if left.tpe.known == right.tpe.known then Expr.Join(left, right)
+    else
+      invalid(
+        s"'+' joins a String only with another String, but has ${left.tpe.show} and ${right.tpe.show}. Write the value inside the string, as in \"Total: $$n\"",
+        span
+      )
 
   private def infixMethod(infix: syntax.Expr.Infix, scope: Scope): Expr =
     val receiver = infer(infix.left, None, scope)
@@ -959,10 +1161,9 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       case syntax.Pattern.Alias(name, inner) =>
         val variable = bind(name, tpe, pattern.span)
         Pattern.Bind(variable, typed(inner, tpe))
-      case syntax.Pattern.Literal(value: (syntax.Expr.WholeNumber | syntax.Expr.DecimalNumber | syntax.Expr.Bool)) =>
-        val number = infer(value, Some(tpe), scope)
-        fits(number.tpe, tpe, pattern.span)
-        Pattern.Is(number)
+      case syntax.Pattern.Literal(value: (syntax.Expr.WholeNumber | syntax.Expr.DecimalNumber | syntax.Expr.Bool | syntax.Expr.Character)) =>
+        written(value, tpe)
+      case syntax.Pattern.Literal(value @ syntax.Expr.Text(Nil | List(TextPiece.Characters(_)))) => written(value, tpe)
       case syntax.Pattern.Either(options) =>
         val before = names
         val result = Pattern.OneOf(options.map(typed(_, tpe)))
@@ -976,9 +1177,14 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
           name.fold(Pattern.Anything)(name => Pattern.Bind(bind(name, inner, pattern.span), Pattern.Anything))
         }
       case syntax.Pattern.Literal(_: syntax.Expr.UnitValue) | _: syntax.Pattern.Tuple => unsupported("a tuple pattern", pattern.span)
-      case syntax.Pattern.Literal(_)                                                 => unsupported("a string or character pattern", pattern.span)
+      case syntax.Pattern.Literal(_)                                                 => unsupported("a string pattern with values in it", pattern.span)
       case _: syntax.Pattern.Cons                                                    => unsupported("'::'", pattern.span)
       case _: syntax.Pattern.Rest                                                    => unsupported("a pattern with '*'", pattern.span)
+
+    def written(value: syntax.Expr, tpe: Type): Pattern =
+      val typed = infer(value, Some(tpe), scope)
+      fits(typed.tpe, tpe, value.span)
+      Pattern.Is(typed)
 
     def unsupported(what: String, span: Span): Pattern =
       errors.notYet(what, span)
@@ -1073,6 +1279,12 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         val again = syntax.Expr.Brackets(owner, Some(index), None)(using target.span)
         val receiver = infer(owner, None, inner)
         methodOf(receiver.tpe, "[]=") match
+          case None if elementOf(receiver.tpe).isDefined =>
+            val element = elementOf(receiver.tpe).get
+            Expr.ChangeElement(receiver, check(index, Type.Int, inner), check(newValue(assign, again), element, inner))(target.span)
+          case None if receiver.tpe.known == Type.String =>
+            errors.report("the characters of a String can't be changed", target.span)
+            wrongTarget(assign, inner)
           case Some(method) =>
             val args = List(index, newValue(assign, again)).map(value => syntax.Argument(None, value, spread = false)(using value.span))
             invoke(method, Some(receiver), isExact = false, None, Some(args), assign.span, None, inner)
