@@ -259,10 +259,13 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
 
   // Names
 
-  /** Finds out what a name or a member refers to. Reports what doesn't exist. */
-  private def meaning(expr: syntax.Expr, scope: Scope): Meaning = expr match
+  /** Finds out what a name or a member refers to. Reports what doesn't exist.
+    * If `hint` is an enum, its cases can be named without it.
+    */
+  private def meaning(expr: syntax.Expr, hint: Option[Type], scope: Scope): Meaning = expr match
     case syntax.Expr.Name(name) =>
       def ownMember = scope.self.flatMap(self => member(Expr.Read(self), name))
+      def neededCase = hint.flatMap(caseOf(_, name)).map(Meaning.Create(_))
       def ownCase = scope.owner.filter(!_.isRecord).flatMap(_.findCase(name)).map(Meaning.Create(_))
       def ownCompanion =
         if scope.self.isDefined then None else scope.owner.flatMap(_.companion.get(name)).map(Meaning.Function(_, None))
@@ -271,10 +274,10 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       scope.names.get(name) match
         case Some(entry) => Meaning.Value(variable(name, expr.span, entry).fold(Expr.Invalid)(Expr.Read(_)))
         case None =>
-          ownMember.orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(record).getOrElse {
+          ownMember.orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(record).getOrElse {
             if name == "print" || name == "printch" then Meaning.Print(endsLine = name == "print")
             else if types.contains(name) then Meaning.Value(invalid(s"'$name' is a type, not a value", expr.span))
-            else Meaning.Value(undefined(name, expr.span))
+            else Meaning.Value(undefined(name, hint, expr.span))
           }
 
     case syntax.Expr.Select(target @ syntax.Expr.Name(typeName), name) if isTypeName(typeName, scope) =>
@@ -319,8 +322,18 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       errors.report(s"'$name' is used before it is defined", span)
       None
 
-  private def undefined(name: String, span: Span): Expr =
-    if Typer.laterNames(name) then notYet(s"'$name'", span) else invalid(s"'$name' is not defined", span)
+  /** The case with this name, if the type is an enum that has it. */
+  private def caseOf(tpe: Type, name: String): Option[DataCase] = tpe.known match
+    case Type.Data(definition, _) if !definition.isRecord => definition.findCase(name)
+    case _                                                => None
+
+  private def undefined(name: String, hint: Option[Type], span: Span): Expr =
+    val cases = types.values.filter(!_.isRecord).flatMap(_.findCase(name)).map(one => s"'${one.fullName}'").toList.sorted
+    if cases.nonEmpty then
+      // After an error, nothing is known about the type that is needed here.
+      if hint.exists(_.known == Type.Unknown) then Expr.Invalid
+      else invalid(s"'$name' needs the name of its enum here. Write ${cases.mkString(" or ")}", span)
+    else if Typer.laterNames(name) then notYet(s"'$name'", span) else invalid(s"'$name' is not defined", span)
 
   /** The name as the source has it. */
   private def nameOf(expr: syntax.Expr): String = expr match
@@ -331,7 +344,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
   /** Types a name or a member that is not called. */
   private def read(expr: syntax.Expr, typeArgs: Option[List[Type]], hint: Option[Type], scope: Scope): Expr =
     val name = nameOf(expr)
-    meaning(expr, scope) match
+    meaning(expr, hint, scope) match
       case Meaning.Value(value) => value
       case Meaning.Function(function, receiver) if function.params.isEmpty =>
         invoke(function, receiver, typeArgs, None, expr.span, hint, scope)
@@ -344,7 +357,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
 
   private def brackets(brackets: syntax.Expr.Brackets, hint: Option[Type], scope: Scope): Expr =
     brackets.typeArgs match
-      case Some(typeArgs) if takesTypes(brackets.target, scope) =>
+      case Some(typeArgs) if takesTypes(brackets.target, hint, scope) =>
         read(brackets.target, Some(typeArgs.map(typer.typeOf(_, scope.typeNames))), hint, scope)
       case _ =>
         val receiver = infer(brackets.target, None, scope)
@@ -354,7 +367,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
             if isUnknown(receiver) then Expr.Invalid else invalid("this takes no type arguments", brackets.span)
 
   /** Whether brackets after this expression hold types, and not an index. */
-  private def takesTypes(target: syntax.Expr, scope: Scope): Boolean = target match
+  private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
     case syntax.Expr.Name(name) =>
       !scope.names.contains(name) && {
         val own = scope.self.flatMap(self => member(Expr.Read(self), name))
@@ -363,7 +376,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
           case Some(_)                             => false
           case None =>
             val function = scope.owner.filter(_ => scope.self.isEmpty).flatMap(_.companion.get(name)).orElse(functions.get(name))
-            function.fold(types.contains(name) || scope.owner.exists(_.findCase(name).isDefined))(f => f.params.isDefined || f.ownTypeParams.nonEmpty)
+            function.fold(types.contains(name) || hint.exists(caseOf(_, name).isDefined) || scope.owner.exists(_.findCase(name).isDefined))(f => f.params.isDefined || f.ownTypeParams.nonEmpty)
       }
     case syntax.Expr.Select(syntax.Expr.Name(typeName), _) if isTypeName(typeName, scope) => true
     case syntax.Expr.Select(target, name) =>
@@ -375,11 +388,11 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
 
   private def call(call: syntax.Expr.Call, hint: Option[Type], scope: Scope): Expr =
     val (target, typeArgs) = call.target match
-      case syntax.Expr.Brackets(target, _, Some(typeArgs)) if takesTypes(target, scope) =>
+      case syntax.Expr.Brackets(target, _, Some(typeArgs)) if takesTypes(target, hint, scope) =>
         (target, Some(typeArgs.map(typer.typeOf(_, scope.typeNames))))
       case target => (target, None)
     val name = nameOf(target)
-    meaning(target, scope) match
+    meaning(target, hint, scope) match
       case Meaning.Function(function, receiver) if function.params.isDefined =>
         invoke(function, receiver, typeArgs, Some(call.args), call.span, hint, scope)
       case Meaning.Create(dataCase) if dataCase.params.isDefined =>
@@ -402,7 +415,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
 
   /** Still finds the errors inside the arguments of a call that has one itself. */
   private def ignoreArguments(args: List[syntax.Argument], scope: Scope): Expr =
-    args.foreach(arg => infer(arg.value, None, scope))
+    args.foreach(arg => infer(arg.value, Some(Type.Unknown), scope))
     Expr.Invalid
 
   /** What the type parameters stand for in one use of a definition. */
@@ -499,7 +512,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     def waits(arg: syntax.Argument, index: Int) = isWritten(arg.value) && paramTypes(index).known.isInstanceOf[Type.Open]
     val early = targets.map {
       case (arg, None) =>
-        infer(arg.value, None, scope): Unit
+        infer(arg.value, Some(Type.Unknown), scope): Unit
         None
       case (arg, Some(index)) => Option.when(!waits(arg, index))(typed(arg, index))
     }
@@ -566,7 +579,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
         val args = operand.toList.map(value => syntax.Argument(None, value, spread = false)(using value.span))
         invoke(method, Some(receiver), None, Some(args), span, None, scope)
       case None =>
-        for value <- operand do infer(value, None, scope)
+        for value <- operand do infer(value, Some(Type.Unknown), scope)
         if isUnknown(receiver) then Expr.Invalid else wrongOperand(symbol, receiver.tpe, span)
 
   private def infix(infix: syntax.Expr.Infix, hint: Option[Type], scope: Scope): Expr =
@@ -606,7 +619,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       errors.report(s"'${infix.operator}' needs a dot and parentheses, because it is not marked 'infix'", infix.span)
     if method.isDefined then operator(infix.operator, receiver, Some(infix.right), infix.span, scope)
     else
-      infer(infix.right, None, scope): Unit
+      infer(infix.right, Some(Type.Unknown), scope): Unit
       if isUnknown(receiver) then Expr.Invalid
       else invalid(s"${receiver.tpe.show} has no member '${infix.operator}'", infix.span)
 
@@ -743,22 +756,22 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
     val result = typed(pattern, tpe)
     (result, scope.copy(names = scope.names ++ names))
 
+  /** The case that a pattern names. If the value is an enum, its cases need no other name. */
   private def findCase(path: List[String], matched: Type, span: Span, scope: Scope): Option[DataCase] =
     val name = path.mkString(".")
     val found = path match
       case List(single) =>
         val own = scope.owner.filter(!_.isRecord).flatMap(_.findCase(single))
-        own.orElse(types.get(single).filter(_.isRecord).map(_.cases.head))
+        caseOf(matched, single).orElse(own).orElse(types.get(single).filter(_.isRecord).map(_.cases.head))
       case List(typeName, caseName) => types.get(typeName).filter(!_.isRecord).flatMap(_.findCase(caseName))
       case _                        => None
     if found.isEmpty then
-      val qualified = matched.known match
-        case Type.Data(definition, _) => definition.findCase(name)
-        case _                        => None
-      qualified match
-        case Some(dataCase)                      => errors.report(s"'$name' is not defined. Write '${dataCase.fullName}'", span)
-        case None if Typer.laterNames(path.head) => errors.notYet(s"'$name'", span)
-        case None                                => errors.report(s"'$name' is not defined", span)
+      (matched.known, path) match
+        case (Type.Data(definition, _), List(single)) if !definition.isRecord =>
+          errors.report(s"'${definition.name}' has no case '$single'", span)
+        case (_, List(single)) => undefined(single, Some(matched), span): Unit
+        case _ if Typer.laterNames(path.head) => errors.notYet(s"'$name'", span)
+        case _                                => errors.report(s"'$name' is not defined", span)
     found
 
   // Blocks and variables
@@ -768,7 +781,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
       val variable = scope.names.get(name) match
         case Some(entry) => this.variable(name, target.span, entry)
         case None =>
-          meaning(target, scope) match
+          meaning(target, None, scope) match
             case Meaning.Value(field: Expr.Field) => cantChange(field, target.span)
             case Meaning.Value(_)                 => ()
             case Meaning.Create(_)                => errors.report(s"'$name' is a type, so it can't be assigned to", target.span)
@@ -776,7 +789,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
           None
       variable match
         case None =>
-          infer(assign.value, None, scope): Unit
+          infer(assign.value, Some(Type.Unknown), scope): Unit
           Expr.Invalid
         case Some(variable) =>
           if !variable.mutable then errors.report(s"'$name' can't be changed. Only an 'mt' can", target.span)
@@ -785,7 +798,7 @@ private final class Bodies(typer: Typer, errors: Errors, types: Map[String, Data
             case Some(operator) => syntax.Expr.Infix(target, operator, assign.value)(using assign.span)
           Expr.Assign(variable, check(value, variable.tpe, scope))
     case target =>
-      infer(assign.value, None, scope): Unit
+      infer(assign.value, Some(Type.Unknown), scope): Unit
       infer(target, None, scope) match
         case field: Expr.Field  => cantChange(field, target.span)
         case Expr.Invalid       => ()
