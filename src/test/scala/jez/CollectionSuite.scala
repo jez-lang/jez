@@ -71,6 +71,34 @@ class CollectionSuite extends ProgramChecks:
     "Vector(3, 1, 2, 1) Array(3, 1, 2, 1) 3 9 List(1, 2, 3)"
   )
 
+  // All values are worked out before the text is written.
+  testProgram(
+    "show the latest content of a collection in a string",
+    """fn change(ages: MtMap[String, Int], seen: MtSet[Int], list: MtList[Int], queue: MtPriorityQueue[Int]): Int = {
+      |  ages["Ann"] = 31
+      |  seen.remove(1)
+      |  list.add(3)
+      |  queue.pop()
+      |}
+      |fn main(): Unit = {
+      |  vl xs = MtVector(1, 2, 3)
+      |  print("$xs ${xs.removeAt(0)} $xs")
+      |  vl text = "${xs.size} $xs ${xs.removeAt(0)} ${xs.size}"
+      |  xs.add(4)
+      |  print(text)
+      |  vl ages = MtMap("Ann" -> 30)
+      |  vl seen = MtSet(1)
+      |  vl list = MtList(1, 2)
+      |  vl queue = MtPriorityQueue[Int]()
+      |  queue.add(5)
+      |  print("$ages $seen $list $queue ${change(ages, seen, list, queue)}")
+      |}""".stripMargin
+  )(
+    "MtVector(2, 3) 1 MtVector(2, 3)",
+    "2 MtVector(3) 2 1",
+    "MtMap(Ann -> 31) MtSet() MtList(1, 2, 3) MtPriorityQueue() 5"
+  )
+
   testBody(
     "use a priority queue",
     """vl people = MtPriorityQueue[Person](_.age)
