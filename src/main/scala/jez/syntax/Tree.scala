@@ -22,6 +22,12 @@ final case class SourceFile(statements: List[Statement])(using val span: Span) e
     }
     found.map((name, modifiers) => name -> modifiers(Modifier.Private)).toMap
 
+  /** The names of the methods that extensions add, and whether all methods with this name are private. */
+  lazy val extensionMethods: Map[String, Boolean] =
+    val found = statements.collect { case extension: Definition.Extension => extension.members }.flatten
+      .collect { case Definition.Function(modifiers, name, _, _, _, _) => name -> modifiers(Modifier.Private) }
+    found.groupMapReduce(_._1)(_._2)(_ && _)
+
 /** What may stand on its own line: an `Import`, a `Definition` or an `Expr`. */
 sealed trait Statement extends Node
 

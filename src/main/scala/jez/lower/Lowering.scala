@@ -258,6 +258,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val place = function.place match
       case Place.File             => prefix(function.origin)
       case Place.Method(owner)    => s"${uniqueName(owner)}."
+      case Place.Extended(extension) => s"${prefix(function.origin)}(${keyOf(extension.target)})."
       case Place.Companion(owner) => s"${uniqueName(owner)}.object."
     (if function.isLibrary && function.owner.isEmpty then "jez." else "") + place + function.name + shown(typeArgs, function.name)
 

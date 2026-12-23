@@ -47,6 +47,8 @@ The path always starts at the folder of the file that you compile, also in files
 
 Files in the same folder see each other's definitions without an import. If a name has several meanings, the file's own definition counts first, then an import by name, then one with `*`, then the rest of the folder, and the standard library last. If two files fit equally well, using the name is an error.
 
+The methods of an [extension](/jez/language/classes-and-traits/#extensions) are imported by their names too, as in `import text.shout`. If several extensions have a `shout`, for different types, that brings in all of them.
+
 Everything is public unless it is marked `private`. A private definition can be used in all files of its package, but not outside it.
 
 ## Values outside functions

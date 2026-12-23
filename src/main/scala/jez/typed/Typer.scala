@@ -50,13 +50,14 @@ object Typer:
     def path: List[String] = typer.file.path
     def types: Map[String, DataType] = typer.ownTypes
     def functions: Map[String, Signature] = typer.ownFunctions
+    def extensionMethods: Map[String, Boolean] = typer.file.tree.extensionMethods
 
     /** The names that other files can use, and whether they are private. */
     def definitions: Map[String, Boolean] = typer.definitions
 
     /** All functions and methods. */
     def signatures: List[Signature] =
-      functions.values.toList ++ types.values.flatMap(data => data.methods.values ++ data.companion.values)
+      functions.values.toList ++ typer.ownExtensions.values.flatten ++ types.values.flatMap(data => data.methods.values ++ data.companion.values)
 
   /** Files can refer to each other in a circle, so each step goes through all of them. */
   private def define(typers: List[Typer], shared: Shared, others: List[Typer] = Nil): Unit =
@@ -64,10 +65,12 @@ object Typer:
     typers.foreach(_.declareValues())
     typers.foreach(_.findNames(others ++ typers))
     typers.foreach(_.fillInParents())
+    typers.foreach(_.findExtended())
     typers.foreach(_.rejectCircles())
     typers.foreach(_.fillInTypes())
+    typers.foreach(_.fillInExtensions())
     typers.foreach(_.declareFunctions())
-    typers.foreach(_.findFunctions())
+    typers.foreach(_.findFunctions(others ++ typers))
     typers.foreach(_.checkTypes())
     for check <- shared.later.toList do check()
     for complete <- shared.constructors.values.toList do complete()
@@ -90,11 +93,29 @@ object Typer:
     /** Reports errors in the library, which stop the compiler. */
     var fail: List[SourceError] => Nothing = errors => throw IllegalStateException(errors.mkString("\n"))
 
+    /** The extensions that add traits to a type. */
+    val extensions = mutable.Map.empty[DataType, List[ExtensionSource]]
+
     /** Checks the body of a class. Something else can need the type of a field earlier. */
     val constructors = mutable.LinkedHashMap.empty[DataType, () => Unit]
 
     /** Checks a value outside of functions. Code that uses it can need its type earlier. */
     val values = mutable.LinkedHashMap.empty[FileValue, () => Unit]
+
+  /** An `extension` in the source. `added` are the traits that it adds to its
+    * type, whose methods see the type parameters in `names`.
+    */
+  private[typed] final case class ExtensionSource(
+      source: Definition.Extension,
+      extension: Extension,
+      added: List[Type.Data],
+      names: TypeNames
+  ):
+    val functions: List[Definition.Function] = source.members.collect { case function: Definition.Function => function }
+
+    /** The names of what the traits have. */
+    def inTraits: Set[String] =
+      added.flatMap(one => one :: Members.ancestors(one)).flatMap(_.definition.methods.values.filter(!_.isPrivate).map(_.name)).toSet
 
   /** A definition that a file can use, with its name in the file that has it. */
   private final case class Origin(typer: Typer, name: String):
@@ -138,6 +159,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   private var ownTypes = Map.empty[String, DataType]
   private var ownFunctions = Map.empty[String, Signature]
   private var ownValues = Map.empty[String, FileValue]
+  private var extensions = List.empty[ExtensionSource]
+  private var ownExtensions = Map.empty[String, List[Signature]]
 
   /** What the file can use from other files. A name with several origins is ambiguous. */
   private var outside = Map.empty[String, List[Origin]]
@@ -146,7 +169,10 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   private var types = Map.empty[String, DataType]
   private var functions = Map.empty[String, Signature]
   private var values = Map.empty[String, FileValue]
-  private lazy val bodies = Bodies(this, errors, types, functions, values)
+
+  /** The methods of extensions that the file can use. Those in the first list come first. */
+  private var visibleExtensions = List.empty[Map[String, List[Signature]]]
+  private lazy val bodies = Bodies(this, errors, types, functions, values, name => visibleExtensions.flatMap(_.get(name)))
 
   /** The names that other files can use, and whether they are private. */
   def definitions: Map[String, Boolean] = file.tree.definitions
@@ -228,6 +254,81 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       require(source.typeParams, typeNames)
       source.data.parents = source.parents.flatMap(parent(_, typeNames))
 
+  /** Finds the types that extensions are for, and adds traits to them. */
+  private def findExtended(): Unit =
+    extensions = statements.collect { case source: Definition.Extension => source }.map { source =>
+      val params = openTypeParams(source.typeParams)
+      val names = namesOf(params)
+      require(source.typeParams, names)
+      val target = typeOf(source.target.tpe, names)
+      if target != Type.Unknown then
+        for (param, written) <- params.zip(source.typeParams) if !mentions(target, param) do
+          errors.report(s"the extended type doesn't contain '${param.name}', so nothing says what it stands for", written.span)
+      val (added, inside) = if source.parents.isEmpty then (Nil, names) else addTraits(source, params, target)
+      ExtensionSource(source, Extension(params, target), added, inside)
+    }
+    for one <- extensions; case Type.Data(data, _) <- List(one.extension.target) if one.added.nonEmpty do
+      shared.extensions(data) = shared.extensions.getOrElse(data, Nil) :+ one
+
+  private def mentions(tpe: Type, param: TypeParam): Boolean = tpe.known match
+    case Type.Param(found)             => found eq param
+    case Type.Data(_, args)            => args.exists(mentions(_, param))
+    case Type.Function(params, result) => (result :: params).exists(mentions(_, param))
+    case _                             => false
+
+  /** Returns the added traits, and the type parameters as the methods for them see them. */
+  private def addTraits(source: Definition.Extension, params: List[TypeParam], target: Type): (List[Type.Data], TypeNames) =
+    def nothing(report: => Unit) =
+      report
+      (Nil, namesOf(params))
+    target match
+      case Type.Unknown => nothing(())
+      case Type.Data(data, args) if !data.isLibrary && !data.isTrait && args.distinct.length == args.length && args.forall(_.isInstanceOf[Type.Param]) =>
+        val names = args.zip(data.typeParams).collect { case (Type.Param(param), own) => param.name -> own }.toMap
+        params.find(param => param.requirement.isDefined && names.get(param.name).exists(_.requirement.isEmpty)) match
+          case Some(param) => nothing(errors.notYet(s"a trait that depends on what '${param.name}' extends", source.span))
+          case None =>
+            val found = source.parents.flatMap(tpe => parent(tpe, names).map(_ -> tpe.span))
+            val existing = Members.ancestors(data.self).map(_.definition)
+            for (one, span) <- found if existing.contains(one.definition) do
+              errors.report(s"'${data.name}' already extends '${one.definition.name}'", span)
+            val added = found.map(_._1).filterNot(one => existing.contains(one.definition))
+            // Whoever knows the type and the trait has to know this too.
+            def isHere(one: DataType) = ownTypes.values.exists(_ eq one)
+            for one <- added.find(one => !isHere(data) && !isHere(one.definition)) do
+              errors.report(s"'${data.name}' can only get the trait '${one.definition.name}' in the file that defines one of them", source.span)
+            data.parents ++= added
+            (added, names)
+      case other => nothing(errors.notYet(s"adding a trait to ${other.show}", source.span))
+
+  /** Finds the methods of extensions. Those that a trait asks for become methods of the type. */
+  private def fillInExtensions(): Unit =
+    for one <- extensions do
+      val target = one.source.target
+      val (forTrait, others) = one.functions.partition(function => one.inTraits(internalName(function)))
+      for case Type.Data(data, _) <- List(one.extension.target) if forTrait.nonEmpty do
+        val fieldNames = if data.isEnum then Nil else data.cases.flatMap(_.parameters.map(_.name)) ++ data.fields.map(_.name)
+        val (existing, added) = forTrait.partition(f => data.methods.contains(internalName(f)) || fieldNames.contains(f.name))
+        for function <- existing do errors.report(s"'${data.name}' already has '${function.name}'", function.span)
+        data.methods ++= signatures(added, Place.Method(data), one.names, Set.empty, Some(target.name))
+        for function <- added do checkMethod(function, data, one.names)
+      for function <- others do
+        val made = signature(function, Place.Extended(one.extension), namesOf(one.extension.typeParams), Some(target.name))
+        val known = ownExtensions.getOrElse(made.name, Nil)
+        val isTwice = known.exists { other =>
+          other.place match
+            case Place.Extended(extension) => extension.target.show == one.extension.target.show
+            case _                         => false
+        }
+        if isTwice then errors.report(s"'${function.name}' is defined twice for ${one.extension.target.show}", function.span)
+        else ownExtensions += made.name -> (known :+ made)
+        later += { () =>
+          if bodies.alreadyHas(one.extension.target, made.name) then
+            errors.report(s"${one.extension.target.show} already has '${function.name}', which an extension can't replace", function.span)
+        }
+      for other <- one.source.members if !other.isInstanceOf[Definition.Function] do
+        errors.notYet(s"${Bodies.describe(other)} in an extension", other.span)
+
   private def rejectCircles(): Unit =
     for source <- sources do
       if Reach.from(source.data).contains(source.data) then
@@ -241,10 +342,36 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     fillInValues()
     for other <- statements do
       other match
-        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Definition.Value | _: Import => ()
+        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Definition.Value | _: Definition.Extension | _: Import => ()
         case _ => errors.notYet(Bodies.describe(other), other.span)
 
-  private def findFunctions(): Unit =
+  /** Methods of extensions follow the same order as other names, but several can have the same name. */
+  private def findExtensions(typers: List[Typer]): Unit =
+    def methodsIn(path: List[String]): List[(String, Signature)] =
+      for
+        typer     <- typers.filter(_.file.path == path) ++ standard.toList.flatMap(_.filesIn(path).map(_.typer)) if typer ne this
+        (_, some) <- typer.ownExtensions.toList
+        method    <- some if !method.isPrivate || path == file.path
+      yield method.name -> method
+    val imports = statements.collect { case one: Import => one }
+    val named = for
+      one      <- imports
+      selector <- one.selectors
+      (name, alias) <- selector match
+        case ImportSelector.Named(name)          => List((name, name))
+        case ImportSelector.Renamed(name, alias) => List((name, alias))
+        case _                                   => Nil
+      (found, method) <- methodsIn(one.path) if found == name
+    yield alias -> method
+    val all = for
+      one <- imports if one.selectors.exists(_.isInstanceOf[ImportSelector.All])
+      listed = one.selectors.collect { case ImportSelector.Renamed(name, _) => name; case ImportSelector.Hidden(name) => name }
+      (name, method) <- methodsIn(one.path) if !listed.contains(name)
+    yield name -> method
+    visibleExtensions = ownExtensions :: List(named, all, methodsIn(file.path)).map(_.distinct.groupMap(_._1)(_._2))
+
+  private def findFunctions(typers: List[Typer]): Unit =
+    findExtensions(typers)
     functions = (for case (name, List(found)) <- outside; function <- found.typer.ownFunctions.get(found.name) yield name -> function)
       ++ ownFunctions
     values = (for case (name, List(found)) <- outside; value <- found.typer.ownValues.get(found.name) yield name -> value)
@@ -440,6 +567,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   /** Checks that a type fits together with the traits that it extends. */
   private def checkTraits(source: DataSource): Unit =
     val data = source.data
+    val extensions = shared.extensions.getOrElse(data, Nil)
+    val members = source.members ++ extensions.flatMap(_.functions)
     val ancestors = Members.ancestors(data.self)
     for definition <- ancestors.map(_.definition).distinct if ancestors.count(_.definition eq definition) > 1 do
       errors.report(s"'${data.name}' extends '${definition.name}' with different types", source.span)
@@ -451,7 +580,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       val finished = inherited.filter(_.signature.isFinished)
       def owner = finished.headOption.getOrElse(inherited.head).owner.definition.name
       val shown = Bodies.shownName(name)
-      val span = source.members.collectFirst { case f: Definition.Function if internalName(f) == name => f.span }.getOrElse(source.span)
+      val span = members.collectFirst { case f: Definition.Function if internalName(f) == name => f.span }.getOrElse(source.span)
       val field =
         if data.isRecord then data.cases.head.parameters.find(_.name == name).map(p => (p.variable.tpe, Access.Public))
         else
@@ -482,8 +611,10 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
             case _                    => ()
 
     names.foreach(check)
-    if missing.nonEmpty then
-      errors.report(s"'${data.name}' has to define ${missing.map(one => s"'${Members.show(one)}'").mkString(" and ")}", source.span)
+    // What only an added trait asks for is missing in its extension.
+    val byPlace = missing.groupBy(one => extensions.find(_.added.exists(Members.as(_, one.owner.definition).isDefined)).fold(source.span)(_.source.span))
+    for (span, some) <- byPlace do
+      errors.report(s"'${data.name}' has to define ${some.map(one => s"'${Members.show(one)}'").mkString(" and ")}", span)
     for case function: Definition.Function <- source.members if function.modifiers(Modifier.Override) && !names.contains(internalName(function)) do
       errors.report("there is nothing to override", function.span)
 
@@ -558,22 +689,26 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       definitions: List[Definition.Function],
       place: Place,
       typeNames: TypeNames,
-      taken: Set[String]
+      taken: Set[String],
+      receiverName: Option[String] = None
   ): Map[String, Signature] =
     var result = Map.empty[String, Signature]
     for function <- definitions do
-      val made = signature(function, place, typeNames)
+      val made = signature(function, place, typeNames, receiverName)
       if result.contains(made.name) || taken(made.name) then errors.report(s"'${function.name}' is defined twice", function.span)
       else result += made.name -> made
     result
 
-  private def signature(function: Definition.Function, place: Place, outerTypes: TypeNames): Signature =
+  /** `receiverName` is set in an extension. */
+  private def signature(function: Definition.Function, place: Place, outerTypes: TypeNames, receiverName: Option[String]): Signature =
     val typeParams = openTypeParams(function.typeParams)
     val typeNames = outerTypes ++ namesOf(typeParams)
     require(function.typeParams, typeNames)
     val name = internalName(function)
     if function.modifiers(Modifier.Override) && !place.isInstanceOf[Place.Method] then
       errors.report("there is nothing to override", function.span)
+    for param <- function.params.getOrElse(Nil) if receiverName.contains(param.name) do
+      errors.report(s"'${param.name}' is already the name of the extended value", param.span)
     // Defaults see what the function sees, except for its parameters and `this`.
     val outside = place match
       case Place.Method(_) => Place.File
@@ -590,11 +725,16 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       isOverride = function.modifiers(Modifier.Override),
       isFinished = function.body.isDefined,
       isLibrary = isLibrary,
-      origin = origin
+      origin = origin,
+      receiverName = receiverName
     )
     later += { () =>
       val locals = signature.parameters.map(p => p.name -> Entry.Defined(p.variable)).toMap
-      val scope = scopeFor(place, typeNames).copy(names = locals, self = signature.self, ending = Some(Ending(Some(signature.result))))
+      val ending = Some(Ending(Some(signature.result)))
+      // An extension sees a type from outside, and its value only by the name that it gives it.
+      val scope = receiverName match
+        case Some(name) => scopeFor(Place.File, typeNames).copy(names = locals ++ signature.self.map(name -> Entry.Defined(_)), ending = ending)
+        case None       => scopeFor(place, typeNames).copy(names = locals, self = signature.self, ending = ending)
       for body <- function.body do
         def checked = bodies.complete(body, signature.result, scope)
         // How an object is stored depends on whether a method reads a parameter without `vl` or `mt`.
@@ -615,7 +755,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     if function.name == "-" && function.params.contains(Nil) then Bodies.negation else function.name
 
   private def scopeFor(place: Place, typeNames: TypeNames): Scope = place match
-    case Place.File                                      => Scope(Map.empty, typeNames, None, None)
+    case Place.File | Place.Extended(_)                  => Scope(Map.empty, typeNames, None, None)
     case Place.Method(owner)                             => Scope(Map.empty, typeNames, Some(owner), None)
     case Place.Companion(owner)                          => Scope(Map.empty, typeNames, Some(owner), None)
 

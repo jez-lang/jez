@@ -25,7 +25,7 @@ final class Library private (core: LibraryFile):
 
   /** The names in a package that programs can import, and whether they are private. Empty if there is no such package. */
   def definitions(path: List[String]): Option[Map[String, Boolean]] =
-    Option(filesIn(path)).filter(_.nonEmpty).map(_.flatMap(_.definitions).toMap)
+    Option(filesIn(path)).filter(_.nonEmpty).map(_.flatMap(file => file.extensionMethods ++ file.definitions).groupMapReduce(_._1)(_._2)(_ && _))
 
   /** The packages that something has imported so far. */
   private val packages = mutable.LinkedHashMap.empty[List[String], Library.Package]

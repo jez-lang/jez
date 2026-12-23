@@ -11,7 +11,7 @@ These need compiler work, not a package.
 | `user.copy(address.city = "Warsaw")` | P01 Lens | A lens works in jez today as a record with two functions, but someone has to write one for each field. A path in `copy` needs nothing written. |
 | `Color.values` for enums without parameters | C11, C12 | The useful half of `EnumMap` and `EnumSet` |
 | `xs.lazy` | P04 Lazy views | Already decided for jez, and not built yet |
-| Extensions, then `xs.toCounter`, `xs.toMultiMap` | I01 Conversions | Extensions are already decided. Until then, `Counter.from(xs)` does it. |
+| `xs.toCounter`, `xs.toMultiMap` | I01 Conversions | Extensions are built, also for packages of the library, so this only needs the methods. Until then, `Counter.from(xs)` does it. |
 
 ## 2. jez.sketches
 

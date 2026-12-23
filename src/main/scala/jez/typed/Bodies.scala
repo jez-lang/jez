@@ -132,7 +132,8 @@ private final class Bodies(
     errors: Errors,
     types: Map[String, DataType],
     functions: Map[String, Signature],
-    values: Map[String, FileValue]
+    values: Map[String, FileValue],
+    extensions: String => List[List[Signature]]
 ):
   import Bodies.*
 
@@ -639,6 +640,7 @@ private final class Bodies(
           .orElse(Option.when(name == "size" && receiver.tpe.known == Type.String)(Meaning.Value(Expr.Size(receiver))))
           .orElse(Option.when(name == "toString")(Meaning.Value(text(receiver, target))))
           .orElse(withMethods(receiver).flatMap(member(_, name, expr.span, scope)))
+          .orElse(extended(receiver, name, expr.span).map((method, value) => Meaning.Function(method, Some(value), isExact = false)))
           .getOrElse(Meaning.Value(invalid(s"${receiver.tpe.show} has no member '$name'", expr.span)))
 
     case _ => Meaning.Value(infer(expr, None, scope))
@@ -661,12 +663,98 @@ private final class Bodies(
 
   /** A value of a basic type as the data of the library that has its methods. */
   private def withMethods(value: Expr): Option[Expr] =
-    val definition = value.tpe.known match
-      case Type.String => Some(DataType.Text)
-      case Type.Char   => Some(DataType.Character)
-      case Type.Int    => Some(DataType.Whole)
-      case _           => None
-    definition.map(data => Expr.Create(data.cases.head, Nil, List(Argument(data.cases.head.parameters.head, value))))
+    methodsOf(value.tpe).map(data => Expr.Create(data.cases.head, Nil, List(Argument(data.cases.head.parameters.head, value))))
+
+  private def methodsOf(tpe: Type): Option[DataType] = tpe.known match
+    case Type.String => Some(DataType.Text)
+    case Type.Char   => Some(DataType.Character)
+    case Type.Int    => Some(DataType.Whole)
+    case _           => None
+
+  // Extensions
+
+  private def extensionOf(method: Signature): Option[Extension] = method.place match
+    case Place.Extended(extension) => Some(extension)
+    case _                         => None
+
+  /** Whether an extension is for a type. With `strictly`, its type parameters must also extend what they require. */
+  private def fits(extension: Extension, tpe: Type, strictly: Boolean): Boolean =
+    tpe.known match
+      case _: Type.Open | Type.Unknown => false
+      case found =>
+        inference.trying {
+          val opens = extension.typeParams.map(Type.Open(_))
+          val target = extension.target.replace(extension.typeParams.zip(opens).toMap)
+          val isFor = inference.same(target, found) || (target match
+            case needed: Type.Data if needed.definition.isTrait => Members.as(found, needed.definition).exists(inference.same(_, needed))
+            case _                                              => false
+          )
+          isFor && (!strictly || opens.forall(open => open.param.requirement.forall(needed => meets(open.known, needed.definition))))
+        }
+
+  private def meets(tpe: Type, needed: DataType): Boolean = Members.as(tpe, needed).isDefined || (tpe.known match
+    case _: Type.Open => true
+    case known =>
+      needed match
+        case DataType.Ordered => known.isOrdered
+        case DataType.Number  => known.isNumber
+        case DataType.Integer => known.isWhole
+        case DataType.Decimal => known.isDecimal
+        case _                => false
+  )
+
+  private def hasExtension(tpe: Type, name: String): Boolean =
+    extensions(name).flatten.flatMap(extensionOf).exists(fits(_, tpe, strictly = false))
+
+  /** Finds the method of an extension for a value, which it returns as the type that the extension names. */
+  private def extended(receiver: Expr, name: String, span: Span): Option[(Signature, Expr)] =
+    def fitting(strictly: Boolean) =
+      extensions(name).map(_.filter(method => extensionOf(method).exists(fits(_, receiver.tpe, strictly)))).find(_.nonEmpty)
+    fitting(strictly = true).orElse(fitting(strictly = false)).map { found =>
+      def target(method: Signature) = extensionOf(method).get.target
+      // One for a `Circle` comes before one for every `Shape`.
+      val closest = found.filter(one => found.forall(other => fits(extensionOf(other).get, target(one), strictly = false)))
+      if closest.length != 1 then
+        val several = if closest.isEmpty then found else closest
+        val targets = several.map(target(_).show).distinct
+        val reason = if targets.length > 1 then s"extensions of ${targets.init.mkString(", ")} and ${targets.last}" else s"several extensions of ${targets.head}"
+        errors.report(s"${reason} have '${shownName(name)}', so it isn't clear which one is meant", span)
+      val method = closest.headOption.getOrElse(found.head)
+      val extension = extensionOf(method).get
+      val opens = extension.typeParams.map(inference.open(_, span))
+      method -> convert(receiver, extension.target.replace(extension.typeParams.zip(opens).toMap)).get
+    }
+
+  /** Whether an operator works on a type without a method for it. */
+  private def isBuiltIn(symbol: String, tpe: Type): Boolean = symbol match
+    case "==" | "!="           => true
+    case Bodies.negation       => tpe.isNumber
+    case "+"                   => tpe.isNumber || tpe.known == Type.String
+    case "[]"                  =>
+      tpe.known match
+        case Type.String | Type.Data(DataType.Array | DataType.Vector | DataType.MtVector, _) => true
+        case Type.Data(definition, _)                                                          => definition.isTuple
+        case _                                                                                 => false
+    case "[]="                 =>
+      tpe.known match
+        case Type.String | Type.Data(DataType.Array | DataType.MtVector, _) => true
+        case _                                                              => false
+    case _ if arithmetic.contains(symbol)  => if arithmetic(symbol).isOnBits || arithmetic(symbol).isShift then tpe.isWhole else tpe.isNumber
+    case _ if comparisons.contains(symbol) => tpe.isOrdered || extendsOrdered(tpe)
+    case _                                 => false
+
+  /** Whether a type has a member, so that nothing would ever use an extension's method with this name. */
+  private[typed] def alreadyHas(tpe: Type, name: String): Boolean =
+    def isSpecial = tpe.known match
+      case Type.String                        => name == "size"
+      case Type.Char                          => name == "toInt"
+      case Type.Data(DataType.Array, _)       => name == "size"
+      case Type.Data(DataType.Dataset, _)     => Datasets.operations(name)
+      case known                              => known.isNumber && conversions.contains(name)
+    def inData = Members.dataOf(tpe).orElse(methodsOf(tpe).map(_.self)).exists { data =>
+      !isHidden(data.definition, name) && hasMember(data, name) && !(name == "copy" && data.definition.isLibrary)
+    }
+    tpe.known != Type.Unknown && (name == "toString" || isSpecial || isBuiltIn(name, tpe) || inData)
 
   /** Calls a method of the library with typed arguments. */
   private def callMethod(receiver: Expr, name: String, args: List[Expr], span: Span): Expr =
@@ -875,7 +963,7 @@ private final class Bodies(
     case syntax.Expr.Select(syntax.Expr.Name(typeName), _) if isTypeName(typeName, scope) => true
     case syntax.Expr.Select(target, name) =>
       // Only methods with type parameters of their own take types. The receiver is typed again later.
-      types.values.exists(_.methods.get(name).exists(_.ownTypeParams.nonEmpty))
+      types.values.exists(_.methods.get(name).exists(_.ownTypeParams.nonEmpty)) || extensions(name).flatten.exists(_.ownTypeParams.nonEmpty)
     case _ => false
 
   // Calls
@@ -913,7 +1001,7 @@ private final class Bodies(
       case _                             => None
     val found = meaning(target, hint, scope) match
       // `sorted` can also get what to sort by, and whether to reverse the order, and `join` what to put in between.
-      case Meaning.Function(function, Some(receiver), _) if function.isLibrary && Set("sorted", "join")(name) =>
+      case Meaning.Function(function, Some(receiver), _) if function.isLibrary && function.owner.isDefined && Set("sorted", "join")(name) =>
         val form =
           if name == "join" then "_joinedBy"
           else if call.args.nonEmpty && call.args.forall(_.name.contains("reverse")) then "_sortedAs"
@@ -1261,6 +1349,7 @@ private final class Bodies(
     val typeArgs = receiver.fold(Nil)(r => Members.ownerArguments(r.tpe, function)) ++ own
     val replacements = function.typeParams.zip(typeArgs).toMap
     typer.checkRequirements(function.ownTypeParams, own, replacements, span)
+    for extension <- extensionOf(function) do typer.checkRequirements(extension.typeParams, typeArgs, replacements, span)
     (typeArgs, replacements)
 
   private def invoke(
@@ -1491,15 +1580,19 @@ private final class Bodies(
   private def methodOf(tpe: Type, name: String): Option[Signature] =
     Members.dataOf(tpe).flatMap(Members.method(_, name)).map(_.signature)
 
+  /** The method that a type or an extension defines for an operator, with the value to call it on. */
+  private def operatorMethod(name: String, receiver: Expr, span: Span): Option[(Signature, Expr)] =
+    methodOf(receiver.tpe, name).map(_ -> receiver).orElse(extended(receiver, name, span))
+
   /** Calls the method that a type defines for an operator. */
-  private def operator(symbol: String, receiver: Expr, operand: Option[syntax.Expr], span: Span, scope: Scope): Expr =
-    methodOf(receiver.tpe, if operand.isEmpty then negation else symbol) match
-      case Some(method) =>
+  private def operator(symbol: String, value: Expr, operand: Option[syntax.Expr], span: Span, scope: Scope): Expr =
+    operatorMethod(if operand.isEmpty then negation else symbol, value, span) match
+      case Some((method, receiver)) =>
         val args = operand.toList.map(value => syntax.Argument(None, value, spread = false)(using value.span))
         invoke(method, Some(receiver), isExact = false, None, Some(args), span, None, scope)
       case None =>
         for value <- operand do infer(value, Some(Type.Unknown), scope)
-        if isUnknown(receiver) then Expr.Invalid else wrongOperand(symbol, receiver.tpe, span)
+        if isUnknown(value) then Expr.Invalid else wrongOperand(symbol, value.tpe, span)
 
   private def infix(infix: syntax.Expr.Infix, hint: Option[Type], scope: Scope): Expr =
     val syntax.Expr.Infix(left, symbol, right) = infix
@@ -1509,7 +1602,7 @@ private final class Bodies(
       val op = arithmetic(symbol)
       if op.isShift then arithmeticOn(op, infix, infer(left, hint, scope), infer(right, None, scope))
       else
-        operands(left, right, hint, scope) match
+        operands(symbol, left, right, hint, scope) match
           case Left(data)                     => operator(symbol, data, Some(right), infix.span, scope)
           case Right((leftValue, rightValue)) if op == ArithmeticOp.Add && List(leftValue, rightValue).exists(_.tpe.known == Type.String) =>
             joined(leftValue, rightValue, infix.span)
@@ -1526,7 +1619,7 @@ private final class Bodies(
             .orElse(convert(leftValue, rightValue.tpe).map(Expr.Compare(op, _, rightValue)))
             .getOrElse(differentOperands(symbol, leftValue.tpe, rightValue.tpe, infix.span))
       else
-        operands(left, right, None, scope) match
+        operands(symbol, left, right, None, scope) match
           case Left(data) if methodOf(data.tpe, symbol).isEmpty && extendsOrdered(data.tpe) => Expr.Compare(op, data, check(right, data.tpe, scope))
           case Left(data) => operator(symbol, data, Some(right), infix.span, scope)
           case Right((leftValue, rightValue)) =>
@@ -1591,7 +1684,7 @@ private final class Bodies(
 
   private def infixMethod(infix: syntax.Expr.Infix, scope: Scope): Expr =
     val receiver = infer(infix.left, None, scope)
-    val method = methodOf(receiver.tpe, infix.operator)
+    val method = operatorMethod(infix.operator, receiver, infix.span).map(_._1)
     for found <- method if !found.isInfix do
       errors.report(s"'${infix.operator}' needs a dot and parentheses, because it is not marked 'infix'", infix.span)
     if method.isDefined then operator(infix.operator, receiver, Some(infix.right), infix.span, scope)
@@ -1600,13 +1693,13 @@ private final class Bodies(
       if isUnknown(receiver) then Expr.Invalid
       else invalid(s"${receiver.tpe.show} has no member '${infix.operator}'", infix.span)
 
-  /** Types both sides, or only the left one if it is data, whose methods decide about the right side. */
-  private def operands(left: syntax.Expr, right: syntax.Expr, hint: Option[Type], scope: Scope): Either[Expr, (Expr, Expr)] =
+  /** Types both sides, or only the left one if it is data or has an extension for the operator, whose methods decide about the right side. */
+  private def operands(symbol: String, left: syntax.Expr, right: syntax.Expr, hint: Option[Type], scope: Scope): Either[Expr, (Expr, Expr)] =
     def both(values: List[Expr]) = Right((values.head, values.last))
     if isWritten(left) then both(together(List(left -> scope, right -> scope), hint))
     else
       val leftValue = infer(left, hint.filter(_.isNumber), scope)
-      if Members.dataOf(leftValue.tpe).isDefined then Left(leftValue)
+      if Members.dataOf(leftValue.tpe).isDefined || !isBuiltIn(symbol, leftValue.tpe) && hasExtension(leftValue.tpe, symbol) then Left(leftValue)
       else Right((leftValue, infer(right, Some(leftValue.tpe), scope)))
 
   private def equalOperands(left: syntax.Expr, right: syntax.Expr, scope: Scope): List[Expr] =
@@ -1818,16 +1911,17 @@ private final class Bodies(
       reusing(List(owner, index), scope) { case (List(owner, index), inner) =>
         val again = syntax.Expr.Brackets(owner, Some(index), None)(using target.span)
         val receiver = infer(owner, None, inner)
-        methodOf(receiver.tpe, "[]=") match
+        def method = operatorMethod("[]=", receiver, assign.span)
+        (if isBuiltIn("[]=", receiver.tpe) then None else method) match
           case None if changeableArray(receiver).isDefined =>
             val element = elementOf(receiver.tpe).get
             Expr.ChangeElement(changeableArray(receiver).get, check(index, Type.Int, inner), check(newValue(assign, again), element, inner))(target.span)
           case None if receiver.tpe.known == Type.String =>
             errors.report("the characters of a String can't be changed", target.span)
             wrongTarget(assign, inner)
-          case Some(method) =>
+          case Some((method, target)) =>
             val args = List(index, newValue(assign, again)).map(value => syntax.Argument(None, value, spread = false)(using value.span))
-            invoke(method, Some(receiver), isExact = false, None, Some(args), assign.span, None, inner)
+            invoke(method, Some(target), isExact = false, None, Some(args), assign.span, None, inner)
           case None =>
             if !isUnknown(receiver) then errors.report(s"'[]=' doesn't work on ${receiver.tpe.show}", target.span)
             wrongTarget(assign, inner)

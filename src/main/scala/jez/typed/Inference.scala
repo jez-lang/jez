@@ -26,8 +26,21 @@ private final class Inference(errors: Errors):
     solved = Nil
     val result = unify(first, second)
     if !result then solved.foreach(_.solution = None)
-    solved = before
+    solved = if result && isTrying then solved ::: before else before
     result
+
+  private var isTrying = false
+
+  /** Finds something out about types without changing them. */
+  def trying(check: => Boolean): Boolean =
+    val (before, wasTrying) = (solved, isTrying)
+    solved = Nil
+    isTrying = true
+    try check
+    finally
+      solved.foreach(_.solution = None)
+      solved = before
+      isTrying = wasTrying
 
   private def unify(first: Type, second: Type): Boolean = (first.known, second.known) match
     case (Type.Unknown, other)                                      => forget(other)

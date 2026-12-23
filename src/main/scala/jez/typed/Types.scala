@@ -304,8 +304,12 @@ final class Parameter(val variable: Variable, val hasDefault: Boolean):
   /** Filled in once all definitions are known. */
   var default: Option[Expr] = None
 
+/** An `extension`. `target` is the type that it adds methods to. */
+final class Extension(val typeParams: List[TypeParam], val target: Type)
+
 enum Place:
   case File
+  case Extended(extension: Extension)
   case Method(owner: DataType)
   case Companion(owner: DataType)
 
@@ -323,13 +327,17 @@ final class Signature(
     /** False for a method that a trait leaves to the types that extend it. */
     val isFinished: Boolean,
     val isLibrary: Boolean = false,
-    val origin: String = ""
+    val origin: String = "",
+
+    /** The name that an extension gives to the value that its methods are called on. */
+    val receiverName: Option[String] = None
 ):
-  /** `this`, in a method. */
+  /** `this`, in a method. In an extension it has another name. */
   val self: Option[Variable] = place match
     case Place.Method(owner) =>
       val tpe = if owner.isTrait then Type.Param(owner.extender) else owner.self
-      Some(Variable("this", tpe, mutable = false))
+      Some(Variable(receiverName.getOrElse("this"), tpe, mutable = false))
+    case Place.Extended(extension) => Some(Variable(receiverName.getOrElse("this"), extension.target, mutable = false))
     case _ => None
 
   private var checkedBody: Expr = Expr.Invalid
@@ -354,14 +362,15 @@ final class Signature(
   def parameters: List[Parameter] = params.getOrElse(Nil)
 
   def owner: Option[DataType] = place match
-    case Place.File             => None
+    case Place.File | Place.Extended(_) => None
     case Place.Method(owner)    => Some(owner)
     case Place.Companion(owner) => Some(owner)
 
-  /** Those of the type come first in a method. Before them, a trait's method has
+  /** Those of the type or the extension come first in a method. Before them, a trait's method has
     * one for the type that extends the trait. A companion doesn't see them.
     */
   def typeParams: List[TypeParam] = place match
     case Place.Method(owner) if owner.isTrait => owner.extender :: owner.typeParams ++ ownTypeParams
     case Place.Method(owner)                  => owner.typeParams ++ ownTypeParams
+    case Place.Extended(extension)            => extension.typeParams ++ ownTypeParams
     case _                   => ownTypeParams

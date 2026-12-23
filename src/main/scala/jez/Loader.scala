@@ -60,8 +60,16 @@ private final class Loader(packages: Packages):
     val tree: Either[SourceError, SourceFile] = Parser.parse(source.text, source.start)
     val defined: Map[String, Boolean] = tree.fold(_ => Map.empty, _.definitions)
 
+    private val extensionMethods: Map[String, Boolean] = tree.fold(_ => Map.empty, _.extensionMethods)
+
+    def contains(name: String): Boolean = defined.contains(name) || extensionMethods.contains(name)
+
     /** Whether code in the package `from` can use a definition with this name. */
-    def offers(name: String, from: List[String]): Boolean = defined.get(name).exists(isPrivate => !isPrivate || from == path)
+    def defines(name: String, from: List[String]): Boolean = defined.get(name).exists(isPrivate => !isPrivate || from == path)
+
+    /** The same, also for a method of an extension. */
+    def offers(name: String, from: List[String]): Boolean =
+      defines(name, from) || extensionMethods.get(name).exists(isPrivate => !isPrivate || from == path)
 
   private val sources = ListBuffer.empty[Source]
   private val opened = mutable.Map.empty[List[String], List[File]]
@@ -130,12 +138,13 @@ private final class Loader(packages: Packages):
           val found = filesIn(path).filter(_.offers(name, from))
           val unread = filesIn(path).flatMap(_.tree.left.toOption)
           found match
-            case List(_) => ()
+            // Several files can extend different types with a method of the same name.
+            case _ :: _ if found.count(_.defines(name, from)) <= 1 => ()
             case _ :: _ =>
-              val files = found.map(file => s"'${file.source.name}'")
+              val files = found.filter(_.defines(name, from)).map(file => s"'${file.source.name}'")
               report(s"'$name' is defined in ${files.init.mkString(", ")} and ${files.last}, so it isn't clear which one is meant", selector)
             case Nil if name == "main"                              => report("'main' can't be imported", selector)
-            case Nil if filesIn(path).exists(_.defined.contains(name)) => report(hidden(name), selector)
+            case Nil if filesIn(path).exists(_.contains(name)) => report(hidden(name), selector)
             case Nil if unread.nonEmpty                             => errors ++= unread // one of them may define it
             case Nil if filesIn(path :+ name).nonEmpty              => report(s"an import of the package '$shown.$name' can't be compiled yet", selector)
             case Nil                                                => report(missing(name), selector)

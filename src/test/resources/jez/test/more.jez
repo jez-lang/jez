@@ -3,3 +3,13 @@
 import jez.test.{MtLine, Tally}
 
 fn counted[T](line: MtLine[T]): Tally[T] = Tally.from(line)
+
+extension [T](values: _Collection[T]) {
+  fn toTally: Tally[T] = Tally.from(values)
+  fn tallyTimes(times: Int): Tally[T] = {
+    mt result = Tally[T]()
+    for (value : values._toArray) result = result.add(value, times)
+    result
+  }
+  private fn secret: Int = 1
+}

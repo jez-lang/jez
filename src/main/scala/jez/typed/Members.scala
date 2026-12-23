@@ -69,7 +69,18 @@ object Members:
     case Place.Method(owner) =>
       val args = as(receiver, owner).fold(Nil)(_.args)
       if owner.isTrait then receiver.known :: args else args
+    case Place.Extended(extension) =>
+      val found = parts(extension.target, receiver)
+      extension.typeParams.map(found.getOrElse(_, Type.Unknown))
     case _ => Nil
+
+  /** What the type parameters in `general` stand for, if it is the same type as `tpe` otherwise. */
+  private def parts(general: Type, tpe: Type): Map[TypeParam, Type] = (general.known, tpe.known) match
+    case (Type.Param(param), found) => Map(param -> found)
+    case (Type.Data(_, args), Type.Data(_, others)) => args.zip(others).flatMap(parts(_, _)).toMap
+    case (Type.Function(params, result), Type.Function(others, otherResult)) =>
+      (result :: params).zip(otherResult :: others).flatMap(parts(_, _)).toMap
+    case _ => Map.empty
 
   /** Whether values of this type hold functions, which can't be compared or
     * printed. What is behind a trait or a type parameter is not known here.
