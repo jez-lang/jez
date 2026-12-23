@@ -887,6 +887,9 @@ private final class Lowering(mode: BuildMode, file: String, lines: Lines):
         requestOnce(name)(core.Function(name, Nil, coreType(tpe), Core.Then(Core.Stop("this can't be reached"), Core.Call(name, Nil))))
         Core.Then(Core.Call(Runtime.stop, List(Core.Local(placeParam), expr(arg(0)))), Core.Call(name, Nil))
       case Operation.ToChar => expr(arg(0))
+      case Operation.Matches =>
+        once(expr(arg(0)))(array => once(expr(arg(1)))(index => once(expr(arg(2)))(Core.MatchingBytes(array, index, _))))
+      case Operation.Zeros => Core.TrailingZeros(expr(arg(0)))
 
   /** Adds numbers for a function of the library, and stops the program where that was called. */
   private def adding(tpe: Type, left: Core, right: Core): Core =

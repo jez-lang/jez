@@ -221,7 +221,7 @@ trait _Collection[out T] {
     }
     mt values = _room[_Same[T]](groups._values.size)
     for (group : groups._values) _push(values, _from(group._items))
-    Map(_Table(groups._slots, groups._keys, values))
+    Map(_Table(groups._groups, groups._keys, values, groups._lastGroup))
   }
 
   fn reversed: _Same[T] = {
@@ -820,25 +820,37 @@ fn _mtListOf[T](items: Array[T]): MtList[T] = {
 
 // Maps and sets
 
-// The entries lie next to each other in '_keys' and '_values'. '_slots' tells
-// where they are: a slot holds the hash of a key in its upper half and its
-// index plus 1 in the lower one, or 0 if it is free. A key is in the first free
-// slot from the one that its hash gives.
-class _Table[K, V](mt _slots: Array[Long], mt _keys: Array[K], mt _values: Array[V]) {
+// The entries lie next to each other in '_keys' and '_values'. '_groups' tells
+// where they are. A group has 16 slots and takes up 11 numbers:
+// - 2 with a byte for each slot, which is 0 if the slot is free, and else a part
+//   of the hash of its key. The processor compares all 16 bytes at once.
+// - 1 with a counter for each of 8 kinds of hashes. It says how many keys would
+//   be in this group but had to go on to a later one, because it was full.
+// - 8 with the index of the entry for each slot
+// The hash gives a key its first group. The number of groups is a power of 2.
+class _Table[K, V](mt _groups: Array[Long], mt _keys: Array[K], mt _values: Array[V], mt _lastGroup: Int) {
+  // The slot of a key, as 16 times its group plus its place there, or -1.
   fn _slotOf(key: K, hash: Int): Int = {
-    vl slots = _slots
-    vl mask = slots.size - 1
-    mt at = hash & mask
+    vl groups = _groups
+    vl keys = _keys
+    vl lastGroup = _lastGroup
+    vl part = _partOf(hash)
+    mt group = _groupOf(hash) & lastGroup
+    mt step = 0
     mt result = -1
-    mt goesOn = true
-    while (goesOn) {
-      vl slot = _get(slots, at)
-      if (slot == 0) goesOn = false
-      else if ((slot >>> 32).toInt == hash && _get(_keys, slot.toInt - 1) == key) {
-        result = at
-        goesOn = false
+    while (step <= lastGroup) {
+      mt fitting = _matches(groups, group * 11, part)
+      while (fitting != 0) {
+        vl slot = group * 16 + _zeros(fitting)
+        if (_get(keys, _entryAt(groups, slot)) == key) {
+          result = slot
+          fitting = 0
+        }
+        else fitting = fitting & (fitting - 1)
       }
-      else at = (at + 1) & mask
+      if (result >= 0 || _passed(groups, group, part) == 0) step = lastGroup
+      step += 1
+      group = (group + step) & lastGroup
     }
     result
   }
@@ -846,46 +858,135 @@ class _Table[K, V](mt _slots: Array[Long], mt _keys: Array[K], mt _values: Array
   // The index of a key, or -1.
   fn _find(key: K): Int = {
     vl slot = _slotOf(key, _hash(key))
-    if (slot < 0) -1 else _get(_slots, slot).toInt - 1
+    if (slot < 0) -1 else _entryAt(_groups, slot)
   }
 
   fn _put(key: K, value: V): Unit = {
     vl hash = _hash(key)
     vl slot = _slotOf(key, hash)
-    if (slot >= 0) _set(_values, _get(_slots, slot).toInt - 1, value)
+    if (slot >= 0) _set(_values, _entryAt(_groups, slot), value)
     else {
       vl size = _keys.size
-      if (size >= _slots.size / 4 * 3) _slots = _largerSlots(_slots)
+      if (size >= (_lastGroup + 1) * 14) _grow()
       if (!_isOnly(_keys)) _keys = _roomyCopy(_keys)
       if (!_isOnly(_values)) _values = _roomyCopy(_values)
       _push(_keys, key)
       _push(_values, value)
-      _fill(_slots, hash.toLong << 32 | (size + 1).toLong)
+      _fill(_groups, _lastGroup, hash, size)
     }
   }
 
+  fn _grow(): Unit = {
+    // A small table grows faster, because each time it needs all hashes again.
+    vl lastGroup = if (_lastGroup < 1024) _lastGroup * 4 + 3 else _lastGroup * 2 + 1
+    vl groups = Array.fill((lastGroup + 1) * 11, 0L)
+    vl keys = _keys
+    for (i : 0 until keys.size) _fill(groups, lastGroup, _hash(_get(keys, i)), i)
+    _groups = groups
+    _lastGroup = lastGroup
+  }
+
   fn _remove(key: K): Unit = {
-    vl slots = _slots
-    vl slot = _slotOf(key, _hash(key))
+    vl groups = _groups
+    vl hash = _hash(key)
+    vl slot = _slotOf(key, hash)
     if (slot >= 0) {
       if (!_isOnly(_keys)) _keys = _roomyCopy(_keys)
       if (!_isOnly(_values)) _values = _roomyCopy(_values)
-      vl index = _get(slots, slot).toInt - 1
+      vl index = _entryAt(groups, slot)
       vl last = _keys.size - 1
-      if (index != last) {
-        // The last entry moves to the free place.
-        vl mask = slots.size - 1
-        mt at = _hash(_get(_keys, last)) & mask
-        while (_get(slots, at).toInt != last + 1) at = (at + 1) & mask
-        _set(slots, at, _get(slots, at) - (last - index).toLong)
-      }
-      _free(slots, slot)
+      // The last entry moves to the free place.
+      if (index != last) _setEntry(groups, _slotOfEntry(groups, _lastGroup, _hash(_get(_keys, last)), last), index)
+      _free(groups, _lastGroup, hash, slot)
       _removeFrom(_keys, index)
       _removeFrom(_values, index)
     }
   }
 
-  fn _copied: _Table[K, V] = _Table(_copy(_slots), _roomyCopy(_keys), _roomyCopy(_values))
+  fn _copied: _Table[K, V] = _Table(_copy(_groups), _roomyCopy(_keys), _roomyCopy(_values), _lastGroup)
+}
+
+// The byte of a hash that is in the slot. It is never 0.
+fn _partOf(hash: Int): Int = if ((hash & 255) == 0) 8 else hash & 255
+
+fn _groupOf(hash: Int): Int = hash >>> 8 | hash << 24
+
+fn _entryAt(groups: Array[Long], slot: Int): Int =
+  (_get(groups, (slot >>> 4) * 11 + 3 + (slot >>> 1 & 7)) >>> (slot & 1) * 32).toInt
+
+fn _setEntry(groups: Array[Long], slot: Int, index: Int): Unit = {
+  vl at = (slot >>> 4) * 11 + 3 + (slot >>> 1 & 7)
+  vl shift = (slot & 1) * 32
+  _set(groups, at, _get(groups, at) & ~(0xFFFFFFFFL << shift) | index.toLong << shift)
+}
+
+fn _setPart(groups: Array[Long], slot: Int, part: Int): Unit = {
+  vl at = (slot >>> 4) * 11 + (slot >>> 3 & 1)
+  vl shift = (slot & 7) * 8
+  _set(groups, at, _get(groups, at) & ~(255L << shift) | part.toLong << shift)
+}
+
+// How many keys with this kind of hash went past a full group. A counter that
+// has reached 255 stays there.
+fn _passed(groups: Array[Long], group: Int, part: Int): Int =
+  (_get(groups, group * 11 + 2) >>> (part & 7) * 8).toInt & 255
+
+fn _countPassed(groups: Array[Long], group: Int, part: Int, change: Int): Unit =
+  if (_passed(groups, group, part) < 255) {
+    vl at = group * 11 + 2
+    _set(groups, at, _get(groups, at) + (change.toLong << (part & 7) * 8))
+  }
+
+// Puts a new entry in the first free slot.
+fn _fill(groups: Array[Long], lastGroup: Int, hash: Int, index: Int): Unit = {
+  vl part = _partOf(hash)
+  mt group = _groupOf(hash) & lastGroup
+  mt step = 0
+  mt free = _matches(groups, group * 11, 0)
+  while (free == 0) {
+    _countPassed(groups, group, part, 1)
+    step += 1
+    group = (group + step) & lastGroup
+    free = _matches(groups, group * 11, 0)
+  }
+  vl slot = group * 16 + _zeros(free)
+  _setPart(groups, slot, part)
+  _setEntry(groups, slot, index)
+}
+
+// Frees the slot of a key with this hash.
+fn _free(groups: Array[Long], lastGroup: Int, hash: Int, slot: Int): Unit = {
+  vl part = _partOf(hash)
+  mt group = _groupOf(hash) & lastGroup
+  mt step = 0
+  while (group != slot >>> 4) {
+    _countPassed(groups, group, part, -1)
+    step += 1
+    group = (group + step) & lastGroup
+  }
+  _setPart(groups, slot, 0)
+}
+
+// The slot that has the entry with this index, whose key has this hash.
+fn _slotOfEntry(groups: Array[Long], lastGroup: Int, hash: Int, index: Int): Int = {
+  vl part = _partOf(hash)
+  mt group = _groupOf(hash) & lastGroup
+  mt step = 0
+  mt result = -1
+  while (result < 0) {
+    mt fitting = _matches(groups, group * 11, part)
+    while (fitting != 0) {
+      vl slot = group * 16 + _zeros(fitting)
+      if (_entryAt(groups, slot) == index) {
+        result = slot
+        fitting = 0
+      }
+      else fitting = fitting & (fitting - 1)
+    }
+    step += 1
+    group = (group + step) & lastGroup
+  }
+  result
 }
 
 // Puts the last element in the place of another one.
@@ -896,40 +997,11 @@ fn _removeFrom[T](items: Array[T], index: Int): Unit = {
   _resize(items, last)
 }
 
-fn _fill(slots: Array[Long], slot: Long): Unit = {
-  vl mask = slots.size - 1
-  mt at = (slot >>> 32).toInt & mask
-  while (_get(slots, at) != 0) at = (at + 1) & mask
-  _set(slots, at, slot)
-}
-
-// Frees a slot, and moves later ones so that they can still be found.
-fn _free(slots: Array[Long], slot: Int): Unit = {
-  vl mask = slots.size - 1
-  mt hole = slot
-  mt at = (slot + 1) & mask
-  while (_get(slots, at) != 0) {
-    vl wanted = (_get(slots, at) >>> 32).toInt & mask
-    if (((at - wanted) & mask) >= ((at - hole) & mask)) {
-      _set(slots, hole, _get(slots, at))
-      hole = at
-    }
-    at = (at + 1) & mask
-  }
-  _set(slots, hole, 0)
-}
-
-fn _largerSlots(slots: Array[Long]): Array[Long] = {
-  vl result = Array.fill(slots.size * 2, 0L)
-  for (slot : slots) if (slot != 0) _fill(result, slot)
-  result
-}
-
 // 'size' is how many entries it should have room for.
 fn _newTable[K, V](size: Int): _Table[K, V] = {
-  mt slots = 8
-  while (slots / 4 * 3 < size) slots *= 2
-  _Table(Array.fill(slots, 0L), _room[K](size), _room[V](size))
+  mt groups = 1
+  while (groups * 14 < size) groups *= 2
+  _Table(Array.fill(groups * 11, 0L), _room[K](size), _room[V](size), groups - 1)
 }
 
 // The same table if nothing else refers to it, or else a copy.
@@ -1042,7 +1114,8 @@ record MtMap[K, V](_table: _Table[K, V]) extends _Collection[(K, V)] {
 }
 
 fn _empty[K, V](table: _Table[K, V]): Unit = {
-  table._slots = Array.fill(8, 0L)
+  table._groups = Array.fill(11, 0L)
+  table._lastGroup = 0
   table._keys = _room[K](0)
   table._values = _room[V](0)
 }

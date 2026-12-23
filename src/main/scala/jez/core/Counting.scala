@@ -43,12 +43,15 @@ private final class Ownership(program: Program):
   def result(function: String): Type = externals.get(function).fold(byName(function).result)(_.result)
   def isExternal(function: String): Boolean = externals.contains(function)
 
+  val quickTypes: QuickTypes = QuickTypes(program)
+
   /** The functions that may change which references some array or object holds. */
   private val noisy: Set[String] =
-    def changesReferences(expr: Expr): Boolean = expr match
-      case _: (Expr.Store | Expr.SetElement | Expr.AppendTo | Expr.Take | Expr.Put | Expr.Resize) => true
-      case other => other.parts.exists(changesReferences)
-    val found = mutable.Set.from(program.functions.filter(f => changesReferences(f.body)).map(_.name))
+    def isNoisy(function: Function): Boolean =
+      val locals = quickTypes.localsOf(function)
+      def find(expr: Expr): Boolean = quickTypes.changesReferences(expr, locals.get) || expr.parts.exists(find)
+      find(function.body)
+    val found = mutable.Set.from(program.functions.filter(isNoisy).map(_.name))
     val callers = program.functions.flatMap(f => Ownership.callees(f.body).map(_ -> f.name)).groupMap(_._1)(_._2)
     val waiting = mutable.Queue.from(found)
     while waiting.nonEmpty do for caller <- callers.getOrElse(waiting.dequeue(), Nil) if found.add(caller) do waiting.enqueue(caller)
@@ -111,6 +114,8 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       localTypes(param.name) = param.tpe
       if program.isCounted(param.tpe) && !ownership.takes(function.name, index) then
         borrowed(param.name) = Origin(Some(index), isPart = false)
+    // `facts` finds the exact types later, but some questions come before that.
+    localTypes ++= ownership.quickTypes.localsOf(function)
     val used = facts(function.body).owned
     val unused = function.params.map(_.name).filter(name => isOwned(name) && !used(name))
     function.copy(body = dropping(unused, count(function.body, Set.empty, isLast = true)))
@@ -167,6 +172,8 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.Binary(op, left, right)     => all(if op.isComparison then Type.Bool else facts(left).tpe, left, right)
       case Expr.Checked(_, left, right, _)  => all(facts(left).tpe, left, right)
       case Expr.Convert(value, to)          => all(to, value)
+      case Expr.TrailingZeros(value)        => all(Type.Int32, value)
+      case Expr.MatchingBytes(place, index, byte) => all(Type.Int32, place, index, byte)
       case Expr.Call(name, args)            => all(ownership.result(name), args*)
       case Expr.CaseOf(place)               => all(Type.Int32, place)
       case Expr.Write(value)                => all(Type.Unit, value)
@@ -242,38 +249,14 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
     }
     def find: Boolean = expr match
       case Expr.Call(name, _)             => (ownership.isExternal(name) || ownership.isQuiet(name)) && partsAre
-      case _: (Expr.Append | Expr.AppendTo | Expr.Take | Expr.Put | Expr.Resize) => false
-      case Expr.Let(name, value, _) =>
-        for tpe <- typeAt(value) do localTypes(name) = tpe
-        partsAre
-      // The locals inside are not known yet, so this can't ask for the type of what is written.
       case Expr.Assign(name, _)           => localTypes.get(name).exists(!program.isCounted(_)) && partsAre
-      case Expr.Store(place, caseIndex, index, _) =>
-        typeAt(place).exists {
-          case Type.Data(name) => !program.isCounted(program.layout(name).get.cases(caseIndex)(index))
-          case _               => false
-        } && partsAre
-      case Expr.SetElement(place, _, _) =>
-        typeAt(place).exists {
-          case Type.Array(element) => !program.isCounted(element)
-          case _                   => false
-        } && partsAre
-      case _ => partsAre
+      case _                              => !ownership.quickTypes.changesReferences(expr, localTypes.get) && partsAre
     val found = quiet.get(expr)
     if quiet.containsKey(expr) then found
     else
       val result = find
       quiet.put(expr, result)
       result
-
-  /** The type of what is read from a place, if its local is already known. */
-  private def typeAt(place: Expr): Option[Type] = place match
-    case Expr.Local(name) => localTypes.get(name)
-    case Expr.Field(inner, caseIndex, index) =>
-      typeAt(inner).collect { case Type.Data(name) => program.layout(name).get.cases(caseIndex)(index) }
-    case Expr.Load(inner, caseIndex, index) => typeAt(Expr.Field(inner, caseIndex, index))
-    case Expr.Element(inner, _)             => typeAt(inner).collect { case Type.Array(element) => element }
-    case _                                  => None
 
   /** Where the value at a place is borrowed from, if it is. */
   private def originOf(place: Expr): Option[Origin] = place match
@@ -315,6 +298,9 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
     case Expr.Element(place, index) =>
       val read = Expr.Element(place, count(index, after ++ facts(place).owned))
       finishing(place, after, if isCounted(expr) then Expr.Keep(read) else read)
+    case Expr.MatchingBytes(place, index, byte) =>
+      val held = after ++ facts(place).owned
+      finishing(place, after, two(index, byte, held)(Expr.MatchingBytes(place, _, _)))
     case Expr.ByteAt(place, index) =>
       finishing(place, after, Expr.ByteAt(place, count(index, after ++ facts(place).owned)))
 
@@ -443,6 +429,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
     case Expr.Binary(op, left, right)           => two(left, right, after)(Expr.Binary(op, _, _))
     case Expr.Checked(op, left, right, message) => two(left, right, after)(Expr.Checked(op, _, _, message))
     case Expr.Convert(value, to)                => Expr.Convert(count(value, after), to)
+    case Expr.TrailingZeros(value)              => Expr.TrailingZeros(count(value, after))
     case Expr.Write(value)                      => Expr.Write(count(value, after))
     case Expr.Call(name, args)                  => call(name, args, after, isLast)
     case Expr.Make(name, caseIndex, fields)     => Expr.Make(name, caseIndex, sequence(fields, after))

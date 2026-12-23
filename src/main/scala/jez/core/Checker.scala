@@ -200,6 +200,16 @@ object Checker:
         for layout <- layoutAt(place, locals) if !layout.boxed do problems += s"'${layout.name}' is not on the heap"
         Some(Type.Int64)
 
+      case Expr.MatchingBytes(place, index, byte) =>
+        expect(index, Type.Int32, locals, "index")
+        expect(byte, Type.Int32, locals, "byte")
+        for element <- elementAt(place, locals) if element != Type.Int64 do problems += s"the bytes of $element can't be compared"
+        Some(Type.Int32)
+
+      case Expr.TrailingZeros(value) =>
+        expect(value, Type.Int32, locals, "operand")
+        Some(Type.Int32)
+
       case Expr.Element(place, index) =>
         expect(index, Type.Int32, locals, "index")
         elementAt(place, locals)

@@ -175,6 +175,15 @@ enum Expr:
   /** The address of the boxed data at `place`, as an `Int64`. */
   case AddressOf(place: Expr)
 
+  /** Which of the 16 bytes that start with the element at `index` equal the lowest
+    * byte of `byte`, for an array of `Int64`. The first byte decides the lowest bit
+    * of the result.
+    */
+  case MatchingBytes(place: Expr, index: Expr, byte: Expr)
+
+  /** The number of zeros below the lowest 1 in an `Int32`, which must not be 0. */
+  case TrailingZeros(value: Expr)
+
   /** The number of elements of an array, or of characters in a text, as an `Int32`. */
   case Length(place: Expr)
 
@@ -255,6 +264,8 @@ enum Expr:
     case Resize(place, length)                => Resize(change(place), change(length))
     case IsOnly(place)                        => IsOnly(change(place))
     case AddressOf(place)                     => AddressOf(change(place))
+    case MatchingBytes(place, index, byte)    => MatchingBytes(change(place), change(index), change(byte))
+    case TrailingZeros(value)                 => TrailingZeros(change(value))
     case Length(place)                        => Length(change(place))
     case ByteLength(place)                    => ByteLength(change(place))
     case ByteAt(place, index)                 => ByteAt(change(place), change(index))

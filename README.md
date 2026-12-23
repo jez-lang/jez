@@ -22,7 +22,7 @@ The compiler sees the whole program, so it knows every type behind a trait and e
 
 To count less, functions only borrow what they just read, and data that nothing else refers to is taken apart without counting. Small objects come from jez's own lists of free memory, which are reused but not given back to the system before the program ends.
 
-A `Vector` keeps its elements next to each other. `append` and `updated` change it in place if nothing else uses the old version, and copy it otherwise. Maps and sets work the same way. They keep their entries next to each other too, and a table of hashes tells where each one is. Strings are hashed with [rapidhash](https://github.com/Nicoshev/rapidhash).
+A `Vector` keeps its elements next to each other. `append` and `updated` change it in place if nothing else uses the old version, and copy it otherwise. Maps and sets work the same way. They keep their entries next to each other too, and a table of hashes tells where each one is. That table compares a part of the hash for 16 entries at once. Strings are hashed with [rapidhash](https://github.com/Nicoshev/rapidhash).
 
 An index outside an array always stops the program, in release builds too. Loops over a range test their indexes once, before they start, where the compiler can see that this is enough.
 
