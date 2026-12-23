@@ -1,0 +1,195 @@
+---
+title: Classes and traits
+description: Objects that can change, and what types can have in common.
+---
+
+## Classes
+
+Use a class for something that changes, or that has an identity. An object of a class is shared, not copied.
+
+```jez
+class Counter(vl start: Int, step: Int = 1) {
+  mt count = start
+
+  fn next(): Int = {
+    count += step
+    count
+  }
+}
+
+fn main(): Unit = {
+  vl counter = Counter(10, step = 5)
+  vl same = counter
+  counter.next()
+  same.next()
+  print("${counter.start} ${counter.count}")
+}
+```
+
+```text title="Output"
+10 20
+```
+
+Everything is public unless it is marked `private`. Class parameters are the exception: they can be read from outside only with `vl` or `mt` in front. Here, `counter.step` would be an error.
+
+Code directly in the class body runs when an object is created. `this` is the object itself.
+
+### Comparing and printing objects
+
+`==` is true only for the same object, unless the class defines its own `==`. `print` shows the name of the class and a hash of the object's memory address, so that you can tell objects apart.
+
+```jez
+class Room(vl name: String)
+
+fn main(): Unit = {
+  vl room = Room("Kitchen")
+  print(room == room)
+  print(room == Room("Kitchen"))
+  print(room)
+}
+```
+
+```text title="Output"
+true
+false
+Room@13ac7ab8
+```
+
+### Indexing
+
+`[]` and `[]=` define reading and changing by index.
+
+```jez
+class Grid(width: Int, height: Int) {
+  private vl cells = Array.fill(width * height, 0)
+
+  fn [](i: Int): Int = cells[i]
+  fn []=(i: Int, value: Int): Unit = cells[i] = value
+}
+
+fn main(): Unit = {
+  vl grid = Grid(2, 2)
+  grid[3] = 7
+  print(grid[3])
+}
+```
+
+```text title="Output"
+7
+```
+
+## Traits
+
+A trait says what a type can do. Classes, records and enums can extend several traits, separated by commas. A class can't extend another class.
+
+```jez
+trait Named {
+  fn name: String
+}
+
+trait Greeter extends Named {
+  fn greet(): Unit = print("Hi, I'm $name")
+}
+
+record Person(name: String) extends Greeter
+
+class Robot(vl id: Int) extends Greeter {
+  fn name: String = "robot $id"
+  override fn greet(): Unit = {
+    super.greet()
+    print("Beep")
+  }
+}
+
+fn main(): Unit = {
+  vl all: Array[Greeter] = Array(Person("Ann"), Robot(7))
+  for (one : all) one.greet()
+}
+```
+
+```text title="Output"
+Hi, I'm Ann
+Hi, I'm robot 7
+Beep
+```
+
+- A trait can have finished methods, but no stored fields.
+- Replacing a finished method needs `override`.
+- A field can fill in a method without parentheses, as `name` does in `Person`.
+- `super.greet()` calls the method that was replaced. `super` always means the traits that the type itself extends.
+
+If two traits bring the same finished method, the type has to write its own. `super[Name]` chooses one of them:
+
+```jez
+trait Polite { fn greet(): Unit = print("Good day") }
+trait Loud { fn greet(): Unit = print("HEY") }
+
+class Host extends Polite, Loud {
+  override fn greet(): Unit = {
+    super[Loud].greet()
+    super[Polite].greet()
+  }
+}
+
+fn main(): Unit = Host().greet()
+```
+
+```text title="Output"
+HEY
+Good day
+```
+
+### Finding the type behind a trait
+
+`case c: Circle` fits if the value is a `Circle`. It needs a `case _`, because other types can extend the trait.
+
+```jez
+trait Shape { fn area: Double }
+record Circle(r: Double) extends Shape { fn area: Double = 3.14 * r * r }
+record Square(side: Double) extends Shape { fn area: Double = side * side }
+
+fn describe(shape: Shape): String = shape match {
+  case c: Circle => "a circle with the radius ${c.r}"
+  case _         => "something with the area ${shape.area}"
+}
+
+fn main(): Unit = {
+  print(describe(Circle(1)))
+  print(describe(Square(2)))
+}
+```
+
+```text title="Output"
+a circle with the radius 1.0
+something with the area 4.0
+```
+
+## Single objects
+
+An `object` with a name exists once.
+
+```jez title="Doesn't run yet"
+object Config {
+  vl port = 80
+}
+
+fn main(): Unit = print(Config.port)
+```
+
+## Extensions
+
+An extension adds methods to an existing type. It can also add a trait.
+
+```jez title="Doesn't run yet"
+record Version(major: Int)
+
+extension (s: String) {
+  fn shout(): String = s + "!"
+}
+
+extension (v: Version) extends Ordered[Version] {
+  fn compare(other: Version): Int = v.major - other.major
+}
+
+fn main(): Unit = print("hey".shout())
+```
