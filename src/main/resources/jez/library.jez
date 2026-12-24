@@ -3075,3 +3075,36 @@ fn _joinedParts[T](parts: Array[Vector[T]]): Vector[T] = {
   for (part : parts) for (x : part) _push(result, x)
   Vector(result)
 }
+
+// Work that runs at the same time as the rest of the program. 'futures.c' runs it.
+class Future[out T](vl _state: Array[Long], mt _results: Array[T]) {
+  fn await(): T = {
+    _future_wait(_state)
+    _get(_results, 0)
+  }
+
+  object {
+    fn _create[T](work: => T): Future[T] = {
+      vl future = Future(Array.fill(1, 0L), _room[T](1))
+      vl task = _Task(() => {
+        vl result = work
+        // Others can use the result as soon as it is there.
+        _share(result)
+        _push(future._results, result)
+        _future_finish(future._state)
+      })
+      _share(task)
+      _future_start(task)
+      future
+    }
+  }
+}
+
+class _Task(vl _work: () => Unit)
+
+// What 'futures.c' calls for each task.
+fn _run_task(task: _Task): Unit = task._work()
+
+fn _future_start(task: _Task): Unit = _native
+fn _future_wait(state: Array[Long]): Unit = _native
+fn _future_finish(state: Array[Long]): Unit = _native

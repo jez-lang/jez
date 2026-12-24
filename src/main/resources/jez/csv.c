@@ -7,6 +7,9 @@ typedef struct {
   bool is_quoted;
 } CsvField;
 
+#ifdef JEZ_THREADS
+_Thread_local
+#endif
 static struct {
   char *bytes;
   const char *at, *end;

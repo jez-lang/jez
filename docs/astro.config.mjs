@@ -6,8 +6,6 @@ import linksValidator from 'starlight-links-validator';
 
 const grammar = JSON.parse(readFileSync(new URL('./src/jez.tmLanguage.json', import.meta.url), 'utf8'));
 
-const planned = { text: 'Planned', variant: 'caution' };
-
 export default defineConfig({
   // GitHub Pages serves the site from here, so links in the pages start with `/jez/`.
   site: 'https://miloszszymczak.github.io',
@@ -50,7 +48,7 @@ export default defineConfig({
             'library/graphs',
             'library/datasets',
             'library/files',
-            { slug: 'library/concurrency', badge: planned },
+            'library/concurrency',
             'library/time',
             'library/random-math',
           ],

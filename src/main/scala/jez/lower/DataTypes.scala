@@ -45,6 +45,7 @@ private final class DataTypes:
 
   /** Lets weak references refer to the data. */
   def observe(name: String): Unit = observed += name
+  def isObserved(name: String): Boolean = observed(name)
 
   /** Adds data that gets its cases one by one, from `addCase`. */
   def addOpen(name: String): String =

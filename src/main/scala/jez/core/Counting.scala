@@ -35,7 +35,7 @@ object Counting:
 
 /** Knows which parameters functions take over. All others are borrowed. */
 private final class Ownership(program: Program):
-  private val taken = mutable.Set.from(for external <- program.externals; index <- external.takes yield external.name -> index)
+  private val taken = mutable.Set.from((for external <- program.externals; index <- external.takes yield external.name -> index) ++ program.taskRunner.map(_ -> 0))
   private val externals = program.externals.map(e => e.name -> e).toMap
   private val byName = program.functions.map(f => f.name -> f).toMap
   private val reachable = mutable.Map.empty[String, Set[String]]
@@ -214,6 +214,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.Load(place, caseIndex, index)  => all(fieldType(place, caseIndex, index), place)
       case Expr.Store(place, _, _, value)      => all(Type.Unit, place, value)
       case Expr.WriteIdentity(place)           => all(Type.Unit, place)
+      case Expr.Share(place)                   => all(Type.Unit, place)
       case Expr.Same(left, right)              => all(Type.Bool, left, right)
       case Expr.NewArray(element, capacity, _) => all(Type.Array(element), capacity)
       case Expr.Append(name, value) =>
@@ -378,7 +379,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
     case Expr.NewArray(element, capacity, isFull) => Expr.NewArray(element, count(capacity, after), isFull)
     case Expr.StopAtIndex(message, index, size)  => two(index, size, after)(Expr.StopAtIndex(message, _, _))
 
-    case Expr.Field(_, _, _) | Expr.Load(_, _, _) | Expr.CaseOf(_) | Expr.Same(_, _) | Expr.WriteIdentity(_) | Expr.Length(_) |
+    case Expr.Field(_, _, _) | Expr.Load(_, _, _) | Expr.CaseOf(_) | Expr.Same(_, _) | Expr.WriteIdentity(_) | Expr.Share(_) | Expr.Length(_) |
         Expr.ByteLength(_) | Expr.IsOnly(_) | Expr.AddressOf(_) | Expr.Exists(_) | Expr.Strong(_) =>
       val finished = facts(expr).owned -- after
       val read =

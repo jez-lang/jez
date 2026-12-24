@@ -311,6 +311,11 @@ object Checker:
             case _ => ()
         Some(Type.Unit)
 
+      case Expr.Share(place) =>
+        checkPlace(place)
+        typeOf(place, locals): Unit
+        Some(Type.Unit)
+
       case Expr.WriteIdentity(place) =>
         for layout <- layoutAt(place, locals) if !layout.boxed do problems += s"'${layout.name}' is not on the heap"
         Some(Type.Unit)

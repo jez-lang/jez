@@ -136,6 +136,7 @@ final class DataType(
   /** Set for a class. */
   var constructor: Option[Constructor] = None
 
+  def isFuture: Boolean = this eq DataType.Future
   def isRecord: Boolean = kind == DataKind.Record
   def isEnum: Boolean = kind == DataKind.Enum
   def isClass: Boolean = kind == DataKind.Class
@@ -228,6 +229,9 @@ object DataType:
   /** The result of `groupBy`. */
   val Grouped: DataType = library("_Grouped", DataKind.Class, "K" -> Exact, "T" -> Exact)
 
+  /** Work that runs at the same time as the rest of the program. */
+  val Future: DataType = library("Future", DataKind.Class, "T" -> Out)
+
   /** The methods of basic types. */
   val Text: DataType = library("_Text", DataKind.Record)
   val Character: DataType = library("_Character", DataKind.Record)
@@ -239,7 +243,7 @@ object DataType:
   val Decimal: DataType = library("_Decimal", DataKind.Trait)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Text, Character, Whole, Number, Integer, Decimal
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Future, Text, Character, Whole, Number, Integer, Decimal
   )
 
   private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, SortedMap, SortedSet, Items, Text, Character, Whole)

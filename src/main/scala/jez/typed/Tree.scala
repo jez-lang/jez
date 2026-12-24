@@ -224,6 +224,9 @@ enum Operation:
   /** Adds a value to the array in a field. */
   case Push
 
+  /** Lets other threads use a value from now on. */
+  case Share
+
   /** Whether nothing else refers to an array or an object. */
   case IsOnly
 

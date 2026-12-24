@@ -36,7 +36,7 @@ object Lowering:
     try Right(Lowering(mode, sources, Library.standard.stopsWith(program.imported)).program(program.main))
     catch
       case unsupported: Unsupported => Left(s"${sources.main}: ${unsupported.getMessage}")
-      case circle: Circle           => Left(sources.render(circle.error))
+      case mistake: Mistake         => Left(sources.render(mistake.error))
 
   /** The functions in `runtime.c` that programs call. */
   private object Runtime:
@@ -45,6 +45,9 @@ object Lowering:
     val writeCharacter = "jez_write_character"
     val beginText = "jez_begin_text"
     val endText = "jez_end_text"
+    val beginLine = "jez_begin_line"
+    val endLine = "jez_end_line"
+    val startTask = "jez_future_start"
     val characterFrom = "jez_character_from"
     val characterAt = "jez_character_at"
     val equal = "jez_text_equal"
@@ -61,6 +64,8 @@ object Lowering:
       External(writeCharacter, List(CoreType.Int32), CoreType.Unit),
       External(beginText, Nil, CoreType.Unit),
       External(endText, Nil, CoreType.Text),
+      External(beginLine, Nil, CoreType.Unit),
+      External(endLine, Nil, CoreType.Unit),
       External(characterFrom, List(CoreType.Text, CoreType.Int32), CoreType.Int32),
       External(characterAt, List(CoreType.Text, CoreType.Int32), CoreType.Int32),
       External(equal, List(CoreType.Text, CoreType.Text), CoreType.Bool),
@@ -86,17 +91,23 @@ object Lowering:
   private val placeParam = ".place"
 
   /** A function value that is known while the program is compiled. `fields` are
-    * the locals that hold what it uses from outside.
+    * the locals that hold what it uses from outside, and `uses` describes them.
     */
-  private final case class KnownFunction(name: String, tpe: Type.Function, fields: List[core.Param])
+  private final case class KnownFunction(name: String, tpe: Type.Function, fields: List[core.Param], uses: List[Use])
 
-  /** A value outside of functions that depends on itself. */
-  private final class Circle(val error: SourceError) extends Exception(error.message, null, false, false)
+  /** The work of a `Future`, and the type of its result. */
+  private final case class StartedFuture(work: KnownFunction, result: Type, span: Span)
+
+  /** A mistake in the program that only shows here. */
+  private final class Mistake(val error: SourceError) extends Exception(error.message, null, false, false)
 
   private final class Unsupported(message: String) extends Exception(message, null, false, false)
 
+/** Something that a function value uses from the code around it. */
+private final case class Use(name: String, tpe: Type, isInLibrary: Boolean)
+
 private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
-  import Lowering.{Circle, KnownFunction, Runtime, Unsupported, largestType, placeParam}
+  import Lowering.{KnownFunction, Mistake, StartedFuture, Runtime, Unsupported, largestType, placeParam}
 
   private val library = Library.standard
 
@@ -115,6 +126,12 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private val typesBehind = mutable.Map.empty[String, Vector[Type]]
   private val lambdasBehind = mutable.Map.empty[String, Vector[String]]
 
+  /** What the lambdas behind each function type use. */
+  private val usesBehind = mutable.Map.empty[String, Vector[List[Use]]]
+
+  /** Every place where a `Future` starts, to be checked once all types and functions are known. */
+  private val futures = mutable.ListBuffer.empty[StartedFuture]
+
   /** The function that is being lowered. */
   private var current = ""
   private var lambdas = 0
@@ -130,6 +147,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   /** The parameters of the current copy that stand for known functions. */
   private var knownFunctions = Map.empty[Variable, KnownFunction]
+
+  /** The function that runs the work of a `Future`, if the program has one. */
+  private var taskRunner = Option.empty[String]
 
   /** The functions of the library that are written in C. */
   private val natives = mutable.LinkedHashMap.empty[String, core.External]
@@ -155,7 +175,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       before = progress
       finished = overCases.values.toList.map(_())
     val all = functions.result() ++ finished
-    core.Program(all, entry, dataTypes.layouts, dataTypes.arrays.toList, Runtime.all ++ natives.values, ordered(all))
+    checkFutures(all)
+    core.Program(all, entry, dataTypes.layouts, dataTypes.arrays.toList, Runtime.all ++ natives.values, ordered(all), taskRunner)
 
   /** The values outside of functions, each after those that it needs. Otherwise, they keep the order of the source. */
   private def ordered(functions: List[core.Function]): List[core.Global] =
@@ -164,7 +185,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val bySource = fileValues.toList.sortBy(_._1.span.start)
     val needed = bySource.map((_, global) => global.name -> needs.of(global)).toMap
     for (value, global) <- bySource if needed(global.name)(global.name) do
-      throw Circle(SourceError(s"'${value.name}' can't get a value, because it needs itself for that", value.span))
+      throw Mistake(SourceError(s"'${value.name}' can't get a value, because it needs itself for that", value.span))
     def add(global: core.Global): Unit =
       if !result(global) then
         for (_, other) <- bySource if needed(global.name)(other.name) do add(other)
@@ -185,7 +206,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           isInLibrary = value.isLibrary
           core.Function(s"$name (value)", Nil, found, expr(value.expr))
         }
-        core.Global(name, found, start)
+        // Such a value of the library, like the generator behind 'Random.int', is not for the program to share.
+        val isOwn = value.isLibrary && (tpe match
+          case Type.Data(data, _) => data.isChangeable || storedFields(data).exists(_.mutable)
+          case _                  => false)
+        core.Global(name, found, start, isOwn)
       })
       Core.Global(global.name, global.tpe)
 
@@ -232,7 +257,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           case s"_c_$name"     => name + suffix
           case name            => s"jez$name$suffix"
         def typeOf(tpe: Type) = coreType(tpe.replace(function.typeParams.zip(typeArgs).toMap))
-        natives.getOrElseUpdate(name, core.External(name, function.parameters.map(p => typeOf(p.variable.tpe)), typeOf(function.result)))
+        natives.getOrElseUpdate(name, {
+          val startsTask = name == Runtime.startTask
+          if startsTask then taskRunner = Some(request(library.function("_run_task"), Nil))
+          core.External(name, function.parameters.map(p => typeOf(p.variable.tpe)), typeOf(function.result), takes = if startsTask then Set(0) else Set.empty)
+        })
         name
       case body =>
         val all = function.self.toList ++ function.parameters.map(_.variable)
@@ -482,6 +511,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       val params = function.typeParams.zip(types).toMap
       val known = if function.isLibrary then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
       val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
+      if function.owner.exists(_.isFuture) then
+        for (_, work) <- known do futures += StartedFuture(work, types.head, call.span)
       def complete(self: List[Core]): Core =
         withArguments(function.parameters.filter(p => !known.exists(_._1.eq(p))), others)(default(_, name, params)) { values =>
           callFunction(function, types, self ++ values, known.map((parameter, found) => function.parameters.indexOf(parameter) -> found).toMap, isExact, call.span)
@@ -1133,6 +1164,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
             // No longer than necessary, because the name could count as another reference.
             val name = s"only${nameTemporary()}"
             Core.Let(name, value, Core.IsOnly(Core.Local(name)))
+      case Operation.Share => at(expr(arg(0)))(Core.Share(_))
       case Operation.Less => once(expr(arg(0)))(left => once(expr(arg(1)))(right => isBefore(actual(arg(0).tpe), left, right)))
       case Operation.Hash => hash(actual(arg(0).tpe), expr(arg(0)))
       case Operation.HasRank(tpe) => Core.BoolConst(hasRank(actual(tpe)))
@@ -1295,6 +1327,20 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       )
     }
 
+  // Futures
+
+  /** Stops with an error if a `Future` could use data that something else changes at the same time. */
+  private def checkFutures(functions: List[core.Function]): Unit =
+    lazy val needs = Needs(functions, Map.empty, Map.empty)
+    val sharing = Sharing(behind, layout => usesBehind.getOrElse(layout, Vector.empty), layoutOf, data => dataTypes.isObserved(keyOf(data)))
+    for StartedFuture(work, result, span) <- futures do
+      def fail(what: String, reason: String): Nothing = throw Mistake(SourceError(s"a Future can't $what, because $reason", span))
+      for use <- work.uses; reason <- sharing.problem(use) do fail(s"use '${use.name}'", reason)
+      for reason <- sharing.problem(Use("", result, isInLibrary = false)) do fail(s"give back ${result.show}", reason)
+      val read = needs.readBy(work.name)
+      for (value, global) <- fileValues if read(global.name) && !global.isOwn; tpe <- value.tpe; reason <- sharing.problem(Use(value.name, tpe, value.isLibrary)) do
+        fail(s"use '${value.name}'", reason)
+
   // Function values and traits
 
   private def makeLambda(lambda: Expr.Lambda): Core = functionValue(functionOf(lambda))
@@ -1320,7 +1366,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       val params = lambda.params.map(p => core.Param(nameFor(p), coreType(p.tpe)))
       core.Function(current, fields ++ params, coreType(lambda.body.tpe), expr(lambda.body))
     }
-    KnownFunction(name, tpe, fields)
+    val uses = captured(lambda).flatMap { variable =>
+      outerFunctions.get(variable).fold(List(Use(variable.name, actual(variable.tpe), isInLibrary)))(_.uses)
+    }
+    KnownFunction(name, tpe, fields, uses)
 
   /** The function that an expression surely stands for, if the compiler can tell. */
   private def knownFunction(value: Expr): Option[KnownFunction] = value match
@@ -1334,6 +1383,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val index = behind.indexOf(function.name) match
       case -1 =>
         lambdasBehind(layout) = behind :+ function.name
+        usesBehind(layout) = usesBehind.getOrElse(layout, Vector.empty) :+ function.uses
         dataTypes.addCase(layout, function.fields.map(_.tpe))
       case found => found
     Core.Make(layout, index, function.fields.map(field => Core.Local(field.name)))
@@ -1783,7 +1833,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private def inOrder(parts: List[Core]): Core = parts.foldRight(Core.UnitConst: Core)(Core.Then(_, _))
 
   private def print(pieces: List[PrintPiece], endsLine: Boolean): Core =
-    withPieces(pieces)(writes => inOrder(if endsLine then writes :+ Core.WriteText("\n") else writes))
+    withPieces(pieces) { writes =>
+      inOrder((Core.Call(Runtime.beginLine, Nil) :: writes) ++ Option.when(endsLine)(Core.WriteText("\n")) :+ Core.Call(Runtime.endLine, Nil))
+    }
 
   /** Evaluates all the values before `use` can write anything. */
   private def withPieces(pieces: List[PrintPiece])(use: List[Core] => Core): Core =

@@ -20,6 +20,9 @@ int64_t jez_clock_steady(void) {
 
 int32_t jez_clock_sleep(int64_t seconds, int32_t nanoseconds) {
   fflush(stdout);
+#ifdef JEZ_THREADS
+  if (sleep_in_fiber(seconds, nanoseconds)) return 0;
+#endif
   struct timespec rest = {(time_t)seconds, nanoseconds};
   while (nanosleep(&rest, &rest) != 0 && errno == EINTR) {
   }

@@ -138,7 +138,7 @@ object Typer:
     List(Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap
 
   /** Decided for jez, but without code to run them yet. */
-  private val laterTypes = Set("Byte", "Short", "Future", "Shared")
+  private val laterTypes = Set("Byte", "Short", "Shared")
   private[typed] val laterNames = laterTypes
 
   /** The type parameters that can be named at some place. */

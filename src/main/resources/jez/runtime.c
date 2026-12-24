@@ -7,6 +7,9 @@
 #include <malloc.h>
 #endif
 #include <math.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,30 +18,78 @@
 #include <time.h>
 #include <unistd.h>
 
+// What each thread has for itself. The compiler's code uses the fields up to
+// `dead_end`, so `Emitter.scala` has to know their order. The others are explained
+// below, where they are used.
+//
+// The gaps make programs up to 80% faster. Without them, clang reads two of the
+// fields at once, and the processor waits if one of them was only just written.
+typedef struct {
+  void *free_lists[17];
+  void **dead_start, *gap_1, **dead_top, *gap_2, **dead_end;
+  char *chunk;
+  size_t chunk_left;
+  void *returned[17];
+  int32_t returned_count[17];
+  bool is_capturing;
+  char *captured;
+  size_t captured_start, captured_length, captured_capacity;
+  char *read_bytes;
+  size_t read_size;
+  char *line_bytes;
+  size_t line_capacity, line_length;
+  struct Worker *worker;  // in `futures.c`
+} Own;
+
+// Only a program with JEZ_THREADS has several threads. On Macs, a variable of a
+// thread costs a call each time, because the system creates it when it is needed.
+// JEZ_OWN_SLOT reads the thread's address of its data directly instead, as Go does.
+#ifndef JEZ_THREADS
+Own jez_own;
+#define own (&jez_own)
+#elif !defined JEZ_OWN_SLOT
+_Thread_local Own jez_own;
+#define own (&jez_own)
+#else
+static pthread_key_t own_key;
+int64_t jez_own_offset;
+
+static inline Own *own_data(void) {
+  uintptr_t slots;
+  __asm__("mrs %0, TPIDRRO_EL0" : "=r"(slots));
+  return *(Own **)((slots & ~(uintptr_t)7) + (uintptr_t)jez_own_offset);
+}
+#define own own_data()
+
+// Runs before everything else that uses this file.
+__attribute__((constructor(101))) static void prepare_first_thread(void) {
+  static Own first;
+  if (pthread_key_create(&own_key, NULL) != 0 || pthread_setspecific(own_key, &first) != 0) abort();
+  jez_own_offset = (int64_t)own_key * 8;
+  if (own != &first) abort();
+}
+#endif
+
+static void out_of_memory(void);
+
 // Where the functions below write to: the standard output, or the text that is
 // being put together between `jez_begin_text` and `jez_end_text`. A value can
 // put together texts while it is written into another one, so `captured` can hold
 // several unfinished texts, each after the start of the one around it.
-static bool is_capturing = false;
-static size_t captured_start = 0;
-static char *captured = NULL;
-static size_t captured_length = 0;
-static size_t captured_capacity = 0;
-
-static void out_of_memory(void);
 
 static void put(const char *text, size_t length) {
-  if (!is_capturing) {
+  Own *mine = own;
+  if (!mine->is_capturing) {
     fwrite(text, 1, length, stdout);
     return;
   }
-  if (captured_capacity - captured_length < length) {
-    captured_capacity = (captured_length + length) * 2;
-    captured = realloc(captured, captured_capacity);
-    if (captured == NULL) out_of_memory();
+  if (mine->captured_capacity - mine->captured_length < length) {
+    mine->captured_capacity = (mine->captured_length + length) * 2;
+    mine->captured = realloc(mine->captured, mine->captured_capacity);
+    if (mine->captured == NULL) out_of_memory();
   }
-  memcpy(captured + captured_length, text, length);
-  captured_length += length;
+  memcpy(mine->captured + mine->captured_length, text, length);
+  mine->captured_length += length;
 }
 
 static void put_text(const char *text) { put(text, strlen(text)); }
@@ -158,7 +209,14 @@ void jez_write_float64(double value) { write_decimal(value, false); }
 
 void jez_write_float32(float value) { write_decimal(value, true); }
 
+// Only one thread can stop the program. Others that try it wait until it has ended.
+static void begin_to_stop(void) {
+  static pthread_mutex_t stopping = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&stopping);
+}
+
 _Noreturn void jez_stop(const char *message, int64_t length) {
+  begin_to_stop();
   fflush(stdout);
   fwrite(message, 1, (size_t)length, stderr);
   fputc('\n', stderr);
@@ -166,6 +224,7 @@ _Noreturn void jez_stop(const char *message, int64_t length) {
 }
 
 _Noreturn void jez_stop_at_index(const char *message, int64_t length, int32_t index, int32_t size) {
+  begin_to_stop();
   fflush(stdout);
   fwrite(message, 1, (size_t)length, stderr);
   fprintf(stderr, "there is no element %d, because the size is %d\n", index, size);
@@ -177,9 +236,11 @@ static void out_of_memory(void) { jez_stop("out of memory", 13); }
 // Memory for objects that are too large for a size class, and for all objects
 // in a program that is compiled with JEZ_CHECK_MEMORY. Such a program never
 // reuses memory, overwrites what it frees, and reports what it did not free.
+// It stops at 4 GB, so that a mistake doesn't take all the memory of the computer.
 
 #ifdef JEZ_CHECK_MEMORY
-static int64_t live_objects = 0;
+static _Atomic int64_t live_objects = 0;
+static _Atomic int64_t allocated_bytes = 0;
 
 __attribute__((destructor)) static void report_live_objects(void) {
   if (live_objects != 0) fprintf(stderr, "%lld objects not freed\n", (long long)live_objects);
@@ -187,6 +248,9 @@ __attribute__((destructor)) static void report_live_objects(void) {
 #endif
 
 void *jez_allocate(int64_t size) {
+#ifdef JEZ_CHECK_MEMORY
+  if ((allocated_bytes += size) > 4ll << 30) jez_stop("this test needs more than 4 GB of memory", 40);
+#endif
   void *data = malloc((size_t)size);
   if (data == NULL) out_of_memory();
 #ifdef JEZ_CHECK_MEMORY
@@ -205,44 +269,112 @@ void jez_release(void *data) {
 }
 
 // Memory for small objects. Class n is for objects of up to n * 16 bytes. The
-// compiler's code takes objects from these lists and puts them back.
-void *jez_free_lists[17];
+// compiler's code takes objects from the thread's `free_lists` and puts them back.
+
+// An object that several threads used can be freed by another thread than the one
+// that created it. If the objects always go the same way, one thread gets more and
+// more free memory, and the other one always needs new. So such objects are
+// collected in `returned`, and full lists of them go to `returned_lists`, where all
+// threads can take them. The second word of an object there links whole lists.
+#ifdef JEZ_THREADS
+static pthread_mutex_t returned_lock = PTHREAD_MUTEX_INITIALIZER;
+static void *_Atomic returned_lists[17];
+
+void jez_return(void *data, int64_t size_class) {
+  Own *mine = own;
+  *(void **)data = mine->returned[size_class];
+  mine->returned[size_class] = data;
+  if (++mine->returned_count[size_class] < 4096 / (size_class * 16)) return;
+  pthread_mutex_lock(&returned_lock);
+  ((void **)data)[1] = returned_lists[size_class];
+  returned_lists[size_class] = data;
+  pthread_mutex_unlock(&returned_lock);
+  mine->returned[size_class] = NULL;
+  mine->returned_count[size_class] = 0;
+}
+
+// Returns a list of objects, or NULL.
+static void *take_returned(int64_t size_class) {
+  Own *mine = own;
+  void *list = mine->returned[size_class];
+  if (list != NULL) {
+    mine->returned[size_class] = NULL;
+    mine->returned_count[size_class] = 0;
+    return list;
+  }
+  if (returned_lists[size_class] == NULL) return NULL;
+  pthread_mutex_lock(&returned_lock);
+  list = returned_lists[size_class];
+  if (list != NULL) returned_lists[size_class] = ((void **)list)[1];
+  pthread_mutex_unlock(&returned_lock);
+  return list;
+}
+#endif
 
 // Called when a list is empty. Returns one object and adds some more to the
 // list, but not too many, because that would touch memory before it is needed.
 void *jez_refill(int64_t size_class) {
-  static char *chunk = NULL;
-  static size_t chunk_left = 0;
+  Own *mine = own;
+#ifdef JEZ_THREADS
+  void **list = take_returned(size_class);
+  if (list != NULL) {
+    mine->free_lists[size_class] = *list;
+    return list;
+  }
+#endif
   size_t size = (size_t)size_class * 16;
   size_t wanted = 4096 / size * size;
-  if (chunk_left < wanted) {
-    chunk_left = 1 << 20;
-    chunk = malloc(chunk_left);
-    if (chunk == NULL) out_of_memory();
+  if (mine->chunk_left < wanted) {
+    mine->chunk_left = 1 << 20;
+    mine->chunk = malloc(mine->chunk_left);
+    if (mine->chunk == NULL) out_of_memory();
   }
-  char *first = chunk;
-  chunk += wanted;
-  chunk_left -= wanted;
-  for (char *object = first + size; object < chunk; object += size)
-    *(void **)object = object + size < chunk ? object + size : NULL;
-  jez_free_lists[size_class] = first + size;
+  char *first = mine->chunk, *end = first + wanted;
+  mine->chunk = end;
+  mine->chunk_left -= wanted;
+  for (char *object = first + size; object < end; object += size)
+    *(void **)object = object + size < end ? object + size : NULL;
+  mine->free_lists[size_class] = first + size;
   return first;
 }
 
 // A stack of objects that nothing refers to any more, but that are not freed
 // yet. The compiler's code pushes and pops them.
-void **jez_dead_start = NULL;
-void **jez_dead_top = NULL;
-void **jez_dead_end = NULL;
-
 void jez_grow_dead(void) {
-  size_t used = (size_t)(jez_dead_top - jez_dead_start);
+  Own *mine = own;
+  size_t used = (size_t)(mine->dead_top - mine->dead_start);
   size_t capacity = used == 0 ? 256 : used * 2;
-  jez_dead_start = realloc(jez_dead_start, capacity * sizeof *jez_dead_start);
-  if (jez_dead_start == NULL) out_of_memory();
-  jez_dead_top = jez_dead_start + used;
-  jez_dead_end = jez_dead_start + capacity;
+  mine->dead_start = realloc(mine->dead_start, capacity * sizeof *mine->dead_start);
+  if (mine->dead_start == NULL) out_of_memory();
+  mine->dead_top = mine->dead_start + used;
+  mine->dead_end = mine->dead_start + capacity;
 }
+
+#ifdef JEZ_THREADS
+// Every thread besides the first one calls these at its start and at its end.
+
+void jez_enter_thread(void) {
+#ifdef JEZ_OWN_SLOT
+  Own *data = calloc(1, sizeof *data);
+  if (data == NULL || pthread_setspecific(own_key, data) != 0) out_of_memory();
+#endif
+}
+
+void jez_give_up_own(void);  // in the compiler's code
+
+// The free memory of the thread is lost, because threads only end together with the program.
+void jez_leave_thread(void) {
+  jez_give_up_own();
+  Own *mine = own;
+  free(mine->dead_start);
+  free(mine->captured);
+  free(mine->line_bytes);
+#ifdef JEZ_OWN_SLOT
+  pthread_setspecific(own_key, NULL);
+  free(mine);
+#endif
+}
+#endif
 
 // Memory for arrays and texts, whose size is only known when the program runs.
 
@@ -259,9 +391,10 @@ static bool is_small(int64_t size) {
 static void *new_sized(int64_t size) {
   if (is_small(size)) {
     int64_t size_class = (size + 15) / 16;
-    void *first = jez_free_lists[size_class];
+    Own *mine = own;
+    void *first = mine->free_lists[size_class];
     if (first == NULL) return jez_refill(size_class);
-    jez_free_lists[size_class] = *(void **)first;
+    mine->free_lists[size_class] = *(void **)first;
     return first;
   }
   return jez_allocate(size);
@@ -270,12 +403,27 @@ static void *new_sized(int64_t size) {
 void jez_release_sized(void *data, int64_t size) {
   if (is_small(size)) {
     int64_t size_class = (size + 15) / 16;
-    *(void **)data = jez_free_lists[size_class];
-    jez_free_lists[size_class] = data;
+#ifdef JEZ_THREADS
+    if (*(int32_t *)data < 0) {  // several threads used it
+      jez_return(data, size_class);
+      return;
+    }
+#endif
+    Own *mine = own;
+    *(void **)data = mine->free_lists[size_class];
+    mine->free_lists[size_class] = data;
     return;
   }
   jez_release(data);
 }
+
+// The number of references to new data. It is below 0 for data that several
+// threads can use. JEZ_ALL_SHARED treats all data like that, for tests.
+#ifdef JEZ_ALL_SHARED
+#define ONE_REFERENCE (-1)
+#else
+#define ONE_REFERENCE 1
+#endif
 
 // How arrays and texts start. The compiler's code relies on this.
 typedef struct {
@@ -287,7 +435,7 @@ typedef struct {
 
 void *jez_new_array(int64_t capacity, int64_t element_size, int32_t number, int32_t length) {
   Array *array = new_sized((int64_t)sizeof(Array) + capacity * element_size);
-  *array = (Array){1, number, length, (int32_t)capacity};
+  *array = (Array){ONE_REFERENCE, number, length, (int32_t)capacity};
   return array;
 }
 
@@ -321,12 +469,16 @@ typedef struct {
   char bytes[];
 } Text;
 
+#ifdef JEZ_THREADS
+bool jez_drop_shared(void *data);  // in the compiler's code. Returns whether it was the last reference.
+#endif
+
 static int64_t text_size(int64_t length) { return (int64_t)sizeof(Text) + length; }
 
 static Text *new_text(int64_t length, int64_t characters) {
   if (length > INT32_MAX) jez_stop("a string can't have more than 2147483647 bytes", 46);
   Text *text = new_sized(text_size(length));
-  text->references = 1;
+  text->references = ONE_REFERENCE;
   text->number = 0;
   text->length = (int32_t)length;
   text->characters = (int32_t)characters;
@@ -372,22 +524,43 @@ void jez_write_character(int32_t c) {
 
 void jez_begin_text(void) {
   // No text starts at 0, because the start of the one around it comes before it.
-  size_t around = captured_start;
-  is_capturing = true;
+  Own *mine = own;
+  size_t around = mine->captured_start;
+  mine->is_capturing = true;
   put((const char *)&around, sizeof around);
-  captured_start = captured_length;
+  mine->captured_start = mine->captured_length;
 }
 
 Text *jez_end_text(void) {
-  const char *bytes = captured + captured_start;
-  size_t length = captured_length - captured_start;
+  Own *mine = own;
+  const char *bytes = mine->captured + mine->captured_start;
+  size_t length = mine->captured_length - mine->captured_start;
   Text *text = new_text((int64_t)length, count_characters(bytes, length));
   memcpy(text->bytes, bytes, length);
-  captured_length = captured_start - sizeof captured_start;
-  memcpy(&captured_start, captured + captured_length, sizeof captured_start);
-  is_capturing = captured_start > 0;
+  mine->captured_length = mine->captured_start - sizeof mine->captured_start;
+  memcpy(&mine->captured_start, mine->captured + mine->captured_length, sizeof mine->captured_start);
+  mine->is_capturing = mine->captured_start > 0;
   return text;
 }
+
+#ifdef JEZ_THREADS
+// The parts of a line are put together first, so that lines of several threads don't mix.
+
+void jez_begin_line(void) { jez_begin_text(); }
+
+void jez_end_line(void) {
+  Own *mine = own;
+  size_t start = mine->captured_start, length = mine->captured_length - start;
+  mine->captured_length = start - sizeof start;
+  memcpy(&mine->captured_start, mine->captured + mine->captured_length, sizeof start);
+  mine->is_capturing = mine->captured_start > 0;
+  // Inside a text, the line goes there, a few bytes before where it is now.
+  if (mine->is_capturing) {
+    memmove(mine->captured + mine->captured_length, mine->captured + start, length);
+    mine->captured_length += length;
+  } else fwrite(mine->captured + start, 1, length, stdout);
+}
+#endif
 
 // Decodes the character that starts at a position in bytes.
 int32_t jez_character_from(const Text *text, int32_t position) {
@@ -449,13 +622,27 @@ static inline void copy_bytes(char *to, const char *from, size_t length) {
   }
 }
 
+// Another thread can be changing the count, but only if it is below 0.
+static inline bool is_only_reference(const Text *text) { return __atomic_load_n(&text->references, __ATOMIC_RELAXED) == 1; }
+
+// Gives up a reference to a text that has others, or that several threads use.
+static void give_up_text(Text *text) {
+#ifdef JEZ_THREADS
+  if (__atomic_load_n(&text->references, __ATOMIC_RELAXED) < 0) {
+    if (jez_drop_shared(text)) jez_release_sized(text, text_size(text->length));
+    return;
+  }
+#endif
+  text->references--;
+}
+
 // Takes over `a`. If nothing else refers to it, the bytes are added at its end,
 // with some room for more, so that adding to a text again and again stays fast.
 static inline Text *add_bytes(Text *a, const char *bytes, int32_t more, int32_t characters) {
   int64_t length = (int64_t)a->length + more;
   int64_t before = text_size(a->length);
   int64_t after = text_size(length);
-  bool is_only = a->references == 1;
+  bool is_only = is_only_reference(a);
   int64_t room = !is_only ? 0 : is_small(before) ? (before + 15) / 16 * 16 : large_room(a);
   if (after <= room) {
     copy_bytes(a->bytes + a->length, bytes, (size_t)more);
@@ -466,7 +653,7 @@ static inline Text *add_bytes(Text *a, const char *bytes, int32_t more, int32_t 
   Text *joined;
   if (is_only && !is_small(after) && length < INT32_MAX / 2) {
     joined = jez_allocate(after + after / 2);
-    *joined = (Text){1, 0, (int32_t)length, a->characters + characters};
+    *joined = (Text){ONE_REFERENCE, 0, (int32_t)length, a->characters + characters};
   } else {
     joined = new_text(length, (int64_t)a->characters + characters);
   }
@@ -475,7 +662,7 @@ static inline Text *add_bytes(Text *a, const char *bytes, int32_t more, int32_t 
   if (is_only)
     jez_release_sized(a, before);
   else
-    a->references--;
+    give_up_text(a);
   return joined;
 }
 
@@ -484,7 +671,7 @@ Text *jez_text_join(Text *a, const Text *b) { return add_bytes(a, b->bytes, b->l
 Text *jez_text_join_character(Text *a, int32_t c) {
   // The most common case: a small text with room left in its size class.
   int64_t before = text_size(a->length);
-  if (a->references == 1 && c < 0x80 && is_small(before) && before % 16 != 0) {
+  if (is_only_reference(a) && c < 0x80 && is_small(before) && before % 16 != 0) {
     a->bytes[a->length++] = (char)c;
     a->characters++;
     return a;
@@ -521,9 +708,12 @@ int32_t jez_decimal_hash(double value) {
 // The functions that jez's library calls. Positions are in bytes, except where it says something else.
 
 _Noreturn void jez_stop_with(const Text *place, const Text *message) {
+  begin_to_stop();
   fflush(stdout);
   fwrite(place->bytes, 1, (size_t)place->length, stderr);
-  jez_stop(message->bytes, message->length);
+  fwrite(message->bytes, 1, (size_t)message->length, stderr);
+  fputc('\n', stderr);
+  exit(1);
 }
 
 _Noreturn void jez_stop_with_index(const Text *place, int32_t index, int32_t size) {

@@ -13,7 +13,9 @@ final case class Program(
     arrays: List[Type] = Nil,
     externals: List[External] = Nil,
     /** In the order in which they get their values, before `entry` starts. */
-    globals: List[Global] = Nil
+    globals: List[Global] = Nil,
+    /** The function that runs a task, which C calls. It takes over its only argument. */
+    taskRunner: Option[String] = None
 ):
 
   private val layoutsByName = layouts.map(l => l.name -> l).toMap
@@ -31,7 +33,7 @@ final case class Program(
 /** A value that the whole program can read and that never changes. It is the
   * result of the function `start`, which must only read globals before this one.
   */
-final case class Global(name: String, tpe: Type, start: String)
+final case class Global(name: String, tpe: Type, start: String, isOwn: Boolean = false)
 
 /** Data made of several values. Each case lists the types of its fields, and a
   * value holds the fields of one case. Data without a choice has one case.
@@ -261,6 +263,9 @@ enum Expr:
   /** Writes 8 hexadecimal digits that tell the boxed data at `place` apart from other data that exists at the time. */
   case WriteIdentity(place: Expr)
 
+  /** Lets other threads use the value at `place` and everything that it refers to, from now on. */
+  case Share(place: Expr)
+
   /** Ends the program with status 1, after writing `message` to the standard
     * error. Its type is `Unit`, so that it can stand in a branch without a result.
     */
@@ -320,6 +325,7 @@ enum Expr:
     case Open(data, caseIndex, names, body)   => Open(data, caseIndex, names, change(body))
     case Write(value)                         => Write(change(value))
     case WriteIdentity(place)                 => WriteIdentity(change(place))
+    case Share(place)                         => Share(change(place))
     case StopAtIndex(message, index, size)    => StopAtIndex(message, change(index), change(size))
     case UnitConst | BoolConst(_) | Int32Const(_) | IntConst(_) | Float32Const(_) | Float64Const(_) | TextConst(_) | Local(_) |
         _: Expr.Global | WeakToNothing(_) | WriteText(_) | Stop(_) =>

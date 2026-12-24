@@ -68,39 +68,69 @@ static int read_file(const Text *path, char **result, size_t *result_size) {
   return 0;
 }
 
-// What `jez_file_read` has read, until `jez_file_text` takes it.
-static char *read_bytes = NULL;
-static size_t read_size = 0;
-
 static Text *reason_of(int error) {
-  const char *reason = strerror(error);
+  char reason[256];
+  if (strerror_r(error, reason, sizeof reason) != 0) snprintf(reason, sizeof reason, "error %d", error);
   return text_of(reason, (int64_t)strlen(reason));
+}
+
+typedef struct {
+  const Text *path;
+  char *bytes;
+  size_t size;
+  int error;
+} Reading;
+
+static void do_read(void *data) {
+  Reading *reading = data;
+  reading->error = read_file(reading->path, &reading->bytes, &reading->size);
+}
+
+typedef struct {
+  const Text *path, *text;
+  bool adds;
+  int error;
+} Writing;
+
+static void do_write(void *data) {
+  Writing *writing = data;
+  const Text *text = writing->text;
+  FILE *file = open_file(writing->path, writing->adds ? "ab" : "wb");
+  if (file == NULL) {
+    writing->error = errno;
+    return;
+  }
+  writing->error = fwrite(text->bytes, 1, (size_t)text->length, file) < (size_t)text->length ? errno : 0;
+  // The last part is only written now, so this can fail too.
+  if (fclose(file) != 0 && writing->error == 0) writing->error = errno;
 }
 
 // These two return an empty text, or what went wrong.
 
+// What has been read stays in `read_bytes` until `jez_file_text` takes it.
 Text *jez_file_read(const Text *path) {
-  int error = read_file(path, &read_bytes, &read_size);
-  if (error != 0) return reason_of(error);
-  const char *problem = read_size > INT32_MAX                                                ? "it has more than 2147483647 bytes"
-                        : !is_utf8((const unsigned char *)read_bytes, (int32_t)read_size) ? "it is not text in UTF-8"
-                                                                                             : "";
-  if (*problem != 0) free(read_bytes);
+  Reading reading = {.path = path};
+  block(do_read, &reading);
+  if (reading.error != 0) return reason_of(reading.error);
+  Own *mine = own;
+  mine->read_bytes = reading.bytes;
+  mine->read_size = reading.size;
+  const char *problem = mine->read_size > INT32_MAX ? "it has more than 2147483647 bytes"
+                        : !is_utf8((const unsigned char *)mine->read_bytes, (int32_t)mine->read_size) ? "it is not text in UTF-8" : "";
+  if (*problem != 0) free(mine->read_bytes);
   return text_of(problem, (int64_t)strlen(problem));
 }
 
 Text *jez_file_write(const Text *path, const Text *text, bool adds) {
-  FILE *file = open_file(path, adds ? "ab" : "wb");
-  if (file == NULL) return reason_of(errno);
-  int error = fwrite(text->bytes, 1, (size_t)text->length, file) < (size_t)text->length ? errno : 0;
-  // The last part is only written now, so this can fail too.
-  if (fclose(file) != 0 && error == 0) error = errno;
-  return error == 0 ? text_of("", 0) : reason_of(error);
+  Writing writing = {path, text, adds, 0};
+  block(do_write, &writing);
+  return writing.error == 0 ? text_of("", 0) : reason_of(writing.error);
 }
 
 Text *jez_file_text(void) {
-  Text *text = text_of(read_bytes, (int64_t)read_size);
-  free(read_bytes);
-  read_bytes = NULL;
+  Own *mine = own;
+  Text *text = text_of(mine->read_bytes, (int64_t)mine->read_size);
+  free(mine->read_bytes);
+  mine->read_bytes = NULL;
   return text;
 }

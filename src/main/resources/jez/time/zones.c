@@ -6,6 +6,7 @@
 // seconds since 1970.
 
 #include <limits.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,8 +64,18 @@ typedef struct {
   const Kind *kind;
 } Span;
 
-static Zone **zones;
+// Only `jez_zone_find` changes these, with the lock. Others read `zones` without
+// it, so the table is never moved or freed, only replaced by a larger copy.
+static pthread_mutex_t zones_lock = PTHREAD_MUTEX_INITIALIZER;
+static Zone **_Atomic zones;
 static int32_t zone_count;
+
+// What each thread has for itself.
+#ifdef JEZ_THREADS
+#define OWN static _Thread_local
+#else
+#define OWN static
+#endif
 
 static void *new_memory(size_t size) {
   void *memory = calloc(1, size == 0 ? 1 : size);
@@ -274,18 +285,8 @@ static const char *find_built_in(const char *name, bool *is_misspelled) {
   return line + 1 + place;
 }
 
-// Returns the number of a zone, or -1 if there is none with this name.
-int32_t jez_zone_find(const Text *text) {
-  char name[128];
-  if (text->length == 0 || text->length >= (int32_t)sizeof name) return -1;
-  for (int32_t i = 0; i < text->length; i++) {
-    char c = text->bytes[i];
-    bool is_letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '+' || c == '-';
-    // This also keeps the name inside the folder of the zones.
-    if (!is_letter && (c != '/' || i == 0)) return -1;
-    name[i] = c;
-  }
-  name[text->length] = 0;
+// Only with the lock.
+static int32_t find_zone(const char *name) {
   for (int32_t i = 0; i < zone_count; i++)
     if (strcmp(zones[i]->name, name) == 0) return i;
 
@@ -306,14 +307,30 @@ int32_t jez_zone_find(const Text *text) {
   zone->name = new_memory(strlen(name) + 1);
   strcpy(zone->name, name);
   if ((zone_count & (zone_count + 1)) == 0) {
-    zones = realloc(zones, (size_t)(zone_count + 1) * 2 * sizeof(Zone *));
-    if (zones == NULL) {
-      fputs("out of memory\n", stderr);
-      exit(1);
-    }
+    Zone **larger = new_memory((size_t)(zone_count + 1) * 2 * sizeof(Zone *));
+    if (zone_count > 0) memcpy(larger, zones, (size_t)zone_count * sizeof(Zone *));
+    zones = larger;
   }
   zones[zone_count] = zone;
   return zone_count++;
+}
+
+// Returns the number of a zone, or -1 if there is none with this name.
+int32_t jez_zone_find(const Text *text) {
+  char name[128];
+  if (text->length == 0 || text->length >= (int32_t)sizeof name) return -1;
+  for (int32_t i = 0; i < text->length; i++) {
+    char c = text->bytes[i];
+    bool is_letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '+' || c == '-';
+    // This also keeps the name inside the folder of the zones.
+    if (!is_letter && (c != '/' || i == 0)) return -1;
+    name[i] = c;
+  }
+  name[text->length] = 0;
+  pthread_mutex_lock(&zones_lock);
+  int32_t number = find_zone(name);
+  pthread_mutex_unlock(&zones_lock);
+  return number;
 }
 
 static Text *text_of(const char *bytes) {
@@ -328,7 +345,7 @@ static Text *text_of(const char *bytes) {
 
 // The name of the zone that the system is set to, or an empty text.
 Text *jez_zone_system(void) {
-  static char path[1024];
+  char path[1024];
   const char *name = getenv("TZ");
   if (name != NULL && *name != 0) {
     if (*name == ':') name++;
@@ -378,8 +395,8 @@ static Span span_by_rule(const Zone *zone, int64_t time, int64_t last) {
 
 static Span span_at(int32_t number, int64_t time) {
   const Zone *zone = zones[number];
-  static int32_t known = -1;
-  static Span latest;
+  OWN int32_t known = -1;
+  OWN Span latest;
   if (known == number && time >= latest.start && time < latest.end) return latest;
   int32_t low = 0, high = zone->count;
   while (low < high) {

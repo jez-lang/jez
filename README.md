@@ -23,6 +23,8 @@ A variable keeps its object until the end of its block if a `weak` field could r
 
 The compiler sees the whole program, so it knows every type behind a trait and every function behind a function type. A call through either one is a choice between direct calls, not a call to an address that is looked up.
 
+`src/main/scala/jez/llvm/Threads.scala` prepares programs for several threads, and `src/main/resources/jez/futures.c` runs their `Future`s. Only programs that use a `Future` get this, or all of them with `JEZ_THREADS=several`. `JEZ_WORKERS=2` lets a program use two threads instead of one for each core. Each thread then hands out memory from its own lists. Data that several threads can use has a reference count below 0, and only that is counted with atomic operations. The tests should pass with and without it.
+
 Values outside functions are worked out before `main` starts. The compiler finds out which ones each value can read, also through function values and traits, and puts those first. The program holds them until it ends.
 
 To count less, functions only borrow what they just read, and data that nothing else refers to is taken apart without counting. Small objects come from jez's own lists of free memory, which are reused but not given back to the system before the program ends.

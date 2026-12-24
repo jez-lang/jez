@@ -207,7 +207,7 @@ private final class Bodies(
 
   private[typed] def conform(typed: Expr, expected: Type, source: syntax.Expr): Expr =
     val tpe = typed.tpe.known
-    if expected.known == Type.Unit && tpe != Type.Unit then dropped(typed)
+    if expected.known == Type.Unit && tpe != Type.Unit then dropped(notForgotten(typed, source.span))
     else convert(typed, expected).getOrElse {
       val hint = source match
         case syntax.Expr.If(_, _, None)                         => ". An 'if' without 'else' has no value"
@@ -260,6 +260,12 @@ private final class Bodies(
     case (found, needed) => isSame(found, needed)
 
   private def isSame(first: Type, second: Type): Boolean = first.replace(Map.empty) == second.replace(Map.empty)
+
+  /** Reports a `Future` whose result nothing can wait for. */
+  private def notForgotten(value: Expr, span: Span): Expr =
+    value.tpe.known match
+      case Type.Data(DataType.Future, _) => invalid("nothing uses this Future. Give it a name, or wait for it with 'await()'", span)
+      case _                             => value
 
   private def dropped(expr: Expr): Expr = Expr.Block(List(Statement.Run(expr)), Expr.UnitValue)
 
@@ -613,7 +619,7 @@ private final class Bodies(
         val tpe = typer.valueType(value, expr.span)
         Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadValue(value, tpe))
       }
-      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported)).map { data =>
+      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported || (data eq DataType.Future))).map { data =>
         // Some types of the library check what a program creates.
         data.companion.get("_create").filter(_ => !typer.isLibrary && data.isLibrary).fold(Meaning.Create(data.cases.head))(Meaning.Function(_, None, isExact = false))
       }
@@ -1241,6 +1247,7 @@ private final class Bodies(
       case "_matches" => Some(made(Operation.Matches, Type.Int, value(0), checked(1, Type.Int), checked(2, Type.Int)))
       case "_zeros"  => Some(made(Operation.Zeros, Type.Int, checked(0, Type.Int)))
       case "_isOnly" => Some(made(Operation.IsOnly, Type.Boolean, value(0)))
+      case "_share"  => Some(made(Operation.Share, Type.Unit, value(0)))
       case "_less"   => Some(made(Operation.Less, Type.Boolean, value(0), value(1)))
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
       case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Boolean))
@@ -2195,7 +2202,7 @@ private final class Bodies(
       case Nil                            => withoutValue
       case List(expr: syntax.Expr)        => last(expr, scope)
       case (expr: syntax.Expr) :: more =>
-        typed += Statement.Run(inference.completing(infer(expr, None, scope)))
+        typed += Statement.Run(notForgotten(inference.completing(infer(expr, None, scope)), expr.span))
         run(more, scope)
       case (value: Definition.Value) :: more => run(more, inference.completing(define(value, scope, typed += _)))
       case (_: Definition.Function) :: _ =>

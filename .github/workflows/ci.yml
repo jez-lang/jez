@@ -11,6 +11,12 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest # includes clang
+    strategy:
+      fail-fast: false
+      matrix:
+        threads: [one, several] # src/main/scala/jez/llvm/Threads.scala explains them
+    env:
+      JEZ_THREADS: ${{ matrix.threads }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5

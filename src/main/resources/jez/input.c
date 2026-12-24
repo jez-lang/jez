@@ -38,29 +38,45 @@ int32_t jez_argument_count(void) { return argument_count > 0 ? argument_count - 
 
 Text *jez_argument(int32_t index) { return readable_text(argument_values[index + 1], strlen(argument_values[index + 1])); }
 
-// What `jez_input_read` has read, until `jez_input_text` takes it.
-static char *line_bytes = NULL;
-static size_t line_capacity = 0;
-static size_t line_length = 0;
+typedef struct {
+  char *bytes;
+  size_t capacity;
+  ssize_t length;
+} Line;
 
-// Returns whether there was a line. The end of the line is not part of it.
+static void do_read_line(void *data) {
+  Line *line = data;
+  line->length = getline(&line->bytes, &line->capacity, stdin);
+}
+
+// Returns whether there was a line. The end of the line is not part of it. The
+// line stays in `line_bytes` until `jez_input_text` takes it.
 bool jez_input_read(const Text *question) {
   fwrite(question->bytes, 1, (size_t)question->length, stdout);
   fflush(stdout);
-  ssize_t length = getline(&line_bytes, &line_capacity, stdin);
-  if (length < 0) {
-    free(line_bytes);
-    line_bytes = NULL;
-    line_capacity = 0;
+  Own *mine = own;
+  // Another `Future` of this thread can read a line in the meantime.
+  Line line = {mine->line_bytes, mine->line_capacity, 0};
+  mine->line_bytes = NULL;
+  mine->line_capacity = 0;
+  block(do_read_line, &line);
+  free(mine->line_bytes);
+  if (line.length < 0) {
+    free(line.bytes);
+    mine->line_bytes = NULL;
+    mine->line_capacity = 0;
     return false;
   }
-  if (length > 0 && line_bytes[length - 1] == '\n') length--;
-  if (length > 0 && line_bytes[length - 1] == '\r') length--;
-  line_length = (size_t)length;
+  size_t length = (size_t)line.length;
+  if (length > 0 && line.bytes[length - 1] == '\n') length--;
+  if (length > 0 && line.bytes[length - 1] == '\r') length--;
+  mine->line_bytes = line.bytes;
+  mine->line_capacity = line.capacity;
+  mine->line_length = length;
   return true;
 }
 
-Text *jez_input_text(void) { return readable_text(line_bytes, line_length); }
+Text *jez_input_text(void) { return readable_text(own->line_bytes, own->line_length); }
 
 void jez_print_error(const Text *message) {
   fflush(stdout);

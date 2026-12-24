@@ -11,12 +11,15 @@ import jez.core.*
   */
 object Emitter:
 
-  /** With `checkMemory`, all memory goes through functions in `runtime.c` that find mistakes. */
-  def emit(program: Program, checkMemory: Boolean = false): String =
-    val texts = Texts()
-    val layouts = Layouts(program)
-    val functions = program.functions.map(f => FunctionEmitter(program, layouts, texts, checkMemory).emit(f))
-    val counting = List(references, freeLists, FunctionEmitter(program, layouts, texts, checkMemory).freeing)
+  /** With `checkMemory`, all memory goes through functions in `runtime.c` that find mistakes.
+    * With `findsRaces`, clang's ThreadSanitizer looks at all functions.
+    */
+  def emit(program: Program, checkMemory: Boolean = false, threads: Threads = Threads.One, findsRaces: Boolean = false): String =
+    val texts = Texts(threads)
+    val layouts = Layouts(program, threads)
+    def emitter = FunctionEmitter(program, layouts, texts, checkMemory, threads)
+    val functions = program.functions.map(f => emitter.emit(f))
+    val counting = List(ownAccess(threads), references(threads), freeLists(threads), emitter.freeing) ++ Option.when(!threads.isOne)(emitter.sharing)
     val externals = program.externals.map { external =>
       def shown(tpe: Type) = if tpe == Type.Bool then "i1 zeroext" else layouts.typeName(tpe)
       val result = external.result match
@@ -25,7 +28,9 @@ object Emitter:
         case other     => layouts.typeName(other)
       s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})${if external.stops then " cold noreturn" else ""}\n"
     }
-    (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, FunctionEmitter(program, layouts, texts, checkMemory)), texts.definitions, externals.mkString, declarations, metadata)).mkString("\n")
+    val all = (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, emitter, threads), texts.definitions, externals.mkString, declarations, metadata)).mkString("\n")
+    if !findsRaces then all
+    else all.linesIterator.map(line => if line.startsWith("define ") then s"${line.stripSuffix(" {")} sanitize_thread {" else line).mkString("\n")
 
   /** Tells LLVM that writing an element of an array never changes the length
     * of one, so that loops don't have to read the length again. The same goes
@@ -48,6 +53,8 @@ object Emitter:
       |!13 = !{!12, !12, i64 0}
       |!14 = !{!"float64", !2}
       |!15 = !{!14, !14, i64 0}
+      |!16 = !{!"branch_weights", i32 2000, i32 1}
+      |!17 = !{}
       |""".stripMargin
   private[llvm] val lengthTag = "!tbaa !3"
   private[llvm] def elementTag(isReference: Boolean, element: Type): String =
@@ -69,20 +76,45 @@ object Emitter:
     * entry function becomes the exit status, of which Unix keeps only the
     * lowest 8 bits. The globals get their values first, and give them up at the end.
     */
-  private def entryPoint(program: Program, layouts: Layouts, emitter: FunctionEmitter): String =
+  private def entryPoint(program: Program, layouts: Layouts, emitter: FunctionEmitter, threads: Threads): String =
     val entry = symbol(program.entry)
     val before = emitter.starting
     val after = emitter.ending
     val body =
       if program.functions.exists(f => f.name == program.entry && f.result == Type.Unit) then
         s"""  %result = call {} $entry()
-           |${after}  ret i32 0""".stripMargin
+           |  %status = add i32 0, 0
+           |""".stripMargin
       else
         s"""  %result = call i64 $entry()
            |  %status = trunc i64 %result to i32
-           |${after}  ret i32 %status""".stripMargin
-    val globals = program.globals.map(g => s"${global(g.name)} = internal global ${layouts.typeName(g.tpe)} ${layouts.blank(g.tpe)}\n")
-    s"${globals.mkString}define i32 @main(i32 %count, ptr %arguments) {\nentry:\n  call void @jez_start(i32 %count, ptr %arguments)\n$before$body\n}\n"
+           |""".stripMargin
+    val globals = program.globals.map { g =>
+      // Null until the thread first reads it.
+      if g.isOwn && !threads.isOne then s"${global(g.name)} = internal thread_local global ptr null\n"
+      else s"${global(g.name)} = internal global ${layouts.typeName(g.tpe)} ${layouts.blank(g.tpe)}\n"
+    }
+    val start = s"define i32 @main(i32 %count, ptr %arguments) {\nentry:\n  call void @jez_start(i32 %count, ptr %arguments)\n$before"
+    if threads.isOne then s"${globals.mkString}$start$body$after  ret i32 %status\n}\n"
+    else
+      s"""${globals.mkString}define internal i32 @jez_body() {
+         |$body  ret i32 %status
+         |}
+         |
+         |define void @jez_run_task(ptr %task) {
+         |${program.taskRunner.fold("")(name => s"  call {} ${symbol(name)}(ptr %task)\n")}  ret void
+         |}
+         |
+         |define void @jez_give_up_own() {
+         |entry:
+         |${emitter.endingThread}  ret void
+         |}
+         |
+         |$start  %status = call i32 @jez_run(ptr @jez_body)
+         |  call void @jez_give_up_own()
+         |$after  ret i32 %status
+         |}
+         |""".stripMargin
 
   /** LLVM's own functions, and those in `runtime.c`. */
   private val declarations: String =
@@ -110,10 +142,8 @@ object Emitter:
       "declare void @jez_release(ptr)",
       "declare noalias nonnull ptr @jez_refill(i64) cold",
       "declare void @jez_grow_dead() cold",
-      s"@jez_free_lists = external global [${largestClass + 1} x ptr]",
-      "@jez_dead_start = external global ptr",
-      "@jez_dead_top = external global ptr",
-      "@jez_dead_end = external global ptr"
+      "declare void @jez_return(ptr, i64)",
+      "declare i32 @jez_run(ptr)"
     )
     (checked ++ toWhole ++ runtime).mkString("", "\n", "\n")
 
@@ -125,7 +155,7 @@ object Emitter:
     * that is being freed. It only remembers what else has to be freed, so that
     * freeing long chains of data doesn't recurse.
     */
-  private val references: String =
+  private def references(threads: Threads): String =
     def change(name: String, by: Int, whenZero: String): String =
       val zeroTest =
         if whenZero.isEmpty then "  br label %done"
@@ -135,12 +165,24 @@ object Emitter:
              |dead:
              |  call void $whenZero(ptr %data)
              |  br label %done""".stripMargin
+      val old =
+        if threads.isOne then "  %old = load i32, ptr %data"
+        else
+          val shared =
+            if whenZero.isEmpty then "  call void @jez_keep_shared(ptr %data)\n  br label %done"
+            else "  %was_last = call zeroext i1 @jez_drop_shared(ptr %data)\n  br i1 %was_last, label %dead, label %done"
+          s"""  %old = load atomic i32, ptr %data monotonic, align 4
+             |  %is_own = icmp sgt i32 %old, 0
+             |  br i1 %is_own, label %own, label %shared, !prof !16
+             |shared:
+             |$shared
+             |own:""".stripMargin
       s"""define internal void $name(ptr %data) alwaysinline {
          |  %address = ptrtoint ptr %data to i64
          |  %is_plain = trunc i64 %address to i1
          |  br i1 %is_plain, label %done, label %counted
          |counted:
-         |  %old = load i32, ptr %data
+         |$old
          |  %new = add i32 %old, $by
          |  store i32 %new, ptr %data
          |$zeroTest
@@ -152,50 +194,142 @@ object Emitter:
       change("@jez_keep", 1, ""),
       change("@jez_drop", -1, "@jez_free"),
       change("@jez_give_up", -1, "@jez_push_dead"),
-      """define internal void @jez_push_dead(ptr %data) alwaysinline {
-        |  %top = load ptr, ptr @jez_dead_top
-        |  %end = load ptr, ptr @jez_dead_end
-        |  %is_full = icmp eq ptr %top, %end
-        |  br i1 %is_full, label %grow, label %push
-        |grow:
-        |  call void @jez_grow_dead()
-        |  br label %push
-        |push:
-        |  %place = load ptr, ptr @jez_dead_top
-        |  store ptr %data, ptr %place
-        |  %next = getelementptr inbounds ptr, ptr %place, i64 1
-        |  store ptr %next, ptr @jez_dead_top
-        |  ret void
-        |}
-        |""".stripMargin
-    ).mkString("\n")
+      s"""define internal void @jez_push_dead(ptr %data) alwaysinline {
+         |${ownData(threads)}
+         |  %top_place = ${ownField(threads, deadTop)}
+         |  %end_place = ${ownField(threads, deadEnd)}
+         |  %top = load ptr, ptr %top_place
+         |  %end = load ptr, ptr %end_place
+         |  %is_full = icmp eq ptr %top, %end
+         |  br i1 %is_full, label %grow, label %push
+         |grow:
+         |  call void @jez_grow_dead()
+         |  br label %push
+         |push:
+         |  %place = load ptr, ptr %top_place
+         |  store ptr %data, ptr %place
+         |  %next = getelementptr inbounds ptr, ptr %place, i64 1
+         |  store ptr %next, ptr %top_place
+         |  ret void
+         |}
+         |""".stripMargin
+    ).mkString("\n") + (if threads.isOne then "" else sharedReferences)
+
+  /** Counts references to data that several threads use. The count goes down
+    * from -1, so that its sign never changes. Whoever gives up the last
+    * reference leaves -1 behind, which tells `jez_free` where the memory belongs.
+    */
+  private val sharedReferences: String =
+    s"""
+       |define internal void @jez_keep_shared(ptr %data) noinline {
+       |  %seen = load atomic i32, ptr %data monotonic, align 4
+       |  %is_constant = icmp slt i32 %seen, ${Threads.lastConstant}
+       |  br i1 %is_constant, label %done, label %counted
+       |counted:
+       |  %old = atomicrmw sub ptr %data, i32 1 monotonic
+       |  br label %done
+       |done:
+       |  ret void
+       |}
+       |
+       |define zeroext i1 @jez_drop_shared(ptr %data) noinline {
+       |  %seen = load atomic i32, ptr %data monotonic, align 4
+       |  %is_constant = icmp slt i32 %seen, ${Threads.lastConstant}
+       |  br i1 %is_constant, label %done, label %counted
+       |counted:
+       |  %old = atomicrmw add ptr %data, i32 1 acq_rel
+       |  %was_last = icmp eq i32 %old, -1
+       |  br i1 %was_last, label %dead, label %done
+       |dead:
+       |  store i32 -1, ptr %data
+       |  ret i1 true
+       |done:
+       |  ret i1 false
+       |}
+       |
+       |define internal void @jez_mark(ptr %data) alwaysinline {
+       |  %address = ptrtoint ptr %data to i64
+       |  %is_plain = trunc i64 %address to i1
+       |  br i1 %is_plain, label %done, label %counted
+       |counted:
+       |  %old = load atomic i32, ptr %data monotonic, align 4
+       |  %is_own = icmp sgt i32 %old, 0
+       |  br i1 %is_own, label %own, label %done
+       |own:
+       |  %new = sub i32 0, %old
+       |  store i32 %new, ptr %data
+       |  call void @jez_push_dead(ptr %data)
+       |  br label %done
+       |done:
+       |  ret void
+       |}
+       |""".stripMargin
+
+  /** The start of what `runtime.c` calls `Own`: the free lists, and then where the dead objects start, where they end, and where their room ends, with gaps between them. */
+  private val ownType = s"%jez_own = type { [${largestClass + 1} x ptr], ptr, ptr, ptr, ptr, ptr }"
+  private[llvm] val (deadStart, deadTop, deadEnd) = (1, 3, 5)
+
+  /** A line that puts the address of the thread's data into `%own`, for `ownField`. */
+  private[llvm] def ownData(threads: Threads): String =
+    if threads.isOne then "" else "  %own = call ptr @jez_own_data()"
+
+  private[llvm] def ownField(threads: Threads, index: Int): String =
+    s"getelementptr inbounds %jez_own, ptr ${if threads.isOne then "@jez_own" else "%own"}, i32 0, i32 $index"
+
+  /** Where the data of a thread is. LLVM reads it only once in a function, because it never changes in there. */
+  private def ownAccess(threads: Threads): String =
+    if threads.isOne then s"$ownType\n@jez_own = external global %jez_own\n"
+    else if Threads.hasSlots then
+      s"""$ownType
+         |@jez_own_offset = external global i64
+         |define internal ptr @jez_own_data() alwaysinline {
+         |  %register = call i64 asm "mrs $$0, TPIDRRO_EL0", "=r"()
+         |  %slots = and i64 %register, -8
+         |  %offset = load i64, ptr @jez_own_offset, !invariant.load !17
+         |  %address = add i64 %slots, %offset
+         |  %place = inttoptr i64 %address to ptr
+         |  %data = load ptr, ptr %place, !invariant.load !17
+         |  ret ptr %data
+         |}
+         |""".stripMargin
+    else
+      s"""$ownType
+         |@jez_own = external thread_local global %jez_own
+         |define internal ptr @jez_own_data() alwaysinline {
+         |  ret ptr @jez_own
+         |}
+         |""".stripMargin
 
   /** Hands out and takes back the memory of small objects. Each size class has
     * a list of free objects, linked through their first bytes.
     */
-  private val freeLists: String =
-    """define internal ptr @jez_new(i64 %class) alwaysinline {
-      |  %list = getelementptr inbounds ptr, ptr @jez_free_lists, i64 %class
-      |  %first = load ptr, ptr %list
-      |  %is_empty = icmp eq ptr %first, null
-      |  br i1 %is_empty, label %refill, label %take
-      |refill:
-      |  %fresh = call ptr @jez_refill(i64 %class)
-      |  ret ptr %fresh
-      |take:
-      |  %next = load ptr, ptr %first
-      |  store ptr %next, ptr %list
-      |  ret ptr %first
-      |}
-      |
-      |define internal void @jez_recycle(ptr %data, i64 %class) alwaysinline {
-      |  %list = getelementptr inbounds ptr, ptr @jez_free_lists, i64 %class
-      |  %first = load ptr, ptr %list
-      |  store ptr %first, ptr %data
-      |  store ptr %data, ptr %list
-      |  ret void
-      |}
-      |""".stripMargin
+  private def freeLists(threads: Threads): String =
+    s"""define internal ptr @jez_new(i64 %class) alwaysinline {
+       |${ownData(threads)}
+       |  %lists = ${ownField(threads, 0)}
+       |  %list = getelementptr inbounds ptr, ptr %lists, i64 %class
+       |  %first = load ptr, ptr %list
+       |  %is_empty = icmp eq ptr %first, null
+       |  br i1 %is_empty, label %refill, label %take
+       |refill:
+       |  %fresh = call ptr @jez_refill(i64 %class)
+       |  ret ptr %fresh
+       |take:
+       |  %next = load ptr, ptr %first
+       |  store ptr %next, ptr %list
+       |  ret ptr %first
+       |}
+       |
+       |define internal void @jez_recycle(ptr %data, i64 %class) alwaysinline {
+       |${ownData(threads)}
+       |  %lists = ${ownField(threads, 0)}
+       |  %list = getelementptr inbounds ptr, ptr %lists, i64 %class
+       |  %first = load ptr, ptr %list
+       |  store ptr %first, ptr %data
+       |  store ptr %data, ptr %list
+       |  ret void
+       |}
+       |""".stripMargin
 
   /** The prefix keeps program functions apart from `main` and the C library. */
   private[llvm] def symbol(name: String): String = s"@\"jez.${escaped(name)}\""
@@ -222,7 +356,7 @@ object Emitter:
   * to it. That is an object with the address of the data, or null when the data
   * is freed. A weak reference is a reference to the link.
   */
-private final class Layouts(program: Program):
+private final class Layouts(program: Program, threads: Threads):
   import Emitter.escaped
 
   final case class InPlace(slots: List[Type], slotOf: List[List[Int]], hasIndex: Boolean)
@@ -325,10 +459,10 @@ private final class Layouts(program: Program):
         val InPlace(slots, _, hasIndex) = inPlace(layout)
         val fields = slots.map(typeName)
         List(s"${typeName(Type.Data(layout.name))} = type { ${(if hasIndex then "i32" :: fields else fields).mkString(", ")} }\n")
-    }.mkString + s"%jez_link = type { i32, i32, ptr }\n@jez_link_to_nothing = internal global %jez_link { i32 1, i32 $linkNumber, ptr null }, align 16\n"
+    }.mkString + s"%jez_link = type { i32, i32, ptr }\n@jez_link_to_nothing = internal global %jez_link { i32 ${threads.constantReferences}, i32 $linkNumber, ptr null }, align 16\n"
 
 /** The constant texts of a program, each stored once. */
-private final class Texts:
+private final class Texts(threads: Threads):
   private val names = mutable.LinkedHashMap.empty[String, String]
   private val objects = mutable.LinkedHashMap.empty[String, String]
 
@@ -345,11 +479,11 @@ private final class Texts:
       s"$name = private unnamed_addr constant [${text.getBytes(UTF_8).length} x i8] c\"${Emitter.escaped(text)}\"\n"
     }.mkString + objects.map { (text, name) =>
       val bytes = text.getBytes(UTF_8).length
-      val fields = s"i32 1, i32 0, i32 $bytes, i32 ${text.codePointCount(0, text.length)}, [$bytes x i8] c\"${Emitter.escaped(text)}\""
+      val fields = s"i32 ${threads.constantReferences}, i32 0, i32 $bytes, i32 ${text.codePointCount(0, text.length)}, [$bytes x i8] c\"${Emitter.escaped(text)}\""
       s"$name = internal global { i32, i32, i32, i32, [$bytes x i8] } { $fields }, align 16\n"
     }.mkString
 
-private final class FunctionEmitter(program: Program, layouts: Layouts, texts: Texts, checkMemory: Boolean):
+private final class FunctionEmitter(program: Program, layouts: Layouts, texts: Texts, checkMemory: Boolean, threads: Threads):
   import Emitter.symbol
   import layouts.typeName
 
@@ -382,17 +516,47 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     line(s"ret ${result.typed}")
     s"define internal ${typeName(function.result)} ${symbol(function.name)}($signature) {\nentry:\n$reservations$out}\n"
 
-  /** Gives the globals their values. */
+  private val ownGlobals = if threads.isOne then Map.empty else program.globals.filter(_.isOwn).map(g => g.name -> g).toMap
+
+  /** Gives the globals their values. Those that each thread has for itself get one when a thread first reads them. */
   def starting: String = part {
-    for global <- program.globals do
+    for global <- program.globals if !ownGlobals.contains(global.name) do
       val value = expr(Expr.Call(global.start, Nil), Map.empty)
       line(s"store ${value.typed}, ptr ${Emitter.global(global.name)}")
+      if !threads.isOne then eachReference(value)(reference => line(s"call void @jez_share(ptr $reference)"))
   }
 
   /** Gives up what the globals hold. */
   def ending: String = part {
-    for global <- program.globals.reverse if program.isCounted(global.tpe) do expr(Expr.Drop(Expr.Global(global.name, global.tpe)), Map.empty)
+    for global <- program.globals.reverse if program.isCounted(global.tpe) && !ownGlobals.contains(global.name) do
+      expr(Expr.Drop(Expr.Global(global.name, global.tpe)), Map.empty)
   }
+
+  /** Gives up what the globals of a thread hold. */
+  def endingThread: String = part {
+    for global <- ownGlobals.values do
+      val id = freshId()
+      val value = register(global.tpe, s"load ptr, ptr ${Emitter.global(global.name)}")
+      line(s"%unused$id = icmp eq ptr ${value.text}, null")
+      line(s"br i1 %unused$id, label %ended$id, label %used$id")
+      startBlock(s"used$id")
+      line(s"call void @jez_drop(${value.typed})")
+      line(s"br label %ended$id")
+      startBlock(s"ended$id")
+  }
+
+  private def ownGlobal(global: Global): Value =
+    val id = freshId()
+    val found = register(global.tpe, s"load ptr, ptr ${Emitter.global(global.name)}")
+    val before = currentBlock
+    line(s"%unused$id = icmp eq ptr ${found.text}, null")
+    line(s"br i1 %unused$id, label %start$id, label %started$id")
+    startBlock(s"start$id")
+    val made = expr(Expr.Call(global.start, Nil), Map.empty)
+    line(s"store ${made.typed}, ptr ${Emitter.global(global.name)}")
+    line(s"br label %started$id")
+    startBlock(s"started$id")
+    register(global.tpe, s"phi ptr [ ${found.text}, %$before ], [ ${made.text}, %start$id ]")
 
   private def part(emit: => Unit): String =
     out.clear()
@@ -412,6 +576,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         case Local.Fixed(value)          => value
         case Local.Mutable(address, tpe) => register(tpe, s"load ${typeName(tpe)}, ptr $address")
 
+    case Expr.Global(name, _) if ownGlobals.contains(name) => ownGlobal(ownGlobals(name))
     case Expr.Global(name, tpe) => register(tpe, s"load ${typeName(tpe)}, ptr ${Emitter.global(name)}")
 
     case Expr.Let(name, value, body) =>
@@ -504,6 +669,8 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       val from = expr(value, locals)
       convert(from, to)
 
+    // Only several threads could mix their lines.
+    case Expr.Call("jez_begin_line" | "jez_end_line", _) if threads.isOne => unit
     case Expr.Call(name, args) if externals.contains(name) =>
       val argValues = args.map(expr(_, locals)).map(v => if v.tpe == Type.Bool then s"i1 zeroext ${v.text}" else v.typed)
       externals(name).result match
@@ -571,7 +738,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       unit
 
     case Expr.IsOnly(place) =>
-      val references = register(Type.Int32, s"load i32, ptr ${expr(place, locals).text}")
+      val references = countOf(expr(place, locals).text)
       register(Type.Bool, s"icmp eq ${references.typed}, 1")
 
     case Expr.AddressOf(place) => register(Type.Int64, s"ptrtoint ptr ${expr(place, locals).text} to i64")
@@ -651,6 +818,9 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       line(s"call void @jez_write_text(${texts.arguments(text)})")
       unit
 
+    case Expr.Share(place) =>
+      if !threads.isOne then eachReference(expr(place, locals))(reference => line(s"call void @jez_share(ptr $reference)"))
+      unit
     case Expr.WriteIdentity(place) =>
       line(s"call void @jez_write_identity(${expr(place, locals).typed})")
       unit
@@ -716,7 +886,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         val data = Value(allocate(layouts.boxSize(layout, caseIndex)), tpe)
         def store(value: String, position: Int): Unit =
           line(s"store $value, ptr ${register(tpe, s"getelementptr inbounds $box, ptr ${data.text}, i32 0, i32 $position").text}")
-        store("i32 1", 0)
+        store(s"i32 ${threads.oneReference}", 0)
         store(s"i32 ${layouts.number(layout, caseIndex)}", 1)
         for (value, index) <- fields.zipWithIndex do store(value.typed, index + 2)
         if layout.isObserved then store("ptr null", fields.length + 2)
@@ -758,7 +928,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     line(s"br i1 %unlinked$id, label %link$id, label %linked$id")
     startBlock(s"link$id")
     val made = allocate(linkSize)
-    line(s"store i32 1, ptr $made")
+    line(s"store i32 ${threads.oneReference}, ptr $made")
     line(s"store i32 ${layouts.linkNumber}, ptr ${register(tpe, s"getelementptr inbounds %jez_link, ptr $made, i32 0, i32 1").text}")
     line(s"store ptr ${data.text}, ptr ${linkTarget(made)}")
     line(s"store ptr $made, ptr $place")
@@ -783,6 +953,10 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
   private val linkSize = 16
 
+  /** The reference count, which other threads can be changing. */
+  private def countOf(data: String): Value =
+    register(Type.Int32, if threads.isOne then s"load i32, ptr $data" else s"load atomic i32, ptr $data monotonic, align 4")
+
   private def isSmall(size: Int): Boolean = !checkMemory && sizeClass(size) <= Emitter.largestClass
 
   private def sizeClass(size: Int): Int = (size + 15) / 16
@@ -804,7 +978,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     if !layout.boxed then dropUnused()
     else
       val id = freshId()
-      val references = register(Type.Int32, s"load i32, ptr ${data.text}")
+      val references = countOf(data.text)
       val isOnly = register(Type.Bool, s"icmp eq ${references.typed}, 1")
       line(s"br ${isOnly.typed}, label %only$id, label %shared$id")
       startBlock(s"only$id")
@@ -814,8 +988,10 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       line(s"br label %opened$id")
       startBlock(s"shared$id")
       for value <- values do eachReference(value)(reference => line(s"call void @jez_keep(ptr $reference)"))
-      val fewer = register(Type.Int32, s"sub ${references.typed}, 1")
-      line(s"store ${fewer.typed}, ptr ${data.text}")
+      if threads.isOne then
+        val fewer = register(Type.Int32, s"sub ${references.typed}, 1")
+        line(s"store ${fewer.typed}, ptr ${data.text}")
+      else line(s"call void @jez_drop(ptr ${data.text})")
       line(s"br label %opened$id")
       startBlock(s"opened$id")
     values
@@ -875,39 +1051,104 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         for (slot, index) <- shape.slots.zipWithIndex if program.isCounted(slot) do
           eachReference(register(slot, s"extractvalue ${value.typed}, ${index + offset}"))(use)
 
+  /** Gives back the memory of an object in `jez_free`. Data that several threads used goes to all of them. */
+  private def releaseDead(size: Int): Unit =
+    if !isSmall(size) then line("call void @jez_release(ptr %data)")
+    else if threads.isOne then line(s"call void @jez_recycle(ptr %data, i64 ${sizeClass(size)})")
+    else
+      val id = freshId()
+      line(s"br i1 %was_shared, label %return$id, label %recycle$id")
+      startBlock(s"return$id")
+      line(s"call void @jez_return(ptr %data, i64 ${sizeClass(size)})")
+      line("br label %next")
+      startBlock(s"recycle$id")
+      line(s"call void @jez_recycle(ptr %data, i64 ${sizeClass(size)})")
+
+  /** Goes over the elements of the array in `%data`. The labels start with the array's number. */
+  private def eachElement(element: Type, number: Int)(use: String => Unit): Unit =
+    val array = Value("%data", Type.Array(element))
+    val length = header(array, 2, Emitter.lengthTag)
+    line(s"br label %test$number")
+    startBlock(s"test$number")
+    line(s"%index$number = phi i32 [ 0, %case$number ], [ %following$number, %element$number.end ]")
+    val index = Value(s"%index$number", Type.Int32)
+    val isInside = register(Type.Bool, s"icmp slt ${index.typed}, ${length.text}")
+    line(s"br ${isInside.typed}, label %element$number, label %finished$number")
+    startBlock(s"element$number")
+    eachReference(loadElement(array, element, index))(use)
+    line(s"br label %element$number.end")
+    startBlock(s"element$number.end")
+    line(s"%following$number = add i32 ${index.text}, 1")
+    line(s"br label %test$number")
+    startBlock(s"finished$number")
+
+  /** The boxed cases with fields: the layout, the index and the number of each. */
+  private def boxedCases: List[(Layout, Int, Int)] =
+    for
+      layout <- program.layouts if layout.boxed
+      (fields, index) <- layout.cases.zipWithIndex if fields.nonEmpty
+    yield (layout, index, layouts.number(layout, index))
+
+  /** `jez_share`, which marks an object and everything that it refers to, so
+    * that other threads can use them. What is already marked ends the search.
+    * The objects whose references still have to be marked wait where `jez_free`
+    * keeps dead ones, which is empty at this time.
+    */
+  def sharing: String =
+    val withReferences = boxedCases.filter((layout, index, _) => layout.cases(index).exists(program.isCounted))
+    val arrays = program.arrays.filter(program.isCounted)
+    for (layout, caseIndex, number) <- withReferences do
+      startBlock(s"case$number")
+      for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if program.isCounted(tpe) do
+        eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void @jez_mark(ptr $reference)"))
+      line("br label %next")
+    for element <- arrays do
+      val number = layouts.arrayNumber(element)
+      startBlock(s"case$number")
+      eachElement(element, number)(reference => line(s"call void @jez_mark(ptr $reference)"))
+      line("br label %next")
+    val numbers = withReferences.map(_._3) ++ arrays.map(layouts.arrayNumber)
+    s"""define internal void @jez_share(ptr %first) noinline {
+       |entry:
+       |${Emitter.ownData(threads)}
+       |  %top_place = ${Emitter.ownField(threads, Emitter.deadTop)}
+       |  %start_place = ${Emitter.ownField(threads, Emitter.deadStart)}
+       |  call void @jez_mark(ptr %first)
+       |  br label %next
+       |loop:
+       |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
+       |  %number = load i32, ptr %position
+       |  switch i32 %number, label %next [ ${numbers.map(number => s"i32 $number, label %case$number").mkString(" ")} ]
+       |${out}next:
+       |  %top = load ptr, ptr %top_place
+       |  %start = load ptr, ptr %start_place
+       |  %is_last = icmp eq ptr %top, %start
+       |  br i1 %is_last, label %done, label %pop
+       |pop:
+       |  %place = getelementptr inbounds ptr, ptr %top, i64 -1
+       |  %data = load ptr, ptr %place
+       |  store ptr %place, ptr %top_place
+       |  br label %loop
+       |done:
+       |  ret void
+       |}
+       |""".stripMargin
+
   /** `jez_free`, which frees an object, and then all others that only it kept alive. */
   def freeing: String =
-    val cases =
-      for
-        layout <- program.layouts if layout.boxed
-        (fields, index) <- layout.cases.zipWithIndex if fields.nonEmpty
-      yield (layout, index, layouts.number(layout, index))
+    val cases = boxedCases
     for (layout, caseIndex, number) <- cases do
       startBlock(s"case$number")
       for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if program.isCounted(tpe) do
         eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void @jez_give_up(ptr $reference)"))
       unlink("%data", layout, caseIndex, "@jez_give_up")
-      release("%data", layout, caseIndex)
+      releaseDead(layouts.boxSize(layout, caseIndex))
       line("br label %next")
     for element <- program.arrays do
       val number = layouts.arrayNumber(element)
       startBlock(s"case$number")
       val array = Value("%data", Type.Array(element))
-      if program.isCounted(element) then
-        val length = header(array, 2, Emitter.lengthTag)
-        line(s"br label %test$number")
-        startBlock(s"test$number")
-        line(s"%index$number = phi i32 [ 0, %case$number ], [ %following$number, %element$number.end ]")
-        val index = Value(s"%index$number", Type.Int32)
-        val isInside = register(Type.Bool, s"icmp slt ${index.typed}, ${length.text}")
-        line(s"br ${isInside.typed}, label %element$number, label %freed$number")
-        startBlock(s"element$number")
-        eachReference(loadElement(array, element, index))(reference => line(s"call void @jez_give_up(ptr $reference)"))
-        line(s"br label %element$number.end")
-        startBlock(s"element$number.end")
-        line(s"%following$number = add i32 ${index.text}, 1")
-        line(s"br label %test$number")
-        startBlock(s"freed$number")
+      if program.isCounted(element) then eachElement(element, number)(reference => line(s"call void @jez_give_up(ptr $reference)"))
       val capacity = convert(header(array, 3, Emitter.lengthTag), Type.Int64)
       val bytes = register(Type.Int64, s"mul ${capacity.typed}, ${layouts.sizeOf(element)._1}")
       val size = register(Type.Int64, s"add ${bytes.typed}, ${Emitter.headerSize}")
@@ -918,28 +1159,32 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     line(s"call void @jez_release_sized(ptr %data, ${textSize.typed})")
     line("br label %next")
     startBlock(s"case${layouts.linkNumber}")
-    line(if isSmall(linkSize) then s"call void @jez_recycle(ptr %data, i64 ${sizeClass(linkSize)})" else "call void @jez_release(ptr %data)")
+    releaseDead(linkSize)
     line("br label %next")
     val numbers = 0 :: cases.map(_._3) ++ program.arrays.map(layouts.arrayNumber) :+ layouts.linkNumber
     s"""define internal void @jez_free(ptr %first) noinline {
        |entry:
+       |${Emitter.ownData(threads)}
+       |  %top_place = ${Emitter.ownField(threads, Emitter.deadTop)}
+       |  %start_place = ${Emitter.ownField(threads, Emitter.deadStart)}
        |  br label %loop
        |loop:
        |  %data = phi ptr [ %first, %entry ], [ %other, %pop ]
        |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
        |  %number = load i32, ptr %position
+       |${if threads.isOne then "" else "  %references = load i32, ptr %data\n  %was_shared = icmp slt i32 %references, 0"}
        |  switch i32 %number, label %impossible [ ${numbers.map(number => s"i32 $number, label %case$number").mkString(" ")} ]
        |impossible:
        |  unreachable
        |${out}next:
-       |  %top = load ptr, ptr @jez_dead_top
-       |  %start = load ptr, ptr @jez_dead_start
+       |  %top = load ptr, ptr %top_place
+       |  %start = load ptr, ptr %start_place
        |  %is_last = icmp eq ptr %top, %start
        |  br i1 %is_last, label %done, label %pop
        |pop:
        |  %place = getelementptr inbounds ptr, ptr %top, i64 -1
        |  %other = load ptr, ptr %place
-       |  store ptr %place, ptr @jez_dead_top
+       |  store ptr %place, ptr %top_place
        |  br label %loop
        |done:
        |  ret void
