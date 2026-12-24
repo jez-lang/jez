@@ -1371,16 +1371,17 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         val own = typeArgs.takeRight(function.ownTypeParams.length)
         if receiver.definition.isTrait then
           val name = s"${nameOf(function, typeArgs)} (any)"
+          val passesPlace = stops.canStopBehind(function)
           requestOver(name) {
+            isInLibrary = passesPlace // so that the calls below get the place that this function gets
             val types = function.typeParams.zip(typeArgs).toMap
             val self = Core.Local("self")
-            val params = core.Param("self", coreType(receiver)) :: numbered(function.parameters.map(_.variable.tpe.replace(types)))
-            val choices = behind(receiver).zipWithIndex.map { (tpe, index) =>
-              callFunction(function, tpe :: typeArgs.tail, Core.Field(self, index, 0) :: locals(params.tail))
-            }
+            val params = core.Param("self", coreType(receiver)) :: numbered(function.parameters.map(_.variable.tpe.replace(types))) ++ Option.when(passesPlace)(placeOfCall)
+            val inputs = locals(params.slice(1, 1 + function.parameters.length))
+            val choices = behind(receiver).zipWithIndex.map((tpe, index) => callFunction(function, tpe :: typeArgs.tail, Core.Field(self, index, 0) :: inputs))
             core.Function(name, params, coreType(function.result.replace(types)), choosing(self, choices, name, params))
           }
-          Core.Call(name, args)
+          Core.Call(name, args ++ Option.when(passesPlace)(callPlace(span)))
         else
           Members.fieldFor(receiver, function.name) match
             case Some(field) => at(args.head)(readField(receiver, field, _))
@@ -1696,7 +1697,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Type.String => Core.Call(Runtime.writeString, List(value))
     case Type.Char   => Core.Call(Runtime.writeCharacter, List(value))
     case Type.Data(DataType.Array, List(element)) => Core.Call(arrayWriter(element), List(value))
-    case data @ Type.Data(definition, _) if definition.isCollection => callMethod(data, "_write", value, Core.TextConst(definition.name))
+    case data @ Type.Data(definition, _) if definition.isCollection || definition.isLibrary && definition.methods.contains("_write") =>
+      callMethod(data, "_write", value, Core.TextConst(definition.name))
     case Type.Data(definition, _) if definition.isClass =>
       Core.Then(Core.WriteText(s"${definition.name}@"), at(value)(Core.WriteIdentity(_)))
     case data: Type.Data if data.definition.isTrait     => Core.Call(writerBehind(data), List(value))

@@ -1,0 +1,308 @@
+// The package 'jez.time': lengths of time, and the clock that measures them.
+//
+// Printing and comparing call functions that can't stop the program.
+//
+// The traits here are the types that stand on the right side of a '+' or '-'.
+// What comes out of 'a - b' depends on 'b', which says it as the 'R'.
+
+// What can be added to a date with a time.
+trait _Length {
+  fn _after(start: DateTime): DateTime
+  fn _afterZoned(start: Zoned): Zoned
+}
+
+trait _FromInstant[R] { fn _fromInstant(end: Instant): R }
+trait _FromTime[R] { fn _fromTime(end: Time): R }
+trait _FromDateTime[R] { fn _fromDateTime(end: DateTime): R }
+trait _FromZoned[R] { fn _fromZoned(end: Zoned): R }
+
+private record _TimeError(message: String) extends Error
+
+fn _wrong[T](message: String): Result[T, Error] = Err(_TimeError(message))
+
+fn _floorDiv(a: Long, b: Long): Long = if (a % b < 0L) a / b - 1L else a / b
+fn _floorMod(a: Long, b: Long): Long = if (a % b < 0L) a % b + b else a % b
+
+fn _padded(number: Long, size: Int): String = {
+  mt result = "$number"
+  while (result.size < size) result = "0$result"
+  result
+}
+
+// The digits after the point, in groups of three, and nothing for 0.
+fn _fraction(nanos: Int): String =
+  if (nanos == 0) ""
+  else if (nanos % 1000000 == 0) ".${_padded((nanos / 1000000).toLong, 3)}"
+  else if (nanos % 1000 == 0) ".${_padded((nanos / 1000).toLong, 6)}"
+  else ".${_padded(nanos.toLong, 9)}"
+
+// An exact length. The nanoseconds are from 0 to 999999999, also if the seconds are negative.
+record Duration(_seconds: Long, _nanos: Int) extends Ordered[Duration],
+    _Length, _FromInstant[Instant], _FromTime[Time], _FromDateTime[DateTime], _FromZoned[Zoned] {
+  fn compare(other: Duration): Int =
+    if (_seconds < other._seconds) -1 else if (_seconds > other._seconds) 1 else _nanos - other._nanos
+
+  fn +(other: Duration): Duration = _duration(_seconds + other._seconds, _nanos.toLong + other._nanos.toLong)
+  fn -(other: Duration): Duration = _duration(_seconds - other._seconds, _nanos.toLong - other._nanos.toLong)
+  fn -(): Duration = if (_nanos == 0) Duration(0L - _seconds, 0) else Duration(-1L - _seconds, 1000000000 - _nanos)
+  fn abs: Duration = if (isNegative) -this else this
+
+  fn *(count: Int): Duration = {
+    vl times = count.toLong
+    if (_seconds != 0L && (if (times < 0L) 0L - times else times) > _longest / (if (_seconds < 0L) 0L - _seconds else _seconds) + 1L) _tooLong()
+    _duration(_seconds * times, _nanos.toLong * times)
+  }
+
+  fn /(count: Int): Duration = {
+    if (count == 0) _stop("a Duration can't be divided by 0")
+    vl size = abs
+    vl by = if (count < 0) 0L - count.toLong else count.toLong
+    vl result = _duration(size._seconds / by, (size._seconds % by * 1000000000L + size._nanos.toLong) / by)
+    if (isNegative == (count < 0)) result else -result
+  }
+
+  // How many times the other one fits into this.
+  fn ratio(other: Duration): Double = _decimal / other._decimal
+  fn _decimal: Double = _seconds.toDouble + _nanos.toDouble / 1000000000.0
+
+  fn isZero: Boolean = _seconds == 0L && _nanos == 0
+  fn isNegative: Boolean = _seconds < 0L
+
+  // How many whole units fit into this.
+  fn toDays: Long = _wholeSeconds / 86400L
+  fn toHours: Long = _wholeSeconds / 3600L
+  fn toMinutes: Long = _wholeSeconds / 60L
+  fn toSeconds: Long = _wholeSeconds
+  fn toMillis: Long = _wholeSeconds * 1000L + _rest / 1000000L
+  fn toMicros: Long = {
+    if (abs._seconds > 9223372036853L) _stop("the microseconds of this Duration don't fit in Long")
+    _wholeSeconds * 1000000L + _rest / 1000L
+  }
+  fn toNanos: Long = {
+    if (abs._seconds > 9223372035L) _stop("the nanoseconds of this Duration don't fit in Long")
+    _wholeSeconds * 1000000000L + _rest
+  }
+
+  // The seconds without a fraction, which has the same sign.
+  fn _wholeSeconds: Long = if (_seconds < 0L && _nanos > 0) _seconds + 1L else _seconds
+  fn _rest: Long = if (_seconds < 0L && _nanos > 0) _nanos.toLong - 1000000000L else _nanos.toLong
+
+  fn _after(start: DateTime): DateTime = _checkedDateTimeAt(start._local + _seconds, start.time.nanosecond.toLong + _nanos.toLong)
+  fn _afterZoned(start: Zoned): Zoned = (start.instant + this).in(start.zone)
+  fn _fromInstant(end: Instant): Instant = end + -this
+  fn _fromTime(end: Time): Time = end + -this
+  fn _fromDateTime(end: DateTime): DateTime = (-this)._after(end)
+  fn _fromZoned(end: Zoned): Zoned = (-this)._afterZoned(end)
+
+  // As in ISO 8601, such as 'PT1H30M'.
+  fn _write(name: String): Unit = {
+    vl size = abs
+    printch(if (isNegative) "-PT" else "PT")
+    vl hours = size._seconds / 3600L
+    vl minutes = size._seconds / 60L % 60L
+    vl seconds = size._seconds % 60L
+    if (hours > 0L) printch("${hours}H")
+    if (minutes > 0L) printch("${minutes}M")
+    if (seconds > 0L || size._nanos > 0 || size._seconds == 0L) printch("$seconds${_shortFraction(size._nanos)}S")
+  }
+
+  object {
+    fn zero: Duration = Duration(0L, 0)
+
+    // Reads the form of ISO 8601. A day in it has 24 hours.
+    fn parse(text: String): Result[Duration, Error] = {
+      vl from = _Reader(text)
+      vl isNegative = from.sign()
+      from.need('P')
+      mt seconds = 0L
+      mt nanos = 0
+      mt last = 0
+      mt inTime = false
+      while (from.isRight && !from.isDone) {
+        if (!inTime && from.take('T')) {
+          inTime = true
+          if (from.isDone) from.isRight = false
+        } else {
+          vl isMinus = from.sign()
+          vl number = from.number(1, 13)
+          vl part = if (from.isNext('.')) from.fraction() else -1
+          vl unit = if (!inTime && from.take('D')) 1 else if (inTime && from.take('H')) 2 else if (inTime && from.take('M')) 3 else if (inTime && from.take('S')) 4 else 0
+          if (unit <= last || part >= 0 && unit != 4) from.isRight = false
+          else {
+            last = unit
+            vl each = if (unit == 1) 86400L else if (unit == 2) 3600L else if (unit == 3) 60L else 1L
+            // Too many seconds are found below, but not if they are too many for a Long.
+            if (number > _longest / each) seconds = _longest * 4L
+            else seconds += if (isMinus) 0L - number * each else number * each
+            if (part >= 0) nanos = if (isMinus) 0 - part else part
+          }
+        }
+      }
+      if (!from.isRight || last == 0) _wrong("'$text' is not a duration like PT1H30M")
+      else if (seconds > _longest || seconds < 0L - _longest) _wrong("'$text' is too long for a Duration")
+      else {
+        vl result = _duration(seconds, nanos.toLong)
+        Ok(if (isNegative) -result else result)
+      }
+    }
+  }
+}
+
+// Longer than from the first year to the last one.
+private vl _longest = 10000000000000L
+
+private fn _tooLong(): Unit = _stop("this is too long for a Duration")
+
+fn _duration(seconds: Long, nanos: Long): Duration = {
+  vl whole = seconds + _floorDiv(nanos, 1000000000L)
+  if (whole > _longest || whole < 0L - _longest) _tooLong()
+  Duration(whole, _floorMod(nanos, 1000000000L).toInt)
+}
+
+// Without zeros at the end.
+private fn _shortFraction(nanos: Int): String = {
+  mt number = nanos
+  mt size = 9
+  if (nanos == 0) ""
+  else {
+    while (number % 10 == 0) {
+      number /= 10
+      size -= 1
+    }
+    ".${_padded(number.toLong, size)}"
+  }
+}
+
+private fn _units(count: Long, seconds: Long): Duration = {
+  if (count > _longest / seconds || count < 0L - _longest / seconds) _tooLong()
+  Duration(count * seconds, 0)
+}
+
+// 'perSecond' is how many of these units a second has.
+private fn _parts(count: Long, perSecond: Long): Duration =
+  _duration(_floorDiv(count, perSecond), _floorMod(count, perSecond) * (1000000000L / perSecond))
+
+private fn _decimalSeconds(count: Double): Duration = {
+  if (!(count > -10000000000000.0 && count < 10000000000000.0)) _tooLong()
+  vl whole = _llvm_floor(count)
+  _duration(whole.toLong, _llvm_round((count - whole) * 1000000000.0).toLong)
+}
+
+extension (n: Int) {
+  fn nanoseconds: Duration = _parts(n.toLong, 1000000000L)
+  fn microseconds: Duration = _parts(n.toLong, 1000000L)
+  fn milliseconds: Duration = _parts(n.toLong, 1000L)
+  fn seconds: Duration = _units(n.toLong, 1L)
+  fn minutes: Duration = _units(n.toLong, 60L)
+  fn hours: Duration = _units(n.toLong, 3600L)
+  fn days: Period = Period(0, n)
+  fn weeks: Period = _period(0L, n.toLong * 7L)
+  fn months: Period = Period(n, 0)
+  fn years: Period = _period(n.toLong * 12L, 0L)
+}
+
+extension (n: Long) {
+  fn nanoseconds: Duration = _parts(n, 1000000000L)
+  fn microseconds: Duration = _parts(n, 1000000L)
+  fn milliseconds: Duration = _parts(n, 1000L)
+  fn seconds: Duration = _units(n, 1L)
+  fn minutes: Duration = _units(n, 60L)
+  fn hours: Duration = _units(n, 3600L)
+}
+
+extension (n: Double) {
+  fn milliseconds: Duration = _decimalSeconds(n / 1000.0)
+  fn seconds: Duration = _decimalSeconds(n)
+  fn minutes: Duration = _decimalSeconds(n * 60.0)
+  fn hours: Duration = _decimalSeconds(n * 3600.0)
+}
+
+// A length in units of the calendar. How long it is depends on where it starts.
+record Period(_months: Int, _days: Int) extends _Length, _FromDateTime[DateTime], _FromZoned[Zoned] {
+  fn years: Int = _months / 12
+  fn months: Int = _months % 12
+  fn days: Int = _days
+  fn totalMonths: Int = _months
+  fn isZero: Boolean = _months == 0 && _days == 0
+
+  fn +(other: Period): Period = _period(_months.toLong + other._months.toLong, _days.toLong + other._days.toLong)
+  fn -(other: Period): Period = _period(_months.toLong - other._months.toLong, _days.toLong - other._days.toLong)
+  fn -(): Period = _period(0L - _months.toLong, 0L - _days.toLong)
+  fn *(count: Int): Period = _period(_months.toLong * count.toLong, _days.toLong * count.toLong)
+
+  fn _after(start: DateTime): DateTime = DateTime(start.date + this, start.time)
+  fn _afterZoned(start: Zoned): Zoned = _zonedAt(_after(start.dateTime), start.zone, start._offset, false)
+  fn _fromDateTime(end: DateTime): DateTime = (-this)._after(end)
+  fn _fromZoned(end: Zoned): Zoned = (-this)._afterZoned(end)
+
+  // As in ISO 8601, such as 'P1Y2M3D'.
+  fn _write(name: String): Unit = {
+    // One sign in front if both parts are negative.
+    vl isNegative = _months <= 0 && _days <= 0 && !isZero
+    vl sign = if (isNegative) -1L else 1L
+    vl all = _months.toLong * sign
+    vl rest = _days.toLong * sign
+    printch(if (isNegative) "-P" else "P")
+    if (all / 12L != 0L) printch("${all / 12L}Y")
+    if (all % 12L != 0L) printch("${all % 12L}M")
+    if (rest != 0L || all == 0L) printch("${rest}D")
+  }
+
+  object {
+    fn zero: Period = Period(0, 0)
+
+    fn parse(text: String): Result[Period, Error] = {
+      vl from = _Reader(text)
+      vl isNegative = from.sign()
+      from.need('P')
+      mt months = 0L
+      mt days = 0L
+      mt last = 0
+      while (from.isRight && !from.isDone) {
+        vl isMinus = from.sign() != isNegative
+        vl number = from.number(1, 10)
+        vl signed = if (isMinus) 0L - number else number
+        vl unit = if (from.take('Y')) 1 else if (from.take('M')) 2 else if (from.take('W')) 3 else if (from.take('D')) 4 else 0
+        if (unit <= last) from.isRight = false
+        last = unit
+        if (unit == 1) months += signed * 12L
+        else if (unit == 2) months += signed
+        else if (unit == 3) days += signed * 7L
+        else days += signed
+      }
+      if (!from.isRight || last == 0) _wrong("'$text' is not a period like P1Y2M3D")
+      else if (!_isInt(months) || !_isInt(days)) _wrong("'$text' is too long for a Period")
+      else Ok(Period(months.toInt, days.toInt))
+    }
+  }
+}
+
+private fn _isInt(number: Long): Boolean = number >= -2147483648L && number <= 2147483647L
+
+private fn _period(months: Long, days: Long): Period = {
+  if (!_isInt(months) || !_isInt(days)) _stop("this is too long for a Period")
+  Period(months.toInt, days.toInt)
+}
+
+// Measures time from its creation, with a clock that never jumps.
+class Stopwatch {
+  private mt _start = _clock_steady()
+  fn elapsed: Duration = _parts(_clock_steady() - _start, 1000000000L)
+
+  // Returns the time so far, and starts again from zero.
+  fn restart(): Duration = {
+    vl now = _clock_steady()
+    vl result = _parts(now - _start, 1000000000L)
+    _start = now
+    result
+  }
+}
+
+// Waits at least this long. Other programs can make it longer.
+fn sleep(duration: Duration): Unit = if (duration > Duration.zero) _clock_sleep(duration._seconds, duration._nanos)
+
+fn _clock_now(): Long = _native
+fn _clock_steady(): Long = _native
+private fn _clock_sleep(seconds: Long, nanoseconds: Int): Int = _native
+private fn _llvm_floor[T](x: T): T = _native
+private fn _llvm_round[T](x: T): T = _native

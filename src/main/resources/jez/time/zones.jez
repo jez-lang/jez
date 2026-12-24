@@ -1,0 +1,221 @@
+// The package 'jez.time': moments and time zones. The rules of the zones are in 'zones.c'.
+
+// A moment, the same for the whole world. It counts from 1970-01-01T00:00:00Z.
+record Instant(_seconds: Long, _nanos: Int) extends Ordered[Instant], _FromInstant[Duration] {
+  fn compare(other: Instant): Int =
+    if (_seconds < other._seconds) -1 else if (_seconds > other._seconds) 1 else _nanos - other._nanos
+
+  fn +(duration: Duration): Instant = _instant(_seconds + duration._seconds, _nanos.toLong + duration._nanos.toLong)
+
+  // Another Instant, or a Duration.
+  fn -[R](other: _FromInstant[R]): R = other._fromInstant(this)
+  fn _fromInstant(end: Instant): Duration = _duration(end._seconds - _seconds, (end._nanos - _nanos).toLong)
+
+  fn in(zone: Zone): Zoned = Zoned(this, zone, zone._offsetAt(_seconds))
+  fn utc: DateTime = _dateTimeAt(_seconds, _nanos)
+
+  // The last multiple of a length since 1970.
+  fn floor(step: Duration): Instant = {
+    if (!(step > Duration.zero)) _stop("the step must be longer than 0")
+    if (step._nanos == 0) Instant(_seconds - _floorMod(_seconds, step._seconds), 0)
+    else {
+      if (step._seconds > 0L && 1000000000 % step._nanos != 0) _stop("a step of more than a second must have whole seconds")
+      Instant(_seconds, _nanos - _nanos % step._nanos)
+    }
+  }
+
+  // Since 1970, rounded down.
+  fn toSeconds: Long = _seconds
+  fn toMillis: Long = _seconds * 1000L + (_nanos / 1000000).toLong
+
+  fn _write(name: String): Unit = printch("${_dateTimeText(utc, true)}Z")
+
+  object {
+    fn now(): Instant = {
+      vl nanos = _clock_now()
+      Instant(_floorDiv(nanos, 1000000000L), _floorMod(nanos, 1000000000L).toInt)
+    }
+    fn epoch: Instant = Instant(0L, 0)
+    fn ofSeconds(seconds: Long): Instant = _instant(seconds, 0L)
+    fn ofMillis(millis: Long): Instant = _instant(_floorDiv(millis, 1000L), _floorMod(millis, 1000L) * 1000000L)
+
+    // Any offset is fine, such as in '2026-12-24T18:30:00+01:00'.
+    fn parse(text: String): Result[Instant, Error] = _parsed(text, "", "Instant", Names()).flatMap(f => f.instant)
+  }
+}
+
+// 26 hours inside the years from -9999 to 9999, so that every zone can show every moment.
+private vl _first = -377705023200L
+private vl _last = 253402207199L
+
+private fn _instant(seconds: Long, nanos: Long): Instant = {
+  vl whole = seconds + _floorDiv(nanos, 1000000000L)
+  if (whole < _first || whole > _last) _stop("this moment is too close to the end of the years from -9999 to 9999, or outside of them")
+  Instant(whole, _floorMod(nanos, 1000000000L).toInt)
+}
+
+// The rules of a place, such as 'Europe/Warsaw', or a fixed offset, such as '+02:00'. '_file' is -1 for that.
+record Zone(name: String, _file: Int, _offset: Int) {
+  // How far clocks are ahead of UTC.
+  fn offset(at: Instant): Duration = Duration(_offsetAt(at._seconds).toLong, 0)
+  fn isSummerTime(at: Instant): Boolean = _file >= 0 && _zone_is_summer(_file, at._seconds)
+
+  // When clocks are turned next, if that is known.
+  fn nextChange(after: Instant): Instant+ =
+    if (_file < 0) None
+    else {
+      vl before = _zone_offset(_file, after._seconds)
+      mt end = _zone_end(_file, after._seconds)
+      // Some changes in the rules leave the offset as it is.
+      while (end <= _last && _zone_offset(_file, end) == before) end = _zone_end(_file, end)
+      if (end > _last) None else Some(Instant(end, 0))
+    }
+
+  fn _offsetAt(seconds: Long): Int = if (_file < 0) _offset else _zone_offset(_file, seconds)
+  fn _letters(seconds: Long): String = if (_file < 0) name else _zone_letters(_file, seconds)
+  fn _write(name: String): Unit = printch(this.name)
+
+  object {
+    fn _create(name: String): Zone = Zone.of(name) match {
+      case Ok(zone) => zone
+      case Err(e)   => _fail("${e.message}")
+    }
+    fn of(name: String): Result[Zone, Error] =
+      if (name == "UTC" || name == "Z") Ok(Zone.utc)
+      else if (name.startsWith("+") || name.startsWith("-")) {
+        vl from = _Reader(name)
+        vl offset = from.offset()
+        if (from.isRight && from.isDone) Ok(_fixedZone(offset)) else _wrong("'$name' is not an offset like +02:00")
+      } else {
+        vl file = _zone_find(name)
+        if (file < 0) _wrong("there is no time zone '$name'") else Ok(Zone(name, file, 0))
+      }
+    fn utc: Zone = Zone("UTC", -1, 0)
+
+    // The one that the computer is set to, or UTC if that is unknown.
+    fn system: Zone = Zone.of(_zone_system()).getOrElse(Zone.utc)
+    fn ofOffset(offset: Duration): Zone = {
+      if (offset.abs._seconds >= 64800L && offset.abs != Duration(64800L, 0) || offset._nanos != 0) _stop("an offset must have whole seconds and be at most 18 hours")
+      _fixedZone(offset._seconds.toInt)
+    }
+  }
+}
+
+fn _fixedZone(offset: Int): Zone = if (offset == 0) Zone.utc else Zone(_offsetText(offset), -1, offset)
+
+// A moment, as clocks in a time zone show it.
+record Zoned(instant: Instant, zone: Zone, _offset: Int) extends Ordered[Zoned], _FromZoned[Duration] {
+  // The same moment in two zones is not equal, so the zone decides then.
+  fn compare(other: Zoned): Int =
+    if (instant != other.instant) instant.compare(other.instant)
+    else if (_offset != other._offset) _offset - other._offset
+    else if (zone.name < other.zone.name) -1
+    else if (zone.name > other.zone.name) 1
+    else 0
+
+  fn dateTime: DateTime = _dateTimeAt(instant._seconds + _offset.toLong, instant._nanos)
+  fn date: Date = dateTime.date
+  fn time: Time = dateTime.time
+  fn offset: Duration = Duration(_offset.toLong, 0)
+  fn year: Int = date.year
+  fn month: Int = date.month
+  fn day: Int = date.day
+  fn hour: Int = time.hour
+  fn minute: Int = time.minute
+  fn second: Int = time.second
+  fn nanosecond: Int = instant._nanos
+  fn weekday: Weekday = date.weekday
+
+  // A Period moves the calendar, so the clocks show the same time after it. A Duration is exact.
+  fn +(length: _Length): Zoned = length._afterZoned(this)
+
+  // Another Zoned, a Duration or a Period.
+  fn -[R](other: _FromZoned[R]): R = other._fromZoned(this)
+  fn _fromZoned(end: Zoned): Duration = end.instant - instant
+
+  // The same moment in another zone.
+  fn in(zone: Zone): Zoned = instant.in(zone)
+  fn startOfDay: Zoned = _startOfDay(date, zone)
+
+  fn format(pattern: String, names: Names = Names()): String = _formatted(pattern, "Zoned", dateTime, Some(this), names)
+
+  // As in RFC 9557, such as '2026-12-24T18:30+01:00[Europe/Warsaw]'.
+  fn _write(name: String): Unit = {
+    printch(_dateTimeText(dateTime, false))
+    printch(if (zone._file < 0 && _offset == 0) "Z" else _offsetText(_offset))
+    if (zone._file >= 0) printch("[${zone.name}]")
+  }
+
+  object {
+    fn now(zone: Zone = Zone.system): Zoned = Instant.now().in(zone)
+    fn parse(text: String, pattern: String = "", names: Names = Names()): Result[Zoned, Error] = _parsed(text, pattern, "Zoned", names).flatMap(f => f.zoned)
+  }
+}
+
+// What a time on the clocks of a zone stands for. 'count' is how many moments there are.
+private record _Moments(count: Int, first: Long, last: Long)
+
+// Looks at each span of time with one offset that could contain the time. If
+// there is no moment, 'first' is that with the offset before the change, which
+// moves the time forward.
+private fn _momentsOf(local: Long, zone: Zone): _Moments =
+  if (zone._file < 0) _Moments(1, local - zone._offset.toLong, local - zone._offset.toLong)
+  else {
+    // No clock is more than 26 hours away from UTC.
+    vl limit = local + 93600L
+    mt count = 0
+    mt first = 0L
+    mt last = 0L
+    mt skipped = 0L
+    mt at = local - 93600L
+    while (at <= limit) {
+      vl offset = _zone_offset(zone._file, at).toLong
+      vl end = _zone_end(zone._file, at)
+      vl moment = local - offset
+      if (moment < end && moment >= _zone_start(zone._file, at)) {
+        if (count == 0) first = moment
+        last = moment
+        count += 1
+      }
+      if (end <= limit && moment >= end && local - _zone_offset(zone._file, end).toLong < end) skipped = moment
+      at = if (end > limit) limit + 1L else end
+    }
+    if (count == 0) _Moments(0, skipped, skipped) else _Moments(count, first, last)
+  }
+
+// Of two moments, 'preferred' chooses the one with this offset.
+fn _zonedAt(at: DateTime, zone: Zone, preferred: Int, later: Boolean): Zoned = {
+  vl found = _momentsOf(at._local, zone)
+  vl isLast = later || found.count > 1 && at._local - found.last == preferred.toLong
+  _instant(if (isLast) found.last else found.first, at.time.nanosecond.toLong).in(zone)
+}
+
+private fn _zonedExactly(at: DateTime, zone: Zone): Result[Zoned, Error] = {
+  vl found = _momentsOf(at._local, zone)
+  if (found.count == 1) Ok(_instant(found.first, at.time.nanosecond.toLong).in(zone))
+  else if (found.count == 0) _wrong("${_dateTimeText(at, false)} doesn't exist in ${zone.name}")
+  else _wrong("${_dateTimeText(at, false)} happens twice in ${zone.name}")
+}
+
+fn _startOfDay(date: Date, zone: Zone): Zoned = {
+  vl local = date._days.toLong * 86400L
+  vl found = _momentsOf(local, zone)
+  // If midnight is skipped, the day starts when the clocks change.
+  if (found.count > 0) _instant(found.first, 0L).in(zone) else _instant(_zone_start(zone._file, found.first), 0L).in(zone)
+}
+
+// A moment with an offset from a text, which has to fit the zone.
+fn _zonedWith(at: DateTime, offset: Int, zone: Zone): Result[Zoned, Error] = {
+  vl seconds = at._local - offset.toLong
+  if (seconds < _first || seconds > _last) _wrong("${_dateTimeText(at, false)}${_offsetText(offset)} is not in the years from -9999 to 9999")
+  else if (zone._offsetAt(seconds) != offset) _wrong("${_dateTimeText(at, false)} doesn't have the offset ${_offsetText(offset)} in ${zone.name}")
+  else Ok(Zoned(Instant(seconds, at.time.nanosecond), zone, offset))
+}
+
+private fn _zone_find(name: String): Int = _native
+private fn _zone_system(): String = _native
+private fn _zone_start(zone: Int, seconds: Long): Long = _native
+private fn _zone_end(zone: Int, seconds: Long): Long = _native
+private fn _zone_offset(zone: Int, seconds: Long): Int = _native
+private fn _zone_is_summer(zone: Int, seconds: Long): Boolean = _native
+private fn _zone_letters(zone: Int, seconds: Long): String = _native

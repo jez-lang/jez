@@ -1,0 +1,403 @@
+// The package 'jez.time': dates and times as text, in the forms of ISO 8601 and with patterns.
+
+// The words of a language for patterns.
+record Names(
+  months: Vector[String] = _english,
+  shortMonths: Vector[String] = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" "),
+  weekdays: Vector[String] = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split(" "),
+  shortWeekdays: Vector[String] = "Mon Tue Wed Thu Fri Sat Sun".split(" "),
+  halves: Vector[String] = "AM PM".split(" ")
+)
+
+// Writing
+
+private fn _yearText(year: Int): String = if (year < 0) "-${_padded((0 - year).toLong, 4)}" else _padded(year.toLong, 4)
+
+fn _dateText(date: Date): String = "${_yearText(date.year)}-${_padded(date.month.toLong, 2)}-${_padded(date.day.toLong, 2)}"
+
+fn _timeText(time: Time, hasSeconds: Boolean): String = {
+  vl start = "${_padded(time.hour.toLong, 2)}:${_padded(time.minute.toLong, 2)}"
+  if (time.second == 0 && time.nanosecond == 0 && !hasSeconds) start
+  else "$start:${_padded(time.second.toLong, 2)}${_fraction(time.nanosecond)}"
+}
+
+fn _dateTimeText(at: DateTime, hasSeconds: Boolean): String = "${_dateText(at.date)}T${_timeText(at.time, hasSeconds)}"
+
+fn _offsetText(offset: Int): String = _offsetWith(offset, ":", true)
+
+private fn _offsetWith(offset: Int, separator: String, hasMinutes: Boolean): String = {
+  vl size = if (offset < 0) 0 - offset else offset
+  mt result = "${if (offset < 0) "-" else "+"}${_padded((size / 3600).toLong, 2)}"
+  if (hasMinutes || size % 3600 != 0) result += "$separator${_padded((size / 60 % 60).toLong, 2)}"
+  if (size % 60 != 0) result += "$separator${_padded((size % 60).toLong, 2)}"
+  result
+}
+
+// Reading
+
+// Goes through a text. After the first thing that is wrong, 'isRight' is false and the results mean nothing.
+class _Reader(text: String) {
+  private vl characters = _charactersOf(text)
+  private mt at = 0
+  mt isRight = true
+
+  fn isDone: Boolean = at >= characters.size
+  fn isNext(c: Char): Boolean = at < characters.size && _get(characters, at) == c
+  fn isDigitNext: Boolean = at < characters.size && _get(characters, at) >= '0' && _get(characters, at) <= '9'
+  fn take(c: Char): Boolean = {
+    vl isHere = isNext(c)
+    if (isHere) at += 1
+    isHere
+  }
+  fn need(c: Char): Unit = if (!take(c)) isRight = false
+
+  // Takes a sign, and returns whether it is a minus.
+  fn sign(): Boolean = if (take('-')) true else {
+    take('+')
+    false
+  }
+
+  fn number(least: Int, most: Int): Long = {
+    mt result = 0L
+    mt count = 0
+    while (count < most && isDigitNext) {
+      result = result * 10L + (_get(characters, at).toInt - 48).toLong
+      at += 1
+      count += 1
+    }
+    if (count < least) isRight = false
+    result
+  }
+  fn two(): Int = number(2, 2).toInt
+
+  // The nanoseconds after a point or a comma.
+  fn fraction(): Int = {
+    at += 1
+    vl start = at
+    mt result = number(1, 9)
+    for (i : at - start until 9) result *= 10L
+    if (isDigitNext) isRight = false
+    result.toInt
+  }
+
+  // '+02:00', '+0200' or '+02', perhaps with seconds.
+  fn offset(): Int = {
+    if (!isNext('+') && !isNext('-')) isRight = false
+    vl isMinus = sign()
+    vl hours = two()
+    mt minutes = 0
+    mt seconds = 0
+    vl hasColon = take(':')
+    if (hasColon || isDigitNext) {
+      minutes = two()
+      if (if (hasColon) take(':') else isDigitNext) seconds = two()
+    }
+    vl result = hours * 3600 + minutes * 60 + seconds
+    if (minutes > 59 || seconds > 59 || result > 64800) isRight = false
+    if (isMinus) 0 - result else result
+  }
+
+  // Everything before a character.
+  fn until(c: Char): String = {
+    mt result = ""
+    while (!isDone && !isNext(c)) {
+      result += "${_get(characters, at)}"
+      at += 1
+    }
+    result
+  }
+
+  // The name of a zone, in a pattern.
+  fn zoneName(): String = {
+    mt result = ""
+    while (at < characters.size && _isInZone(_get(characters, at))) {
+      result += "${_get(characters, at)}"
+      at += 1
+    }
+    result
+  }
+
+  // The position of the longest name that comes next.
+  fn oneOf(names: Vector[String]): Int = {
+    mt found = -1
+    mt longest = 0
+    for ((name, i) : names.zipWithIndex) if (name.size > longest && startsWith(name)) {
+      found = i
+      longest = name.size
+    }
+    if (found < 0) isRight = false
+    at += longest
+    found
+  }
+  private fn startsWith(name: String): Boolean = {
+    mt place = at
+    mt isSame = true
+    for (c : name) {
+      if (place >= characters.size || _get(characters, place) != c) isSame = false
+      place += 1
+    }
+    isSame
+  }
+}
+
+private fn _isInZone(c: Char): Boolean = c.isLetter || c.isDigit || c == '_' || c == '/' || c == '+' || c == '-' || c == ':'
+
+// What was read from a text.
+class _Found(text: String) {
+  mt year = 0
+  mt month = 1
+  mt day = 1
+  mt hour = 0
+  mt minute = 0
+  mt second = 0
+  mt nanosecond = 0
+  mt weekday = 0 // or 0 if there was none
+  mt half = -1 // 0 for the morning, 1 for the afternoon
+  mt offset = 0
+  mt hasOffset = false
+  mt isUtc = false
+  mt zone = ""
+
+  fn date: Result[Date, Error] = _named(Date.of(year, month, day)).flatMap(found =>
+    if (weekday == 0 || found.weekday.number == weekday) Ok(found)
+    else _wrong("'$text' has the wrong weekday, because ${_dateText(found)} is a ${found.weekday}")
+  )
+  fn time: Result[Time, Error] = {
+    vl isHalf = half >= 0
+    if (isHalf && (hour < 1 || hour > 12)) _wrong("'$text' is wrong: there is no hour $hour with a half of the day")
+    // Computers don't count leap seconds, so they become the second before.
+    else _named(Time.of(if (isHalf) hour % 12 + half * 12 else hour, minute, if (second == 60) 59 else second, nanosecond))
+  }
+  fn dateTime: Result[DateTime, Error] = date.flatMap(d => time.map(t => DateTime(d, t)))
+  fn instant: Result[Instant, Error] = dateTime.flatMap(at => _named(_zonedWith(at, offset, _fixedZone(offset))).map(found => found.instant))
+  fn zoned: Result[Zoned, Error] = dateTime.flatMap(at =>
+    if (zone.isEmpty) _named(_zonedWith(at, offset, _fixedZone(offset)))
+    else _named(Zone.of(zone)).flatMap(found =>
+      // 'Z' only says which moment it is, and nothing about the clocks there.
+      if (isUtc) _named(_zonedWith(at, 0, Zone.utc)).map(moment => moment.in(found))
+      else if (hasOffset) _named(_zonedWith(at, offset, found))
+      else Ok(at.in(found))
+    )
+  )
+
+  // Puts the text in front of an error.
+  private fn _named[T](result: Result[T, Error]): Result[T, Error] = result match {
+    case Ok(value) => Ok(value)
+    case Err(e)    => _wrong("'$text' is wrong: ${e.message}")
+  }
+}
+
+private fn _hasDate(kind: String): Boolean = kind != "Time"
+private fn _hasTime(kind: String): Boolean = kind != "Date"
+private fn _hasZone(kind: String): Boolean = kind == "Zoned" || kind == "Instant"
+
+private fn _example(kind: String): String =
+  if (kind == "Date") "a date like 2026-12-24"
+  else if (kind == "Time") "a time like 18:30"
+  else if (kind == "DateTime") "a date and time like 2026-12-24T18:30"
+  else if (kind == "Instant") "a moment like 2026-12-24T17:30:00Z"
+  else "a zoned time like 2026-12-24T18:30+01:00[Europe/Warsaw]"
+
+fn _parsed(text: String, pattern: String, kind: String, names: Names): Result[_Found, Error] = {
+  vl from = _Reader(text)
+  vl result = _Found(text)
+  if (pattern.isEmpty) _readIso(from, kind, result)
+  else {
+    vl problem = _patternProblem(pattern, kind, true)
+    if (problem.nonEmpty) _stop(problem)
+    _readWith(from, pattern, names, result)
+  }
+  if (from.isRight && from.isDone) Ok(result)
+  else if (pattern.isEmpty) _wrong("'$text' is not ${_example(kind)}")
+  else _wrong("'$text' doesn't fit the pattern '$pattern'")
+}
+
+private fn _readIso(from: _Reader, kind: String, result: _Found): Unit = {
+  if (_hasDate(kind)) {
+    vl isMinus = from.sign()
+    vl year = from.number(4, 4).toInt
+    result.year = if (isMinus) 0 - year else year
+    from.need('-')
+    result.month = from.two()
+    from.need('-')
+    result.day = from.two()
+    if (_hasTime(kind) && !from.take('T') && !from.take('t')) from.need(' ')
+  }
+  if (_hasTime(kind)) {
+    result.hour = from.two()
+    from.need(':')
+    result.minute = from.two()
+    if (from.take(':')) {
+      result.second = from.two()
+      if (from.isNext('.') || from.isNext(',')) result.nanosecond = from.fraction()
+    }
+  }
+  if (_hasZone(kind)) {
+    if (from.take('Z') || from.take('z')) {
+      result.isUtc = true
+      result.hasOffset = true
+    } else if (kind == "Instant" || !from.isNext('[')) {
+      result.offset = from.offset()
+      result.hasOffset = true
+    }
+    if (kind == "Zoned" && from.take('[')) {
+      result.zone = from.until(']')
+      if (result.zone.isEmpty) from.isRight = false
+      from.need(']')
+    }
+  }
+}
+
+// Patterns
+
+private record _Piece(letter: Char, size: Int, text: String) // a text has the letter ' '
+
+// The pieces of a pattern. A quote that isn't closed gives a piece with the letter '''.
+private fn _piecesOf(pattern: String): Vector[_Piece] = {
+  vl all = _charactersOf(pattern)
+  mt result = _room[_Piece](8)
+  mt i = 0
+  while (i < all.size) {
+    vl c = _get(all, i)
+    if (c == '\'') {
+      i += 1
+      if (i < all.size && _get(all, i) == '\'') {
+        _push(result, _Piece(' ', 0, "'"))
+        i += 1
+      } else {
+        mt text = ""
+        mt isOpen = true
+        while (isOpen && i < all.size) {
+          if (_get(all, i) != '\'') text += "${_get(all, i)}"
+          else if (i + 1 < all.size && _get(all, i + 1) == '\'') {
+            text += "'"
+            i += 1
+          } else isOpen = false
+          i += 1
+        }
+        _push(result, _Piece(if (isOpen) '\'' else ' ', 0, text))
+      }
+    } else if (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+      vl start = i
+      while (i < all.size && _get(all, i) == c) i += 1
+      _push(result, _Piece(c, i - start, ""))
+    } else {
+      _push(result, _Piece(' ', 0, "$c"))
+      i += 1
+    }
+  }
+  Vector(result)
+}
+
+// What is wrong with a pattern, or an empty text. 'Patterns.scala' finds the same in written patterns.
+private fn _patternProblem(pattern: String, kind: String, reads: Boolean): String = {
+  vl pieces = _piecesOf(pattern)
+  mt problem = ""
+  for (piece : pieces) if (problem.isEmpty) problem = _pieceProblem(piece, kind, reads)
+  _missingProblem(pieces, kind, reads, problem)
+}
+
+private fn _missingProblem(pieces: Vector[_Piece], kind: String, reads: Boolean, problem: String): String = {
+  vl has = (letters: String) => pieces.exists(piece => piece.letter != ' ' && letters.contains("${piece.letter}"))
+  if (problem.nonEmpty || !reads) problem
+  else if (_hasDate(kind) && !has("y")) "a $kind can't be read without a year"
+  else if (_hasDate(kind) && !has("M")) "a $kind can't be read without a month"
+  else if (_hasDate(kind) && !has("d")) "a $kind can't be read without a day"
+  else if (_hasTime(kind) && !has("Hh")) "a $kind can't be read without an hour"
+  else if (has("h") && !has("a")) "'h' can't be read without 'a'"
+  else if (has("H") && has("ha")) "'H' doesn't go with 'h' or 'a'"
+  else if (_hasZone(kind) && !has("xXV")) "a $kind can't be read without an offset or a zone"
+  else ""
+}
+
+private fn _pieceProblem(piece: _Piece, kind: String, reads: Boolean): String = {
+  vl letter = piece.letter
+  mt written = ""
+  for (i : 0 until piece.size) written += "$letter"
+  vl inDate = "yMdE".contains("$letter")
+  vl inTime = "HhmsSa".contains("$letter")
+  vl inZone = "xXVz".contains("$letter")
+  if (letter == ' ') ""
+  else if (letter == '\'') "a single quote in this pattern isn't closed"
+  else if (!inDate && !inTime && !inZone) {
+    vl advice = if (letter == 'Y' || letter == 'u') "Write 'y' for the year" else if (letter == 'D') "Write 'd' for the day" else "Put text in single quotes"
+    "'$letter' has no meaning in a pattern. $advice"
+  }
+  else if (inDate && !_hasDate(kind) || inTime && !_hasTime(kind) || inZone && !_hasZone(kind)) "a $kind has no '$written'"
+  else if (piece.size > _mostLetters(letter) || letter == 'y' && piece.size == 3 || letter == 'V' && piece.size == 1) "'$written' has no meaning in a pattern"
+  else if (reads && letter == 'z') "'z' can't be read, because such names are not unique"
+  else ""
+}
+
+private fn _mostLetters(letter: Char): Int =
+  if (letter == 'S') 9 else if (letter == 'y' || letter == 'M' || letter == 'E') 4 else if (letter == 'x' || letter == 'X') 3 else if (letter == 'a' || letter == 'z') 1 else 2
+
+fn _formatted(pattern: String, kind: String, at: DateTime, zoned: Zoned+, names: Names): String = {
+  vl problem = _patternProblem(pattern, kind, false)
+  if (problem.nonEmpty) _stop(problem)
+  mt result = ""
+  for (piece : _piecesOf(pattern)) result += _pieceText(piece, at, zoned, names)
+  result
+}
+
+private fn _pieceText(piece: _Piece, at: DateTime, zoned: Zoned+, names: Names): String = {
+  vl size = piece.size
+  vl c = piece.letter
+  vl number = (value: Int) => _padded(value.toLong, size)
+  if (c == ' ') piece.text
+  else if (c == 'y') {
+    if (size == 2) number(_floorMod(at.year.toLong, 100L).toInt) else if (size == 4) _yearText(at.year) else "${at.year}"
+  }
+  else if (c == 'M') {
+    if (size == 4) names.months[at.month - 1] else if (size == 3) names.shortMonths[at.month - 1] else number(at.month)
+  }
+  else if (c == 'd') number(at.day)
+  else if (c == 'E') (if (size == 4) names.weekdays else names.shortWeekdays)[at.weekday.number - 1]
+  else if (c == 'H') number(at.hour)
+  else if (c == 'h') number((at.hour + 11) % 12 + 1)
+  else if (c == 'm') number(at.minute)
+  else if (c == 's') number(at.second)
+  else if (c == 'S') _padded(at.nanosecond.toLong, 9).take(size)
+  else if (c == 'a') names.halves[at.hour / 12]
+  else zoned match {
+    case Some(moment) =>
+      if (c == 'V') moment.zone.name
+      else if (c == 'z') moment.zone._letters(moment.instant._seconds)
+      else if (c == 'X' && moment._offset == 0) "Z"
+      else _offsetWith(moment._offset, if (size == 3) ":" else "", size > 1)
+    case None => ""
+  }
+}
+
+private fn _readWith(from: _Reader, pattern: String, names: Names, result: _Found): Unit =
+  for (piece : _piecesOf(pattern)) {
+    vl size = piece.size
+    vl c = piece.letter
+    vl number = () => from.number(size, 2).toInt
+    if (c == ' ') for (letter : piece.text) from.need(letter)
+    else if (c == 'y') {
+      if (size == 2) result.year = 2000 + from.two()
+      else {
+        vl isMinus = from.sign()
+        vl year = from.number(size, 4).toInt
+        result.year = if (isMinus) 0 - year else year
+      }
+    }
+    else if (c == 'M') result.month = if (size == 4) from.oneOf(names.months) + 1 else if (size == 3) from.oneOf(names.shortMonths) + 1 else number()
+    else if (c == 'd') result.day = number()
+    else if (c == 'E') result.weekday = from.oneOf(if (size == 4) names.weekdays else names.shortWeekdays) + 1
+    else if (c == 'H' || c == 'h') result.hour = number()
+    else if (c == 'm') result.minute = number()
+    else if (c == 's') result.second = number()
+    else if (c == 'S') {
+      mt digits = from.number(size, size)
+      for (i : size until 9) digits *= 10L
+      result.nanosecond = digits.toInt
+    }
+    else if (c == 'a') result.half = from.oneOf(names.halves)
+    else if (c == 'V') result.zone = from.zoneName()
+    else {
+      if (c == 'X' && from.take('Z')) result.isUtc = true else result.offset = from.offset()
+      result.hasOffset = true
+    }
+  }

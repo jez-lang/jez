@@ -12,6 +12,7 @@ export default defineConfig({
   // GitHub Pages serves the site from here, so links in the pages start with `/jez/`.
   site: 'https://miloszszymczak.github.io',
   base: '/jez',
+  redirects: { '/library/time-random-math': '/jez/library/random-math/' },
   integrations: [
     starlight({
       title: 'jez',
@@ -50,7 +51,8 @@ export default defineConfig({
             'library/datasets',
             'library/files',
             { slug: 'library/concurrency', badge: planned },
-            'library/time-random-math',
+            'library/time',
+            'library/random-math',
           ],
         },
       ],

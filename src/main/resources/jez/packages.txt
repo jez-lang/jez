@@ -19,3 +19,7 @@ jez.math math.jez
 jez.math.precise precise.jez
 jez.math.vector vector.jez
 jez.random random.jez
+jez.time time/lengths.jez
+jez.time time/dates.jez
+jez.time time/zones.jez
+jez.time time/texts.jez

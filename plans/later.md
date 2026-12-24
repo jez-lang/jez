@@ -31,7 +31,7 @@ Estimates in little memory, for data that is too large to keep. The best next li
 
 ## 3. Time series (D02)
 
-- **Needs first:** `Time` and `Duration`, which are decided but not built.
+- `jez.time` is built, so this can start. The columns of a `Dataset` would have to hold its types.
 - `lag`, `lead` and windows in `Dataset` already cover shifts, differences and running sums.
 - What is left fits better as steps of `Dataset` than as a new type: a join with the closest earlier row, groups by time interval, and filling gaps.
 

@@ -598,7 +598,10 @@ private final class Bodies(
         val tpe = typer.valueType(value, expr.span)
         Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadValue(value, tpe))
       }
-      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported)).map(data => Meaning.Create(data.cases.head))
+      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported)).map { data =>
+        // Some types of the library check what a program creates.
+        data.companion.get("_create").filter(_ => !typer.isLibrary && data.isLibrary).fold(Meaning.Create(data.cases.head))(Meaning.Function(_, None, isExact = false))
+      }
       def collection = types.get(name).filter(data => (DataType.writable(data) || (data eq DataType.MtPriorityQueue)) && !typer.isLibrary).map(Meaning.NewCollection(_))
       def isOwnCase = types.values.exists(data => data.isEnum && !data.isLibrary && data.findCase(name).isDefined)
       def libraryCase =
@@ -621,7 +624,7 @@ private final class Bodies(
     case syntax.Expr.Select(target @ syntax.Expr.Name(typeName), name) if isTypeName(typeName, scope) =>
       val data = types(typeName)
       val dataCase = if data.isEnum then data.findCase(name) else None
-      dataCase.map(Meaning.Create(_)).orElse(data.companion.get(name).map(Meaning.Function(_, None, isExact = false))).getOrElse {
+      dataCase.map(Meaning.Create(_)).orElse(data.companion.get(name).filter(_ => !isHidden(data, name)).map(Meaning.Function(_, None, isExact = false))).getOrElse {
         Meaning.Value(invalid(s"'$typeName' has no '$name'", expr.span))
       }
 
@@ -1367,7 +1370,9 @@ private final class Bodies(
     useHint(function.result.replace(replacements), hint)
     val paramTypes = function.parameters.map(_.variable.tpe.replace(replacements))
     val typedArgs = args.fold(Nil)(arguments(methodName(function), function.parameters, paramTypes, _, Some(methodName(function)), span, scope))
-    if function.isLibrary && !typer.isLibrary then checkLibraryCall(function, replacements, span)
+    if function.isLibrary && !typer.isLibrary then
+      checkLibraryCall(function, replacements, span)
+      checkPattern(function, args.getOrElse(Nil))
     val call = Expr.Call(function, typeArgs, receiver, typedArgs, isExact)(span)
     if function.isLibrary && !typer.isLibrary then lazily(merged(call)) else call
 
@@ -1412,6 +1417,7 @@ private final class Bodies(
     else if function.name.startsWith("_sorted") then "sorted"
     else if function.name == "_joinedBy" then "join"
     else if function.name.startsWith("_queue") then DataType.MtPriorityQueue.name
+    else if function.name == "_create" then function.owner.fold(function.name)(_.name)
     else function.name
 
   private def collectionMethod(name: String): Signature = DataType.Collection.methods(name)
@@ -1438,6 +1444,19 @@ private final class Bodies(
           case "contains" | "indexOf" if Members.holdsFunction(tpe)                      => errors.report("functions can't be compared", span)
           case _                                                                         => ()
     }
+
+  /** Checks a pattern for dates and times that is written in the call. */
+  private def checkPattern(function: Signature, args: List[syntax.Argument]): Unit =
+    for
+      owner <- function.owner if owner.origin == "jez.time" && (function.name == "format" || function.name == "parse")
+      place = function.parameters.indexWhere(_.name == "pattern") if place >= 0
+      argument <- args.find(_.name.contains("pattern")).orElse(args.lift(place).filter(_.name.isEmpty))
+    do
+      argument.value match
+        case text @ syntax.Expr.Text(parts) if parts.nonEmpty && parts.forall(_.isInstanceOf[syntax.TextPiece.Characters]) =>
+          val pattern = parts.collect { case syntax.TextPiece.Characters(value) => value }.mkString
+          Patterns.problem(pattern, owner.name, reads = function.name == "parse").foreach(errors.report(_, text.span))
+        case _ => ()
 
   /** Whether values of the type have an order. */
   private[typed] def isOrdered(tpe: Type): Boolean = tpe.known match

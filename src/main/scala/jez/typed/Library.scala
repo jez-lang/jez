@@ -81,6 +81,9 @@ final class Stops private[typed] (signatures: List[Signature]):
 
   def canStop(function: Signature): Boolean = function.isLibrary && Library.synchronized(decide(function))
 
+  /** Whether a trait's method can stop the program for some type of the library that extends the trait. */
+  def canStopBehind(method: Signature): Boolean = Library.synchronized((method :: behind(method)).exists(canStop))
+
   /** Whether creating an object can stop the program. */
   def canStop(definition: DataType): Boolean = definition.isLibrary && Library.synchronized(decide(definition))
 

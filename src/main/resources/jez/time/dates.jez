@@ -1,0 +1,282 @@
+// The package 'jez.time': dates and times without a time zone.
+//
+// 'Date(...)' in a program calls '_create', which checks the numbers. In the
+// library it creates the record at once.
+
+enum Weekday extends Ordered[Weekday] {
+  case Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday
+
+  // From 1 for Monday to 7 for Sunday, as in ISO 8601.
+  fn number: Int = this match {
+    case Weekday.Monday    => 1
+    case Weekday.Tuesday   => 2
+    case Weekday.Wednesday => 3
+    case Weekday.Thursday  => 4
+    case Weekday.Friday    => 5
+    case Weekday.Saturday  => 6
+    case Weekday.Sunday    => 7
+  }
+  fn isWeekend: Boolean = number > 5
+  fn compare(other: Weekday): Int = number - other.number
+}
+
+private fn _weekday(number: Int): Weekday =
+  if (number == 1) Weekday.Monday
+  else if (number == 2) Weekday.Tuesday
+  else if (number == 3) Weekday.Wednesday
+  else if (number == 4) Weekday.Thursday
+  else if (number == 5) Weekday.Friday
+  else if (number == 6) Weekday.Saturday
+  else Weekday.Sunday
+
+// A day of the calendar that is used today, also for the time before it was introduced.
+record Date(year: Int, month: Int, day: Int) extends Ordered[Date] {
+  fn compare(other: Date): Int =
+    if (year != other.year) year - other.year else if (month != other.month) month - other.month else day - other.day
+
+  // Months come first. A day that the month doesn't have becomes its last one.
+  fn +(period: Period): Date = {
+    vl months = year.toLong * 12L + (month - 1).toLong + period._months.toLong
+    vl newYear = _floorDiv(months, 12L)
+    _checkYear(newYear)
+    vl moved = _dateIn(newYear.toInt, _floorMod(months, 12L).toInt + 1, day)
+    if (period._days == 0) moved else _dateAt(moved._days.toLong + period._days.toLong)
+  }
+  fn -(period: Period): Date = this + -period
+
+  // What has to be added to this to get the other date.
+  fn until(end: Date): Period = {
+    vl months = (end.year * 12 + end.month) - (year * 12 + month)
+    if (months > 0 && end.day < day) {
+      vl start = this + Period(months - 1, 0)
+      Period(months - 1, end._days - start._days)
+    } else if (months < 0 && end.day > day) {
+      vl start = this + Period(months + 1, 0)
+      Period(months + 1, end._days - start._days)
+    } else {
+      vl start = this + Period(months, 0)
+      Period(months, end._days - start._days)
+    }
+  }
+  fn daysUntil(end: Date): Int = end._days - _days
+
+  // Every date from this one to the last one before 'end'.
+  fn datesUntil(end: Date): Vector[Date] = {
+    vl first = _days
+    for (i : 0 until daysUntil(end)) yield _rawDate(first + i)
+  }
+
+  fn weekday: Weekday = _weekday(_floorMod(_days.toLong + 3L, 7L).toInt + 1)
+  fn dayOfYear: Int = _days - _daysOf(year, 1, 1) + 1
+  fn isLeapYear: Boolean = _isLeap(year)
+  fn daysInMonth: Int = _monthSize(year, month)
+
+  // Weeks start on Monday. The first one of a year has its first Thursday, so
+  // the days around New Year can belong to a week of another year.
+  fn week: Int = (_thursday.dayOfYear - 1) / 7 + 1
+  fn weekYear: Int = _thursday.year
+  private fn _thursday: Date = _rawDate(_days + 4 - weekday.number)
+
+  fn withYear(year: Int): Date = {
+    _checkYear(year.toLong)
+    _dateIn(year, month, day)
+  }
+  fn withMonth(month: Int): Date = {
+    if (month < 1 || month > 12) _stop("there is no month $month")
+    _dateIn(year, month, day)
+  }
+  fn withDay(day: Int): Date = _checkedDate(year, month, day)
+  fn firstOfMonth: Date = Date(year, month, 1)
+  fn lastOfMonth: Date = Date(year, month, daysInMonth)
+
+  // The closest one after or before this day.
+  fn next(weekday: Weekday): Date = _dateAt(_days.toLong + _floorMod((weekday.number - this.weekday.number - 1).toLong, 7L) + 1L)
+  fn previous(weekday: Weekday): Date = _dateAt(_days.toLong - _floorMod((this.weekday.number - weekday.number - 1).toLong, 7L) - 1L)
+
+  fn at(time: Time): DateTime = DateTime(this, time)
+
+  // The first moment of the day, which is not midnight if the clocks change then.
+  fn startIn(zone: Zone): Zoned = _startOfDay(this, zone)
+
+  fn format(pattern: String, names: Names = Names()): String = _formatted(pattern, "Date", at(Time(0, 0, 0, 0)), None, names)
+
+  // Days since 1970-01-01.
+  fn _days: Int = _daysOf(year, month, day)
+  fn _write(name: String): Unit = printch(_dateText(this))
+
+  object {
+    fn _create(year: Int, month: Int, day: Int): Date = _checkedDate(year, month, day)
+    fn of(year: Int, month: Int, day: Int): Result[Date, Error] = {
+      vl problem = _dateProblem(year, month, day)
+      if (problem.isEmpty) Ok(Date(year, month, day)) else _wrong(problem)
+    }
+    fn today(zone: Zone = Zone.system): Date = Instant.now().in(zone).date
+    fn parse(text: String, pattern: String = "", names: Names = Names()): Result[Date, Error] = _parsed(text, pattern, "Date", names).flatMap(f => f.date)
+  }
+}
+
+private fn _isLeap(year: Int): Boolean = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+
+private fn _monthSize(year: Int, month: Int): Int =
+  if (month == 2) (if (_isLeap(year)) 29 else 28)
+  else if (month == 4 || month == 6 || month == 9 || month == 11) 30
+  else 31
+
+vl _english = "January February March April May June July August September October November December".split(" ")
+
+fn _dateProblem(year: Int, month: Int, day: Int): String =
+  if (year < -9999 || year > 9999) "the year $year is not from -9999 to 9999"
+  else if (month < 1 || month > 12) "there is no month $month"
+  else if (day < 1) "there is no day $day"
+  else if (day > _monthSize(year, month)) "${_english[month - 1]} $year has ${_monthSize(year, month)} days, not $day"
+  else ""
+
+private fn _checkedDate(year: Int, month: Int, day: Int): Date = {
+  vl problem = _dateProblem(year, month, day)
+  if (problem.nonEmpty) _stop(problem)
+  Date(year, month, day)
+}
+
+private fn _checkYear(year: Long): Unit = if (year < -9999L || year > 9999L) _stop("the year $year is not from -9999 to 9999")
+
+// A day that the month doesn't have becomes its last one.
+private fn _dateIn(year: Int, month: Int, day: Int): Date = {
+  vl size = _monthSize(year, month)
+  Date(year, month, if (day > size) size else day)
+}
+
+// These two count years from March, so that a leap day is the last one, in eras
+// of 400 years, which all have the same number of days. The method is that of Howard Hinnant.
+fn _daysOf(year: Int, month: Int, day: Int): Int = {
+  vl y = (if (month <= 2) year - 1 else year).toLong
+  vl era = _floorDiv(y, 400L)
+  vl ofEra = y - era * 400L
+  vl ofYear = ((153 * (if (month > 2) month - 3 else month + 9) + 2) / 5 + day - 1).toLong
+  (era * 146097L + ofEra * 365L + ofEra / 4L - ofEra / 100L + ofYear - 719468L).toInt
+}
+
+private fn _rawDate(days: Int): Date = {
+  vl shifted = days.toLong + 719468L
+  vl era = _floorDiv(shifted, 146097L)
+  vl dayOfEra = shifted - era * 146097L
+  vl yearOfEra = (dayOfEra - dayOfEra / 1460L + dayOfEra / 36524L - dayOfEra / 146096L) / 365L
+  vl dayOfYear = dayOfEra - (365L * yearOfEra + yearOfEra / 4L - yearOfEra / 100L)
+  vl fromMarch = (5L * dayOfYear + 2L) / 153L
+  vl month = (if (fromMarch < 10L) fromMarch + 3L else fromMarch - 9L).toInt
+  vl year = (yearOfEra + era * 400L).toInt
+  Date(if (month <= 2) year + 1 else year, month, (dayOfYear - (153L * fromMarch + 2L) / 5L + 1L).toInt)
+}
+
+// The days from the first year to the last one.
+fn _dateAt(days: Long): Date = {
+  if (days < -4371587L || days > 2932896L) _stop("this date is not in the years from -9999 to 9999")
+  _rawDate(days.toInt)
+}
+
+// A time of day, up to a nanosecond.
+record Time(hour: Int, minute: Int, second: Int, nanosecond: Int) extends Ordered[Time], _FromTime[Duration] {
+  fn compare(other: Time): Int = if (_seconds != other._seconds) _seconds - other._seconds else nanosecond - other.nanosecond
+
+  // Goes on from midnight.
+  fn +(duration: Duration): Time = {
+    vl nanos = nanosecond.toLong + duration._nanos.toLong
+    _timeAt(_floorMod(_seconds.toLong + duration._seconds % 86400L + nanos / 1000000000L, 86400L).toInt, (nanos % 1000000000L).toInt)
+  }
+
+  // Another time, or a Duration.
+  fn -[R](other: _FromTime[R]): R = other._fromTime(this)
+  fn _fromTime(end: Time): Duration = _duration((end._seconds - _seconds).toLong, (end.nanosecond - nanosecond).toLong)
+
+  fn withHour(hour: Int): Time = _checkedTime(hour, minute, second, nanosecond)
+  fn withMinute(minute: Int): Time = _checkedTime(hour, minute, second, nanosecond)
+  fn withSecond(second: Int): Time = _checkedTime(hour, minute, second, nanosecond)
+  fn withNanosecond(nanosecond: Int): Time = _checkedTime(hour, minute, second, nanosecond)
+
+  // The last multiple of a length since midnight, such as the quarter of an hour in which this is.
+  fn floor(step: Duration): Time = {
+    if (!(step > Duration.zero) || step._seconds > 86400L) _stop("the step must be longer than 0 and at most 24 hours")
+    vl nanos = _seconds.toLong * 1000000000L + nanosecond.toLong
+    vl result = nanos - nanos % step.toNanos
+    _timeAt((result / 1000000000L).toInt, (result % 1000000000L).toInt)
+  }
+
+  fn format(pattern: String, names: Names = Names()): String = _formatted(pattern, "Time", DateTime(Date(1970, 1, 1), this), None, names)
+
+  fn _seconds: Int = hour * 3600 + minute * 60 + second
+  fn _write(name: String): Unit = printch(_timeText(this, false))
+
+  object {
+    fn _create(hour: Int, minute: Int, second: Int = 0, nanosecond: Int = 0): Time = _checkedTime(hour, minute, second, nanosecond)
+    fn of(hour: Int, minute: Int, second: Int = 0, nanosecond: Int = 0): Result[Time, Error] = {
+      vl problem = _timeProblem(hour, minute, second, nanosecond)
+      if (problem.isEmpty) Ok(Time(hour, minute, second, nanosecond)) else _wrong(problem)
+    }
+    fn midnight: Time = Time(0, 0, 0, 0)
+    fn noon: Time = Time(12, 0, 0, 0)
+    fn parse(text: String, pattern: String = "", names: Names = Names()): Result[Time, Error] = _parsed(text, pattern, "Time", names).flatMap(f => f.time)
+  }
+}
+
+private fn _timeProblem(hour: Int, minute: Int, second: Int, nanosecond: Int): String =
+  if (hour < 0 || hour > 23) "there is no hour $hour"
+  else if (minute < 0 || minute > 59) "there is no minute $minute"
+  else if (second < 0 || second > 59) "there is no second $second"
+  else if (nanosecond < 0 || nanosecond > 999999999) "there is no nanosecond $nanosecond"
+  else ""
+
+private fn _checkedTime(hour: Int, minute: Int, second: Int, nanosecond: Int): Time = {
+  vl problem = _timeProblem(hour, minute, second, nanosecond)
+  if (problem.nonEmpty) _stop(problem)
+  Time(hour, minute, second, nanosecond)
+}
+
+private fn _timeAt(seconds: Int, nanos: Int): Time = Time(seconds / 3600, seconds / 60 % 60, seconds % 60, nanos)
+
+// What a calendar and a clock on the wall show. Without a zone, it is no certain moment.
+record DateTime(date: Date, time: Time) extends Ordered[DateTime], _FromDateTime[Duration] {
+  fn compare(other: DateTime): Int = if (date != other.date) date.compare(other.date) else time.compare(other.time)
+
+  fn year: Int = date.year
+  fn month: Int = date.month
+  fn day: Int = date.day
+  fn hour: Int = time.hour
+  fn minute: Int = time.minute
+  fn second: Int = time.second
+  fn nanosecond: Int = time.nanosecond
+  fn weekday: Weekday = date.weekday
+
+  // A Duration or a Period.
+  fn +(length: _Length): DateTime = length._after(this)
+
+  // Another DateTime, a Duration or a Period.
+  fn -[R](other: _FromDateTime[R]): R = other._fromDateTime(this)
+  fn _fromDateTime(end: DateTime): Duration = _duration(end._local - _local, (end.time.nanosecond - time.nanosecond).toLong)
+
+  fn floor(step: Duration): DateTime = DateTime(date, time.floor(step))
+
+  // The moment at which clocks in the zone show this. When they are turned
+  // back, that happens twice. When they are turned forward, some times don't
+  // exist, and move forward too.
+  fn in(zone: Zone, later: Boolean = false): Zoned = _zonedAt(this, zone, -1, later)
+
+  // An error if there isn't exactly one such moment.
+  fn inExactly(zone: Zone): Result[Zoned, Error] = _zonedExactly(this, zone)
+
+  fn format(pattern: String, names: Names = Names()): String = _formatted(pattern, "DateTime", this, None, names)
+
+  // The seconds since 1970, as if it was in UTC.
+  fn _local: Long = date._days.toLong * 86400L + time._seconds.toLong
+  fn _write(name: String): Unit = printch(_dateTimeText(this, false))
+
+  object {
+    fn now(zone: Zone = Zone.system): DateTime = Instant.now().in(zone).dateTime
+    fn parse(text: String, pattern: String = "", names: Names = Names()): Result[DateTime, Error] = _parsed(text, pattern, "DateTime", names).flatMap(f => f.dateTime)
+  }
+}
+
+fn _dateTimeAt(local: Long, nanos: Int): DateTime = DateTime(_rawDate(_floorDiv(local, 86400L).toInt), _timeAt(_floorMod(local, 86400L).toInt, nanos))
+
+fn _checkedDateTimeAt(local: Long, nanos: Long): DateTime = {
+  vl seconds = local + _floorDiv(nanos, 1000000000L)
+  DateTime(_dateAt(_floorDiv(seconds, 86400L)), _timeAt(_floorMod(seconds, 86400L).toInt, _floorMod(nanos, 1000000000L).toInt))
+}

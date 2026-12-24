@@ -16,8 +16,11 @@
 #include <unistd.h>
 
 // Where the functions below write to: the standard output, or the text that is
-// being put together between `jez_begin_text` and `jez_end_text`.
+// being put together between `jez_begin_text` and `jez_end_text`. A value can
+// put together texts while it is written into another one, so `captured` can hold
+// several unfinished texts, each after the start of the one around it.
 static bool is_capturing = false;
+static size_t captured_start = 0;
 static char *captured = NULL;
 static size_t captured_length = 0;
 static size_t captured_capacity = 0;
@@ -368,14 +371,21 @@ void jez_write_character(int32_t c) {
 }
 
 void jez_begin_text(void) {
+  // No text starts at 0, because the start of the one around it comes before it.
+  size_t around = captured_start;
   is_capturing = true;
-  captured_length = 0;
+  put((const char *)&around, sizeof around);
+  captured_start = captured_length;
 }
 
 Text *jez_end_text(void) {
-  is_capturing = false;
-  Text *text = new_text((int64_t)captured_length, count_characters(captured, captured_length));
-  if (captured_length > 0) memcpy(text->bytes, captured, captured_length);
+  const char *bytes = captured + captured_start;
+  size_t length = captured_length - captured_start;
+  Text *text = new_text((int64_t)length, count_characters(bytes, length));
+  memcpy(text->bytes, bytes, length);
+  captured_length = captured_start - sizeof captured_start;
+  memcpy(&captured_start, captured + captured_length, sizeof captured_start);
+  is_capturing = captured_start > 0;
   return text;
 }
 

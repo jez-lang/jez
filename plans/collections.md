@@ -113,7 +113,7 @@ So a node has up to 63 keys. `SortedSuite` compares with Scala's `TreeMap`. The 
 | --- | --- | --- |
 | `OrderedMap[K, V]`, `OrderedSet[T]` (C14) | As `Map` and `Set`, in the order of adding | Changing a value keeps its place. Removing and adding again moves it to the end. `Map`'s table fills a gap with its last entry, so this needs its own removal. |
 | `MtKeyedQueue[K, P]` (C22) | `queue[key] = priority`, `get`, `remove`, `head`, `removeHead`, `removeHeadOption`, `reverse = true` | Changing B from 50 to 1 puts it before A at 10. A removed key never comes back. Equal priorities have no promised order. |
-| `MtLruCache[K, V]` (P08) | `MtLruCache(capacity)`, `get`, `[]=`, `getOrAdd(key, make)`, `remove` | Capacity 2: add A and B, read A, add C, and B is gone. No time limits until jez has `Time`. |
+| `MtLruCache[K, V]` (P08) | `MtLruCache(capacity)`, `get`, `[]=`, `getOrAdd(key, make)`, `remove` | Capacity 2: add A and B, read A, add C, and B is gone. No time limits yet. |
 | `MtDisjointSet[T]` (C13) | `union`, `connected`, `representative`, `groups` | Joining twice changes nothing. An unknown element is alone in its group. |
 
 Decisions and measurements:

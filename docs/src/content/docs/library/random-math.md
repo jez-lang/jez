@@ -1,6 +1,6 @@
 ---
-title: Time, random numbers and math
-description: Waiting, measuring time, random numbers and mathematical functions.
+title: Random numbers and math
+description: Random numbers and mathematical functions.
 ---
 
 ## Math
@@ -157,20 +157,6 @@ Array(1.0, 2.0, 3.0)
 ```
 
 The price is a little precision: a `Double` can be one step of its last digit away from the closest result, and two steps for `tanh`. `sqrt` is exact. `sum` and `dot` round differently than adding from the first number to the last. The results are still the same on every system. The program stops if a number has no result, as in `jez.math`.
-
-## Time
-
-:::caution[Planned]
-Time is decided, but doesn't run yet.
-:::
-
-Subtracting one `Time.now()` from another gives a `Duration`.
-
-```jez title="Doesn't run yet"
-vl start = Time.now()
-sleep(5.seconds)
-print(Time.now() - start)
-```
 
 ## Random numbers
 

@@ -61,6 +61,6 @@ final class Clang(command: String = "clang"):
 object Clang:
   /** The part of every program that is written in C, as one file. */
   private lazy val runtime: Array[Byte] =
-    List("characters.c", "rapidhash.c", "runtime.c", "io.c", "csv.c", "math.c", "random.c").map(read).reduce(_ ++ _)
+    List("characters.c", "rapidhash.c", "runtime.c", "io.c", "csv.c", "math.c", "random.c", "time/clock.c").map(read).reduce(_ ++ _)
 
   private[llvm] def read(name: String): Array[Byte] = Using.resource(getClass.getResourceAsStream(s"/jez/$name"))(_.readAllBytes())
