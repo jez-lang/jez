@@ -12,9 +12,10 @@ object Main:
 
   private val usage =
     """Usage:
-      |  run [--release] file.jez ... compile the program and run it with these arguments
-      |  build [--release] file.jez   write the executable to the current folder
-      |  tree file.jez                print the syntax tree
+      |  jez run [--release] file.jez ... compile the program and run it with these arguments
+      |  jez build [--release] file.jez   write the executable to the current folder
+      |  jez tree file.jez                print the syntax tree
+      |  jez help                         print this
       |
       |The program can use the other files in the folder of file.jez, and import
       |packages from the folders below it.
@@ -38,6 +39,9 @@ object Main:
       case List("run", file)                                     => withSource(file)(run(file, _, mode, others))
       case List("build", file)                                   => withSource(file)(build(file, _, mode))
       case List("tree", file) if mode == BuildMode.Development => withSource(file)(printTree(file, _))
+      case List("help" | "--help" | "-h")                        =>
+        println(usage)
+        0
       case _                                                     => failure(usage)
 
   private def failure(message: String): Int =
@@ -54,6 +58,7 @@ object Main:
 
   private def run(file: String, source: String, mode: BuildMode, arguments: List[String]): Int =
     val executable = Files.createTempFile("jez-run", "")
+    executable.toFile.deleteOnExit() // also after Ctrl-C
     try
       compile(file, source, mode, executable) match
         case Left(errors) => failure(errors)

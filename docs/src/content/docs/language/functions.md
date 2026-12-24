@@ -247,7 +247,7 @@ fn main(args: Array[String]): Unit = print("Got ${args.size} arguments")
 Got 0 arguments
 ```
 
-With `sbt "run run hello.jez one two"`, the program gets `one` and `two`.
+With `jez run hello.jez one two`, the program gets `one` and `two`.
 
 `main` can also return a `Result[Unit, ...]`, so that [`?`](/jez/language/errors/) works in it. For an `Err`, the program prints the `message` of the error, or the value if it has none, and ends with the status 1:
 

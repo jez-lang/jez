@@ -5,7 +5,7 @@ description: Build the compiler, then compile and run a jez program.
 
 ## What you need
 
-There is no ready-made download yet, so you run the compiler from its source code. You need:
+There is no ready-made download yet, so you build the compiler from its source code. You need:
 
 - JDK 17 or newer
 - [sbt](https://www.scala-sbt.org/)
@@ -14,7 +14,12 @@ There is no ready-made download yet, so you run the compiler from its source cod
 ```sh
 git clone https://github.com/miloszszymczak/jez
 cd jez
+sbt install
 ```
+
+This puts the `jez` command into `~/.local/bin`. If your shell doesn't find it, add that folder to your `PATH`, or choose another one: `sbt "install /some/folder"` puts the command into `/some/folder/bin`.
+
+To update jez, run `git pull` and `sbt install` again. To remove it, delete `~/.local/bin/jez` and `~/.local/lib/jez`.
 
 ## Write and run it
 
@@ -33,27 +38,24 @@ fib(30) is 832040
 A program starts at `main`. Run it with:
 
 ```sh
-sbt "run run fib.jez"
+jez run fib.jez
 ```
-
-:::note
-The first `run` belongs to sbt and the second one to jez. Later there will be a `jez` command, so that this becomes `jez run fib.jez`.
-:::
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `sbt "run run fib.jez"` | Compiles the program and runs it. What follows the file are [its arguments](/jez/language/functions/#arguments-and-errors-of-a-program). |
-| `sbt "run build fib.jez"` | Writes the executable `fib` to the current folder |
-| `sbt "run tree fib.jez"` | Prints the syntax tree |
+| `jez run fib.jez` | Compiles the program and runs it. What follows the file are [its arguments](/jez/language/functions/#arguments-and-errors-of-a-program). |
+| `jez build fib.jez` | Writes the executable `fib` to the current folder |
+| `jez tree fib.jez` | Prints the syntax tree |
+| `jez help` | Lists the commands |
 
 ## Development and release builds
 
 `run` and `build` make a development build. Add `--release` for a release build:
 
 ```sh
-sbt "run build --release fib.jez"
+jez build --release fib.jez
 ```
 
 They differ in what happens to whole numbers:

@@ -43,6 +43,8 @@ You need JDK 17 or newer, [sbt](https://www.scala-sbt.org/) and `clang` on your 
 sbt test
 ```
 
+`sbt install` puts the `jez` command into `~/.local/bin`, and what it needs into `~/.local/lib/jez`. Repeat it after changing the compiler. `sbt "install /usr/local"` uses another folder. `src/main/launcher/jez.sh` is the script behind the command.
+
 The tests parse the language document's examples, check the code samples in the documentation, and compile programs to native executables and run them.
 
 ## Use
@@ -56,10 +58,12 @@ fn main(): Unit = print("fib(30) is ${fib(30)}")
 With this in `fib.jez`:
 
 ```
-sbt "run run fib.jez"               # compile and run
-sbt "run build --release fib.jez"   # write the executable `fib`
-sbt "run tree fib.jez"              # print the syntax tree
+jez run fib.jez               # compile and run
+jez build --release fib.jez   # write the executable `fib`
+jez tree fib.jez              # print the syntax tree
 ```
+
+Without installing it, `sbt "run run fib.jez"` does the same as `jez run fib.jez`.
 
 Without `--release`, a whole number that gets too big stops the program. With it, the number wraps around.
 
