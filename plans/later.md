@@ -26,7 +26,7 @@ Estimates in little memory, for data that is too large to keep. The best next li
 | `Sample` (S07) | A fair sample of a stream |
 
 - **Then in `Dataset` (I03):** `approxCountDistinct`, `approxQuantile` and `approxTop` in `agg`. The name says that the result is an estimate.
-- **Needs first:** a 64-bit hash that is the same on every system, because the library's `_hash` gives an `Int`. `Sample` and KLL need the random numbers that are decided but not built.
+- **Needs first:** a 64-bit hash that is the same on every system, because the library's `_hash` gives an `Int`. `Sample` and KLL can use `jez.random`.
 - **Test:** errors against exact results, over several seeds, and merged parts against the whole.
 
 ## 3. Time series (D02)

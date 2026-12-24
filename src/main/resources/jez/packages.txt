@@ -18,3 +18,4 @@ jez.io io.jez
 jez.math math.jez
 jez.math.precise precise.jez
 jez.math.vector vector.jez
+jez.random random.jez

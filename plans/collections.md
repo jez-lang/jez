@@ -201,7 +201,7 @@ In the end, Claude also did `RangeMap`, `PrefixMap` and `BitSet`, because they w
 ## Every pull request
 
 - `sbt test` passes. That includes both kinds of build and the check that all data is freed.
-- Random operations with a fixed seed, made in Scala and compared with a Scala collection. jez has no random numbers yet.
+- Random operations with a fixed seed, made in Scala and compared with a Scala collection. jez had no random numbers then.
 - For types that can't be changed, old versions stay the same after updates.
 - A documentation section with tested samples, and an updated `start/status.md`.
 - For a type that promises speed, a benchmark in jez and Java.

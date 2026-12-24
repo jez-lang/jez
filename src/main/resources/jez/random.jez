@@ -1,0 +1,126 @@
+// The package 'jez.random'. The generator is ChaCha8, in 'random.c'.
+
+import jez.math.precise.log
+
+// Each seed gives its own numbers, always in the same order and the same on every system.
+class Random(seed: Long, _isFromSystem: Boolean = false) {
+  // 124 random numbers, and what the next ones are made from.
+  private vl _numbers = Array.fill(128, 0L)
+  private mt _used = 124
+
+  if (_isFromSystem) _random_key(_numbers) else _set(_numbers, 124, seed)
+
+  // One of a range, such as '1 to 6'.
+  fn int(range: Range): Int = {
+    if (range.isEmpty) _stop("'int' needs a range with at least one number")
+    vl step = range._step.toLong
+    vl count = (range._last.toLong - range._start.toLong) / step + 1L
+    (range._start.toLong + _below(count) * step).toInt
+  }
+
+  // Any Long.
+  fn long(): Long = {
+    if (_used == 124) {
+      _random_fill(_numbers)
+      _used = 0
+    }
+    _used += 1
+    _get(_numbers, _used - 1)
+  }
+
+  // At least 'low', and less than 'high'.
+  fn double(low: Double = 0.0, high: Double = 1.0): Double = {
+    if (!(low < high) || low - low != 0.0 || high - high != 0.0) _stop("'double' needs a range, but got $low to $high")
+    mt result = high
+    while (result >= high) {
+      vl part = _part
+      result = low * (1.0 - part) + high * part
+    }
+    if (result < low) low else result
+  }
+
+  // True with this chance, from 0 to 1.
+  fn boolean(chance: Double = 0.5): Boolean = {
+    if (!(chance >= 0.0 && chance <= 1.0)) _stop("a chance must be from 0 to 1, not $chance")
+    _part < chance
+  }
+
+  // Normally distributed. This is the polar method of Marsaglia.
+  fn normal(mean: Double = 0.0, deviation: Double = 1.0): Double = {
+    if (!(deviation >= 0.0)) _stop("a deviation must be at least 0, not $deviation")
+    mt x = 0.0
+    mt square = 0.0
+    while (square >= 1.0 || square == 0.0) {
+      x = _part * 2.0 - 1.0
+      vl y = _part * 2.0 - 1.0
+      square = x * x + y * y
+    }
+    mean + deviation * (x * _llvm_sqrt(-2.0 * log(square) / square))
+  }
+
+  fn pick[T](values: _Items[T]): T = {
+    vl items = values._array
+    if (items.size == 0) _stop("'pick' needs at least one element")
+    _get(items, _below(items.size.toLong).toInt)
+  }
+
+  // All elements in a random order.
+  fn shuffled[T](values: _Items[T]): Vector[T] = Vector(_mixed(values._array, values._array.size))
+
+  // Some elements in a random order, each at most once.
+  fn sample[T](values: _Items[T], count: Int): Vector[T] = {
+    vl size = values._array.size
+    if (count < 0 || count > size) _stop("can't take a sample of $count from $size")
+    Vector(_mixed(values._array, count).take(count))
+  }
+
+  // A copy whose first elements are random. This is the shuffle of Fisher and Yates.
+  private fn _mixed[T](items: Array[T], count: Int): Array[T] = {
+    vl result = _copy(items)
+    for (i : 0 until count) {
+      vl other = i + _below((items.size - i).toLong).toInt
+      vl value = _get(result, i)
+      _set(result, i, _get(result, other))
+      _set(result, other, value)
+    }
+    result
+  }
+
+  // At least 0.0 and less than 1.0, in steps of 2^-53.
+  private fn _part: Double = (long() >>> 11).toDouble * 1.1102230246251565e-16
+
+  // A number from 0 until 'count', which is at most 2^32. Every one is equally likely.
+  private fn _below(count: Long): Long =
+    if (count > 2147483647L) {
+      mt result = long() >>> 31
+      while (result >= count) result = long() >>> 31
+      result
+    } else {
+      // Lemire's method: the upper half of a product is the result. A few
+      // numbers would make some results more likely, so they don't count.
+      mt product = (long() >>> 32) * count
+      if ((product & 4294967295L) < count) {
+        vl unfair = 4294967296L % count
+        while ((product & 4294967295L) < unfair) product = (long() >>> 32) * count
+      }
+      product >>> 32
+    }
+
+  // The same with a generator that starts differently each time.
+  object {
+    fn int(range: Range): Int = _shared.int(range)
+    fn long(): Long = _shared.long()
+    fn double(low: Double = 0.0, high: Double = 1.0): Double = _shared.double(low, high)
+    fn boolean(chance: Double = 0.5): Boolean = _shared.boolean(chance)
+    fn normal(mean: Double = 0.0, deviation: Double = 1.0): Double = _shared.normal(mean, deviation)
+    fn pick[T](values: _Items[T]): T = _shared.pick(values)
+    fn shuffled[T](values: _Items[T]): Vector[T] = _shared.shuffled(values)
+    fn sample[T](values: _Items[T], count: Int): Vector[T] = _shared.sample(values, count)
+  }
+}
+
+private vl _shared = Random(0L, true)
+
+private fn _random_fill(numbers: Array[Long]): Int = _native
+private fn _random_key(numbers: Array[Long]): Int = _native
+private fn _llvm_sqrt[T](x: T): T = _native

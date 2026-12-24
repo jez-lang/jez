@@ -24,6 +24,6 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, CSV files | Work on several processor cores |
 | [Files](/jez/library/files/) | `File` with `read`, `write` and `close` | |
 | [Concurrency](/jez/library/concurrency/) | | All of it |
-| [Time, random numbers and math](/jez/library/time-random-math/) | `jez.math`, `jez.math.precise`, `jez.math.vector` | Time and random numbers |
+| [Time, random numbers and math](/jez/library/time-random-math/) | `jez.math`, `jez.math.precise`, `jez.math.vector`, `jez.random` | Time |
 
 JSON and HTTP are meant to come later, as separate libraries.
