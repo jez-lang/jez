@@ -205,6 +205,6 @@ Each one is a pull request of its own.
 
 - `sbt test` passes, with the check that all data is freed. The benchmarks without threads don't change.
 - `ThreadSuite` runs programs in eight threads at once, also with clang's ThreadSanitizer, which finds data that two threads use without a lock.
-- CI runs all tests twice: as they are, and with `JEZ_THREADS=several`.
+- All tests run twice on the own computer: as they are, and with `JEZ_THREADS=several`. CI does the same on x86-64, but only when someone starts it.
 - Random programs run many times with random pauses, and are compared with the same work on one thread.
 - A documentation section with tested samples, and an updated `start/status.md`.

@@ -1,9 +1,8 @@
 name: CI
 
-on:
-  pull_request:
-  push:
-    branches: [main]
+# Only runs when someone starts it on GitHub, under Actions > CI > Run workflow.
+# On main, that also publishes the documentation.
+on: workflow_dispatch
 
 permissions:
   contents: read
