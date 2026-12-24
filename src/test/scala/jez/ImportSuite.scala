@@ -164,8 +164,8 @@ class ImportSuite extends ProgramChecks:
     "x.jez:1:15: expected an expression, found ')'"
   )
 
-  testErrors("what can't be compiled yet is reported once", "import a.Id\nfn main(): Unit = { vl id: Id = 1; print(id) }")("a/x.jez" -> "type Id = Int")(
-    "a/x.jez:1:1: a type alias can't be compiled yet"
+  testErrors("what can't be compiled yet is reported once", "import a.Id\nfn main(): Unit = { Id.f() }")("a/x.jez" -> "object Id { fn f(): Int = 1 }")(
+    "a/x.jez:1:1: an object can't be compiled yet"
   )
 
   testErrors("a function in place of a type", "import a.f\nfn main(): Unit = { vl x: f = 1 }")("a/x.jez" -> "fn f(): Int = 1")(

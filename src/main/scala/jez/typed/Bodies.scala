@@ -3,7 +3,7 @@ package jez.typed
 import scala.annotation.tailrec
 
 import jez.syntax
-import jez.syntax.{Definition, Span, TextPiece, Variance}
+import jez.syntax.{Definition, ParamKind, Span, TextPiece, Variance}
 
 /** What a name in a block stands for. */
 private enum Entry:
@@ -11,6 +11,12 @@ private enum Entry:
 
   /** Defined further down in the block, so it hides outer names but can't be used yet. */
   case Later
+
+  /** A function that is defined inside another one. */
+  case Function(signature: Signature)
+
+  /** A parameter with `=>`, which holds a function that gives its value. */
+  case OnDemand(variable: Variable)
 
   /** A changeable field, in a function value that is made before the object exists. */
   case Unfinished
@@ -41,7 +47,8 @@ private final class Ending(var result: Option[Type]):
   * `outside` holds the changeable variables around the closest function value,
   * which can read them but not change them. `ending` is empty outside of
   * functions, such as in a default or the body of a class. `rows` is set in the
-  * arguments of some operations of a `Dataset`.
+  * arguments of some operations of a `Dataset`. `typeParams` are all type
+  * parameters of the code around, also those whose names something hides.
   */
 private final case class Scope(
     names: Map[String, Entry],
@@ -52,7 +59,8 @@ private final case class Scope(
     unfinished: Option[Set[Variable]] = None,
     outside: Set[Variable] = Set.empty,
     ending: Option[Ending] = None,
-    rows: Option[RowScope] = None
+    rows: Option[RowScope] = None,
+    typeParams: List[TypeParam] = Nil
 )
 
 private object Bodies:
@@ -103,6 +111,9 @@ private object Bodies:
 
   /** Gives a variable another name in code that nothing else holds. */
   def renamed(code: Expr, from: Variable, to: Variable): Expr = Expr.Block(List(Statement.Define(from, Expr.Read(to))), code)
+
+  /** The function that an argument for a parameter with `=>` becomes. */
+  def onDemand(value: syntax.Expr): syntax.Expr = syntax.Expr.Lambda(Nil, value)(using value.span)
 
   def count(number: Int, what: String): String = number match
     case 0 => s"no ${what}s"
@@ -320,6 +331,7 @@ private final class Bodies(
     case loop: syntax.Expr.For                                           => forLoop(loop, hint, scope)
     case syntax.Expr.Tuple(elements)                                     => tuple(elements, expr.span, hint, scope)
     case pass: syntax.Expr.PassUp                                        => passUp(pass, hint, scope)
+    case syntax.Expr.Repeated(args)                                      => repeated(args, hint, expr.span, scope)
     case _ => notYet(describe(expr), expr.span)
 
   /** Types `value?`. */
@@ -459,6 +471,7 @@ private final class Bodies(
     case syntax.Expr.Lambda(params, _)                              => params.exists(_.tpe.isEmpty)
     case _: syntax.Expr.ShortLambda | _: syntax.Expr.MatchLambda    => true
     case syntax.Expr.Block(List(only: syntax.Expr))                 => needsTypes(only)
+    case syntax.Expr.Repeated(args)                                 => args.exists(arg => needsTypes(arg.value))
     case _                                                          => false
 
   /** Makes a function value of a function's name. */
@@ -495,7 +508,7 @@ private final class Bodies(
   private def callValue(function: Expr, inputs: List[Type], result: Type, args: List[syntax.Argument], span: Span, scope: Scope): Expr =
     for arg <- args do
       if arg.name.isDefined then errors.report("the arguments of a function value have no names", arg.span)
-      if arg.spread then errors.notYet("an argument with '*'", arg.span)
+      if arg.spread then errors.report("only a parameter with '*' takes an argument with '*'", arg.span)
     if args.length != inputs.length then
       errors.report(s"this function takes ${count(inputs.length, "argument")}, not ${args.length}", span)
       ignoreArguments(args, scope)
@@ -525,6 +538,7 @@ private final class Bodies(
     case syntax.Expr.Infix(left, op, right)                 => arithmetic.contains(op) && isWritten(left) && isWritten(right)
     case syntax.Expr.If(_, thenBranch, Some(elseBranch))    => isWritten(thenBranch) && isWritten(elseBranch)
     case syntax.Expr.Block(List(only: syntax.Expr))         => isWritten(only)
+    case syntax.Expr.Repeated(args)                         => args.nonEmpty && args.forall(arg => !arg.spread && isWritten(arg.value))
     case _                                                  => false
 
   private def hasDecimal(expr: syntax.Expr): Boolean = expr match
@@ -534,6 +548,7 @@ private final class Bodies(
     case syntax.Expr.Infix(left, _, right)               => hasDecimal(left) || hasDecimal(right)
     case syntax.Expr.If(_, thenBranch, Some(elseBranch)) => hasDecimal(thenBranch) || hasDecimal(elseBranch)
     case syntax.Expr.Block(List(only: syntax.Expr))      => hasDecimal(only)
+    case syntax.Expr.Repeated(args)                      => args.exists(arg => hasDecimal(arg.value))
     case _                                               => false
 
   /** Types expressions that should have the same type, so that written numbers adapt to the others. */
@@ -612,11 +627,18 @@ private final class Bodies(
       }
       scope.names.get(name) match
         case Some(Entry.Column(value)) => Meaning.Value(value)
+        case Some(Entry.Function(signature)) => Meaning.Function(signature, None, isExact = false)
+        case Some(Entry.OnDemand(variable)) =>
+          Meaning.Value(variable.tpe.known match
+            case Type.Function(_, result) => Expr.CallValue(Expr.Read(variable), Nil, result)
+            case _                        => Expr.Invalid
+          )
         case Some(entry) => Meaning.Value(variable(name, expr.span, entry).fold(Expr.Invalid)(Expr.Read(_)))
         case None =>
           ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(fileValue).orElse(record).orElse(collection).orElse(libraryCase).getOrElse {
             if name == "print" || name == "printch" then Meaning.Print(endsLine = name == "print")
-            else if types.contains(name) then Meaning.Value(invalid(s"'$name' is a type, not a value", expr.span))
+            else if name == "input" && !typer.isLibrary then Meaning.Function(Library.standard.function(name), None, isExact = false)
+            else if types.contains(name) || typer.isAlias(name) then Meaning.Value(invalid(s"'$name' is a type, not a value", expr.span))
             else Meaning.Value(undefined(name, hint, expr.span))
           }
 
@@ -624,7 +646,8 @@ private final class Bodies(
     case syntax.Expr.Select(target @ syntax.Expr.Name(typeName), name) if isTypeName(typeName, scope) =>
       val data = types(typeName)
       val dataCase = if data.isEnum then data.findCase(name) else None
-      dataCase.map(Meaning.Create(_)).orElse(data.companion.get(name).filter(_ => !isHidden(data, name)).map(Meaning.Function(_, None, isExact = false))).getOrElse {
+      def values = Option.when(name == "values" && data.isEnum && !(data.isLibrary && !data.isImported))(Meaning.Value(valuesOf(data, expr.span)))
+      dataCase.map(Meaning.Create(_)).orElse(data.companion.get(name).filter(_ => !isHidden(data, name)).map(Meaning.Function(_, None, isExact = false))).orElse(values).getOrElse {
         Meaning.Value(invalid(s"'$typeName' has no '$name'", expr.span))
       }
 
@@ -647,6 +670,16 @@ private final class Bodies(
           .getOrElse(Meaning.Value(invalid(s"${receiver.tpe.show} has no member '$name'", expr.span)))
 
     case _ => Meaning.Value(infer(expr, None, scope))
+
+  /** `Color.values`. */
+  private def valuesOf(data: DataType, span: Span): Expr =
+    data.cases.find(_.params.isDefined) match
+      case Some(one) => invalid(s"'${data.name}' has no 'values', because '${one.name}' has fields", span)
+      case None =>
+        // Without fields, nothing says what a type parameter stands for.
+        val typeArgs = data.typeParams.map(inference.open(_, span))
+        val tpe = Type.Data(data, typeArgs)
+        Expr.FromArray(Expr.MakeArray(tpe, data.cases.map(Expr.Create(_, typeArgs, Nil, span))), Type.Data(DataType.Vector, List(tpe)))
 
   private def isArrayName(name: syntax.Expr, scope: Scope): Boolean = name match
     case syntax.Expr.Name(name @ DataType.Array.name) => isTypeName(name, scope)
@@ -857,6 +890,12 @@ private final class Bodies(
     case Entry.Window(_, _) =>
       errors.report(s"'$name' is a window, which can only be used in 'over'", span)
       None
+    case Entry.Function(_) =>
+      errors.report(s"'$name' is a function, so it can't be assigned to", span)
+      None
+    case Entry.OnDemand(_) =>
+      errors.report(s"'$name' can't be changed. Only an 'mt' can", span)
+      None
     case Entry.Column(_) => None
 
   /** The case with this name, if the type is an enum that has it. */
@@ -954,8 +993,12 @@ private final class Bodies(
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
     case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert") if typer.isLibrary => true
+    case syntax.Expr.Name(name) if scope.names.contains(name) =>
+      scope.names(name) match
+        case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
+        case _                        => false
     case syntax.Expr.Name(name) =>
-      !scope.names.contains(name) && {
+      {
         def ownMethod = scope.self.flatMap(self => Members.dataOf(self.tpe)).flatMap(Members.method(_, name))
         scope.self.filter(self => hasMember(self.tpe, name)) match
           case Some(_) => ownMethod.exists(_.signature.ownTypeParams.nonEmpty)
@@ -1092,13 +1135,49 @@ private final class Bodies(
     val element = elementOf(tpe).get
     for arg <- call.args do
       if arg.name.isDefined then errors.report("the elements of a collection have no names", arg.span)
-      if arg.spread then errors.notYet("an argument with '*'", arg.span)
     val values = call.args.map(_.value)
+    if call.args.exists(_.spread) then
+      val all = repeated(call.args.map(arg => arg.copy(name = None)(using arg.span)), Some(Type.Data(DataType.Vector, List(element))), call.span, scope)
+      if isUnknown(all) then Expr.Invalid
+      else
+        val array = callMethod(all, "toArray", Nil, call.span)
+        if definition eq DataType.Array then array else Expr.FromArray(array, tpe)
+    else writtenCollection(definition, tpe, element, values, call.span, scope)
+
+  /** The `Vector` that a parameter with `*` gets. `values*` stands for each element of a collection. */
+  private def repeated(args: List[syntax.Argument], hint: Option[Type], span: Span, scope: Scope): Expr =
+    val element = hint.map(_.known) match
+      case Some(Type.Data(DataType.Vector, List(element))) => element
+      case Some(Type.Unknown)                              => Type.Unknown
+      case _                                               => inference.open(DataType.Vector.typeParams.head, span)
+    val tpe = Type.Data(DataType.Vector, List(element))
+    if !args.exists(_.spread) then writtenCollection(DataType.Vector, tpe, element, args.map(_.value), span, scope)
+    else
+      // The collections can tell the type of the elements between them.
+      val spread = args.map { arg =>
+        Option.when(arg.spread) {
+          val value = infer(arg.value, None, scope)
+          elementOf(value.tpe) match
+            case _ if isUnknown(value) => Expr.Invalid
+            case None => invalid(s"only a collection can be passed with '*', and ${value.tpe.show} isn't one", arg.span)
+            case Some(found) if !inference.same(element, found) =>
+              invalid(s"expected elements of the type ${element.show}, found ${found.show}", arg.span)
+            case _ => if value.tpe.known.asInstanceOf[Type.Data].definition eq DataType.Vector then value else callMethod(value, "toVector", Nil, arg.span)
+        }
+      }
+      val parts = args.zip(spread).map((arg, value) => value.getOrElse(writtenCollection(DataType.Vector, tpe, element, List(arg.value), arg.span, scope)))
+      if parts.exists(isUnknown) then Expr.Invalid
+      else if parts.length == 1 then parts.head
+      else
+        val join = Library.standard.function("_joinedParts")
+        Expr.Call(join, List(element), None, List(Argument(join.parameters.head, Expr.MakeArray(tpe, parts))), isExact = false)(span)
+
+  private def writtenCollection(definition: DataType, tpe: Type, element: Type, values: List[syntax.Expr], span: Span, scope: Scope): Expr =
     val typed =
       if !element.known.isInstanceOf[Type.Open] then values.map(check(_, element, scope))
       else if values.isEmpty then Nil
       else
-        val same = sameType(together(values.map(_ -> scope), None), "the elements of this collection", call.span)
+        val same = sameType(together(values.map(_ -> scope), None), "the elements of this collection", span)
         for first <- same.headOption do inference.same(element, first.tpe): Unit
         same
     if typed.length < values.length || typed.exists(isUnknown) then Expr.Invalid
@@ -1349,7 +1428,11 @@ private final class Bodies(
       span: Span
   ): (List[Type], Map[TypeParam, Type]) =
     val own = typeArguments(function.name, function.ownTypeParams, written, span)
-    val typeArgs = receiver.fold(Nil)(r => Members.ownerArguments(r.tpe, function)) ++ own
+    // A function inside another one sees the type parameters around it as they are.
+    val outer = function.place match
+      case Place.Local(outer) => outer.map(Type.Param(_))
+      case _                  => Nil
+    val typeArgs = outer ++ receiver.fold(Nil)(r => Members.ownerArguments(r.tpe, function)) ++ own
     val replacements = function.typeParams.zip(typeArgs).toMap
     typer.checkRequirements(function.ownTypeParams, own, replacements, span)
     for extension <- extensionOf(function) do typer.checkRequirements(extension.typeParams, typeArgs, replacements, span)
@@ -1494,16 +1577,21 @@ private final class Bodies(
       function: String,
       params: List[Parameter],
       paramTypes: List[Type],
-      args: List[syntax.Argument],
+      written: List[syntax.Argument],
       needsAll: Option[String],
       span: Span,
       scope: Scope
   ): List[Argument] =
+    // In `copy`, a field with `*` gets a whole collection.
+    val packs = needsAll.isDefined && params.lastOption.exists(_.kind == ParamKind.Repeated)
+    val args = if packs then packed(params, written, span) else written
     var filled = Set.empty[String]
     var named = false
     val targets: List[(syntax.Argument, Option[Int])] = args.zipWithIndex.map { (arg, position) =>
-      if arg.spread then errors.notYet("an argument with '*'", arg.span)
       val index = arg.name match
+        case _ if arg.spread =>
+          errors.report("only a parameter with '*' takes an argument with '*'", arg.span)
+          -1
         case Some(name) =>
           named = true
           val index = params.indexWhere(_.name == name)
@@ -1521,13 +1609,17 @@ private final class Bodies(
         val name = params(index).name
         if filled(name) then errors.report(s"the parameter '$name' is given twice", arg.span)
         filled += name
-        arg -> Some(index)
+        val value = if params(index).kind == ParamKind.OnDemand then onDemand(arg.value) else arg.value
+        arg.copy(value = value)(using arg.span) -> Some(index)
     }
 
     def typed(arg: syntax.Argument, index: Int) = Argument(params(index), check(arg.value, paramTypes(index), scope))
 
     // Written numbers don't decide what a type parameter stands for if anything else does.
-    def isNumber(arg: syntax.Argument, index: Int) = isWritten(arg.value) && paramTypes(index).known.isInstanceOf[Type.Open]
+    def neededType(index: Int): Type = paramTypes(index).known match
+      case Type.Data(_, List(element)) if packs && index == params.length - 1 => element.known
+      case tpe                                                                => tpe
+    def isNumber(arg: syntax.Argument, index: Int) = isWritten(arg.value) && neededType(index).isInstanceOf[Type.Open]
     // Function values come last, because the other arguments can tell the types of their parameters.
     def waits(arg: syntax.Argument, index: Int) = isNumber(arg, index) || needsTypes(arg.value)
     val early = targets.map {
@@ -1538,9 +1630,9 @@ private final class Bodies(
     }
     val waiting = targets.zip(early).collect { case ((arg, Some(index)), None) if !needsTypes(arg.value) => arg -> index }
     for (_, index) <- waiting do
-      val tpe = paramTypes(index).known
+      val tpe = neededType(index)
       if tpe.isInstanceOf[Type.Open] then
-        val numbers = waiting.collect { case (other, otherIndex) if paramTypes(otherIndex).known == tpe => other.value }
+        val numbers = waiting.collect { case (other, otherIndex) if neededType(otherIndex) == tpe => other.value }
         val isDecimal = tpe match
           case open: Type.Open => open.param.requirement.exists(_.definition eq DataType.Decimal)
           case _               => false
@@ -1559,6 +1651,18 @@ private final class Bodies(
     for name <- needsAll if missing.nonEmpty && result.length == args.length do
       errors.report(s"this call of '$name' needs a value for ${missing.mkString(" and ")}", span)
     result
+
+  /** Puts the arguments for the last parameter, which has a `*`, into one. */
+  private def packed(params: List[Parameter], args: List[syntax.Argument], span: Span): List[syntax.Argument] =
+    val last = params.last.name
+    def pack(some: List[syntax.Argument], name: Option[String], span: Span) =
+      syntax.Argument(name, syntax.Expr.Repeated(some)(using span), spread = false)(using span)
+    val (unnamed, others) = args.span(_.name.isEmpty)
+    val (single, more) = unnamed.splitAt(params.length - 1)
+    val named = others.map(arg => if arg.name.contains(last) then pack(List(arg.copy(name = None)(using arg.span)), arg.name, arg.span) else arg)
+    val packedMore = if more.isEmpty then Nil else List(pack(more, None, Span(more.head.span.start, more.last.span.end)))
+    val isMissing = more.isEmpty && !others.exists(_.name.contains(last))
+    single ++ packedMore ++ named ++ Option.when(isMissing)(pack(Nil, Some(last), span))
 
   private def print(name: String, endsLine: Boolean, call: syntax.Expr.Call, scope: Scope): Expr =
     call.args match
@@ -1907,7 +2011,7 @@ private final class Bodies(
         case Some(variable) =>
           if !variable.mutable then errors.report(s"'$name' can't be changed. Only an 'mt' can", target.span)
           else if scope.outside(variable) then
-            errors.report(s"a function value can't change '$name', because it is defined outside it", target.span)
+            errors.report(s"a function can't change '$name', because it is defined outside it", target.span)
           Expr.Assign(variable, check(newValue(assign, target), variable.tpe, scope))
     case target @ syntax.Expr.Name(name) =>
       meaning(target, None, scope) match
@@ -2077,7 +2181,10 @@ private final class Bodies(
       needed: Type,
       span: Span
   ): Expr =
-    val names = statements.collect { case value: Definition.Value => boundNames(value.target) }.flatten
+    val names = statements.collect {
+      case value: Definition.Value       => boundNames(value.target)
+      case function: Definition.Function => List(function.name)
+    }.flatten
     val typed = List.newBuilder[Statement]
 
     def withoutValue: Expr =
@@ -2091,6 +2198,9 @@ private final class Bodies(
         typed += Statement.Run(inference.completing(infer(expr, None, scope)))
         run(more, scope)
       case (value: Definition.Value) :: more => run(more, inference.completing(define(value, scope, typed += _)))
+      case (_: Definition.Function) :: _ =>
+        val (functions, more) = rest.span(_.isInstanceOf[Definition.Function])
+        run(more, typer.locals(functions.collect { case function: Definition.Function => function }, scope))
       case other :: more =>
         notYet(describe(other), other.span): Unit
         run(more, scope)

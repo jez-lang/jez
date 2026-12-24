@@ -120,14 +120,26 @@ object Typer:
   /** A definition that a file can use, with its name in the file that has it. */
   private final case class Origin(typer: Typer, name: String):
     /** Whether the compiler knows what the definition stands for. */
-    def isKnown: Boolean = typer.ownTypes.contains(name) || typer.ownFunctions.contains(name) || typer.ownValues.contains(name)
+    def isKnown: Boolean = typer.ownTypes.contains(name) || typer.ownAliases.contains(name) || typer.ownFunctions.contains(name) || typer.ownValues.contains(name)
+
+  private def opposite(place: Variance): Variance = place match
+    case Variance.In    => Variance.Out
+    case Variance.Out   => Variance.In
+    case Variance.Exact => Variance.Exact
+
+  /** `type Name[T] = ...` in the file of `typer`. */
+  private final class Alias(val typer: Typer, val source: Definition.Alias):
+    var isStarted = false
+
+    /** Its type parameters, and the type that it stands for. */
+    var meaning: Option[(List[TypeParam], Type)] = None
 
   private val basicTypes =
     List(Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap
 
   /** Decided for jez, but without code to run them yet. */
   private val laterTypes = Set("Byte", "Short", "Future", "Shared")
-  private[typed] val laterNames = laterTypes ++ Set("input")
+  private[typed] val laterNames = laterTypes
 
   /** The type parameters that can be named at some place. */
   private[typed] type TypeNames = Map[String, TypeParam]
@@ -157,6 +169,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   private val fileFunctions = statements.collect { case function: Definition.Function => function }
   private val sources = statements.flatMap(dataSource)
   private var ownTypes = Map.empty[String, DataType]
+  private var ownAliases = Map.empty[String, Alias]
   private var ownFunctions = Map.empty[String, Signature]
   private var ownValues = Map.empty[String, FileValue]
   private var extensions = List.empty[ExtensionSource]
@@ -167,6 +180,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
 
   /** The types that the file can name. It can define others with the names of those in the library. */
   private var types = Map.empty[String, DataType]
+  private var aliases = Map.empty[String, Alias]
   private var functions = Map.empty[String, Signature]
   private var values = Map.empty[String, FileValue]
 
@@ -183,11 +197,15 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       if ownTypes.contains(name) then errors.report(s"'$name' is defined twice", source.span)
       else if isBuiltIn(name) then errors.report(s"'$name' is already a type of jez", source.span)
       else ownTypes += name -> source.data
+    for case source: Definition.Alias <- statements do
+      if ownTypes.contains(source.name) || ownAliases.contains(source.name) then errors.report(s"'${source.name}' is defined twice", source.span)
+      else if isBuiltIn(source.name) then errors.report(s"'${source.name}' is already a type of jez", source.span)
+      else ownAliases += source.name -> Alias(this, source)
 
   /** Finds the values outside of functions. `fillInValues` looks at what the source says about them. */
   private def declareValues(): Unit =
     for case definition @ Definition.Value(_, _, syntax.Pattern.Bind(name), _, _) <- statements do
-      if ownTypes.contains(name) || ownValues.contains(name) then errors.report(s"'$name' is defined twice", definition.span)
+      if ownTypes.contains(name) || ownAliases.contains(name) || ownValues.contains(name) then errors.report(s"'$name' is defined twice", definition.span)
       else ownValues += name -> FileValue(name, origin, isLibrary, definition.span)
 
   private def isBuiltIn(name: String): Boolean = basicTypes.contains(name) || name == DataType.Array.name && !isLibrary
@@ -197,7 +215,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     * then the rest of its package, and the library last.
     */
   private def findNames(typers: List[Typer]): Unit =
-    val own = ownTypes.keySet ++ ownValues.keySet ++ fileFunctions.map(_.name)
+    val own = ownTypes.keySet ++ ownAliases.keySet ++ ownValues.keySet ++ fileFunctions.map(_.name)
     def originsIn(path: List[String]) =
       for typer <- typers.filter(_.file.path == path) ++ standard.toList.flatMap(_.filesIn(path).map(_.typer)); (name, isPrivate) <- typer.definitions if !isPrivate || path == file.path
       yield Origin(typer, name)
@@ -233,6 +251,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     types = standard.fold(Map.empty)(_.visibleTypes) -- outside.keys
       ++ (for case (name, List(found)) <- outside; data <- found.typer.ownTypes.get(found.name) yield name -> data)
       ++ ownTypes
+      -- ownAliases.keys
+    aliases = (for case (name, List(found)) <- outside; alias <- found.typer.ownAliases.get(found.name) yield name -> alias) ++ ownAliases
 
   /** Whether several files define a name that this file can use. */
   def isAmbiguous(name: String): Boolean = outside.get(name).exists(_.length > 1)
@@ -335,14 +355,21 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
         errors.report(s"'${source.data.name}' extends itself", source.span)
         source.data.parents = Nil
 
-  private def fillInTypes(): Unit = for source <- sources do fillIn(source)
+  private def fillInTypes(): Unit =
+    for case source: Definition.Alias <- statements; alias <- ownAliases.get(source.name) do meaningOf(alias)
+    // Another name for a whole type can also create its values and take them apart.
+    for (name, alias) <- aliases do
+      meaningOf(alias) match
+        case Some((params, Type.Data(data, args))) if args == params.map(Type.Param(_)) && !data.isTuple => types += name -> data
+        case _                                                                                    => ()
+    for source <- sources do fillIn(source)
 
   private def declareFunctions(): Unit =
-    ownFunctions = signatures(fileFunctions, Place.File, Map.empty, ownTypes.keySet ++ ownValues.keySet)
+    ownFunctions = signatures(fileFunctions, Place.File, Map.empty, ownTypes.keySet ++ ownAliases.keySet ++ ownValues.keySet)
     fillInValues()
     for other <- statements do
       other match
-        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Definition.Value | _: Definition.Extension | _: Import => ()
+        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Definition.Value | _: Definition.Extension | _: Definition.Alias | _: Import => ()
         case _ => errors.notYet(Bodies.describe(other), other.span)
 
   /** Methods of extensions follow the same order as other names, but several can have the same name. */
@@ -404,18 +431,52 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
 
   private def checkTypes(): Unit = if !isLibrary then for source <- sources do checkTraits(source)
 
+  /** The function to start from. For a `main` with arguments or a `Result`, that is one that calls it. */
   private def main(): Option[Signature] =
     fileFunctions.find(_.name == "main") match
       case None => errors.report("the program needs a 'fn main(): Unit' to start from", Span(0, 0))
       case Some(function) =>
         function.params match
           case None         => errors.report("'main' needs parentheses: 'fn main(): Unit'", function.span)
-          case Some(_ :: _) => errors.notYet("a 'main' with parameters", function.span)
           case Some(Nil)    => ()
+          case Some(_) =>
+            for main <- functions.get("main") do
+              val fits = main.parameters.map(p => (p.variable.tpe, p.kind)) == List((Type.array(Type.String), ParamKind.Single))
+              if !fits && !main.parameters.exists(_.variable.tpe == Type.Unknown) then
+                errors.report("'main' can only have one parameter, an 'Array[String]' with the arguments of the program", function.span)
         for param <- function.typeParams.headOption do errors.report("'main' can't have type parameters", param.span)
-        for signature <- functions.get("main") if signature.result != Type.Unit && signature.result != Type.Unknown do
-          errors.report("'main' must have the result type 'Unit'", function.result.span)
-    functions.get("main")
+        for signature <- functions.get("main") do
+          signature.result match
+            case Type.Unit | Type.Unknown => ()
+            case Type.Data(DataType.Result, List(Type.Unit, error)) =>
+              if Members.holdsFunction(error) || error == Type.Unit then errors.report(s"'main' can't end with ${error.show}, because it can't be printed", function.result.span)
+            case _ => errors.report("'main' must have the result type 'Unit' or a 'Result[Unit, ...]'", function.result.span)
+    functions.get("main").map(main => if main.parameters.isEmpty && main.result == Type.Unit then main else starting(main))
+
+  /** The function that gives `main` the arguments, and prints the error that it returns. Its result is the exit status. */
+  private def starting(main: Signature): Signature =
+    val library = Library.standard
+    val place = Span(0, 0)
+    def call(function: Signature, args: Expr*) =
+      Expr.Call(function, Nil, None, function.parameters.zip(args).map(Argument(_, _)), isExact = false)(place)
+    val called = call(main, main.parameters.map(_ => call(library.function("_arguments")))*)
+    val body = main.result match
+      case Type.Data(DataType.Result, List(_, tpe)) =>
+        val List(ok, err) = DataType.Result.cases: @unchecked
+        val error = Variable("error", tpe, mutable = false)
+        val message = Members.as(tpe, library.visibleTypes("Error")).fold(Expr.Format(List(PrintPiece.Value(Expr.Read(error))))) { data =>
+          val method = data.definition.methods("message")
+          Expr.Call(method, Members.ownerArguments(tpe, method), Some(Expr.Read(error)), Nil, isExact = false)(place)
+        }
+        val failed = Expr.Block(List(Statement.Run(call(library.function("_print_error"), message))), Expr.WholeNumber(1, Type.Long))
+        Expr.Match(called, List(
+          Branch(Pattern.Fits(ok, List(Pattern.Anything)), None, Expr.WholeNumber(0, Type.Long)),
+          Branch(Pattern.Fits(err, List(Pattern.Bind(error, Pattern.Anything))), None, failed)
+        ))
+      case _ => Expr.Block(List(Statement.Run(called)), Expr.WholeNumber(0, Type.Long))
+    val start = Signature("main (start)", Place.File, Nil, Some(Nil), Type.Long, isPrivate = false, isInfix = false, isOverride = false, isFinished = true)
+    start.body = body
+    start
 
   // Types that the file defines
 
@@ -514,6 +575,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     data.cases = source.cases.zipWithIndex.map { (one, index) =>
       DataCase(data, one.name, index, one.params.map(parameters(_, typeNames, scopeFor(Place.File, typeNames))))
     }
+    if data.isClass then
+      for one <- source.cases; param <- one.params.getOrElse(Nil) if param.kind == ParamKind.OnDemand do
+        errors.report("a class parameter can't be evaluated only when used", param.span)
     for one <- source.cases; param <- one.params.getOrElse(Nil) if !data.isClass || param.field.isDefined do
       checkVariance(param.tpe, typeNames, if param.field.exists(_.mutable) then Variance.Exact else Variance.Out)
     if data.isClass then fillInClass(source, typeNames)
@@ -634,7 +698,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       method.signature.ownTypeParams.map(_.requirement.map(r => Members.asSeen(r, method).replace(renamed)))
     def types(method: Members.Method) =
       (Members.result(method) :: Members.parameters(method)).map(_.replace(renamed))
-    a.params.isDefined == b.params.isDefined && a.parameters.length == b.parameters.length
+    a.params.isDefined == b.params.isDefined && a.parameters.map(_.kind) == b.parameters.map(_.kind)
       && a.ownTypeParams.length == b.ownTypeParams.length && requirements(first) == requirements(second)
       && types(first).zip(types(second)).forall(Inference(errors).same(_, _))
 
@@ -658,16 +722,16 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     * where they come out. `place` is what the type stands for.
     */
   private def checkVariance(tpe: syntax.Type, typeNames: TypeNames, place: Variance): Unit =
-    val opposite = place match
-      case Variance.In    => Variance.Out
-      case Variance.Out   => Variance.In
-      case Variance.Exact => Variance.Exact
+    val opposite = Typer.opposite(place)
     tpe match
       case _ if isLibrary => () // the compiler knows how its types are stored
       case syntax.Type.Named(List(name), Nil) =>
         for param <- typeNames.get(name) if param.variance != Variance.Exact && param.variance != place do
           val (mark, direction) = if param.variance == Variance.Out then ("out", "comes out") else ("in", "goes in")
           errors.report(s"'$name' is marked '$mark', so it can only be the type of what $direction", tpe.span)
+      case syntax.Type.Named(List(name), args) if aliases.contains(name) =>
+        for (params, meaning) <- meaningOf(aliases(name)).toList; (param, arg) <- params.zip(args); inside <- places(meaning, param, place) do
+          checkVariance(arg, typeNames, inside)
       case syntax.Type.Named(List(name), args) =>
         for data <- types.get(name); (param, arg) <- data.typeParams.zip(args) do
           val inside = param.variance match
@@ -681,6 +745,20 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       case syntax.Type.Tuple(elements) => for element <- elements do checkVariance(element, typeNames, place)
       case syntax.Type.Optional(value) => checkVariance(value, typeNames, place)
       case _                           => ()
+
+  /** Where a type parameter stands in a type, as in `checkVariance`. */
+  private def places(tpe: Type, param: TypeParam, place: Variance): Set[Variance] = tpe.known match
+    case Type.Param(found) => if found eq param then Set(place) else Set.empty
+    case Type.Data(definition, args) =>
+      definition.typeParams.zip(args).flatMap { (inside, arg) =>
+        places(arg, param, inside.variance match
+          case Variance.Out   => place
+          case Variance.In    => opposite(place)
+          case Variance.Exact => Variance.Exact
+        )
+      }.toSet
+    case Type.Function(params, result) => params.flatMap(places(_, param, opposite(place))).toSet ++ places(result, param, place)
+    case _                             => Set.empty
 
   // Functions
 
@@ -729,14 +807,15 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       receiverName = receiverName
     )
     later += { () =>
-      val locals = signature.parameters.map(p => p.name -> Entry.Defined(p.variable)).toMap
+      val locals = entriesOf(signature)
       val ending = Some(Ending(Some(signature.result)))
       // An extension sees a type from outside, and its value only by the name that it gives it.
       val scope = receiverName match
         case Some(name) => scopeFor(Place.File, typeNames).copy(names = locals ++ signature.self.map(name -> Entry.Defined(_)), ending = ending)
         case None       => scopeFor(place, typeNames).copy(names = locals, self = signature.self, ending = ending)
+      val complete = scope.copy(typeParams = signature.typeParams)
       for body <- function.body do
-        def checked = bodies.complete(body, signature.result, scope)
+        def checked = bodies.complete(body, signature.result, complete)
         // How an object is stored depends on whether a method reads a parameter without `vl` or `mt`.
         val isNeeded = signature.owner.exists(_.fields.exists(_.access == Access.Unmarked))
         if !isLibrary || isNeeded then signature.body = checked
@@ -750,26 +829,64 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     }
     signature
 
+  /** Functions next to each other inside another function, which can call each other. Returns the scope for the code after them. */
+  def locals(functions: List[Definition.Function], scope: Scope): Scope =
+    val checks = ListBuffer.empty[() => Unit]
+    // As in a function value, what can change outside can only be read.
+    val changeable = scope.names.values.collect { case Entry.Defined(variable) if variable.mutable => variable }.toSet
+    val outer = scope.names.map {
+      case (name, Entry.Defined(variable)) if scope.unfinished.exists(_(variable)) => name -> Entry.Unfinished
+      case (name, _: Entry.Column) => name -> Entry.Unusable(s"a function inside this argument can't use the column '$name'. Give it a parameter")
+      case other                   => other
+    }
+    val made = functions.map { function =>
+      val typeParams = openTypeParams(function.typeParams)
+      val typeNames = scope.typeNames ++ namesOf(typeParams)
+      require(function.typeParams, typeNames)
+      val around = scope.copy(names = outer, typeNames = typeNames, typeParams = scope.typeParams ++ typeParams, placeholders = Nil, outside = scope.outside ++ changeable, ending = None, rows = None)
+      val params = function.params.map(parameters(_, typeNames, around, checks))
+      val signature = Signature(function.name, Place.Local(scope.typeParams), typeParams, params, typeOf(function.result, typeNames), isPrivate = false, isInfix = false, isOverride = false, isFinished = true, origin = origin)
+      (function, signature, around)
+    }
+    for (function, index) <- functions.zipWithIndex if scope.names.get(function.name).exists(_ != Entry.Later) || functions.take(index).exists(_.name == function.name) do
+      errors.report(s"'${function.name}' is defined twice in this block", function.span)
+    val names = made.map((_, signature, _) => signature.name -> Entry.Function(signature))
+    for (function, signature, around) <- made; body <- function.body do
+      val inside = around.copy(names = around.names ++ names ++ entriesOf(signature), ending = Some(Ending(Some(signature.result))))
+      signature.body = bodies.complete(body, signature.result, inside)
+    checks.foreach(_())
+    scope.copy(names = scope.names ++ names)
+
+  private def entriesOf(signature: Signature): Map[String, Entry] = signature.parameters.map { p =>
+    p.name -> (if p.kind == ParamKind.OnDemand then Entry.OnDemand(p.variable) else Entry.Defined(p.variable))
+  }.toMap
+
   /** `-v` and `a - b` can be defined next to each other. */
   private def internalName(function: Definition.Function): String =
     if function.name == "-" && function.params.contains(Nil) then Bodies.negation else function.name
 
-  private def scopeFor(place: Place, typeNames: TypeNames): Scope = place match
-    case Place.File | Place.Extended(_)                  => Scope(Map.empty, typeNames, None, None)
-    case Place.Method(owner)                             => Scope(Map.empty, typeNames, Some(owner), None)
-    case Place.Companion(owner)                          => Scope(Map.empty, typeNames, Some(owner), None)
+  private def scopeFor(place: Place, typeNames: TypeNames): Scope =
+    val owner = place match
+      case Place.File | Place.Extended(_) | Place.Local(_) => None
+      case Place.Method(owner)                             => Some(owner)
+      case Place.Companion(owner)                          => Some(owner)
+    Scope(Map.empty, typeNames, owner, None, typeParams = typeNames.values.toList)
 
-  private def parameters(params: List[syntax.Param], typeNames: TypeNames, scope: Scope): List[Parameter] =
+  /** `checks` gets what can only be checked later. */
+  private def parameters(params: List[syntax.Param], typeNames: TypeNames, scope: Scope, checks: ListBuffer[() => Unit] = later): List[Parameter] =
     for duplicate <- params.diff(params.distinctBy(_.name)) do
       errors.report(s"the parameter '${duplicate.name}' is defined twice", duplicate.span)
     params.map { param =>
-      param.kind match
-        case ParamKind.Single   => ()
-        case ParamKind.Repeated => errors.notYet("a parameter with '*'", param.span)
-        case ParamKind.OnDemand => errors.notYet("a parameter with '=>'", param.span)
-      val result = Parameter(Variable(param.name, typeOf(param.tpe, typeNames), mutable = false), param.default.isDefined)
+      val written = typeOf(param.tpe, typeNames)
+      val tpe = param.kind match
+        case _ if written == Type.Unknown => written
+        case ParamKind.Single             => written
+        case ParamKind.Repeated           => Type.Data(DataType.Vector, List(written))
+        case ParamKind.OnDemand           => Type.Function(Nil, written)
+      val result = Parameter(Variable(param.name, tpe, mutable = false), param.default.isDefined, param.kind)
       for default <- param.default do
-        later += (() => result.default = Some(bodies.complete(default, result.variable.tpe, scope)))
+        val value = if param.kind == ParamKind.OnDemand then Bodies.onDemand(default) else default
+        checks += (() => result.default = Some(bodies.complete(value, result.variable.tpe, scope)))
       result
     }
 
@@ -786,6 +903,21 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       Type.Same(Type.Data(DataType.Map, List(Type.Unit, Type.Unit)), typeOf(element, typeNames))
     case syntax.Type.Named(List("_ToSortedMap"), List(element)) if isLibrary =>
       Type.Same(Type.Data(DataType.SortedMap, List(Type.Unit, Type.Unit)), typeOf(element, typeNames))
+    case syntax.Type.Named(List(name), args) if aliases.contains(name) =>
+      val typeArgs = args.map(typeOf(_, typeNames))
+      meaningOf(aliases(name)) match
+        case Some((params, _)) if params.length != args.length =>
+          errors.report(s"'$name' takes ${Bodies.count(params.length, "type argument")}, not ${args.length}", tpe.span)
+          Type.Unknown
+        case Some((params, meaning)) =>
+          val replacements = params.zip(typeArgs).toMap
+          checkRequirements(params, typeArgs, replacements, tpe.span)
+          val result = meaning.replace(replacements)
+          if params.nonEmpty then checkAllKeys(result, tpe.span)
+          result
+        case None =>
+          errors.report(s"'$name' stands for itself", tpe.span)
+          Type.Unknown
     case syntax.Type.Named(List(name), args) if types.contains(name) =>
       val data = types(name)
       val typeArgs = args.map(typeOf(_, typeNames))
@@ -813,6 +945,31 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     case syntax.Type.Function(params, result) =>
       Type.Function(params.map(typeOf(_, typeNames)), typeOf(result, typeNames))
     case syntax.Type.Optional(value) => Type.option(typeOf(value, typeNames))
+
+  /** What an alias stands for. Empty while something is finding that out. */
+  private def meaningOf(alias: Alias): Option[(List[TypeParam], Type)] =
+    if !alias.isStarted then
+      alias.isStarted = true
+      alias.meaning = Some(alias.typer.read(alias.source))
+    alias.meaning
+
+  private def read(source: Definition.Alias): (List[TypeParam], Type) =
+    val params = openTypeParams(source.typeParams)
+    for param <- source.typeParams if param.variance != Variance.Exact do
+      errors.report("a type parameter of an alias takes no 'in' or 'out', because the type behind it has them", param.span)
+    val names = namesOf(params)
+    require(source.typeParams, names)
+    (params, typeOf(source.tpe, names))
+
+  /** Whether a name stands for a type, but not for one whose values it can create. */
+  def isAlias(name: String): Boolean = aliases.contains(name)
+
+  private def checkAllKeys(tpe: Type, span: Span): Unit = tpe.known match
+    case Type.Data(data, args) =>
+      checkKeys(data, args, span)
+      args.foreach(checkAllKeys(_, span))
+    case Type.Function(params, result) => (result :: params).foreach(checkAllKeys(_, span))
+    case _                             => ()
 
   /** Reports later if the keys of a map or the elements of a set can't be told apart by their content, or have no order. */
   def checkKeys(data: DataType, args: List[Type], span: Span): Unit =

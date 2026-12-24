@@ -138,6 +138,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private var typeParams = Map.empty[TypeParam, Type]
   private val names = mutable.Map.empty[Variable, String]
   private var named = 0
+  /** Tells functions inside functions with the same name apart. */
+  private val localNumbers = mutable.Map.empty[Signature, Int]
+
+  /** What functions inside functions use from the code around them. */
+  private val capturedBy = mutable.Map.empty[Signature, List[Variable]]
   private val mutableNames = mutable.Set.empty[String]
 
   def program(main: Signature): core.Program =
@@ -240,7 +245,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           typeParams = function.typeParams.zip(typeArgs).toMap
           isInLibrary = function.isLibrary
           knownFunctions = inside
-          val params = all.flatMap(p => inside.get(p).fold(List(core.Param(nameFor(p), coreType(p.tpe))))(_.fields))
+          val params = all.flatMap(p => inside.get(p).fold(List(core.Param(nameFor(p), coreType(p.tpe))))(_.fields)) ++ outside(function).map(p => core.Param(nameFor(p), coreType(p.tpe)))
           val place = if stops.canStop(function) then List(placeOfCall) else Nil
           core.Function(name, params ++ place, coreType(function.result), expr(body))
         }
@@ -260,6 +265,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Place.Method(owner)    => s"${uniqueName(owner)}."
       case Place.Extended(extension) => s"${prefix(function.origin)}(${keyOf(extension.target)})."
       case Place.Companion(owner) => s"${uniqueName(owner)}.object."
+      case Place.Local(_)         => s"(${localNumbers.getOrElseUpdate(function, localNumbers.size)})."
     (if function.isLibrary && function.owner.isEmpty then "jez." else "") + place + function.name + shown(typeArgs, function.name)
 
   /** A program can define a type with the name of one in the library, or two with the same name in different files. */
@@ -280,11 +286,13 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   /** Calls the function that evaluates a parameter's default. */
   private def default(parameter: Parameter, owner: String, params: Map[TypeParam, Type]): Core =
+    // Only a default inside a function can use something from around it.
+    val used = captured(Nil, parameter.default.get)
     val name = requestOnce(s"$owner.${parameter.name}.default") {
       typeParams = params
-      core.Function(s"$owner.${parameter.name}.default", Nil, coreType(parameter.variable.tpe), expr(parameter.default.get))
+      core.Function(s"$owner.${parameter.name}.default", used.map(p => core.Param(nameFor(p), coreType(p.tpe))), coreType(parameter.variable.tpe), expr(parameter.default.get))
     }
-    Core.Call(name, Nil)
+    Core.Call(name, used.map(p => expr(Expr.Read(p))))
 
   // Types
 
@@ -370,11 +378,54 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     name
 
   /** The variables that a lambda uses from the code around it. */
-  private def captured(lambda: Expr.Lambda): List[Variable] =
+  private def captured(lambda: Expr.Lambda): List[Variable] = captured(lambda.params, lambda.body)
+
+  /** The variables from outside that code uses. A function inside a function needs what it uses wherever it is called. */
+  private def captured(params: List[Variable], code: Any): List[Variable] =
+    val uses = usesOf(params, code)
+    (uses.used ++ uses.calls.flatMap(outside)).distinct.filterNot(uses.own)
+
+  /** What a function inside a function uses from the code around it, which it gets as further parameters. */
+  private def outside(function: Signature): List[Variable] = function.place match
+    case Place.Local(_) =>
+      if !capturedBy.contains(function) then
+        // Such functions can call each other in a circle, so this goes on until nothing is added.
+        val found = mutable.LinkedHashMap.empty[Signature, Uses]
+        def find(one: Signature): Unit =
+          if !found.contains(one) then
+            val uses = usesOf(one.parameters.map(_.variable), List(one.body, one.parameters.map(_.default)))
+            found(one) = uses
+            uses.calls.foreach(find)
+        find(function)
+        val result = mutable.Map.from(found.map((one, uses) => one -> uses.used.filterNot(uses.own)))
+        var goesOn = true
+        while goesOn do
+          goesOn = false
+          for (one, uses) <- found do
+            val all = (result(one) ++ uses.calls.flatMap(result)).distinct.filterNot(uses.own)
+            if all.length > result(one).length then
+              result(one) = all
+              goesOn = true
+        capturedBy ++= result
+      capturedBy(function)
+    case _ => Nil
+
+  /** The variables that code uses, those that it defines, and the functions inside functions that it calls. */
+  private final case class Uses(used: List[Variable], own: Set[Variable], calls: List[Signature])
+
+  private def usesOf(params: List[Variable], code: Any): Uses =
     val used = mutable.LinkedHashSet.empty[Variable]
-    val own = mutable.Set.from(lambda.params)
+    val own = mutable.Set.from(params)
+    val calls = mutable.LinkedHashSet.empty[Signature]
     def visit(part: Any): Unit = part match
       case Expr.Read(variable) => used += variable
+      case Expr.Call(function, _, receiver, args, _) =>
+        if function.place.isInstanceOf[Place.Local] then
+          calls += function
+          // A call can leave out what has a default.
+          visit(function.parameters.filter(p => !args.exists(_.parameter eq p)).map(_.default))
+        visit(receiver)
+        visit(args)
       case Expr.Assign(variable, value) =>
         used += variable
         visit(value)
@@ -411,8 +462,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case parts: Iterable[?] => parts.foreach(visit)
       case part: Product      => part.productIterator.foreach(visit)
       case _                  => ()
-    visit(lambda.body)
-    used.toList.filterNot(own)
+    visit(code)
+    Uses(used.toList, own.toSet, calls.toList)
 
   private def expr(tree: Expr): Core = tree match
     case Expr.WholeNumber(value, tpe)   => whole(value, tpe)
@@ -1362,7 +1413,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       val complete = args.take(ownCount) ++ function.parameters.indices.flatMap { index =>
         known.get(index).fold(List(others.next()))(_.fields.map(field => Core.Local(field.name)))
       }
-      Core.Call(name, complete ++ Option.when(stops.canStop(function))(callPlace(span)))
+      Core.Call(name, complete ++ outside(function).map(p => expr(Expr.Read(p))) ++ Option.when(stops.canStop(function))(callPlace(span)))
     function.place match
       case Place.Method(DataType.Ordered) if !typeArgs.head.isInstanceOf[Type.Data] =>
         once(args.head)(left => once(args.last)(order(typeArgs.head, left, _)))

@@ -20,16 +20,17 @@ trait ProgramChecks extends munit.FunSuite:
   private def compiler(mode: BuildMode, options: List[String]): Compiler =
     Compiler(checkMemory = mode == BuildMode.Development, options = options)
 
-  protected def run(source: String, mode: BuildMode, packages: Packages = Packages.none, options: List[String] = Nil, environment: Map[String, String] = Map.empty)(
+  protected def run(source: String, mode: BuildMode, packages: Packages = Packages.none, options: List[String] = Nil, environment: Map[String, String] = Map.empty, arguments: List[String] = Nil, input: Array[Byte] = Array.empty)(
       using munit.Location
   ): Outcome =
     val folder = Files.createTempDirectory("jez-test")
     val executable = folder.resolve("program")
     val output = folder.resolve("output")
     val errors = folder.resolve("errors")
+    val inputFile = Files.write(folder.resolve("input"), input)
     try
       compiler(mode, options).compile("test.jez", source, mode, executable, packages).left.foreach(problems => fail("\n" + problems))
-      val builder = ProcessBuilder(executable.toString).directory(folder.toFile).redirectOutput(output.toFile).redirectError(errors.toFile)
+      val builder = ProcessBuilder((executable.toString :: arguments)*).directory(folder.toFile).redirectInput(inputFile.toFile).redirectOutput(output.toFile).redirectError(errors.toFile)
       environment.foreach(builder.environment.put(_, _))
       val status = builder.start().waitFor()
       Outcome(status, Files.readString(output), Files.readString(errors))

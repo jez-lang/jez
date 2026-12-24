@@ -129,10 +129,26 @@ Function types use `in` for parameters and `out` for results.
 
 ## Type aliases
 
-```jez title="Doesn't run yet"
+`type` gives a type another name:
+
+```jez
 type UserId = Int
+type Pairs[T] = List[(T, T)]
 
 fn show(id: UserId): Unit = print(id)
 
-fn main(): Unit = show(5)
+fn main(): Unit = {
+  show(5)
+  vl pairs: Pairs[String] = List(("a", "b"))
+  print(pairs)
+}
 ```
+
+```text title="Output"
+5
+List((a, b))
+```
+
+The two names mean the same type, so an `Int` fits where a `UserId` is needed. To keep them apart, use a record with one field.
+
+An alias stands outside of functions and types, and other files can import it. If it only renames a record, a class or an enum, it can also create values and stand in patterns.

@@ -167,9 +167,15 @@ Vector(97, 98, 99)
 
 `input` shows a question and reads a line. It gives a `String+`, which is `None` when the input has ended.
 
-```jez title="Doesn't run yet"
+```jez
 input("Name? ") match {
   case Some(name) => print("Hi $name")
   case None       => print("Bye")
 }
 ```
+
+```text title="Output"
+Name? Bye
+```
+
+Here the input was empty. The question can be left out. The end of the line isn't part of the result. Bytes that aren't text in UTF-8 become `�`.

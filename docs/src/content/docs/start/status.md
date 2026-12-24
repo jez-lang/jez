@@ -8,16 +8,16 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | Part | Works today | Decided, doesn't run yet |
 | --- | --- | --- |
 | [Basics](/jez/language/basics/) | Numbers, `Boolean`, `vl`, `mt`, values outside functions, blocks, `if`, tuples | `Byte` and `Short`, `vl (a, b) = ...` outside functions |
-| [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, partly applied functions | Functions inside functions, `xs: Int*`, `body: => T`, `main` with arguments or a `Result` |
-| [Records and enums](/jez/language/records-and-enums/) | `copy`, `==`, methods, companions, `match` | `vl` in a record body |
+| [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, partly applied functions, functions inside functions, `xs: Int*`, `body: => T`, `main` with arguments or a `Result` | Types inside functions |
+| [Records and enums](/jez/language/records-and-enums/) | `copy`, `==`, methods, companions, `match`, `Color.values` | `vl` in a record body |
 | [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super`, extensions | Adding a trait to a type of the library, standalone objects, `==` in a trait |
-| [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out` | Using a `Box[Circle]` as a `Box[Shape]`, type aliases |
+| [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out`, type aliases | Using a `Box[Circle]` as a `Box[Shape]` |
 | [Loops](/jez/language/loops/) | `for`, `while`, ranges, `yield` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports and packages | Importing from a type, or a package itself |
 | [Memory](/jez/language/memory/) | Reference counting, `weak` fields with a class | `weak` fields with a trait |
 | [Arrays](/jez/library/arrays/) | All of it | |
-| [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods | `input` |
+| [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods, `input` | |
 | [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, `SortedMap`, `SortedSet`, methods, slices | `xs.lazy`, merging the steps of a chain |
 | [More collections](/jez/library/more-collections/) | `Counter`, `MultiMap`, `BiMap`, `OrderedMap`, `OrderedSet`, `MtDeque`, `MtKeyedQueue`, `MtLruCache`, `MtDisjointSet`, `Span`, `RangeSet`, `RangeMap`, `IntervalIndex`, `BitSet`, `PrefixMap` | |
 | [Graphs](/jez/library/graphs/) | `jez.graph` | |

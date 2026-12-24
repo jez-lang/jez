@@ -139,6 +139,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     case syntax.Expr.Name(name) if !names.exists(_._1 == name) =>
       scope.names.get(name) match
         case Some(Entry.Defined(variable)) => variable.tpe.known.isInstanceOf[Type.Function]
+        case Some(_: Entry.Function)       => true
         case Some(_)                       => false
         case None                          => bodies.isFunctionName(name, expr.span)
     case _ => false
@@ -207,7 +208,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
   def operation(data: Expr, name: String, written: List[syntax.Argument], span: Span, hint: Option[Type], scope: Scope): Expr =
     val named = Set("reverse")
     for arg <- written do
-      if arg.spread then errors.notYet("an argument with '*'", arg.span)
+      if arg.spread then errors.report("only a parameter with '*' takes an argument with '*'", arg.span)
       if arg.name.exists(name => !named(name)) then errors.report(s"'$name' has no parameter '${arg.name.get}'", arg.span)
     val args = written.filter(_.name.isEmpty).map(_.value)
     def one(use: syntax.Expr => Expr): Expr = args match

@@ -1,5 +1,7 @@
 package jez.typed
 
+import jez.syntax.ParamKind
+
 /** Finds the traits that a type extends, and what it gets from them. */
 object Members:
 
@@ -36,9 +38,14 @@ object Members:
   /** The method as it is written in jez. */
   def show(method: Method): String =
     val params = method.signature.params.fold("") { params =>
-      params.zip(parameters(method)).map((param, tpe) => s"${param.name}: ${tpe.show}").mkString("(", ", ", ")")
+      params.zip(parameters(method)).map((param, tpe) => s"${param.name}: ${written(param, tpe)}").mkString("(", ", ", ")")
     }
     s"fn ${Bodies.shownName(method.signature.name)}$params: ${result(method).show}"
+
+  private def written(param: Parameter, tpe: Type): String = (param.kind, tpe.known) match
+    case (ParamKind.Repeated, Type.Data(_, List(element))) => s"${element.show}*"
+    case (ParamKind.OnDemand, Type.Function(_, result))    => s"=> ${result.show}"
+    case _                                                 => tpe.show
 
   /** The methods with this name in the type's traits, without those that another one of them replaces. */
   def inherited(data: Type.Data, name: String): List[Method] =

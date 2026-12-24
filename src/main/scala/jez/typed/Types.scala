@@ -1,5 +1,7 @@
 package jez.typed
 
+import jez.syntax.ParamKind
+
 /** The type of an expression. */
 sealed abstract class Type:
 
@@ -297,8 +299,10 @@ final class DataCase(val definition: DataType, val name: String, val index: Int,
     val types = definition.typeParams.zip(typeArgs).toMap
     parameters.map(_.variable.tpe.replace(types))
 
-/** A function's parameter, or a field. */
-final class Parameter(val variable: Variable, val hasDefault: Boolean):
+/** A function's parameter, or a field. The variable of `xs: T*` is a `Vector[T]`, and
+  * that of `x: => T` is a function without parameters.
+  */
+final class Parameter(val variable: Variable, val hasDefault: Boolean, val kind: ParamKind = ParamKind.Single):
   def name: String = variable.name
 
   /** Filled in once all definitions are known. */
@@ -312,6 +316,9 @@ enum Place:
   case Extended(extension: Extension)
   case Method(owner: DataType)
   case Companion(owner: DataType)
+
+  /** In another function. `outer` are all type parameters around it, which come before its own. */
+  case Local(outer: List[TypeParam])
 
 /** `params` is empty for a function called without parentheses. `origin` is as in `DataType`. */
 final class Signature(
@@ -362,7 +369,7 @@ final class Signature(
   def parameters: List[Parameter] = params.getOrElse(Nil)
 
   def owner: Option[DataType] = place match
-    case Place.File | Place.Extended(_) => None
+    case Place.File | Place.Extended(_) | Place.Local(_) => None
     case Place.Method(owner)    => Some(owner)
     case Place.Companion(owner) => Some(owner)
 
@@ -373,4 +380,5 @@ final class Signature(
     case Place.Method(owner) if owner.isTrait => owner.extender :: owner.typeParams ++ ownTypeParams
     case Place.Method(owner)                  => owner.typeParams ++ ownTypeParams
     case Place.Extended(extension)            => extension.typeParams ++ ownTypeParams
-    case _                   => ownTypeParams
+    case Place.Local(outer)                   => outer ++ ownTypeParams
+    case _                                    => ownTypeParams

@@ -110,6 +110,18 @@ Empty
 
 Where the type is known, a case doesn't need the name of its enum. That is so in patterns, for arguments, and after a written type. Everywhere else, write `Shape.Rect(3, 4)`.
 
+If no case has fields, `values` gives all of them in a `Vector`:
+
+```jez
+enum Color { case Red, Green, Blue }
+
+fn main(): Unit = print(Color.values)
+```
+
+```text title="Output"
+Vector(Red, Green, Blue)
+```
+
 An enum can have methods and can contain itself:
 
 ```jez

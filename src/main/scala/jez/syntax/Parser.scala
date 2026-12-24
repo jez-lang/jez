@@ -333,7 +333,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
       else None
     if isSymbol("(") then undecided("a second list of parameters", current.span)
     if isOperator then
-      if place == Place.File then fail("an operator must be defined inside a type or an extension", nameSpan)
+      if place == Place.File || place == Place.InFunction then fail("an operator must be defined inside a type or an extension", nameSpan)
       val count = params.fold(0)(_.length)
       functionName match
         case "-" if params.isDefined && count <= 1 => ()

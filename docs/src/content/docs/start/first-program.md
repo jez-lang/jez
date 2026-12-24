@@ -44,7 +44,7 @@ The first `run` belongs to sbt and the second one to jez. Later there will be a 
 
 | Command | What it does |
 | --- | --- |
-| `sbt "run run fib.jez"` | Compiles the program and runs it |
+| `sbt "run run fib.jez"` | Compiles the program and runs it. What follows the file are [its arguments](/jez/language/functions/#arguments-and-errors-of-a-program). |
 | `sbt "run build fib.jez"` | Writes the executable `fib` to the current folder |
 | `sbt "run tree fib.jez"` | Prints the syntax tree |
 

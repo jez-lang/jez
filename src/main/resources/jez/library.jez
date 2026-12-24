@@ -3048,3 +3048,30 @@ fn _windowAggregate[T, A, R](
   _resize(results, size)
   results
 }
+
+// Programs. The functions without code are in 'input.c'.
+
+// Shows a question and reads a line, which is 'None' when the input has ended.
+fn input(question: String = ""): String+ = if (_input_read(question)) Some(_input_text()) else None
+
+fn _input_read(question: String): Boolean = _native
+fn _input_text(): String = _native
+
+fn _arguments: Array[String] = {
+  mt result = _room[String](_argument_count())
+  for (i : 0 until _argument_count()) _push(result, _argument(i))
+  result
+}
+
+fn _argument_count(): Int = _native
+fn _argument(index: Int): String = _native
+fn _print_error(message: String): Unit = _native
+
+// The arguments for a parameter with '*', if some come from collections.
+fn _joinedParts[T](parts: Array[Vector[T]]): Vector[T] = {
+  mt size = 0
+  for (part : parts) size += part.size
+  mt result = _room[T](size)
+  for (part : parts) for (x : part) _push(result, x)
+  Vector(result)
+}

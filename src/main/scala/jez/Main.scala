@@ -12,7 +12,7 @@ object Main:
 
   private val usage =
     """Usage:
-      |  run [--release] file.jez     compile the program and run it
+      |  run [--release] file.jez ... compile the program and run it with these arguments
       |  build [--release] file.jez   write the executable to the current folder
       |  tree file.jez                print the syntax tree
       |
@@ -31,9 +31,11 @@ object Main:
     sys.exit(status)
 
   private def command(args: List[String]): Int =
-    val mode = if args.contains("--release") then BuildMode.Release else BuildMode.Development
-    args.filterNot(_ == "--release") match
-      case List("run", file)                                     => withSource(file)(run(file, _, mode))
+    // What follows the file belongs to the program.
+    val (own, others) = if args.headOption.contains("run") then args.splitAt(args.indexWhere(!_.startsWith("--"), 1) + 1) else (args, Nil)
+    val mode = if own.contains("--release") then BuildMode.Release else BuildMode.Development
+    own.filterNot(_ == "--release") match
+      case List("run", file)                                     => withSource(file)(run(file, _, mode, others))
       case List("build", file)                                   => withSource(file)(build(file, _, mode))
       case List("tree", file) if mode == BuildMode.Development => withSource(file)(printTree(file, _))
       case _                                                     => failure(usage)
@@ -50,12 +52,12 @@ object Main:
         catch case e: IOException => Left(s"could not read $file: $e")
       source.fold(failure, action)
 
-  private def run(file: String, source: String, mode: BuildMode): Int =
+  private def run(file: String, source: String, mode: BuildMode, arguments: List[String]): Int =
     val executable = Files.createTempFile("jez-run", "")
     try
       compile(file, source, mode, executable) match
         case Left(errors) => failure(errors)
-        case Right(())    => ProcessBuilder(executable.toString).inheritIO().start().waitFor()
+        case Right(())    => ProcessBuilder((executable.toString :: arguments)*).inheritIO().start().waitFor()
     finally Files.deleteIfExists(executable): Unit
 
   private def build(file: String, source: String, mode: BuildMode): Int =

@@ -82,7 +82,7 @@ object Emitter:
            |  %status = trunc i64 %result to i32
            |${after}  ret i32 %status""".stripMargin
     val globals = program.globals.map(g => s"${global(g.name)} = internal global ${layouts.typeName(g.tpe)} ${layouts.blank(g.tpe)}\n")
-    s"${globals.mkString}define i32 @main() {\nentry:\n$before$body\n}\n"
+    s"${globals.mkString}define i32 @main(i32 %count, ptr %arguments) {\nentry:\n  call void @jez_start(i32 %count, ptr %arguments)\n$before$body\n}\n"
 
   /** LLVM's own functions, and those in `runtime.c`. */
   private val declarations: String =
@@ -100,6 +100,7 @@ object Emitter:
       "declare void @jez_write_identity(ptr)",
       "declare void @jez_write_float32(float)",
       "declare void @jez_write_float64(double)",
+      "declare void @jez_start(i32, ptr)",
       "declare void @jez_stop(ptr, i64) cold noreturn",
       "declare void @jez_stop_at_index(ptr, i64, i32, i32) cold noreturn",
       "declare noalias nonnull ptr @jez_new_array(i64, i64, i32, i32)",

@@ -192,6 +192,9 @@ enum Expr extends Statement:
   /** An expression with `_` in it, such as `_ * 2`. It takes one parameter for each `_`. */
   case ShortLambda(paramCount: Int, body: Expr)(using val span: Span)
 
+  /** What a parameter with `*` gets. Only the type checker makes this. */
+  case Repeated(args: List[Argument])(using val span: Span)
+
   /** A `_`, standing for the parameter with this index of the closest `ShortLambda` that it belongs to. */
   case Placeholder(index: Int)(using val span: Span)
   case Block(statements: List[Statement])(using val span: Span)

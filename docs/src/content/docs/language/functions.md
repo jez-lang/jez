@@ -107,7 +107,7 @@ fn main(): Unit = {
 ```
 
 ```text title="Compiler error"
-test.jez:6:20: a function value can't change 'sum', because it is defined outside it
+test.jez:6:20: a function can't change 'sum', because it is defined outside it
   repeat(3) { i => sum += i }
                    ^
 ```
@@ -162,27 +162,111 @@ fn main(): Unit = print(Team(3) plus 2)
 Team(5)
 ```
 
-## Not built yet
+## Functions inside functions
 
-Functions and types can be defined inside functions. A parameter can take any number of arguments with `*`, or evaluate its argument only when it is used with `=>`.
+A function can be defined inside another one. It sees the parameters and values around it:
 
-```jez title="Doesn't run yet"
+```jez
+fn repeated[T](value: T, times: Int): List[T] = {
+  fn go(left: Int, found: List[T]): List[T] =
+    if (left == 0) found else go(left - 1, value :: found)
+  go(times, Nil)
+}
+
+fn main(): Unit = {
+  fn half(x: Int): Int = x / 2
+  print(half(9))
+  print(repeated("a", 3))
+}
+```
+
+```text title="Output"
+4
+List(a, a, a)
+```
+
+It can be used from its definition on. Functions that directly follow each other can call each other. Like a lambda, such a function can read a changeable variable from outside, but not assign to it. It reads the value that the variable has when it is called.
+
+## Any number of arguments
+
+The last parameter can take any number of arguments with `*`. Inside the function, it is a `Vector`. A `*` after an argument passes each element of a collection:
+
+```jez
 fn sum(xs: Int*): Int = {
   mt result = 0
   for (x : xs) result += x
   result
 }
 
-fn unless(condition: Boolean, body: => Unit): Unit = if (condition) () else body
-
 fn main(): Unit = {
-  fn half(x: Int): Int = x / 2
-  unless(false, print(half(sum(1, 2, 3))))
+  vl more = List(4, 5)
+  print(sum())
+  print(sum(1, 2, 3))
+  print(sum(1, more*, 6))
 }
 ```
 
-`main` can take the arguments of the program, or return a [`Result`](/jez/language/errors/):
+```text title="Output"
+0
+6
+16
+```
 
-```jez title="Doesn't run yet"
+The last field of a record can have a `*` too. `*` after an argument also works in `List(...)` and the other collections, as in `List(more*, 6)`.
+
+## Arguments that may not be needed
+
+An argument for a parameter with `=>` is evaluated only when the function uses it, and again each time:
+
+```jez
+fn unless(condition: Boolean, body: => Unit): Unit = if (condition) () else body
+
+fn main(): Unit = {
+  unless(true, print("never"))
+  unless(false) {
+    print("printed")
+  }
+}
+```
+
+```text title="Output"
+printed
+```
+
+Such an argument is like a lambda, so it can't assign to variables outside it.
+
+## Arguments and errors of a program
+
+`main` can take the arguments of the program:
+
+```jez
 fn main(args: Array[String]): Unit = print("Got ${args.size} arguments")
 ```
+
+```text title="Output"
+Got 0 arguments
+```
+
+With `sbt "run run hello.jez one two"`, the program gets `one` and `two`.
+
+`main` can also return a `Result[Unit, ...]`, so that [`?`](/jez/language/errors/) works in it. For an `Err`, the program prints the `message` of the error, or the value if it has none, and ends with the status 1:
+
+```jez
+fn parse(text: String): Result[Int, String] = text.toInt match {
+  case Some(number) => Ok(number)
+  case None         => Err("'$text' is not a number")
+}
+
+fn main(): Result[Unit, String] = {
+  print(parse("12")?)
+  print(parse("12x")?)
+  Ok(())
+}
+```
+
+```text title="The program stops"
+12
+'12x' is not a number
+```
+
+Types can't be defined inside functions yet.

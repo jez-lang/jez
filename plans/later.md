@@ -4,12 +4,11 @@ The 23 proposals that make sense for jez but don't belong in [the collections pl
 
 ## 1. Language features that replace a library
 
-These need compiler work, not a package.
+These need compiler work, not a package. `Color.values`, the useful half of C11 and C12, is built.
 
 | Feature | Instead of | Why |
 | --- | --- | --- |
 | `user.copy(address.city = "Warsaw")` | P01 Lens | A lens works in jez today as a record with two functions, but someone has to write one for each field. A path in `copy` needs nothing written. |
-| `Color.values` for enums without parameters | C11, C12 | The useful half of `EnumMap` and `EnumSet` |
 | `xs.lazy` | P04 Lazy views | Already decided for jez, and not built yet |
 | `xs.toCounter`, `xs.toMultiMap` | I01 Conversions | Extensions are built, also for packages of the library, so this only needs the methods. Until then, `Counter.from(xs)` does it. |
 

@@ -129,15 +129,40 @@ class TyperSuite extends munit.FunSuite:
   // The start of the program
   testError("«fn f(): Unit = ()", "the program needs a 'fn main(): Unit' to start from")
   testError("«fn main: Unit = ()", "'main' needs parentheses: 'fn main(): Unit'")
-  testError("fn main(): «Int = 1", "'main' must have the result type 'Unit'")
-  testError("«fn main(a: Int): Unit = ()", "a 'main' with parameters can't be compiled yet")
+  testError("«fn main(a: Int): Unit = ()", "'main' can only have one parameter, an 'Array[String]' with the arguments of the program")
 
   // Parts of jez that come later
   testBodyError("vl x = «0L to 5", "a range of Long outside 'for' can't be compiled yet")
-  testBodyError("«fn f(): Int = 1", "a function inside a function can't be compiled yet")
   testError("fn main(): Unit = ()\nfn f(a: «Byte): Int = 1", "the type 'Byte' can't be compiled yet")
   testError("fn main(): Unit = ()\n«object P { fn f(): Int = 1 }", "an object can't be compiled yet")
-  testError("fn main(): Unit = ()\nfn f(«a: Int*): Int = 1", "a parameter with '*' can't be compiled yet")
+
+  // Functions inside functions
+  testBodyError("mt n = 0; fn f(): Unit = «n += 1", "a function can't change 'n', because it is defined outside it")
+  testBodyError("«f(); fn f(): Int = 1", "'f' is used before it is defined")
+  testBodyError("fn f(): Int = «n; vl n = 1", "'n' is used before it is defined")
+  testBodyError("fn f(): Int = 1; «fn f(): Int = 2", "'f' is defined twice in this block")
+  testBodyError("vl f = 1; «fn f(): Int = 2", "'f' is defined twice in this block")
+  testBodyError("fn f(): Int = 1; «f = 2", "'f' is a function, so it can't be assigned to")
+  testBodyError("fn f[T](x: T): T = «1", "expected T, found Int")
+  testBodyError("fn f(): Int+ = None; fn g(): Int = «f()?; g()", "'?' can end this function with None, but its result type is Int. It could be Int+")
+  testError("fn main(): Unit = ()\nfn f(): Unit = { fn «+(x: Int): Int = x }", "an operator must be defined inside a type or an extension")
+
+  // Parameters with '*' and '=>'
+  testBodyError("fn f(xs: Int*): Int = 1; f(1, «true)", "expected Int, found Boolean")
+  testBodyError("fn f(xs: Int*): Int = 1; f(«3*)", "only a collection can be passed with '*', and Int isn't one")
+  testBodyError("fn f(xs: Int*): Int = 1; f(«List(true)*)", "expected elements of the type Int, found Boolean")
+  testBodyError("one(«List(1)*)", "only a parameter with '*' takes an argument with '*'")
+  testBodyError("fn f(x: Int, xs: Int*): Int = 1; «f()", "this call of 'f' needs a value for 'x'")
+  testBodyError("fn f(x: => Int): Int = { «x = 1; x }", "'x' can't be changed. Only an 'mt' can")
+  testBodyError("mt n = 0; fn f(x: => Unit): Unit = x; f { «n = 1 }", "a function can't change 'n', because it is defined outside it")
+  testError("fn main(): Unit = ()\nclass C(«x: => Int)", "a class parameter can't be evaluated only when used")
+  testError("fn main(): Unit = ()\ntrait V { fn f(xs: Int*): Int }\nrecord W() extends V { «fn f(xs: Vector[Int]): Int = 1 }", "'f' doesn't fit 'V', which has 'fn f(xs: Int*): Int'")
+  testError("fn main(): Unit = ()\ntrait V { fn f(x: => Int): Int }\nrecord W() extends V { «fn f(x: Int): Int = 1 }", "'f' doesn't fit 'V', which has 'fn f(x: => Int): Int'")
+
+  // 'main' and the values of an enum
+  testError("fn main(): «Int = 1", "'main' must have the result type 'Unit' or a 'Result[Unit, ...]'")
+  testError("fn main(): «Result[Unit, Int => Int] = Ok(())", "'main' can't end with Int => Int, because it can't be printed")
+  testError("enum E { case A; case B(n: Int) }\nfn main(): Unit = print(«E.values)", "'E' has no 'values', because 'B' has fields")
 
   /** The code becomes the body of `main`, next to a few types. */
   private def testDataError(marked: String, message: String)(using munit.Location): Unit =
@@ -274,8 +299,8 @@ class TyperSuite extends munit.FunSuite:
   testDataError("vl f = () => 1; print(«Pair(f, 1))", "a function can't be printed")
   testDataError("vl f = () => 1; print(«f == f)", "functions can't be compared")
 
-  testDataError("mt n = 0; vl f = () => «n += 1", "a function value can't change 'n', because it is defined outside it")
-  testDataError("vl f = (x: Int) => { mt n = x; vl g = () => «n = 1; n }", "a function value can't change 'n', because it is defined outside it")
+  testDataError("mt n = 0; vl f = () => «n += 1", "a function can't change 'n', because it is defined outside it")
+  testDataError("vl f = (x: Int) => { mt n = x; vl g = () => «n = 1; n }", "a function can't change 'n', because it is defined outside it")
 
   // Classes and traits
   private val named = "trait Named { fn id: Int }\ntrait Loud { fn hi(n: Int): Int = n }\nclass User(vl id: Int, age: Int, mt level: Int, private mt pin: Int = 0) extends Named, Loud"
@@ -341,7 +366,7 @@ class TyperSuite extends munit.FunSuite:
   testRowsError("ds.filter(«agee > 1)", "'agee' is not defined")
   testRowsError("ds.filter(«age)", "expected Boolean, found Int")
   testRowsError("ds.filter(«_.age)", "expected Boolean, found Int")
-  testRowsError("mt n = 0; ds.map { «n = age; age }", "a function value can't change 'n', because it is defined outside it")
+  testRowsError("mt n = 0; ds.map { «n = age; age }", "a function can't change 'n', because it is defined outside it")
   testRowsError("«ds.filter(age > 1, age < 2)", "'filter' takes 1 argument, not 2")
   testRowsError("«ds.filter", "'filter' is a function. Call it with parentheses")
   testRowsError("«ds.zip(ds)", "Dataset[P] has no member 'zip'")
