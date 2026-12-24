@@ -365,3 +365,103 @@ class FutureSuite extends ProgramChecks:
   testRejected("a local value that changes", "mt n = 1\nvl f = Future { n = 2; n }\nprint(f.await())")("a function can't change 'n', because it is defined outside it")
   testRejected("one that nothing uses", "Future { 1 }\nprint(1)")("nothing uses this Future")
   testRejected("one that nothing uses at the end", "Future { print(1) }")("nothing uses this Future")
+
+  // Shared
+
+  testFuture(
+    "a Shared counts what several do",
+    """vl counts = Shared(MtMap[String, Int]())
+      |vl words = Vector("a", "b", "a", "c", "a")
+      |vl all = (1 to 100).map(i => Future { for (w: words) counts.use { m => m[w] = m.get(w).getOrElse(0) + 1 } })
+      |for (f: all) f.await()
+      |print(counts.use { m => m.toVector.sorted(x => x[0]) })"""
+  )("Vector((a, 300), (b, 100), (c, 100))")
+
+  testFuture(
+    "a Shared of a class and of collections in collections",
+    """vl box = Shared(Box(0))
+      |vl rows = Shared(MtMap[Int, Vector[Row]]())
+      |vl all = (0 to 59).map(i =>
+      |  Future {
+      |    vl row = Row(i, "name $i")
+      |    rows.use { m => m[i % 4] = m.get(i % 4).getOrElse(Vector()).append(row) }
+      |    box.use { b => b.n = b.n + row.name.size }
+      |    rows.use { m => m[i % 4].last }.name.size
+      |  }
+      |)
+      |print(all.map(f => f.await()).sum > 0)
+      |print(box.use { b => b.n })
+      |print(rows.use { m => m.toVector.map(p => p[1].map(r => r.id).sum).sum })
+      |print(rows.use { m => m[1] }.map(r => r.id).toVector.sorted(x => x).last)"""
+  )("true", "410", "1770", "57")
+
+  testFuture(
+    "what a Shared gives back stays the same",
+    """vl s = Shared(MtMap[Int, Vector[Int]]())
+      |vl writer = Future { for (i: 0 to 999) s.use { m => m[i % 7] = Vector(i, i) } }
+      |vl readers = (1 to 4).map(i => Future { mt sum = 0; for (i: 0 to 999) sum = sum + s.use { m => m.toVector }.map(x => x[1][0] - x[1][1]).sum; sum })
+      |writer.await()
+      |print(readers.map(f => f.await()).sum)"""
+  )("0")
+
+  testFuture(
+    "a Shared in a Shared, and weak references in one",
+    """vl inner = Shared(Box(1))
+      |vl outer = Shared(MtMap[Int, Shared[Box]]())
+      |outer.use { m => m[1] = inner }
+      |vl all = (1 to 20).map(i => Future { outer.use { m => m[1] }.use { b => b.n = b.n + 1 } })
+      |for (f: all) f.await()
+      |print(inner.use { b => b.n })
+      |vl family = Shared(MtMap[Int, Parent]())
+      |vl children = (0 to 19).map(i => Future { family.use { m => vl p = Parent("p$i"); vl c = Child("c", Some(p)); m[i % 3] = p; c.parent.map(x => x.name).getOrElse("none").size } })
+      |print(children.map(f => f.await()).sum)"""
+  )("21", "50")
+
+  testFuture(
+    "a Shared of data that weak references point to",
+    """vl parent = Shared(Parent("p"))
+      |vl child = Shared { vl p = Parent("q"); Child("c", Some(p)) }
+      |vl work = Shared(Future { 1 })
+      |vl all = (1 to 8).map(i => Future {
+      |  mt sum = 0
+      |  for (j: 1 to 500) {
+      |    sum = sum + parent.use { p => vl same = p; vl c = Child("c", Some(same)); c.parent.map(x => x.name).getOrElse("none").size }
+      |    sum = sum + child.use { c => c.parent.map(x => x.name).getOrElse("none").size }
+      |    work.use { f => vl same = f; 1 }
+      |  }
+      |  sum
+      |})
+      |print(all.map(f => f.await()).sum)"""
+  )("20000")
+
+  test("many Futures count to a million") {
+    val body =
+      """vl counts = Shared(Box(0))
+        |vl last = Shared(MtMap[Int, Vector[Int]]())
+        |vl all = (1 to 1000).map(i => Future {
+        |  for (j: 1 to 1000) counts.use { b => b.n = b.n + 1 }
+        |  // Objects that one thread creates and another one frees.
+        |  for (j: 1 to 100) last.use { m => m[j] = Vector(i, j) }
+        |})
+        |for (f: all) f.await()
+        |print(counts.use { b => b.n })
+        |print(last.use { m => m.size })"""
+    for mode <- BuildMode.values; outcome <- runWith(program(body), mode, List(1, 2, 14)) do assertEquals(outcome, Outcome(0, "1000000\n100\n", ""), mode)
+  }
+
+  testRejected("a map of a Shared", "vl m = MtMap[String, Int]()\nvl s = Shared(m)\nprint(s.use { x => x.size })")("the start of a Shared can't use 'm', because the content of MtMap[String, Int] can change")
+  testRejected("changeable data out of a Shared", "vl s = Shared(Box(1))\nprint(s.use { b => b }.n)")("a 'use' of a Shared can't give back Box, because 'n' of Box can change")
+  testRejected("a function out of a Shared", "vl s = Shared(Box(1))\nvl g = s.use { b => () => b.n }\nprint(g())")("a 'use' of a Shared can't give back () => Int, because 'n' of Box can change")
+  testRejected("changeable data into a Shared", "vl s = Shared(MtMap[Int, Box]())\nvl b = Box(1)\ns.use { m => m[1] = b }")("a 'use' of a Shared can't use 'b', because 'n' of Box can change")
+  testRejected("changeable data outside of functions in a Shared", "vl s = Shared(Box(1))\nprint(s.use { b => b.n + numbers[0] })")("a 'use' of a Shared can't use 'numbers'")
+  testRejected("a function value that uses changeable data", "vl s = Shared(Box(1))\nvl o = Box(2)\nvl f = (b: Box) => o.n\nprint(s.use(f))")("a 'use' of a Shared can't use 'f'")
+  testRejected("a Future that takes data out of a Shared", "vl s = Shared(Box(1))\nprint(s.use { b => Future { b.n } }.await())")("a Future can't use 'b', because 'n' of Box can change")
+  testRejected("waiting in a Shared", "vl s = Shared(Box(1))\nvl f = Future { 1 }\nprint(s.use { b => f.await() })")("a 'use' of a Shared can't wait, because the others need the data in the meantime")
+  testRejected("sleeping in a function in a Shared", "vl s = Shared(Box(1))\nfn nap(): Int = { sleep(1.milliseconds); 1 }\nprint(s.use { b => nap() })")("a 'use' of a Shared can't wait")
+
+  test("a Shared in itself stops the program") {
+    for outcome <- runWith(program("vl s = Shared(Box(1))\nprint(s.use { b => s.use { c => c.n } })"), BuildMode.Development, List(1, 4)) do
+      assertEquals(outcome.status, 1)
+      assert(outcome.errors.contains("this Shared is already in use here"), outcome.errors)
+      assert(outcome.errors.contains("test.jez:"), outcome.errors)
+  }

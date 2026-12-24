@@ -1100,7 +1100,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     * keeps dead ones, which is empty at this time.
     */
   def sharing: String =
-    val withReferences = boxedCases.filter((layout, index, _) => layout.cases(index).exists(program.isCounted))
+    val withReferences = boxedCases.filter((layout, index, _) => !layout.isGuarded && layout.cases(index).exists(program.isCounted))
     val arrays = program.arrays.filter(program.isCounted)
     for (layout, caseIndex, number) <- withReferences do
       startBlock(s"case$number")

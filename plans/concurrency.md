@@ -1,6 +1,6 @@
 # Plan: concurrency
 
-`Future`, `Shared`, `Channel`, parallel collections, and a `Dataset` that uses all cores. Stages 0 to 2 are built.
+`Future`, `Shared`, `Channel`, parallel collections, and a `Dataset` that uses all cores. Stages 0 to 3 are built.
 
 ## Decisions
 
@@ -60,7 +60,7 @@ Open risks:
 | `Random.int` and the like use one generator, which would be a race | Changeable values of the library exist once for each thread. |
 | Treating all data as shared finds mistakes, but copies a collection for every change. Test programs then took 25 GB. | Only small tests do this. Builds that check memory stop at 4 GB. |
 
-Left for later: two threads could follow a weak reference while the object is being freed. A `Future` rejects data with weak references, or that some refer to. Stage 3 has to decide how `Shared` treats them.
+Left for later: two threads could follow a weak reference while the object is being freed. A `Future` rejects data with weak references, or that some refer to. `Shared` allows them, because only the thread with the lock follows them, and nothing outside can refer to such data.
 
 ## What stage 1 showed
 
@@ -97,6 +97,21 @@ Decided on the way:
 - On x86-64, this ran on macOS, because Java gets stuck in the emulator for Linux. CI runs it on Linux.
 - Inside `Future.check()`, other `Future`s of the same core don't get a turn.
 
+## What stage 3 showed
+
+| Finding | What follows |
+| --- | --- |
+| The check for a `Future` also works for `Shared`: neither the start value nor `use` can take changeable data from outside, and `use` can't give any back. | Data in a `Shared` can only be reached with the lock, so its references are counted without atomic operations. |
+| A `use` takes about 4 ns if no other `Future` wants the data, and 15 to 45 ns if up to 14 threads do nothing else. | Fine for small steps too |
+| One thread can add data that another one removes. Then all free memory gathers in the lists of the second one. | Every 4,096 uses, a thread gives long lists back to all. After 20 million objects, a program still needs 2 MB. |
+| Programs without threads are as fast as before, within 1%. | As planned |
+
+Decided on the way:
+
+- The lock is one of the system. A `Future` that waits for it blocks its thread, which is short because nothing can wait inside `use`.
+- A `use` of the same `Shared` inside its own `use` stops the program with a message. Two that are taken in different orders can still lock forever; the documentation says so.
+- Reading and writing files is allowed inside `use`, and then runs on the same thread.
+
 ## How it works
 
 - **Memory:** before data goes to another thread, the compiler's code marks it and everything that it refers to as shared. This looks at each object once, because what is marked already ends the search. `== 1`, the test for changing data in place, is false for shared data, so it is copied before a change.
@@ -115,7 +130,7 @@ Each one is a pull request of its own.
 | 0 (done) | Memory for several threads: marks, lists for each thread, and no global state in the C files (texts that are being put together, `input`, files, zones, random numbers) | All tests also pass with a switch that turns this on for every program. Without it, the benchmarks don't change. |
 | 1 (done) | `Future`, `await()`, stacks for ARM and x86-64, threads, `sleep`, the checks of the compiler | 100,000 sleeping `Future`s on macOS, nested ones never lock, and `slowSum` on all cores is at least 8 times as fast as on one of 14 |
 | 2 (done) | Cancelling and time limits | Nothing leaks, wherever the work is cancelled |
-| 3 | `Shared` | Many `Future`s that count to a million together get the exact result |
+| 3 (done) | `Shared` | Many `Future`s that count to a million together get the exact result |
 | 4 | `Channel` | Nothing is lost or doubled with several senders and receivers. If every `Future` waits for another one, the program stops with a message. |
 | 5 | `xs.parallel` | The same results as without it, and faster from a size that is measured |
 | 6 | `Dataset` on all cores | The same rows in the same order as today, small ones not slower |

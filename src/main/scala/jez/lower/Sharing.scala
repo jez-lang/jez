@@ -29,6 +29,8 @@ private final class Sharing(
           case function: Type.Function => usesBehind(layoutOf(function)).iterator.flatten.flatMap(use => find(use.tpe, use.isInLibrary)).nextOption()
           case Type.Data(definition, args) if isInLibrary && definition.isLibrary && !definition.isImported && definition.name.startsWith("_") => first(args)
           case Type.Data(DataType.Array, args) if isInLibrary => first(args)
+          // Its data can only be reached with the lock.
+          case Type.Data(definition, _) if definition.isShared => None
           case Type.Data(definition, _) if definition.isChangeable => Some(s"the content of ${tpe.show} can change")
           case data @ Type.Data(definition, _) if definition.isTrait => first(behind(data))
           case Type.Data(definition, args) if definition.isFuture => first(args)

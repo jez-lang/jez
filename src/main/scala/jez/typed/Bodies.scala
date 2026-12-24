@@ -619,7 +619,7 @@ private final class Bodies(
         val tpe = typer.valueType(value, expr.span)
         Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadValue(value, tpe))
       }
-      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported || (data eq DataType.Future))).map { data =>
+      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported || data.isFuture || data.isShared)).map { data =>
         // Some types of the library check what a program creates.
         data.companion.get("_create").filter(_ => !typer.isLibrary && data.isLibrary).fold(Meaning.Create(data.cases.head))(Meaning.Function(_, None, isExact = false))
       }

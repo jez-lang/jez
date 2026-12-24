@@ -484,7 +484,8 @@ static void start_job(Job *job) {
 // Calls a function that can take long and doesn't use the thread's data. Cancelling doesn't end it.
 static void block(void (*work)(void *), void *data) {
   Worker *worker = own->worker;
-  if (worker == NULL || worker->current == &pool.main) {
+  // With a lock, nothing else can run on this thread, because it could need the lock.
+  if (worker == NULL || worker->current == &pool.main || own->locks > 0) {
     work(data);
     return;
   }
@@ -869,3 +870,69 @@ void jez_release_cancel(void) {
 static void block(void (*work)(void *), void *data) { work(data); }
 
 #endif
+
+// The lock of a `Shared`, in an array of 'library.jez'. Its data is counted like
+// that of one thread, because only the thread that has the lock uses it.
+
+typedef struct {
+  Own *_Atomic owner;
+#ifdef JEZ_THREADS
+  pthread_mutex_t mutex;
+#endif
+} Lock;
+
+_Static_assert(sizeof(Lock) <= 10 * 8, "'library.jez' has too little room for a lock");
+
+static Lock *lock_in(Array *array) { return (Lock *)(array + 1); }
+
+void jez_lock_make(Array *array) {
+#ifdef JEZ_THREADS
+  if (pthread_mutex_init(&lock_in(array)->mutex, NULL) != 0) out_of_memory();
+#else
+  (void)array;
+#endif
+}
+
+// Returns false if this thread already has the lock.
+bool jez_lock_take(Array *array) {
+  Lock *lock = lock_in(array);
+  Own *mine = own;
+  if (atomic_load_explicit(&lock->owner, memory_order_relaxed) == mine) return false;
+#ifdef JEZ_THREADS
+  pthread_mutex_lock(&lock->mutex);
+#endif
+  atomic_store_explicit(&lock->owner, mine, memory_order_relaxed);
+  mine->locks++;
+  return true;
+}
+
+#ifdef JEZ_THREADS
+// If one thread adds data to a `Shared` and another one removes it, the memory
+// always goes the same way. So this gives long lists of free objects to all threads.
+static void give_free_objects(Own *mine) {
+  for (int64_t size_class = 1; size_class <= 16; size_class++) {
+    void **last = mine->free_lists[size_class];
+    for (int64_t count = 65536 / (size_class * 16); last != NULL && count > 1; count--) last = *last;
+    if (last == NULL || *last == NULL) continue;
+    void **rest = *last;
+    *last = NULL;
+    pthread_mutex_lock(&returned_lock);
+    rest[1] = returned_lists[size_class];
+    returned_lists[size_class] = rest;
+    pthread_mutex_unlock(&returned_lock);
+  }
+}
+#endif
+
+void jez_lock_give(Array *array) {
+  Lock *lock = lock_in(array);
+  Own *mine = own;
+  mine->locks--;
+  atomic_store_explicit(&lock->owner, NULL, memory_order_relaxed);
+#ifdef JEZ_THREADS
+  pthread_mutex_unlock(&lock->mutex);
+  if (++mine->uses < 4096) return;
+  mine->uses = 0;
+  give_free_objects(mine);
+#endif
+}

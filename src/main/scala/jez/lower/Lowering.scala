@@ -100,8 +100,16 @@ object Lowering:
     */
   private final case class KnownFunction(name: String, tpe: Type.Function, fields: List[core.Param], uses: List[Use])
 
-  /** The work of a `Future`, and the type of its result. */
-  private final case class StartedFuture(work: KnownFunction, result: Type, span: Span)
+  /** Code that must not use changeable data from outside, because several threads
+    * could then change it. `kind` says what it is for. For a `use`, `result` is
+    * what leaves the `Shared`.
+    */
+  private final case class Isolated(kind: Isolation, work: KnownFunction, result: Option[Type], span: Span)
+
+  private enum Isolation(val subject: String):
+    case InFuture extends Isolation("a Future")
+    case ForShared extends Isolation("the start of a Shared")
+    case InUse extends Isolation("a 'use' of a Shared")
 
   /** A mistake in the program that only shows here. */
   private final class Mistake(val error: SourceError) extends Exception(error.message, null, false, false)
@@ -112,7 +120,7 @@ object Lowering:
 private final case class Use(name: String, tpe: Type, isInLibrary: Boolean)
 
 private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
-  import Lowering.{KnownFunction, Mistake, StartedFuture, Runtime, Unsupported, largestType, placeParam}
+  import Lowering.{Isolated, Isolation, KnownFunction, Mistake, Runtime, Unsupported, largestType, placeParam}
 
   private val library = Library.standard
 
@@ -134,8 +142,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   /** What the lambdas behind each function type use. */
   private val usesBehind = mutable.Map.empty[String, Vector[List[Use]]]
 
-  /** Every place where a `Future` starts, to be checked once all types and functions are known. */
-  private val futures = mutable.ListBuffer.empty[StartedFuture]
+  /** To be checked once all types and functions are known. */
+  private val isolated = mutable.ListBuffer.empty[Isolated]
 
   /** The function that is being lowered. */
   private var current = ""
@@ -180,7 +188,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       before = progress
       finished = overCases.values.toList.map(_())
     val all = functions.result() ++ finished
-    checkFutures(all)
+    checkIsolation(all)
     core.Program(all, entry, dataTypes.layouts, dataTypes.arrays.toList, (Runtime.all ++ natives.values).distinctBy(_.name), ordered(all), taskRunner)
 
   /** The values outside of functions, each after those that it needs. Otherwise, they keep the order of the source. */
@@ -361,6 +369,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case DataKind.Class =>
         val types = data.definition.typeParams.zip(data.args).toMap
         if data.definition.isFuture then dataTypes.end(keyOf(data), Runtime.cancelFuture)
+        if data.definition.isShared then dataTypes.guard(keyOf(data))
         dataTypes.addShared(keyOf(data), storedFields(data.definition).map(field => fieldType(field, field.tpe.get.replace(types))))
       case DataKind.Array => throw IllegalArgumentException("an array has no layout")
       case DataKind.Record | DataKind.Enum =>
@@ -511,17 +520,28 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Expr.ReadValue(value, tpe)     => fileValue(value, tpe)
     case Expr.Assign(variable, value)   => Core.Assign(nameFor(variable), expr(value))
 
-    case call @ Expr.Call(function, typeArgs, receiver, args, isExact) =>
+    case call @ Expr.Call(function, typeArgs, receiver, _, isExact) =>
       val types = typeArgs.map(actual)
       val name = nameOf(function, types)
       val params = function.typeParams.zip(types).toMap
+      val isolation = function.owner.filter(_ => function.isLibrary).flatMap { owner =>
+        if owner.isFuture && function.name == "_create" then Some(Isolation.InFuture)
+        else if !owner.isShared then None
+        else if function.name == "_create" then Some(Isolation.ForShared)
+        else Option.when(function.name == "use")(Isolation.InUse)
+      }
+      // In a lambda, the checks see where a function value comes from.
+      val args = if isolation.contains(Isolation.InUse) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
       val known = if function.isLibrary then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
       val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
-      if function.owner.exists(_.isFuture) then
-        for (_, work) <- known do futures += StartedFuture(work, types.head, call.span)
+      for kind <- isolation; (_, work) <- known do
+        isolated += Isolated(kind, work, Option.when(kind != Isolation.ForShared)(types.last), call.span)
+      // The data of a `Shared` can refer to what its functions use from outside, so other threads can reach it.
+      val shares = if isolation.exists(_ != Isolation.InFuture) then known.flatMap((_, work) => work.fields.map(field => Core.Share(Core.Local(field.name)))) else Nil
       def complete(self: List[Core]): Core =
         withArguments(function.parameters.filter(p => !known.exists(_._1.eq(p))), others)(default(_, name, params)) { values =>
-          callFunction(function, types, self ++ values, known.map((parameter, found) => function.parameters.indexOf(parameter) -> found).toMap, isExact, call.span)
+          val made = callFunction(function, types, self ++ values, known.map((parameter, found) => function.parameters.indexOf(parameter) -> found).toMap, isExact, call.span)
+          shares.foldRight(made)(Core.Then(_, _))
         }
       receiver match
         case None                       => complete(Nil)
@@ -1333,19 +1353,22 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       )
     }
 
-  // Futures
+  // Data for several threads
 
-  /** Stops with an error if a `Future` could use data that something else changes at the same time. */
-  private def checkFutures(functions: List[core.Function]): Unit =
+  /** Stops with an error if a `Future` or the data of a `Shared` could refer to
+    * data that something else changes at the same time.
+    */
+  private def checkIsolation(functions: List[core.Function]): Unit =
     lazy val needs = Needs(functions, Map.empty, Map.empty)
     val sharing = Sharing(behind, layout => usesBehind.getOrElse(layout, Vector.empty), layoutOf, data => dataTypes.isObserved(keyOf(data)))
-    for StartedFuture(work, result, span) <- futures do
-      def fail(what: String, reason: String): Nothing = throw Mistake(SourceError(s"a Future can't $what, because $reason", span))
+    for Isolated(kind, work, result, span) <- isolated do
+      def fail(what: String, reason: String): Nothing = throw Mistake(SourceError(s"${kind.subject} can't $what, because $reason", span))
       for use <- work.uses; reason <- sharing.problem(use) do fail(s"use '${use.name}'", reason)
-      for reason <- sharing.problem(Use("", result, isInLibrary = false)) do fail(s"give back ${result.show}", reason)
-      val read = needs.readBy(work.name)
+      for tpe <- result; reason <- sharing.problem(Use("", tpe, isInLibrary = false)) do fail(s"give back ${tpe.show}", reason)
+      val (read, called) = needs.usedBy(work.name)
       for (value, global) <- fileValues if read(global.name) && !global.isOwn; tpe <- value.tpe; reason <- sharing.problem(Use(value.name, tpe, value.isLibrary)) do
         fail(s"use '${value.name}'", reason)
+      if kind == Isolation.InUse && called.exists(Runtime.waiting) then fail("wait", "the others need the data in the meantime")
 
   // Function values and traits
 
@@ -1382,6 +1405,12 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case lambda: Expr.Lambda => Some(functionOf(lambda))
     case Expr.Read(variable) => knownFunctions.get(variable)
     case _                   => None
+
+  private def asLambda(value: Expr): Expr = value.tpe match
+    case Type.Function(params, result) if knownFunction(value).isEmpty =>
+      val variables = params.zipWithIndex.map((tpe, i) => Variable(s"_$i", tpe, mutable = false))
+      Expr.Lambda(variables, Expr.CallValue(value, variables.map(Expr.Read(_)), result))
+    case _ => value
 
   private def functionValue(function: KnownFunction): Core =
     val layout = layoutOf(function.tpe)

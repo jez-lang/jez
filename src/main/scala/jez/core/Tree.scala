@@ -46,8 +46,11 @@ final case class Global(name: String, tpe: Type, start: String, isOwn: Boolean =
   * it, so that the program can tell when such a reference stops working. The
   * same goes for data with an `ending`, a function in C that gets its first
   * field just before the data is freed.
+  *
+  * If `isGuarded` is set, only one thread at a time uses what the data refers
+  * to. So `Share` doesn't go on to that.
   */
-final case class Layout(name: String, cases: List[List[Type]], boxed: Boolean, isObserved: Boolean = false, ending: Option[String] = None)
+final case class Layout(name: String, cases: List[List[Type]], boxed: Boolean, isObserved: Boolean = false, ending: Option[String] = None, isGuarded: Boolean = false)
 
 final case class Function(
     name: String,

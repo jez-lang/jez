@@ -194,13 +194,45 @@ Lines from several `Future`s never mix, but their order can differ each time.
 
 ## Sharing changeable data
 
-:::caution[Planned]
-This part is decided but doesn't run yet.
-:::
+A `Shared` holds changeable data that several `Future`s work with. `use` lets in one of them at a time, and the others wait:
 
-Changeable data can be shared only inside `Shared`, which lets in one `Future` at a time.
-
-```jez title="Doesn't run yet"
+```jez
 vl counts = Shared(MtMap[String, Int]())
-counts.use { m => m["jez"] = 1 }
+vl texts = Vector("a b a", "b c", "a c c")
+vl all = texts.map(text => Future {
+  for (word : text.split(" "))
+    counts.use { m => m[word] = m.get(word).getOrElse(0) + 1 }
+})
+for (work : all) work.await()
+print(counts.use { m => m.toMap }["a"])
 ```
+
+```text title="Output"
+3
+```
+
+`use` gives back the result of its function. That can't be changeable data, because it would then be used without the lock. So copy it, as with `toMap` above:
+
+```jez
+vl counts = Shared(MtMap[String, Int]())
+vl all = counts.use { m => m }
+print(all.size)
+```
+
+```text title="Compiler error"
+test.jez:3:10: a 'use' of a Shared can't give back MtMap[String, Int], because the content of MtMap[String, Int] can change
+vl all = counts.use { m => m }
+         ^
+```
+
+The function can't use changeable data from outside either. The same goes for the start value, so create it inside the brackets, as in `Shared(MtMap[String, Int]())`. For more than one line, there is `Shared { ... }`.
+
+Do only what needs the data inside `use`, and calculate the rest before. These rules help:
+
+- Waiting inside `use`, such as with `await`, `sleep` or `input`, is an error of the compiler, because all others would have to wait too.
+- What belongs together goes into one `use`. Between two of them, others can change the data.
+- A `use` of the same `Shared` inside its own `use` stops the program with a message.
+
+:::caution
+Two `Future`s can lock each other out forever if both have a `use` inside a `use`, one of them `a` and then `b`, and the other `b` and then `a`. Always take them in the same order, or put the data into one `Shared`.
+:::

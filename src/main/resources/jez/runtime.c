@@ -39,6 +39,8 @@ typedef struct {
   char *line_bytes;
   size_t line_capacity, line_length;
   struct Worker *worker;  // in `futures.c`
+  int32_t locks;          // how many `Shared`s it uses at the moment
+  int32_t uses;           // since the last look at `free_lists`
 } Own;
 
 // Only a program with JEZ_THREADS has several threads. On Macs, a variable of a

@@ -14,10 +14,10 @@ import jez.core.Expr as Core
 private final class Needs(functions: List[core.Function], choices: Map[String, (String, Seq[Core])], starts: Map[String, String]):
   private val bodies = functions.map(function => function.name -> function.body).toMap
 
-  /** The names of the globals that code can read when it starts with a function.
+  /** The names of the globals that code can read when it starts with a function, and of all functions that it can call.
     * Function values and traits can come from outside of it, so this looks at all of their cases.
     */
-  def readBy(function: String): Set[String] =
+  def usedBy(function: String): (Set[String], collection.Set[String]) =
     val globals = mutable.LinkedHashSet.empty[String]
     val called = mutable.Set(function)
     val waiting = mutable.Queue(function)
@@ -28,7 +28,7 @@ private final class Needs(functions: List[core.Function], choices: Map[String, (
         case _                    => ()
       expr.parts.foreach(visit)
     while waiting.nonEmpty do bodies.get(waiting.dequeue()).foreach(visit)
-    globals.toSet
+    (globals.toSet, called)
 
   /** The names of the globals that must have a value before this one can get its own. */
   def of(global: core.Global): Set[String] =

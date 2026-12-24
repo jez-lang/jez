@@ -3132,3 +3132,31 @@ fn _future_wait(state: Array[Long], seconds: Long, nanoseconds: Int): Int = _nat
 fn _future_check(): Unit = _native
 fn _future_finish(state: Array[Long]): Unit = _native
 fn _future_cancel(state: Array[Long]): Unit = _native
+
+// Changeable data that several 'Future's can use, one at a time. The compiler
+// makes sure that nothing else refers to what can change in it: neither what
+// 'value' and 'f' use from outside nor what 'f' gives back can be changeable.
+class Shared[T](vl _lock: Array[Long], vl _value: T) {
+  fn use[R](f: T => R): R = {
+    if (!_lock_take(_lock)) _stop("this Shared is already in use here, in a 'use' around this one")
+    vl result = f(_value)
+    // The data can refer to it too.
+    _share(result)
+    _lock_give(_lock)
+    result
+  }
+
+  object {
+    fn _create[T](value: => T): Shared[T] = {
+      vl lock = Array.fill(10, 0L)
+      _lock_make(lock)
+      // Several threads count references to the lock itself.
+      _share(lock)
+      Shared(lock, value)
+    }
+  }
+}
+
+fn _lock_make(lock: Array[Long]): Unit = _native
+fn _lock_take(lock: Array[Long]): Boolean = _native
+fn _lock_give(lock: Array[Long]): Unit = _native
