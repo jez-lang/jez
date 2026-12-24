@@ -33,8 +33,9 @@ object Emitter:
     else all.linesIterator.map(line => if line.startsWith("define ") then s"${line.stripSuffix(" {")} sanitize_thread {" else line).mkString("\n")
 
   /** Tells LLVM that writing an element of an array never changes the length
-    * of one, so that loops don't have to read the length again. The same goes
-    * for elements of different basic types. Data in place can hold any of them.
+    * of one or a field of data on the heap, so that loops don't have to read
+    * these again. The same goes for elements of different basic types. Data in
+    * place can hold any of them.
     */
   private val metadata: String =
     """!0 = !{!"jez"}
@@ -55,8 +56,11 @@ object Emitter:
       |!15 = !{!14, !14, i64 0}
       |!16 = !{!"branch_weights", i32 2000, i32 1}
       |!17 = !{}
+      |!18 = !{!"field", !0}
+      |!19 = !{!18, !18, i64 0}
       |""".stripMargin
   private[llvm] val lengthTag = "!tbaa !3"
+  private[llvm] val fieldTag = "!tbaa !19"
   private[llvm] def elementTag(isReference: Boolean, element: Type): String =
     val number = element match
       case _ if isReference => 7
@@ -698,7 +702,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     case Expr.Store(place, caseIndex, index, value) =>
       val stored = expr(value, locals)
       val data = expr(place, locals)
-      line(s"store ${stored.typed}, ptr ${fieldAddress(data.text, layouts.layout(data.tpe), caseIndex, index)}")
+      line(s"store ${stored.typed}, ptr ${fieldAddress(data.text, layouts.layout(data.tpe), caseIndex, index)}, ${Emitter.fieldTag}")
       unit
     case Expr.TextConst(text) => Value(texts.constant(text), Type.Text)
 
@@ -1011,7 +1015,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
   private def loadField(address: String, layout: Layout, caseIndex: Int, index: Int): Value =
     val tpe = layout.cases(caseIndex)(index)
-    register(tpe, s"load ${typeName(tpe)}, ptr ${fieldAddress(address, layout, caseIndex, index)}")
+    register(tpe, s"load ${typeName(tpe)}, ptr ${fieldAddress(address, layout, caseIndex, index)}, ${Emitter.fieldTag}")
 
   private def fieldAddress(address: String, layout: Layout, caseIndex: Int, index: Int): String =
     val position = s"%r${freshId()}"

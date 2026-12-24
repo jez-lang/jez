@@ -47,15 +47,27 @@ object Lowering:
     val endText = "jez_end_text"
     val beginLine = "jez_begin_line"
     val endLine = "jez_end_line"
-    val startTask = "jez_future_start"
+    /** Both take over a `_Task` and its state. */
+    val startTask = Set("jez_future_start", "jez_parallel_start")
     val cancelFuture = "jez_future_cancel"
 
     /** The work of a `Future` can be cancelled in these. */
-    val waiting = Set("jez_future_wait", "jez_future_check", "jez_clock_sleep", "jez_input_read")
+    val waiting = Set("jez_future_wait", "jez_future_check", "jez_clock_sleep", "jez_input_read", "jez_channel_wait")
+
+    /** In these too, but with the lock of a `Shared` they never wait, because the work then stays on one thread. */
+    val waitingForParts = Set("jez_parallel_wait", "jez_parallel_check")
+
+    /** What the names of functions start with that give the same result each time and change nothing. */
+    private val pure = List("jez_text_", "jez_character_", "jez_math_", "jez_zone_", "jez_decimal_", vector, exact)
+    private val pureOnes = Set(writeString, writeCharacter, beginText, endText)
+
+    /** Whether nobody can notice when and on which thread a function in C runs. */
+    def isPure(function: External): Boolean = function.stops || pureOnes(function.name) || pure.exists(function.name.startsWith)
     val characterFrom = "jez_character_from"
     val characterAt = "jez_character_at"
     val equal = "jez_text_equal"
     val compare = "jez_text_compare"
+    val copy = "jez_text_copy"
     val join = "jez_text_join"
     val joinCharacter = "jez_text_join_character"
     val stop = "jez_stop_with"
@@ -75,6 +87,7 @@ object Lowering:
       External(characterAt, List(CoreType.Text, CoreType.Int32), CoreType.Int32),
       External(equal, List(CoreType.Text, CoreType.Text), CoreType.Bool),
       External(compare, List(CoreType.Text, CoreType.Text), CoreType.Int32),
+      External(copy, List(CoreType.Text), CoreType.Text),
       External(join, List(CoreType.Text, CoreType.Text), CoreType.Text, takes = Set(0)),
       External(joinCharacter, List(CoreType.Text, CoreType.Int32), CoreType.Text, takes = Set(0)),
       External(stop, List(CoreType.Text, CoreType.Text), CoreType.Unit, stops = true),
@@ -110,6 +123,7 @@ object Lowering:
     case InFuture extends Isolation("a Future")
     case ForShared extends Isolation("the start of a Shared")
     case InUse extends Isolation("a 'use' of a Shared")
+    case InParallel extends Isolation("the work of 'parallel'")
 
   /** A mistake in the program that only shows here. */
   private final class Mistake(val error: SourceError) extends Exception(error.message, null, false, false)
@@ -144,6 +158,15 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   /** To be checked once all types and functions are known. */
   private val isolated = mutable.ListBuffer.empty[Isolated]
+
+  /** The collections that `parallel` stands after. */
+  private val spread = mutable.ListBuffer.empty[(Type, Span)]
+
+  /** Functions that say whether several threads can do something, once all types and functions are known. */
+  private val answers = mutable.ListBuffer.empty[(String, Answers => Boolean)]
+
+  /** What each `Channel` takes from one `Future` to another, and where it is created. */
+  private val sent = mutable.ListBuffer.empty[(Type, Span)]
 
   /** The function that is being lowered. */
   private var current = ""
@@ -187,8 +210,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       while waiting.nonEmpty do functions += waiting.dequeue()()
       before = progress
       finished = overCases.values.toList.map(_())
-    val all = functions.result() ++ finished
-    checkIsolation(all)
+    val written = functions.result() ++ finished
+    val found = Answers(written)
+    checkIsolation(found)
+    val all = written ++ answers.map((name, answer) => core.Function(name, Nil, core.Type.Bool, Core.BoolConst(answer(found))))
     core.Program(all, entry, dataTypes.layouts, dataTypes.arrays.toList, (Runtime.all ++ natives.values).distinctBy(_.name), ordered(all), taskRunner)
 
   /** The values outside of functions, each after those that it needs. Otherwise, they keep the order of the source. */
@@ -271,9 +296,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           case name            => s"jez$name$suffix"
         def typeOf(tpe: Type) = coreType(tpe.replace(function.typeParams.zip(typeArgs).toMap))
         natives.getOrElseUpdate(name, {
-          val startsTask = name == Runtime.startTask
+          val startsTask = Runtime.startTask(name)
           if startsTask then taskRunner = Some(request(library.function("_run_task"), Nil))
-          core.External(name, function.parameters.map(p => typeOf(p.variable.tpe)), typeOf(function.result), takes = if startsTask then Set(0, 1) else Set.empty, waits = Runtime.waiting(name))
+          core.External(name, function.parameters.map(p => typeOf(p.variable.tpe)), typeOf(function.result), takes = if startsTask then Set(0, 1) else Set.empty, waits = Runtime.waiting(name) || Runtime.waitingForParts(name))
         })
         name
       case body =>
@@ -364,12 +389,15 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     shown(List(data), data.definition.name)
     data.definition.kind match
       case _ if data.definition eq DataType.Columns =>
-        dataTypes.add(keyOf(data), List(columnTypes(columnsFor(data.args.head)).map(tpe => coreType(Type.array(tpe)))))
+        // On the heap, there is only one reference to count for all of them, which makes threads wait less for each other.
+        val columns = columnTypes(columnsFor(data.args.head))
+        def arrays = columns.map(tpe => coreType(Type.array(tpe)))
+        if columns.length == 1 then dataTypes.add(keyOf(data), List(arrays)) else dataTypes.addShared(keyOf(data), arrays)
       case DataKind.Trait => dataTypes.addOpen(keyOf(data))
       case DataKind.Class =>
         val types = data.definition.typeParams.zip(data.args).toMap
         if data.definition.isFuture then dataTypes.end(keyOf(data), Runtime.cancelFuture)
-        if data.definition.isShared then dataTypes.guard(keyOf(data))
+        if data.definition.isShared || data.definition.isChannel then dataTypes.guard(keyOf(data))
         dataTypes.addShared(keyOf(data), storedFields(data.definition).map(field => fieldType(field, field.tpe.get.replace(types))))
       case DataKind.Array => throw IllegalArgumentException("an array has no layout")
       case DataKind.Record | DataKind.Enum =>
@@ -526,18 +554,22 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       val params = function.typeParams.zip(types).toMap
       val isolation = function.owner.filter(_ => function.isLibrary).flatMap { owner =>
         if owner.isFuture && function.name == "_create" then Some(Isolation.InFuture)
+        else if (owner eq DataType.Collection) && function.name.startsWith("_parallel") then Some(Isolation.InParallel)
         else if !owner.isShared then None
         else if function.name == "_create" then Some(Isolation.ForShared)
         else Option.when(function.name == "use")(Isolation.InUse)
       }
+      if function.isLibrary && function.name == "_create" && function.owner.exists(_.isChannel) then sent += types.head -> call.span
       // In a lambda, the checks see where a function value comes from.
-      val args = if isolation.contains(Isolation.InUse) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
+      val args = if isolation.exists(kind => kind == Isolation.InUse || kind == Isolation.InParallel) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
       val known = if function.isLibrary then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
       val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
       for kind <- isolation; (_, work) <- known do
-        isolated += Isolated(kind, work, Option.when(kind != Isolation.ForShared)(types.last), call.span)
+        isolated += Isolated(kind, work, Option.when(kind == Isolation.InFuture || kind == Isolation.InUse)(types.last), call.span)
+      // Each result has only one owner, so it can be changeable. But the elements are used by several threads.
+      if isolation.contains(Isolation.InParallel) then spread += actual(receiver.get.tpe) -> call.span
       // The data of a `Shared` can refer to what its functions use from outside, so other threads can reach it.
-      val shares = if isolation.exists(_ != Isolation.InFuture) then known.flatMap((_, work) => work.fields.map(field => Core.Share(Core.Local(field.name)))) else Nil
+      val shares = if isolation.exists(kind => kind == Isolation.ForShared || kind == Isolation.InUse) then known.flatMap((_, work) => work.fields.map(field => Core.Share(Core.Local(field.name)))) else Nil
       def complete(self: List[Core]): Core =
         withArguments(function.parameters.filter(p => !known.exists(_._1.eq(p))), others)(default(_, name, params)) { values =>
           val made = callFunction(function, types, self ++ values, known.map((parameter, found) => function.parameters.indexOf(parameter) -> found).toMap, isExact, call.span)
@@ -1014,6 +1046,15 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         once(values) { list =>
           Core.LetMutable(name, list, Core.While(and(isCons), Core.Then(body(Core.Field(rest, 0, 0)), Core.Assign(name, Core.Field(rest, 0, 1)))))
         }
+      case Type.Data(DataType.Option, _) =>
+        // Nothing holds on to a value while the loop waits for the next one.
+        val name = nameTemporary()
+        val current = Core.Local(name)
+        val none = Core.Make(layoutOf(dataOf(tpe)), 1, Nil)
+        val isSome = Core.Binary(BinaryOp.Equal, Core.CaseOf(current), Core.Int32Const(0))
+        val value = nameTemporary()
+        val round = Core.Let(value, Core.Field(current, 0, 0), Core.Then(Core.Assign(name, none), body(Core.Local(value))))
+        Core.LetMutable(name, none, Core.While(and(Core.Then(Core.Assign(name, values), isSome)), round))
       case Type.Data(DataType.MtList, args) =>
         val name = nameTemporary()
         val next = Core.Local(name)
@@ -1192,6 +1233,19 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
             Core.Let(name, value, Core.IsOnly(Core.Local(name)))
       case Operation.Share => at(expr(arg(0)))(Core.Share(_))
       case Operation.Less => once(expr(arg(0)))(left => once(expr(arg(1)))(right => isBefore(actual(arg(0).tpe), left, right)))
+      case Operation.IsSafe =>
+        val work = knownFunction(arg(0)).getOrElse(functionOf(asLambda(arg(0)).asInstanceOf[Expr.Lambda]))
+        later(_.isSafe(work))
+      case Operation.CanShare(tpe) =>
+        // What windows know about the rows is in arrays, one for each of them.
+        val parts = actual(tpe) match
+          case Type.Data(definition, List(found)) if definition.isLibrary && definition.name == "_Windows" =>
+            (found match
+              case Type.Data(all, args) if all.isTuple => args
+              case one                                 => List(one)
+            ).flatMap(elementTypes)
+          case other => List(other)
+        later(answers => parts.forall(answers.canShare))
       case Operation.Hash => hash(actual(arg(0).tpe), expr(arg(0)))
       case Operation.HasRank(tpe) => Core.BoolConst(hasRank(actual(tpe)))
       case Operation.IsDecimal(tpe) => Core.BoolConst(actual(tpe).isDecimal)
@@ -1233,6 +1287,23 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Operation.ResizeColumns =>
         val count = columnTypes(columnsFor(dataOf(arg(0).tpe).args.head)).length
         onElement((columns, size) => once(size)(size => inOrder(List.tabulate(count)(i => Core.Resize(Core.Field(columns, 0, i), size)))))
+      case Operation.CopyTexts =>
+        val types = columnTypes(columnsFor(dataOf(arg(0).tpe).args.head))
+        if !types.exists(actual(_) == Type.String) then expr(arg(0))
+        else
+          onElement { (columns, size) =>
+            once(size) { size =>
+              Core.Make(layoutOf(dataOf(builtin.tpe)), 0, types.zipWithIndex.map { (tpe, column) =>
+                val from = Core.Field(columns, 0, column)
+                if actual(tpe) != Type.String then from
+                else
+                  once(Core.NewArray(core.Type.Text, size, isFull = false)) { array =>
+                    val copy = counting(size)(i => Core.Put(array, i, once(Core.Element(from, i))(text => Core.Call(Runtime.copy, List(text)))))
+                    Core.Then(copy, Core.Then(Core.Resize(array, size), array))
+                  }
+              })
+            }
+          }
       case Operation.SecondColumns =>
         val Columns.Several(_, parts) = columnsFor(dataOf(arg(0).tpe).args.head): @unchecked
         val before = columnTypes(parts.head).length
@@ -1358,9 +1429,12 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   /** Stops with an error if a `Future` or the data of a `Shared` could refer to
     * data that something else changes at the same time.
     */
-  private def checkIsolation(functions: List[core.Function]): Unit =
-    lazy val needs = Needs(functions, Map.empty, Map.empty)
-    val sharing = Sharing(behind, layout => usesBehind.getOrElse(layout, Vector.empty), layoutOf, data => dataTypes.isObserved(keyOf(data)))
+  private def checkIsolation(answers: Answers): Unit =
+    import answers.{needs, sharing}
+    for (tpe, span) <- spread; element <- elementTypes(tpe); reason <- sharing.problem(Use("", element, isInLibrary = false)) do
+      throw Mistake(SourceError(s"'parallel' can't work with ${element.show}, because $reason", span))
+    for (tpe, span) <- sent; reason <- sharing.problem(Use("", tpe, isInLibrary = false)) do
+      throw Mistake(SourceError(s"a Channel can't take ${tpe.show}, because $reason", span))
     for Isolated(kind, work, result, span) <- isolated do
       def fail(what: String, reason: String): Nothing = throw Mistake(SourceError(s"${kind.subject} can't $what, because $reason", span))
       for use <- work.uses; reason <- sharing.problem(use) do fail(s"use '${use.name}'", reason)
@@ -1369,6 +1443,34 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       for (value, global) <- fileValues if read(global.name) && !global.isOwn; tpe <- value.tpe; reason <- sharing.problem(Use(value.name, tpe, value.isLibrary)) do
         fail(s"use '${value.name}'", reason)
       if kind == Isolation.InUse && called.exists(Runtime.waiting) then fail("wait", "the others need the data in the meantime")
+
+  /** What is known about the program once all of its functions are there. */
+  private final class Answers(functions: List[core.Function]):
+    lazy val needs = Needs(functions, Map.empty, Map.empty)
+    val sharing = Sharing(behind, layout => usesBehind.getOrElse(layout, Vector.empty), layoutOf, data => dataTypes.isObserved(keyOf(data)))
+    private lazy val written = functions.map(_.name).toSet
+    private lazy val pure = (Runtime.all ++ natives.values).filter(Runtime.isPure).map(_.name).toSet
+    private val known = mutable.Map.empty[String, Boolean]
+
+    def canShare(tpe: Type): Boolean = sharing.problem(Use("", tpe, isInLibrary = false)).isEmpty
+
+    /** Whether nobody can notice when and on which thread the work runs. */
+    def isSafe(work: KnownFunction): Boolean = work.uses.forall(sharing.problem(_).isEmpty) && known.getOrElseUpdate(work.name, {
+      val (read, called) = needs.usedBy(work.name)
+      called.forall(name => written(name) || pure(name)) && fileValues.forall { (value, global) =>
+        !read(global.name) || !global.isOwn && value.tpe.forall(tpe => sharing.problem(Use(value.name, tpe, value.isLibrary)).isEmpty)
+      }
+    })
+
+  /** Asks something that only shows once all types and functions are known. */
+  private def later(answer: Answers => Boolean): Core =
+    val name = s".answer ${answers.length}"
+    answers += name -> answer
+    Core.Call(name, Nil)
+
+  private def elementTypes(collection: Type): List[Type] = collection match
+    case Type.Data(_, args) => args
+    case _                  => Nil
 
   // Function values and traits
 

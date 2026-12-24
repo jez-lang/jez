@@ -26,10 +26,12 @@ static struct {
 
 // Returns an empty text, or why the file can't be read.
 Text *jez_csv_open(const Text *path, const Text *delimiter, const Text *null_value) {
-  char *bytes;
-  size_t size;
-  int error = read_file(path, &bytes, &size);
-  if (error != 0) return reason_of(error);
+  // Other `Future`s can use this thread in the meantime, so `csv` only changes after that.
+  Reading reading = {.path = path};
+  block(do_read, &reading);
+  if (reading.error != 0) return reason_of(reading.error);
+  char *bytes = reading.bytes;
+  size_t size = reading.size;
   csv.bytes = bytes;
   csv.at = bytes;
   csv.end = bytes + size;

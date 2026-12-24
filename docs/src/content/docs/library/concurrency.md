@@ -76,7 +76,7 @@ A `Future` stays on the core that started it. If another one there calculates fo
 
 ## Cancelling
 
-`cancel()` ends the work of a `Future` as soon as it waits: at `await`, `sleep` or `input`. Everything that it holds is freed. Work that calculates for a long time without waiting can call `Future.check()`, which ends it there:
+`cancel()` ends the work of a `Future` as soon as it waits: at `await`, `sleep`, `input`, or `send` and `receive` of a [channel](#channels). Everything that it holds is freed. Work that calculates for a long time without waiting can call `Future.check()`, which ends it there:
 
 ```jez
 import jez.time.*
@@ -192,6 +192,40 @@ An `mt` variable keeps the value that it has when the `Future` starts.
 
 Lines from several `Future`s never mix, but their order can differ each time.
 
+## Parallel collections
+
+`parallel` spreads an operation on a collection over all cores. The result is the same as without it, in the same order:
+
+```jez
+fn steps(start: Int): Int = {
+  mt n = start.toLong
+  mt count = 0
+  while (n != 1L) {
+    n = if (n % 2L == 0L) n / 2L else 3L * n + 1L
+    count += 1
+  }
+  count
+}
+
+fn main(): Unit = {
+  vl counts = (1 to 100000).parallel.map(n => steps(n))
+  print(counts.max)
+}
+```
+
+```text title="Output"
+350
+```
+
+It stands before each operation that should be spread. These are `map`, `filter`, `flatMap`, `reduce`, `sum`, `count` and `foreach`.
+
+- It pays if the whole operation takes more than about 0.1 milliseconds, such as for 10,000 elements that take 10 nanoseconds each. Shorter ones run on one core as usual. For a function as simple as `x => x + 1`, leave it out, because the memory is the limit there.
+- The function can't use changeable data from outside, as in a `Future`. The elements can't be changeable either.
+- `foreach` has no certain order.
+- For `reduce`, it must not matter which neighbors come together first, as for `+` on whole numbers. `sum` adds decimal numbers on one core, because another order would give a slightly different result.
+
+For work that mostly waits, start one `Future` for each element instead. Only as many functions as there are cores run at the same time here.
+
 ## Sharing changeable data
 
 A `Shared` holds changeable data that several `Future`s work with. `use` lets in one of them at a time, and the others wait:
@@ -229,10 +263,95 @@ The function can't use changeable data from outside either. The same goes for th
 
 Do only what needs the data inside `use`, and calculate the rest before. These rules help:
 
-- Waiting inside `use`, such as with `await`, `sleep` or `input`, is an error of the compiler, because all others would have to wait too.
+- Waiting inside `use`, such as with `await`, `sleep`, `input` or a channel, is an error of the compiler, because all others would have to wait too.
 - What belongs together goes into one `use`. Between two of them, others can change the data.
 - A `use` of the same `Shared` inside its own `use` stops the program with a message.
 
 :::caution
 Two `Future`s can lock each other out forever if both have a `use` inside a `use`, one of them `a` and then `b`, and the other `b` and then `a`. Always take them in the same order, or put the data into one `Shared`.
 :::
+
+## Channels
+
+A `Channel` takes values from some `Future`s to others. `send` puts a value in, and each value goes to one receiver only, in the order in which they were sent:
+
+```jez
+vl numbers = Channel[Int](10)
+vl sender = Future {
+  for (n : 1 to 4) numbers.send(n * n)
+  numbers.close()
+}
+for (n : numbers) print(n)
+sender.await()
+```
+
+```text title="Output"
+1
+4
+9
+16
+```
+
+The number in brackets says how many values can wait in the channel. `send` waits while it is full, so a fast sender can't fill the memory.
+
+| | |
+| --- | --- |
+| `c.send(x)` | Puts a value in. In a closed channel, this stops the program. |
+| `c.receive()` | Waits for the next value. It is a `T+`, which is `None` once the channel is closed and empty. |
+| `for (x : c)` | Receives until then. With `yield`, it gives a `Vector`. |
+| `c.close()` | Says that no more values will come. Those that are in there can still be received. |
+
+Several `Future`s can share work by receiving from the same channel:
+
+```jez
+vl texts = Channel[String](5)
+vl sizes = Channel[Int](5)
+vl workers = (1 to 3).map(i => Future {
+  for (text : texts) sizes.send(text.size)
+})
+vl sender = Future {
+  for (i : 1 to 100) texts.send("text $i")
+  texts.close()
+  for (worker : workers) worker.await()
+  sizes.close()
+}
+mt sum = 0
+for (size : sizes) sum += size
+print(sum)
+sender.await()
+```
+
+```text title="Output"
+692
+```
+
+Whoever knows that nothing else will be sent closes the channel. With several senders, that is the one that waits for all of them, as above.
+
+The values can't be changeable data, because the sender could still change them:
+
+```jez
+vl lists = Channel[MtVector[Int]](1)
+lists.close()
+```
+
+```text title="Compiler error"
+test.jez:2:12: a Channel can't take MtVector[Int], because the content of MtVector[Int] can change
+vl lists = Channel[MtVector[Int]](1)
+           ^
+```
+
+## Programs that are stuck
+
+If `main` and every `Future` wait for each other, nothing can ever go on. The program then stops, and says where `main` waits:
+
+```jez
+vl numbers = Channel[Int](1)
+numbers.send(1)
+numbers.send(2)
+```
+
+```text title="The program stops"
+test.jez:4:1: the program is stuck, because everything waits for something else
+```
+
+As long as one of them works, sleeps, or waits for `input` or a file, the program goes on.

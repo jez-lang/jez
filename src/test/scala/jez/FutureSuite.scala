@@ -1,12 +1,11 @@
 package jez
 
-import java.nio.file.{Files, Path}
 import java.util.concurrent.TimeUnit
 
 import jez.lower.BuildMode
 
 /** Work that runs at the same time as the rest of the program. A program that never ends counts as wrong. */
-class FutureSuite extends ProgramChecks:
+class FutureSuite extends WorkerChecks:
 
   private val types =
     """import jez.time.*
@@ -40,32 +39,6 @@ class FutureSuite extends ProgramChecks:
       |""".stripMargin
 
   private def program(body: String): String = s"${types}fn main(): Unit = {\n${body.stripMargin}\n}\n"
-
-  private def inFolder[A](use: Path => A): A =
-    val folder = Files.createTempDirectory("jez-futures")
-    try use(folder)
-    finally
-      Files.list(folder).forEach(Files.delete(_))
-      Files.delete(folder)
-
-  /** Compiles a program, and runs it once for each number of workers. */
-  private def runWith(source: String, mode: BuildMode, workers: List[Int], options: List[String] = Nil, input: String = "", environments: List[Map[String, String]] = List(Map.empty)): List[Outcome] =
-    inFolder { folder =>
-      val executable = folder.resolve("program")
-      Compiler(checkMemory = mode == BuildMode.Development, options = options)
-        .compile("test.jez", source, mode, executable, Packages.none).left.foreach(problems => fail("\n" + problems))
-      val inputFile = Files.writeString(folder.resolve("input"), input)
-      for count <- workers; environment <- environments yield
-        val (output, errors) = (folder.resolve("output"), folder.resolve("errors"))
-        val builder = ProcessBuilder(executable.toString).directory(folder.toFile).redirectInput(inputFile.toFile).redirectOutput(output.toFile).redirectError(errors.toFile)
-        builder.environment().put("JEZ_WORKERS", count.toString)
-        environment.foreach(builder.environment().put(_, _))
-        val process = builder.start()
-        if !process.waitFor(60, TimeUnit.SECONDS) then
-          process.destroyForcibly().waitFor()
-          fail(s"the program doesn't end with $count workers")
-        Outcome(process.exitValue(), Files.readString(output), Files.readString(errors))
-    }
 
   /** Runs the program with one, two and eight workers, and looks for races. */
   private def testFuture(name: String, body: String, input: String = "")(lines: String*)(using munit.Location): Unit =
@@ -465,3 +438,286 @@ class FutureSuite extends ProgramChecks:
       assert(outcome.errors.contains("this Shared is already in use here"), outcome.errors)
       assert(outcome.errors.contains("test.jez:"), outcome.errors)
   }
+
+  // Channels
+
+  testFuture(
+    "a channel keeps the order",
+    """vl numbers = Channel[Int](4)
+      |vl sender = Future { for (i: 1 to 1000) numbers.send(i); numbers.close() }
+      |mt sum = 0
+      |mt last = 0
+      |mt isSorted = true
+      |for (n: numbers) { sum += n; if (n != last + 1) isSorted = false; last = n }
+      |print(sum)
+      |print(isSorted)
+      |print(numbers.receive())
+      |sender.await()"""
+  )("500500", "true", "None")
+
+  testFuture(
+    "nothing in a channel is lost or doubled",
+    """vl texts = Channel[Vector[String]](3)
+      |vl sums = Channel[(Int, Int)](1)
+      |vl senders = (0 to 5).map(k => Future { for (i: 1 to 200) texts.send(Vector("${k * 200 + i}", "x")) })
+      |vl receivers = (1 to 5).map(k => Future {
+      |  mt count = 0
+      |  mt sum = 0
+      |  for (t: texts) { count += 1; sum += t[0].toInt.getOrElse(0) }
+      |  sums.send((count, sum))
+      |})
+      |for (s: senders) s.await()
+      |texts.close()
+      |vl all = (1 to 5).map(i => sums.receive().getOrElse((0, 0)))
+      |print(all.map(p => p[0]).sum)
+      |print(all.map(p => p[1]).sum)
+      |for (r: receivers) r.await()"""
+  )("1200", "720600")
+
+  testFuture(
+    "a channel in one Future after the other",
+    """vl start = Channel[Int](1)
+      |vl squares = Channel[Int](1)
+      |vl texts = Channel[String](1)
+      |vl first = Future { for (i: 1 to 100) start.send(i); start.close() }
+      |vl second = Future { for (i: start if i % 2 == 0) squares.send(i * i); squares.close() }
+      |vl third = Future { for (i: squares) texts.send("<$i>"); texts.close() }
+      |vl all = for (t: texts) yield t.size
+      |print(all.size)
+      |print(all.sum)
+      |vl two = Channel[Int](2)
+      |two.send(1)
+      |two.send(2)
+      |two.close()
+      |print(for (x: two, y: Vector(1, 2)) yield x * y)
+      |print(two.receive())
+      |for (f: Vector(first, second, third)) f.await()"""
+  )("50", "281", "Vector(1, 2, 2, 4)", "None")
+
+  testFuture(
+    "what is left in a channel is freed, and Futures in one can be cancelled",
+    """vl left = Channel[Vector[String]](5)
+      |left.send(Vector("a", "b").map(x => x + "c"))
+      |vl works = Channel[Future[Int]](2)
+      |works.send(Future { sleep(1.minutes); 1 })
+      |works.send(Future { 2 })
+      |vl first = works.receive()
+      |print(works.receive().map(f => f.await()))"""
+  )("Some(2)")
+
+  testFuture(
+    "answers through a channel",
+    """vl questions = Channel[(Int, Channel[Int])](2)
+      |vl server = Future { for (q: questions) q[1].send(q[0] * 2) }
+      |vl clients = (1 to 30).map(i => Future {
+      |  vl answer = Channel[Int](1)
+      |  questions.send((i, answer))
+      |  answer.receive().getOrElse(0)
+      |})
+      |print(clients.map(c => c.await()).sum)
+      |questions.close()
+      |server.await()"""
+  )("930")
+
+  testFuture(
+    "a cancelled receiver passes on its call",
+    """for (round: 1 to 300) {
+      |  vl values = Channel[Int](1)
+      |  vl count = Shared(Box(0))
+      |  vl a = Future { if (values.receive().nonEmpty) count.use { b => b.n = b.n + 1 } }
+      |  vl b = Future { if (values.receive().nonEmpty) count.use { b => b.n = b.n + 1 } }
+      |  if (round % 2 == 0) sleep(20.microseconds)
+      |  values.send(1)
+      |  a.cancel()
+      |  while (count.use { b => b.n } == 0) sleep(10.microseconds)
+      |  values.close()
+      |  b.await()
+      |}
+      |print("end")"""
+  )("end")
+
+  testFuture(
+    "waiting senders end when they are cancelled",
+    """vl values = Channel[String](1)
+      |vl senders = (1 to 20).map(i => Future { values.send("a $i"); values.send("b $i") })
+      |sleep(1.milliseconds)
+      |for (s: senders) s.cancel()
+      |mt seen = 0
+      |sleep(1.milliseconds)
+      |values.close()
+      |for (v: values) seen += 1
+      |print(seen < 3)"""
+  )("true")
+
+  private val exchange =
+    """fn main(): Unit = {
+      |  vl words = Channel[Vector[String]](2)
+      |  vl sizes = Channel[Int](1)
+      |  vl work = Future {
+      |    vl senders = (1 to 3).map(k => Future { for (i: 1 to 4) words.send(Vector("word $k", "$i")) })
+      |    vl counts = (1 to 2).map(k => Future { for (w: words) { vl text = w.join(" $k "); sizes.send(text.size) } })
+      |    vl total = Future { mt sum = 0; for (s: sizes) sum += s; sum }
+      |    for (s: senders) s.await()
+      |    words.close()
+      |    for (c: counts) c.await()
+      |    sizes.close()
+      |    vl all = Channel[String](3)
+      |    all.send("left ${total.await()}")
+      |    (for (w: words) yield w.size).size + all.receive().getOrElse("").size
+      |  }
+      |  vl clock = Stopwatch()
+      |  sleep(10.milliseconds)
+      |}
+      |""".stripMargin
+
+  test("nothing in a channel leaks, wherever the work is cancelled") {
+    val outcomes = runWith("import jez.time.*\n" + exchange, BuildMode.Development, List(1, 4), environments = (0 to 90).map(at => Map("JEZ_CANCEL_AT" -> at.toString)).toList)
+    assertEquals(outcomes.distinct, List(Outcome(0, "", "")))
+  }
+
+  private def testStops(name: String, body: String)(line: Int, message: String)(using munit.Location): Unit =
+    test(name) {
+      val first = program("").linesIterator.indexWhere(_.startsWith("fn main")) + 1
+      for outcome <- runWith(program(body), BuildMode.Release, List(1, 2, 8)) do
+        assertEquals(outcome.status, 1)
+        assert(outcome.errors.startsWith(s"test.jez:${first + line}:"), outcome.errors)
+        assert(outcome.errors.endsWith(s": $message\n"), outcome.errors)
+    }
+
+  private val stuck = "the program is stuck, because everything waits for something else"
+
+  testStops("nobody sends", "vl c = Channel[Int](1)\nvl f = Future { c.receive() }\nprint(f.await())")(3, stuck)
+  testStops("nobody receives", "vl c = Channel[Int](1)\nc.send(1)\nc.send(2)")(3, stuck)
+  testStops("nobody receives, with a Future that has ended", "vl c = Channel[Int](1)\nvl f = Future { c.send(1) }\nf.await()\nc.send(2)")(4, stuck)
+  testStops("the last sender ends", "vl c = Channel[Int](1)\nvl f = Future { sleep(3.milliseconds); c.send(1) }\nfor (x: c) print(x)\nf.await()")(3, stuck)
+  testStops("two wait for each other", "vl a = Channel[Int](1)\nvl b = Channel[Int](1)\nvl f = Future { a.receive(); b.send(1) }\nvl g = Future { b.receive(); a.send(1) }\nf.await()\ng.await()")(5, stuck)
+  testStops("sending into a closed channel", "vl c = Channel[Int](1)\nc.close()\nc.close()\nc.send(1)")(4, "this Channel is closed, so it takes no more values")
+  testStops("closing while one sends", "vl c = Channel[Int](1)\nc.send(1)\nvl f = Future {\nc.send(2) }\nsleep(2.milliseconds)\nc.close()\nf.await()")(4, "this Channel is closed, so it takes no more values")
+  testStops("a channel without room", "vl c = Channel[Int](0)\nc.close()")(1, "a Channel needs room for at least 1 value, not 0")
+
+  test("waiting for time or for others is not stuck") {
+    val body =
+      """vl c = Channel[Int](1)
+        |vl d = Channel[Int](1)
+        |vl late = Future { sleep(5.milliseconds); c.send(1); d.receive() }
+        |print(c.receive())
+        |print(late.await(5.milliseconds))
+        |d.send(2)
+        |print(late.await())
+        |for (round: 1 to 2000) {
+        |  vl a = Channel[Int](1)
+        |  vl f = Future { a.receive() }
+        |  vl g = Future { a.send(round) }
+        |  if (f.await() != Some(round)) print("wrong")
+        |  g.await()
+        |}""".stripMargin
+    for mode <- BuildMode.values; outcome <- runWith(program(body), mode, List(1, 2, 8)) do assertEquals(outcome, Outcome(0, "Some(1)\nNone\nSome(2)\n", ""), mode)
+  }
+
+  testRejected("changeable data in a channel", "vl c = Channel[Box](1)\nc.send(Box(1))")("a Channel can't take Box, because 'n' of Box can change")
+  testRejected("an array in a channel", "vl c = Channel[Vector[Array[Int]]](1)\nc.close()")("a Channel can't take Vector[Array[Int]], because the content of Array[Int] can change")
+  testRejected("sending in a Shared", "vl s = Shared(Box(1))\nvl c = Channel[Int](1)\ns.use { b => c.send(b.n) }")("a 'use' of a Shared can't wait")
+
+  // Parallel collections
+
+  testFuture(
+    "parallel gives the same results",
+    """fn slow(n: Int): Int = { mt x = n; for (i: 1 to 300) x = (x * 31 + i) % 1000003; x }
+      |vl xs = (1 to 3000).toVector
+      |vl texts = xs.map(x => "text $x")
+      |vl offset = 5
+      |print(xs.parallel.map(x => slow(x) + offset) == xs.map(x => slow(x) + offset))
+      |print(xs.parallel.filter(x => slow(x) % 3 == 0) == xs.filter(x => slow(x) % 3 == 0))
+      |print(xs.parallel.flatMap(x => Vector("a ${slow(x)}", "b")) == xs.flatMap(x => Vector("a ${slow(x)}", "b")))
+      |print(xs.parallel.count(x => slow(x) % 3 == 0) == xs.count(x => slow(x) % 3 == 0))
+      |print(texts.parallel.map(t => "${slow(t.size)} $t").parallel.reduce((a, b) => if (a < b) b else a) == texts.map(t => "${slow(t.size)} $t").reduce((a, b) => if (a < b) b else a))
+      |print(xs.parallel.sum == xs.sum)
+      |vl decimals = xs.map(x => 1.0 / x.toDouble)
+      |print(decimals.parallel.sum == decimals.sum)
+      |vl seen = Shared(MtMap[Int, Int]())
+      |texts.parallel.foreach(t => { vl y = slow(t.size) % 10; seen.use { m => m[y] = m.get(y).getOrElse(0) + 1 } })
+      |print(seen.use { m => m.toVector.map(p => p[1]).sum })
+      |print(texts.size)"""
+  )("true", "true", "true", "true", "true", "true", "true", "3000", "3000")
+
+  testFuture(
+    "parallel on every kind of collection",
+    """print((1 to 4).parallel.map(x => x * 2))
+      |print(List(1, 2, 3).parallel.map(x => "<$x>"))
+      |vl array = Array(3, 1, 2)
+      |print(array.parallel.filter(x => x > 1))
+      |array[0] = 7
+      |print(array)
+      |print(Map("a" -> 1, "b" -> 2).parallel.count(p => p[1] > 1))
+      |print(Set(1, 2, 3).parallel.map(x => x % 2).size)
+      |vl changing = MtVector[Int]()
+      |changing.add(1)
+      |print(changing.parallel.sum)
+      |changing.add(2)
+      |print(changing.parallel.map(x => x + 1).size)
+      |print(Vector[Int]().parallel.map(x => x + 1))
+      |print(Vector[Int]().parallel.sum)
+      |vl boxes = (1 to 40).parallel.map(x => { sleep(20.microseconds); Box(x) })
+      |for (b: boxes) b.n = b.n + 1
+      |print(boxes.map(b => b.n).sum)"""
+  )("Vector(2, 4, 6, 8)", "List(<1>, <2>, <3>)", "Array(3, 2)", "Array(7, 1, 2)", "1", "2", "1", "2", "Vector()", "0", "860")
+
+  testFuture(
+    "parallel in parallel and in Futures, also when it waits",
+    """vl sums = (1 to 12).parallel.map(i => (1 to 50).parallel.map(j => { sleep(10.microseconds); i * j }).sum)
+      |print(sums.sum)
+      |vl all = (1 to 5).map(i => Future { (1 to 60).parallel.map(j => { sleep(10.microseconds); "$i $j" }).join("").size })
+      |print(all.map(f => f.await()).sum)
+      |vl c = Channel[Int](1000)
+      |(1 to 100).parallel.foreach(i => { sleep(5.microseconds); c.send(i) })
+      |c.close()
+      |print((for (x: c) yield x).sum)"""
+  )("99450", "1155", "5050")
+
+  test("parallel doesn't need a free core") {
+    // All workers calculate for longer than the test may take.
+    val body =
+      """vl busy = (1 to 8).map(i => Future { mt n = 0L; vl w = Stopwatch(); while (w.elapsed < 1.minutes) { n += 1L; Future.check() }; n })
+        |sleep(5.milliseconds)
+        |print((1 to 100).parallel.map(x => { vl w = Stopwatch(); while (w.elapsed < 20.microseconds) (); x }).sum)
+        |print(busy.size)""".stripMargin
+    for outcome <- runWith(program(body), BuildMode.Release, List(1, 4)) do assertEquals(outcome, Outcome(0, "5050\n8\n", ""))
+  }
+
+  test("parallel work leaks nothing, wherever it is cancelled") {
+    val source =
+      """import jez.time.*
+        |fn step(text: String): String = { sleep(4.microseconds); "$text!" }
+        |fn main(): Unit = {
+        |  vl work = Future {
+        |    vl texts = (1 to 30).map(i => "text $i")
+        |    vl changed = texts.parallel.map(t => step(t))
+        |    vl parts = changed.parallel.flatMap(t => Vector(t, step(t))).parallel.filter(t => step(t).size > 7)
+        |    parts.parallel.reduce((a, b) => step(if (a < b) a else b))
+        |  }
+        |  vl clock = Stopwatch()
+        |  sleep(12.milliseconds)
+        |}
+        |""".stripMargin
+    val outcomes = runWith(source, BuildMode.Development, List(1, 4), environments = (0 to 200 by 2).map(at => Map("JEZ_CANCEL_AT" -> at.toString)).toList)
+    assertEquals(outcomes.distinct, List(Outcome(0, "", "")))
+  }
+
+  testStops("a mistake in parallel work", "vl xs = (1 to 1000).toVector\nprint(xs.parallel.map(x => {\nsleep(1.microseconds)\nxs[x] }).size)")(4, "there is no element 1000, because the size is 1000")
+
+  test("reduce without elements in parallel") {
+    for outcome <- runWith(program("print(Vector[Int]().parallel.reduce((a, b) => a + b))"), BuildMode.Release, List(1)) do
+      assertEquals(outcome.status, 1)
+      assert(outcome.errors.endsWith("'reduce' needs at least one element\n"), outcome.errors)
+  }
+
+  testRejected("changeable data in parallel work", "vl b = Box(1)\nprint(Vector(1).parallel.map(x => x + b.n))")("the work of 'parallel' can't use 'b', because 'n' of Box can change")
+  testRejected("changeable data outside of functions in parallel work", "print(Vector(1).parallel.map(x => x + numbers[0]))")("the work of 'parallel' can't use 'numbers'")
+  testRejected("a function value in parallel work", "vl b = Box(1)\nvl f = (x: Int) => x + b.n\nprint(Vector(1).parallel.map(f))")("the work of 'parallel' can't use 'f'")
+  testRejected("changeable elements in parallel work", "print(Vector(Box(1)).parallel.count(b => b.n > 0))")("'parallel' can't work with Box, because 'n' of Box can change")
+  testRejected("a variable in parallel work", "mt n = 0\nVector(1).parallel.foreach(x => n = x)")("a function can't change 'n', because it is defined outside it")
+  testRejected("parallel work that waits in a Shared", "vl s = Shared(Box(1))\ns.use { b => Vector(1).parallel.map(x => { sleep(1.seconds); x }).sum }")("a 'use' of a Shared can't wait")
+  testRejected("parallel alone", "print(Vector(1).parallel)")("'parallel' needs an operation after it, such as in 'xs.parallel.map(f)'")
+  testRejected("an operation that parallel doesn't have", "print(Vector(1).parallel.sorted)")("'parallel' has no 'sorted', only map, filter, flatMap, reduce, sum, count and foreach")
+  testRejected("parallel texts can't be added", "print(Vector(\"a\").parallel.sum)")("'sum' doesn't work here, because String is not a number")
+  testRejected("parallel on a single value", "print(5.parallel.map(x => x))")("has no member 'parallel'")

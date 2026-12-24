@@ -2,7 +2,7 @@ package jez
 
 import java.nio.file.Path
 
-import jez.core.{Cancelling, Checker, Counting, Exits, Loops, Program}
+import jez.core.{Cancelling, Checker, Counting, Exits, Inlining, Loops, Program}
 import jez.llvm.{Clang, Emitter, MathCode, Threads, ZoneCode}
 import jez.lower.{BuildMode, Lowering}
 import jez.typed.Typer
@@ -23,9 +23,9 @@ final class Compiler(clang: Clang = Clang(), checkMemory: Boolean = false, optio
   def compile(program: Program, executable: Path): Either[String, Unit] =
     Checker.check(program) match
       case Nil =>
-        // Only a program with a `Future` has to pay for several threads.
+        // Only a program with a `Future` or a `Dataset` has to pay for several threads.
         val threads = if program.taskRunner.isDefined && this.threads.isOne then Threads.Several else this.threads
         val all = threads.options ++ Option.when(checkMemory)("-DJEZ_CHECK_MEMORY") ++ options
-        val counted = Counting.insert(Exits.remove(Cancelling.insert(Loops.simplify(program))))
+        val counted = Counting.insert(Exits.remove(Cancelling.insert(Loops.simplify(Inlining.inline(program)))))
         clang.link(Emitter.emit(counted, checkMemory, threads, findsRaces = options.contains("-fsanitize=thread")), executable, all, MathCode.of(program) ++ ZoneCode.of(program))
       case problems => Left(problems.mkString("\n"))

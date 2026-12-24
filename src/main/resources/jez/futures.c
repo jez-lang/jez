@@ -46,6 +46,8 @@ struct Fiber {
   void *task;
   Array *state;           // of its `Future`
   _Atomic bool waits;     // Whoever sets it back has to call `wake`.
+  bool needs_others;      // while it waits, because only they can wake it
+  bool goes_on;           // even if something cancels it now
   _Atomic bool is_marked;  // as cancelled
   int held;               // how many functions can't be left early
   int64_t wakes_at;
@@ -85,7 +87,10 @@ struct Worker {
 static struct {
   Worker *workers;  // the first one is for `main`
   int count;
-  _Atomic int64_t unfinished;  // tasks
+  // How many tasks haven't ended, plus `ACTIVE` for each of them and `main` that
+  // doesn't wait for others. If none is left, nothing can ever go on.
+  _Atomic int64_t counts;
+  _Atomic bool is_stuck;
   pthread_mutex_t idle_lock;
   Worker *idle;
   _Atomic int idle_count;
@@ -96,6 +101,8 @@ static struct {
   bool main_waits;
   Fiber main;
 } pool = {.idle_lock = PTHREAD_MUTEX_INITIALIZER, .end_lock = PTHREAD_MUTEX_INITIALIZER};
+
+#define ACTIVE ((int64_t)1 << 32)
 
 static int64_t clock_steady(void) {
   struct timespec now;
@@ -296,7 +303,23 @@ static void wake(Fiber *fiber) {
 
 // Lets a fiber go on that waits for several things, if none of the others has done it.
 static void wake_waiting(Fiber *fiber) {
-  if (atomic_exchange(&fiber->waits, false)) wake(fiber);
+  if (!atomic_exchange(&fiber->waits, false)) return;
+  if (fiber->needs_others) pool.counts += ACTIVE;
+  wake(fiber);
+}
+
+// `main` then stops the program, because it can say where it waits.
+static void end_stuck(void) {
+  if (pool.cancels_all) return;
+  pool.is_stuck = true;
+  wake_waiting(&pool.main);
+}
+
+static bool is_stuck(Fiber *fiber) { return fiber == &pool.main && pool.is_stuck; }
+
+// Whoever wakes the fiber adds it again, before it can wait itself.
+static void count_wait(Fiber *fiber) {
+  if (fiber->needs_others && atomic_fetch_sub(&pool.counts, ACTIVE) < 2 * ACTIVE) end_stuck();
 }
 
 static bool is_cancelled(Fiber *fiber) {
@@ -387,7 +410,11 @@ static void remove_sleeping(Worker *worker, Fiber *fiber) {
 // about itself, and then calls `wait_for_call`. The time is one of `clock_steady`, or 0 for no limit.
 // It can wake too early, so it has to look whether what it waits for is there.
 
-static void begin_wait(Fiber *fiber) { fiber->waits = true; }
+// `needs_others` is false if time or something outside of the program can wake it.
+static void begin_wait(Fiber *fiber, bool needs_others) {
+  fiber->needs_others = needs_others;
+  fiber->waits = true;
+}
 
 static void wait_for_call(Worker *worker, int64_t time) {
   Fiber *fiber = worker->current;
@@ -397,12 +424,15 @@ static void wait_for_call(Worker *worker, int64_t time) {
     fiber->wakes_at = time;
     add_sleeping(worker, fiber);
   }
+  count_wait(fiber);
   leave(worker, time);
   remove_sleeping(worker, fiber);
 }
 
 static void end_wait_early(Worker *worker) {
-  if (!atomic_exchange(&worker->current->waits, false)) leave(worker, 0);
+  if (atomic_exchange(&worker->current->waits, false)) return;
+  count_wait(worker->current);
+  leave(worker, 0);
 }
 
 static int64_t time_after(int64_t seconds, int32_t nanoseconds) {
@@ -417,7 +447,7 @@ static bool sleep_in_fiber(int64_t seconds, int32_t nanoseconds) {
   if (worker == NULL || worker->current == &pool.main) return false;
   int64_t end = time_after(seconds, nanoseconds);
   while (!is_cancelled(worker->current) && clock_steady() < end) {
-    begin_wait(worker->current);
+    begin_wait(worker->current, false);
     wait_for_call(worker, end);
   }
   return true;
@@ -502,7 +532,7 @@ typedef struct {
   struct Waiting *waiting;
 } State;
 
-enum { RUNS = 0, DONE = 1, CANCELLED = 2 };
+enum { RUNS = 0, DONE = 1, CANCELLED = 2, STUCK = 3 };
 
 typedef struct Waiting {
   Fiber *fiber;
@@ -686,10 +716,14 @@ static void *work(void *data) {
 }
 
 // `JEZ_WORKERS` is for tests.
-static void start_workers(void) {
+static int count_workers(void) {
   const char *chosen = getenv("JEZ_WORKERS");
   long cores = chosen != NULL ? atol(chosen) : sysconf(_SC_NPROCESSORS_ONLN);
-  pool.count = 1 + (cores < 1 ? 1 : cores > 1024 ? 1024 : (int)cores);
+  return cores < 1 ? 1 : cores > 1024 ? 1024 : (int)cores;
+}
+
+static void start_workers(void) {
+  pool.count = 1 + count_workers();
   pool.workers = calloc((size_t)pool.count, sizeof(Worker));
   if (pool.workers == NULL) out_of_memory();
   pthread_condattr_t attributes;
@@ -708,13 +742,15 @@ static void start_workers(void) {
   const char *cancels_at = getenv("JEZ_CANCEL_AT");
   if (cancels_at != NULL) pool.cancels_at = atoll(cancels_at);
   pool.workers[0].current = &pool.main;
+  pool.counts = ACTIVE;
   own->worker = &pool.workers[0];
   for (int i = 1; i < pool.count; i++)
     if (pthread_create(&pool.workers[i].thread, NULL, work, &pool.workers[i]) != 0) jez_stop("the system has no more threads", 30);
 }
 
 static void count_end(void) {
-  if (atomic_fetch_sub(&pool.unfinished, 1) == 1) {
+  int64_t before = atomic_fetch_sub(&pool.counts, ACTIVE + 1);
+  if ((int32_t)before == 1) {
     pthread_mutex_lock(&pool.end_lock);
     if (pool.main_waits) {
       pool.main_waits = false;
@@ -722,6 +758,7 @@ static void count_end(void) {
     }
     pthread_mutex_unlock(&pool.end_lock);
   }
+  if (before < 2 * ACTIVE) end_stuck();
 }
 
 static void end_fiber(Worker *worker) {
@@ -735,8 +772,8 @@ static void end_workers(void) {
   pool.cancels_all = true;
   for (int i = 1; i < pool.count; i++) call_worker(&pool.workers[i]);
   pthread_mutex_lock(&pool.end_lock);
-  bool has_to_wait = pool.unfinished > 0;
-  if (has_to_wait) begin_wait(&pool.main);
+  bool has_to_wait = (int32_t)pool.counts > 0;
+  if (has_to_wait) begin_wait(&pool.main, false);
   pool.main_waits = has_to_wait;
   pthread_mutex_unlock(&pool.end_lock);
   if (has_to_wait) wait_for_call(&pool.workers[0], 0);
@@ -764,7 +801,7 @@ __attribute__((weak)) int32_t jez_run(int32_t (*body)(void)) {
 // Takes over both.
 void jez_future_start(void *task, Array *state) {
   if (pool.workers == NULL) start_workers();
-  pool.unfinished++;
+  pool.counts += ACTIVE + 1;
   Worker *worker = own->worker;
   pthread_mutex_lock(&worker->lock);
   if (worker->count == worker->capacity) {
@@ -783,37 +820,48 @@ void jez_future_start(void *task, Array *state) {
   call_idle();
 }
 
+// After `main`, everything is cancelled. If a fiber can't be left early, there is
+// nothing that it could go on with, so it stays here while the program ends.
+static void stay_until_end(Worker *worker) {
+  Fiber *fiber = worker->current;
+  if (fiber == &pool.main || fiber->held == 0 || !pool.cancels_all) return;
+  count_end();
+  for (;;) leave(worker, 0);
+}
+
+// Waits until the status changes, or until `end` if that isn't 0. It can return too early.
+static void wait_for_status(State *state, int64_t end) {
+  Worker *worker = own->worker;
+  Waiting waiting = {worker->current, NULL, true};
+  begin_wait(worker->current, end == 0);
+  pthread_mutex_lock(lock_of(state));
+  if (state->status == RUNS) {
+    waiting.next = state->waiting;
+    state->waiting = &waiting;
+    pthread_mutex_unlock(lock_of(state));
+    wait_for_call(worker, end);
+    pthread_mutex_lock(lock_of(state));
+    remove_waiting(&state->waiting, &waiting);
+    pthread_mutex_unlock(lock_of(state));
+  } else {
+    pthread_mutex_unlock(lock_of(state));
+    end_wait_early(worker);
+  }
+}
+
+static int32_t status_for(Fiber *fiber, State *state) {
+  return state->status == RUNS && is_stuck(fiber) ? STUCK : (int32_t)state->status;
+}
+
 // Waits for a result, or for this time if it isn't negative. Returns the status.
 int32_t jez_future_wait(Array *array, int64_t seconds, int32_t nanoseconds) {
   State *state = state_of(array);
   if (state->status == DONE) return DONE;
-  Worker *worker = own->worker;
-  Fiber *fiber = worker->current;
+  Fiber *fiber = own->worker->current;
   int64_t end = seconds < 0 ? 0 : time_after(seconds, nanoseconds);
-  while (state->status == RUNS && !is_cancelled(fiber) && (end == 0 || clock_steady() < end)) {
-    Waiting waiting = {fiber, NULL, true};
-    begin_wait(fiber);
-    pthread_mutex_lock(lock_of(state));
-    if (state->status == RUNS) {
-      waiting.next = state->waiting;
-      state->waiting = &waiting;
-      pthread_mutex_unlock(lock_of(state));
-      wait_for_call(worker, end);
-      pthread_mutex_lock(lock_of(state));
-      remove_waiting(&state->waiting, &waiting);
-      pthread_mutex_unlock(lock_of(state));
-    } else {
-      pthread_mutex_unlock(lock_of(state));
-      end_wait_early(worker);
-    }
-  }
-  // After `main`, everything is cancelled. If this one can't be left early, there
-  // is no result to go on with, so it stays here while the program ends.
-  if (state->status == CANCELLED && fiber != &pool.main && fiber->held > 0 && pool.cancels_all) {
-    count_end();
-    for (;;) leave(worker, 0);
-  }
-  return (int32_t)state->status;
+  while (state->status == RUNS && !is_cancelled(fiber) && !is_stuck(fiber) && (end == 0 || clock_steady() < end)) wait_for_status(state, end);
+  if (state->status == CANCELLED) stay_until_end(own->worker);
+  return status_for(fiber, state);
 }
 
 void jez_future_finish(Array *array) {
@@ -851,7 +899,12 @@ bool jez_is_cancelled(void) {
     for (int i = 1; i < pool.count; i++) call_worker(&pool.workers[i]);
   }
 #endif
-  return worker != NULL && is_cancelled(worker->current);
+  if (worker == NULL) return false;
+  if (worker->current->goes_on) {
+    worker->current->goes_on = false;
+    return false;
+  }
+  return is_cancelled(worker->current);
 }
 
 // Between these two, the fiber goes on as if nothing had cancelled it.
@@ -936,3 +989,180 @@ void jez_lock_give(Array *array) {
   give_free_objects(mine);
 #endif
 }
+
+// What a `Channel` needs to know, in an array of 'library.jez', which has the values.
+
+typedef struct {
+  int64_t size, first, count;
+  bool is_closed;
+#ifdef JEZ_THREADS
+  pthread_mutex_t mutex;  // for all of this and the values
+  Waiting *senders, *receivers;  // the first one has waited longest
+#endif
+} Channel;
+
+_Static_assert(sizeof(Channel) <= 16 * 8, "'library.jez' has too little room for a channel");
+
+static Channel *channel_in(Array *array) { return (Channel *)(array + 1); }
+
+static bool can_use(Channel *channel, bool sends) {
+  return channel->is_closed || (sends ? channel->count < channel->size : channel->count > 0);
+}
+
+#ifdef JEZ_THREADS
+static void lock_channel(Channel *channel) { pthread_mutex_lock(&channel->mutex); }
+static void unlock_channel(Channel *channel) { pthread_mutex_unlock(&channel->mutex); }
+
+// Wakes the fiber that has waited longest. Needs the lock.
+static void wake_first(Waiting **list) {
+  Waiting *waiting = *list;
+  if (waiting == NULL) return;
+  // It is on the stack of the fiber, which first needs the lock when it wakes.
+  Fiber *fiber = waiting->fiber;
+  remove_waiting(list, waiting);
+  wake_waiting(fiber);
+}
+
+static void add_last(Waiting **list, Waiting *waiting) {
+  while (*list != NULL) list = &(*list)->next;
+  waiting->next = NULL;
+  waiting->is_listed = true;
+  *list = waiting;
+}
+#else
+static void lock_channel(Channel *channel) { (void)channel; }
+static void unlock_channel(Channel *channel) { (void)channel; }
+#endif
+
+void jez_channel_make(Array *array, int32_t size) {
+  Channel *channel = channel_in(array);
+  channel->size = size;
+#ifdef JEZ_THREADS
+  if (pthread_mutex_init(&channel->mutex, NULL) != 0) out_of_memory();
+#endif
+}
+
+// Waits until a value fits in, or until there is one. Another fiber can still be
+// faster. Returns false if that will never happen, because everything waits.
+bool jez_channel_wait(Array *array, bool sends) {
+  Channel *channel = channel_in(array);
+  bool is_possible = true;
+  lock_channel(channel);
+#ifdef JEZ_THREADS
+  Worker *worker = own->worker;
+  if (worker == NULL) is_possible = can_use(channel, sends);
+  else {
+    Fiber *fiber = worker->current;
+    Waiting **list = sends ? &channel->senders : &channel->receivers;
+    Waiting waiting = {fiber, NULL, false};
+    while (!can_use(channel, sends) && !is_cancelled(fiber) && !is_stuck(fiber)) {
+      if (!waiting.is_listed) add_last(list, &waiting);
+      begin_wait(fiber, true);
+      unlock_channel(channel);
+      wait_for_call(worker, 0);
+      if (fiber->held > 0 && pool.cancels_all) {
+        lock_channel(channel);
+        remove_waiting(list, &waiting);
+        unlock_channel(channel);
+        stay_until_end(worker);
+      }
+      lock_channel(channel);
+    }
+    remove_waiting(list, &waiting);
+    is_possible = !is_stuck(fiber) || can_use(channel, sends);
+    // Something may have woken this one for a value that it doesn't take any more.
+    if (is_cancelled(fiber)) {
+      if (can_use(channel, sends)) wake_first(list);
+    } else if (fiber != &pool.main && fiber->held == 0) {
+      // Being cancelled right now must not lose a call either. So the compiler's
+      // code, which asks for that next, only hears of it the next time.
+      fiber->goes_on = true;
+    }
+  }
+#else
+  is_possible = can_use(channel, sends);
+#endif
+  unlock_channel(channel);
+  return is_possible;
+}
+
+// Returns the place for the next value, or of the one to take. After that, only
+// this thread can use the channel until it calls `jez_channel_end`. There is no
+// place if the result is -1, and there never will be if it is -2.
+int32_t jez_channel_begin(Array *array, bool sends) {
+  Channel *channel = channel_in(array);
+  lock_channel(channel);
+  if (sends ? !channel->is_closed && channel->count < channel->size : channel->count > 0) {
+    // Starting again at 0 needs less memory.
+    if (channel->count == 0) channel->first = 0;
+    return (int32_t)(sends ? (channel->first + channel->count) % channel->size : channel->first);
+  }
+  int32_t result = channel->is_closed ? -2 : -1;
+  unlock_channel(channel);
+  return result;
+}
+
+void jez_channel_end(Array *array, bool sends) {
+  Channel *channel = channel_in(array);
+  if (sends) channel->count++;
+  else {
+    channel->first = (channel->first + 1) % channel->size;
+    channel->count--;
+  }
+#ifdef JEZ_THREADS
+  wake_first(sends ? &channel->receivers : &channel->senders);
+#endif
+  unlock_channel(channel);
+}
+
+void jez_channel_close(Array *array) {
+  Channel *channel = channel_in(array);
+  lock_channel(channel);
+  channel->is_closed = true;
+#ifdef JEZ_THREADS
+  while (channel->senders != NULL) wake_first(&channel->senders);
+  while (channel->receivers != NULL) wake_first(&channel->receivers);
+#endif
+  unlock_channel(channel);
+}
+
+// For parallel collections and datasets
+
+int64_t jez_parallel_clock(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+int32_t jez_parallel_threads(void) {
+#ifdef JEZ_THREADS
+  // With a lock, this thread must not wait for others, because they could need it.
+  if (own->locks > 0) return 1;
+  return pool.workers != NULL ? pool.count - 1 : count_workers();
+#else
+  return 1;
+#endif
+}
+
+// How many parts have been given out before, and how many have ended.
+int32_t jez_parallel_next(Array *counts) { return (int32_t)atomic_fetch_add(&((_Atomic int64_t *)(counts + 1))[0], 1); }
+int32_t jez_parallel_end(Array *counts) { return (int32_t)atomic_fetch_add(&((_Atomic int64_t *)(counts + 1))[1], 1) + 1; }
+
+#ifdef JEZ_THREADS
+void jez_parallel_start(void *task, Array *state) { jez_future_start(task, state); }
+
+// Like `jez_future_check`.
+void jez_parallel_check(void) {}
+
+// Waits until all parts have ended. After `main`, the ones that take parts are
+// cancelled, and if they `can_wait`, that can be in the middle of a part.
+int32_t jez_parallel_wait(Array *array, bool can_wait) {
+  State *state = state_of(array);
+  Fiber *fiber = own->worker->current;
+  while (state->status == RUNS && !is_cancelled(fiber) && !is_stuck(fiber)) {
+    if (can_wait) stay_until_end(own->worker);
+    wait_for_status(state, 0);
+  }
+  return status_for(fiber, state);
+}
+#endif

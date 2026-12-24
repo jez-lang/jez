@@ -172,6 +172,30 @@ static bool next_digits(char *text) {
   return false;
 }
 
+// Writes a number from 0.001 up to 10 million if it has at most 15 digits. Among
+// those, only one reads back as the number, so this finds the right one. It is much
+// faster than the functions of C, which also make threads wait for each other.
+static bool write_short(double value) {
+  double power = 1;
+  for (int decimals = 1; decimals <= 18; decimals++) {
+    power *= 10;
+    double digits = rint(value * power);
+    if (digits > 1e15) break;
+    if (digits / power != value) continue;
+    uint64_t whole = (uint64_t)digits / (uint64_t)power, rest = (uint64_t)digits % (uint64_t)power;
+    char text[20];
+    text[0] = '.';
+    for (int i = decimals; i > 0; i--) {
+      text[i] = (char)('0' + rest % 10);
+      rest /= 10;
+    }
+    jez_write_int64((int64_t)whole);
+    put(text, (size_t)decimals + 1);
+    return true;
+  }
+  return false;
+}
+
 static bool reads_back(const char *text, double value, bool single) {
   return single ? strtof(text, NULL) == (float)value : strtod(text, NULL) == value;
 }
@@ -195,9 +219,14 @@ static void write_decimal(double value, bool single) {
     put_text("0.0");
     return;
   }
+  int decimals = 1;
+  if (!single && value >= 0.001 && value < 1e7) {
+    if (write_short(value)) return;
+    decimals = 14;
+  }
   char text[32];
   int most = single ? 8 : 16;
-  for (int decimals = 1; decimals <= most; decimals++) {
+  for (; decimals <= most; decimals++) {
     snprintf(text, sizeof text, "%.*e", decimals, value);
     if (reads_back(text, value, single)) break;
     // Above a power of two, numbers lie further apart than below it. There the
@@ -730,6 +759,10 @@ int32_t jez_text_characters(const Text *text, int32_t end) {
 }
 
 Text *jez_text_cut(const Text *text, int32_t start, int32_t end) { return text_of(text->bytes + start, end - start); }
+
+// Another text with the same content, for a thread that uses it often. Several
+// threads that count references to one text have to wait for each other.
+Text *jez_text_copy(const Text *text) { return text_of(text->bytes, (size_t)text->length); }
 
 // The position of a character. The position after the last one is that of the end.
 static int32_t position_of(const Text *text, int32_t index) {

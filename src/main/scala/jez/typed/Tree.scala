@@ -111,7 +111,8 @@ object Expr:
     def tpe = Type.range
 
   /** Evaluates `body` for each number of a range, element of a collection or
-    * character of a string, as long as `goesOn` is true.
+    * character of a string, as long as `goesOn` is true. If `values` is an
+    * `Option`, this evaluates it again each time until it is `None`.
     */
   final case class ForEach(variable: Variable, values: Expr, body: Expr, goesOn: Option[Expr] = None) extends Expr:
     def tpe = Type.Unit
@@ -230,6 +231,12 @@ enum Operation:
   /** Whether nothing else refers to an array or an object. */
   case IsOnly
 
+  /** Whether nobody can notice when and on which thread a function runs. */
+  case IsSafe
+
+  /** Whether several threads can use values of the type. */
+  case CanShare(tpe: Type)
+
   /** Whether the first value comes before the second one. */
   case Less
   case Hash
@@ -277,6 +284,9 @@ enum Operation:
 
   /** The columns for the second value of rows that are pairs. They are not copied. */
   case SecondColumns
+
+  /** The same columns, with copies of all texts in the first rows. The second argument tells how many rows. */
+  case CopyTexts
 
   /** Columns of pairs, made of the rows that two arrays of the same size choose. */
   case PairColumns

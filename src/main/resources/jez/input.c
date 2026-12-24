@@ -124,7 +124,7 @@ static Line next_line(void) {
         lines.job = (Job){read_shared_line, NULL, NULL, NULL};
         start_job(&lines.job);
       }
-      begin_wait(worker->current);
+      begin_wait(worker->current, false);
       pthread_mutex_unlock(&lines.lock);
       wait_for_call(worker, 0);
       pthread_mutex_lock(&lines.lock);

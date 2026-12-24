@@ -1,6 +1,6 @@
 # Plan: concurrency
 
-`Future`, `Shared`, `Channel`, parallel collections, and a `Dataset` that uses all cores. Stages 0 to 3 are built.
+`Future`, `Shared`, `Channel`, parallel collections, and a `Dataset` that uses all cores. All stages are built.
 
 ## Decisions
 
@@ -43,7 +43,7 @@ On an M4 Pro, as release builds. The programs are those in `benchmarks`, and non
 | A waiting `Future` needs one page for its stack: 16.5 KB on macOS. So 100,000 of them need 1.6 GB. | Go needs less, because it moves stacks. jez can't do that, so this is the limit. The documentation says so. |
 | 100,000 stacks with room for 8 MB each can be reserved on macOS. | Recursion can go as deep in a `Future` as in `main`. |
 
-The compiler sees the whole program. **One that doesn't use a `Future` keeps today's code and pays nothing.**
+The compiler sees the whole program. **One that uses no `Future`, `parallel` or `Dataset` keeps today's code and pays nothing.**
 
 Open risks:
 
@@ -112,6 +112,72 @@ Decided on the way:
 - A `use` of the same `Shared` inside its own `use` stops the program with a message. Two that are taken in different orders can still lock forever; the documentation says so.
 - Reading and writing files is allowed inside `use`, and then runs on the same thread.
 
+## What stage 4 showed
+
+| Finding | What follows |
+| --- | --- |
+| The library keeps the values, and C keeps their number, the lock and who waits. Waiting and taking a value are two steps, so nothing holds the lock while it can be cancelled. | Cancelling at any place frees everything, tested as in stage 2 |
+| A receiver that is cancelled just after a value has woken it would leave that value lying while others wait. | It wakes the next one, or takes the value first. |
+| One number counts everything that doesn't wait for others: `Future`s, `main`, and what sleeps or waits for the system. At 0, nothing can ever go on. | `main` stops the program and says where it waits. It is changed together with the number of `Future`s, so this costs nothing measurable. |
+| A value takes about 0.12 µs from one `Future` to another. If both have to wait for each one, it takes about 5 µs there and back on two cores, and 0.2 µs on one. | Larger channels are faster |
+
+Decided on the way:
+
+- A channel has room for at least one value. Go's channels without room would add a second way of waiting for little use.
+- `send` into a closed channel stops the program, as a mistake. Closing twice is fine.
+- `for` with `yield` gives a `Vector`.
+- Only the case that all wait is found. If some wait forever while others work, or two `Shared`s lock each other out, nothing reports it.
+- There is no way yet to wait for several channels at once, or for a value with a time limit.
+
+## What stage 5 showed
+
+On 14 workers, with `map`:
+
+| Finding | What follows |
+| --- | --- |
+| Large work is up to 10 times as fast. Work of 0.1 ms in total is as fast as before, and of 0.3 ms about 3 times as fast. | The caller starts alone, and only calls other threads if it isn't done after 0.03 ms. So small collections cost nothing measurable, and the function doesn't have to be estimated. |
+| `x => x + 1` on a million elements takes 0.7 instead of 0.2 ms, because putting the parts together costs more than the work. | The documentation says so. |
+| Texts are only twice as fast, for the same reason. | Building the parts in their final place could help, but cancelling must then handle the gaps. |
+| If all workers are busy, the caller does all parts by itself. | It waits for the parts and not for the helpers, so it never waits for a free core. |
+
+Decided on the way:
+
+- `parallel` is no type of its own. It stands before each operation, and the result is a usual collection of the same kind.
+- The elements and what the function uses from outside can't be changeable. The results can, because each has only one owner.
+- `sum` adds decimal numbers on one core, so that the result stays the same.
+- In a development build, a sum of whole numbers can get too big in a part where it wouldn't in the usual order, or the other way round.
+
+## What stage 6 showed
+
+Milliseconds for 2 million rows, with 1, 4 and 14 workers:
+
+| Step | 1 | 4 | 14 |
+| --- | --- | --- | --- |
+| Making texts with `map` | 48 | 15 | 6 |
+| `sorted` | 42 | 14 | 10 |
+| `join` with 101 rows | 29 | 10 | 4 |
+| `agg` with 1,009 groups | 13 | 5.5 | 4.4 |
+| `agg` with 2 million groups | 37 | 11 | 9 |
+| `agg` with a text as the key | 25 | 18 | 18 |
+| `toVector` | 8.8 | 5.7 | 5.2 |
+| `filter` on numbers | 0.9 | 0.5 | 0.9 |
+
+The benchmark `datasets` takes 60% less time. Datasets of 1,000 and 5,000 rows are as fast as before, within 8%.
+
+| Finding | What follows |
+| --- | --- |
+| Threads that count references to the same few objects wait for each other. This made some steps slower than with one thread. | The columns of a dataset are one object now, not one array for each. A function that only reads a part of its argument, such as `_.name`, is replaced by that part (`Inlining.scala`). In a join with few rows on the right, each block of rows gets its own copies of their texts. |
+| On macOS, `snprintf` and `strtod` use a lock for all threads, so making texts of decimal numbers was slower with more threads. | Numbers with up to 15 digits don't need them any more. This is also 7 times as fast with one thread. |
+| Adding up the groups of each thread at the end would change the last digits of decimal sums. | Each group belongs to one thread, which sees its rows in the usual order. So the result is exactly the same. |
+| A text as the key gains little, because its memory lies apart from the columns. | Storing each different text of a column once could help |
+
+Decided on the way:
+
+- It needs no `parallel`. The compiler finds out for each step whether anybody could notice that several threads do it: whether it prints, waits, uses random numbers, the time or files, or uses something changeable. Such a step and the rest of its chain stay on one thread.
+- The caller starts alone, and only calls other threads after 0.03 ms, and if the rest seems to take 0.1 ms or more.
+- A program with a `Dataset` is always prepared for several threads. This costs up to 19% in code that has nothing to do with the `Dataset`, as for a `Future`.
+- `take`, `groupBy(...).toMap`, the calculation of windows, and reading CSV files stay on one thread.
+
 ## How it works
 
 - **Memory:** before data goes to another thread, the compiler's code marks it and everything that it refers to as shared. This looks at each object once, because what is marked already ends the search. `== 1`, the test for changing data in place, is false for shared data, so it is copied before a change.
@@ -131,9 +197,9 @@ Each one is a pull request of its own.
 | 1 (done) | `Future`, `await()`, stacks for ARM and x86-64, threads, `sleep`, the checks of the compiler | 100,000 sleeping `Future`s on macOS, nested ones never lock, and `slowSum` on all cores is at least 8 times as fast as on one of 14 |
 | 2 (done) | Cancelling and time limits | Nothing leaks, wherever the work is cancelled |
 | 3 (done) | `Shared` | Many `Future`s that count to a million together get the exact result |
-| 4 | `Channel` | Nothing is lost or doubled with several senders and receivers. If every `Future` waits for another one, the program stops with a message. |
-| 5 | `xs.parallel` | The same results as without it, and faster from a size that is measured |
-| 6 | `Dataset` on all cores | The same rows in the same order as today, small ones not slower |
+| 4 (done) | `Channel` | Nothing is lost or doubled with several senders and receivers. If every `Future` waits for another one, the program stops with a message. |
+| 5 (done) | `xs.parallel` | The same results as without it, and faster from a size that is measured |
+| 6 (done) | `Dataset` on all cores | The same rows in the same order as today, small ones not slower |
 
 ## Every pull request
 

@@ -138,6 +138,7 @@ final class DataType(
 
   def isFuture: Boolean = this eq DataType.Future
   def isShared: Boolean = this eq DataType.Shared
+  def isChannel: Boolean = this eq DataType.Channel
   def isRecord: Boolean = kind == DataKind.Record
   def isEnum: Boolean = kind == DataKind.Enum
   def isClass: Boolean = kind == DataKind.Class
@@ -236,6 +237,9 @@ object DataType:
   /** Changeable data that only one thread at a time can use. */
   val Shared: DataType = library("Shared", DataKind.Class, "T" -> Exact)
 
+  /** Takes values from some threads to others. */
+  val Channel: DataType = library("Channel", DataKind.Class, "T" -> Exact)
+
   /** The methods of basic types. */
   val Text: DataType = library("_Text", DataKind.Record)
   val Character: DataType = library("_Character", DataKind.Record)
@@ -247,7 +251,7 @@ object DataType:
   val Decimal: DataType = library("_Decimal", DataKind.Trait)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Future, Shared, Text, Character, Whole, Number, Integer, Decimal
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Future, Shared, Channel, Text, Character, Whole, Number, Integer, Decimal
   )
 
   private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, SortedMap, SortedSet, Items, Text, Character, Whole)

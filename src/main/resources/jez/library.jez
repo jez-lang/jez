@@ -509,6 +509,73 @@ trait _Collection[out T] {
     _from(result)
   }
 
+  // What 'xs.parallel.map(f)' and the like call. The compiler makes sure that
+  // neither the elements nor what 'f' uses from outside can change.
+
+  fn _parallelMap[B](f: T => B): _Same[B] = {
+    vl items = _toArray
+    _from(_resultsOf(_withThreads(items.size, () => _Part(_room[B](0)), (into, start, end) => for (i : start until end) _push(into._items, f(_get(items, i))))))
+  }
+
+  fn _parallelFilter(f: T => Boolean): _Same[T] = {
+    vl items = _toArray
+    _from(_resultsOf(_withThreads(items.size, () => _Part(_room[T](0)), (into, start, end) => for (i : start until end) if (f(_get(items, i))) _push(into._items, _get(items, i)))))
+  }
+
+  fn _parallelFlatMap[B](f: T => _Items[B]): _Same[B] = {
+    vl items = _toArray
+    _from(_resultsOf(_withThreads(items.size, () => _Part(_room[B](0)), (into, start, end) => for (i : start until end) {
+      vl found = f(_get(items, i))
+      for (y : found._array) _push(into._items, y)
+    })))
+  }
+
+  fn _parallelForeach(f: T => Unit): Unit = {
+    vl items = _toArray
+    vl parts = _withThreads(items.size, () => _Part(_room[Int](0)), (into, start, end) => for (i : start until end) f(_get(items, i)))
+  }
+
+  fn _parallelCount(f: T => Boolean): Int = {
+    vl items = _toArray
+    vl parts = _withThreads(items.size, () => _Part(_room[Int](0)), (into, start, end) => {
+      mt found = 0
+      for (i : start until end) if (f(_get(items, i))) found += 1
+      _push(into._items, found)
+    })
+    mt result = 0
+    for (part : parts, found : part._items) result += found
+    result
+  }
+
+  fn _parallelReduce(f: (T, T) => T): T = {
+    vl items = _toArray
+    if (items.size == 0) _stop("'reduce' needs at least one element")
+    vl parts = _withThreads(items.size, () => _Part(_room[T](0)), (into, start, end) => {
+      mt result = _get(items, start)
+      for (i : start + 1 until end) result = f(result, _get(items, i))
+      _push(into._items, result)
+    })
+    vl results = _resultsOf(parts)
+    mt result = _get(results, 0)
+    for (i : 1 until results.size) result = f(result, _get(results, i))
+    result
+  }
+
+  // Adding decimal numbers in another order would give another result.
+  fn _parallelSum: T =
+    if (_isDecimal[T]()) sum
+    else {
+      vl items = _toArray
+      vl parts = _withThreads(items.size, () => _Part(_room[T](0)), (into, start, end) => {
+        mt result = _zero[T]()
+        for (i : start until end) result = _add(result, _get(items, i))
+        _push(into._items, result)
+      })
+      mt result = _zero[T]()
+      for (part : parts, x : part._items) result = _add(result, x)
+      result
+    }
+
   fn toList: List[T] = _listOf(_toArray)
   fn toVector: Vector[T] = Vector(_fresh)
   fn toArray: Array[T] = _fresh
@@ -738,6 +805,26 @@ fn _withoutKeys[K, T](pairs: Array[(K, T)]): Array[T] = for (pair : pairs) yield
 fn _move[T](from: Array[T], to: Array[T], start: Int, end: Int, target: Int): Unit =
   for (i : 0 until end - start) _put(to, target + i, _take(from, start + i))
 
+// Merges two sorted runs. Equal elements from the left one come first.
+fn _merge[T](from: Array[T], to: Array[T], start: Int, middle: Int, rightStart: Int, end: Int, targetStart: Int, isBefore: (T, T) => Boolean): Unit = {
+  mt left = start
+  mt right = rightStart
+  mt target = targetStart
+  while (left < middle && right < end) {
+    if (isBefore(_get(from, right), _get(from, left))) {
+      _put(to, target, _take(from, right))
+      right += 1
+    }
+    else {
+      _put(to, target, _take(from, left))
+      left += 1
+    }
+    target += 1
+  }
+  _move(from, to, left, middle, target)
+  _move(from, to, right, end, target + middle - left)
+}
+
 // Merges each two neighboring runs of 'width' sorted elements.
 fn _mergeRuns[T](from: Array[T], to: Array[T], width: Int, isBefore: (T, T) => Boolean): Unit = {
   vl size = from.size
@@ -747,22 +834,7 @@ fn _mergeRuns[T](from: Array[T], to: Array[T], width: Int, isBefore: (T, T) => B
     vl end = if (size - middle < width) size else middle + width
     if (middle == end || !isBefore(_get(from, middle), _get(from, middle - 1))) _move(from, to, start, end, start)
     else {
-      mt left = start
-      mt right = middle
-      mt target = start
-      while (left < middle && right < end) {
-        if (isBefore(_get(from, right), _get(from, left))) {
-          _put(to, target, _take(from, right))
-          right += 1
-        }
-        else {
-          _put(to, target, _take(from, left))
-          left += 1
-        }
-        target += 1
-      }
-      _move(from, to, left, middle, target)
-      _move(from, to, right, end, target)
+      _merge(from, to, start, middle, middle, end, start, isBefore)
     }
     start = end
   }
@@ -1305,16 +1377,18 @@ class _Table[K, V](mt _groups: Array[Long], mt _keys: Array[K], mt _values: Arra
   fn _put(key: K, value: V): Unit = {
     vl hash = _hash(key)
     vl slot = _slotOf(key, hash)
-    if (slot >= 0) _set(_values, _entryAt(_groups, slot), value)
-    else {
-      vl size = _keys.size
-      if (size >= (_lastGroup + 1) * 14) _grow()
-      if (!_isOnly(_keys)) _keys = _roomyCopy(_keys)
-      if (!_isOnly(_values)) _values = _roomyCopy(_values)
-      _push(_keys, key)
-      _push(_values, value)
-      _fill(_groups, _lastGroup, hash, size)
-    }
+    if (slot >= 0) _set(_values, _entryAt(_groups, slot), value) else _appendNew(key, hash, value)
+  }
+
+  // Adds a key that is not there yet.
+  fn _appendNew(key: K, hash: Int, value: V): Unit = {
+    vl size = _keys.size
+    if (size >= (_lastGroup + 1) * 14) _grow()
+    if (!_isOnly(_keys)) _keys = _roomyCopy(_keys)
+    if (!_isOnly(_values)) _values = _roomyCopy(_values)
+    _push(_keys, key)
+    _push(_values, value)
+    _fill(_groups, _lastGroup, hash, size)
   }
 
   fn _grow(): Unit = {
@@ -2393,69 +2467,77 @@ record _Batch[T](_columns: _Columns[T], _rows: Array[Int], _start: Int, _size: I
   fn _at(index: Int): Int = if (_isDense) _start + index else _get(_rows, _start + index)
 }
 
-// A chain of steps that runs only when something needs the rows. '_run' hands
-// them to a function in batches, for as long as that returns true.
-class Dataset[T](vl _run: (_Batch[T] => Boolean) => Unit) extends _Collection[T] {
-  fn _filter(f: (_Columns[T], Int) => Boolean): Dataset[T] = {
+// What a chain of steps goes through, in blocks of up to 1024 rows. '_run' hands the
+// rows of a block to a function in batches, for as long as that returns true, and
+// returns whether it still did. If '_isSafe', several threads can run blocks at the
+// same time, and nobody can notice it. The compiler finds that out for each step:
+// '_isSafe(f)' says whether a function has no effects and uses nothing that can
+// change, and '_canShare[T]()' whether several threads can use the values.
+class _Source[T](vl _blocks: Int, vl _isSafe: Boolean, vl _run: (Int, _Batch[T] => Boolean) => Boolean) {
+  fn _each(next: _Batch[T] => Boolean): Unit = {
     vl run = _run
-    Dataset(next => run(batch => _pass(_chosen(batch, f), next)))
+    mt block = 0
+    mt goesOn = true
+    while (goesOn && block < _blocks) {
+      goesOn = run(block, next)
+      block += 1
+    }
   }
+}
 
-  fn _map[B](f: (_Columns[T], Int) => B): Dataset[B] = {
-    vl run = _run
-    Dataset(next => run(batch => next(_mapped(batch, f))))
-  }
+// A chain of steps that runs only when something needs the rows.
+class Dataset[T](vl _source: () => _Source[T]) extends _Collection[T] {
+  fn _filter(f: (_Columns[T], Int) => Boolean): Dataset[T] = _step(_source, _isSafe(f), (batch, next) => _pass(_chosen(batch, f), next))
+
+  fn _map[B](f: (_Columns[T], Int) => B): Dataset[B] = _step(_source, _isSafe(f) && _canShare[B](), (batch, next) => next(_mapped(batch, f)))
 
   fn _sortedWith[K](key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Dataset[T] = {
-    vl run = _run
-    Dataset(next => {
-      vl all = _choose(run)
-      _scanRows(all._columns, _sortedRows(all, key, isBefore), next)
+    vl source = _source
+    Dataset(() => {
+      vl from = source()
+      vl all = _choose(from)
+      vl isSafe = from._isSafe && _isSafe(key) && _isSafe(isBefore) && _canShare[K]()
+      _scanRows(all._columns, _sortedRows(all, key, isBefore, isSafe), from._isSafe)
     })
   }
 
-  fn _groupedBy[K](key: (_Columns[T], Int) => K): _Grouped[K, T] = _Grouped(_run, batch => _keysIn(batch, key))
+  fn _groupedBy[K](key: (_Columns[T], Int) => K): _Grouped[K, T] = _Grouped(_source, _isSafe(key) && _canShare[K](), batch => _keysIn(batch, key))
 
   // '_map' with windows. 'prepare' gets all rows, and 'f' what it returns.
   fn _mapWith[W, B](prepare: (_Columns[T], Int) => W, f: (_Columns[T], Int, W) => B): Dataset[B] = {
-    vl run = _run
-    Dataset(next => {
-      vl all = _gather(run)
+    vl source = _source
+    Dataset(() => {
+      vl from = source()
+      vl all = _gather(from)
       vl columns = all._columns
       vl windows = prepare(columns, all._size)
-      _scan(columns, all._size, batch => next(_mapped(batch, (rows, i) => f(rows, i, windows))))
+      vl run = _scan(columns, all._size)._run
+      vl isSafe = from._isSafe && _isSafe(f) && _canShare[B]() && _canShare[_Windows[W]]()
+      _Source(_blocksFor(all._size), isSafe, (block, next) => run(block, batch => next(_mapped(batch, (rows, i) => f(rows, i, windows)))))
     })
   }
 
   // Runs the chain and keeps the rows.
   fn collect(): Dataset[T] = {
-    vl all = _gather(_run)
+    vl all = _gather(_source())
     vl columns = all._columns
     vl size = all._size
-    Dataset(next => _scan(columns, size, next))
+    Dataset(() => _scan(columns, size))
   }
 
   fn toVector: Vector[T] = Vector(_toArray)
   fn toArray: Array[T] = _toArray
   fn _fresh: Array[T] = _toArray
 
-  fn _toArray: Array[T] = {
-    vl result = MtVector(_room[T](0))
-    _run(batch => {
-      vl columns = batch._columns
-      for (i : 0 until batch._size) _push(result._items, _row(columns, batch._at(i)))
-      true
-    })
-    result._items
-  }
+  fn _toArray: Array[T] = _resultsOf(_perPart(_source(), () => _Part(_room[T](0)), (result, batch) => {
+    vl columns = batch._columns
+    for (i : 0 until batch._size) _push(result._items, _row(columns, batch._at(i)))
+  }))
 
   fn size: Int = {
-    vl result = _Count(0)
-    _run(batch => {
-      result._value += batch._size
-      true
-    })
-    result._value
+    mt result = 0
+    for (part : _perPart(_source(), () => _Count(0), (count, batch) => count._value += batch._size)) result += part._value
+    result
   }
 
   fn isEmpty: Boolean = headOption match {
@@ -2468,19 +2550,44 @@ class Dataset[T](vl _run: (_Batch[T] => Boolean) => Unit) extends _Collection[T]
     if (first.size == 0) None else Some(_get(first, 0))
   }
 
+  // This goes through the blocks in order, because it often needs only a few.
   fn take(count: Int): Dataset[T] = {
-    vl run = _run
-    Dataset(next =>
-      if (count > 0) {
+    vl source = _source
+    Dataset(() => {
+      vl from = source()
+      _Source(if (count > 0) 1 else 0, from._isSafe, (block, next) => {
         vl left = _Count(count)
-        run(batch => {
+        from._each(batch => {
           vl size = if (batch._size < left._value) batch._size else left._value
           left._value -= size
           next(_Batch(batch._columns, batch._rows, batch._start, size, batch._isShared)) && left._value > 0
         })
-      }
-    )
+        true
+      })
+    })
   }
+}
+
+// Stands for what windows know about each row, in arrays that nothing changes.
+record _Windows[W](_values: W)
+
+// A dataset that does one more thing with each batch.
+fn _step[T, B](source: () => _Source[T], isSafe: Boolean, step: (_Batch[T], _Batch[B] => Boolean) => Boolean): Dataset[B] =
+  Dataset(() => {
+    vl from = source()
+    vl run = from._run
+    _Source(from._blocks, from._isSafe && isSafe, (block, next) => run(block, batch => step(batch, next)))
+  })
+
+// Goes through all rows. Each part of them has something from 'make' that collects its results.
+fn _perPart[T, A](source: _Source[T], make: () => A, add: (A, _Batch[T]) => Unit): Array[A] = {
+  vl run = source._run
+  _inParallel(source._blocks, source._isSafe, 100000L, false, make, (into, start, end) =>
+    for (block : start until end) run(block, batch => {
+      add(into, batch)
+      true
+    })
+  )
 }
 
 class _Count(mt _value: Int)
@@ -2527,33 +2634,36 @@ fn _mapped[T, B](batch: _Batch[T], f: (_Columns[T], Int) => B): _Batch[B] = {
 }
 
 fn _keysIn[T, K](batch: _Batch[T], key: (_Columns[T], Int) => K): Array[K] = {
-  mt result = _room[K](batch._size)
   vl columns = batch._columns
-  for (i : 0 until batch._size) _push(result, key(columns, batch._at(i)))
+  vl start = batch._start
+  vl size = batch._size
+  vl result = _room[K](size)
+  if (batch._isDense) for (i : 0 until size) _put(result, i, key(columns, start + i))
+  else {
+    vl rows = batch._rows
+    for (i : 0 until size) _put(result, i, key(columns, _get(rows, start + i)))
+  }
+  _resize(result, size)
   result
 }
 
-// Hands on neighboring rows.
-fn _scan[T](columns: _Columns[T], size: Int, next: _Batch[T] => Boolean): Unit = {
+fn _blocksFor(size: Int): Int = if (size == 0) 0 else (size - 1) / 1024 + 1
+
+// Neighboring rows.
+fn _scan[T](columns: _Columns[T], size: Int): _Source[T] = {
   vl none = _room[Int](0)
-  mt start = 0
-  mt goesOn = true
-  while (goesOn && start < size) {
-    vl count = if (size - start < 1024) size - start else 1024
-    goesOn = next(_Batch(columns, none, start, count, true))
-    start += count
-  }
+  _Source(_blocksFor(size), _canShare[T](), (block, next) => {
+    vl start = block * 1024
+    next(_Batch(columns, none, start, if (size - start < 1024) size - start else 1024, true))
+  })
 }
 
-fn _scanRows[T](columns: _Columns[T], rows: Array[Int], next: _Batch[T] => Boolean): Unit = {
+fn _scanRows[T](columns: _Columns[T], rows: Array[Int], isSafe: Boolean): _Source[T] = {
   vl size = rows.size
-  mt start = 0
-  mt goesOn = true
-  while (goesOn && start < size) {
-    vl count = if (size - start < 1024) size - start else 1024
-    goesOn = next(_Batch(columns, rows, start, count, true))
-    start += count
-  }
+  _Source(_blocksFor(size), isSafe, (block, next) => {
+    vl start = block * 1024
+    next(_Batch(columns, rows, start, if (size - start < 1024) size - start else 1024, true))
+  })
 }
 
 // All rows of a chain.
@@ -2586,14 +2696,23 @@ class _Gathered[T](mt _columns: _Columns[T], mt _size: Int, mt _capacity: Int) {
   }
 }
 
-fn _gather[T](run: (_Batch[T] => Boolean) => Unit): _Gathered[T] = {
-  vl result = _Gathered(_columns[T](0), 0, 0)
-  run(batch => {
-    result._add(batch)
-    true
-  })
-  result
-}
+fn _gather[T](source: _Source[T]): _Gathered[T] =
+  _together(_perPart(source, () => _Gathered(_columns[T](0), 0, 0), (result, batch) => result._add(batch)))
+
+fn _together[T](parts: Array[_Gathered[T]]): _Gathered[T] =
+  if (parts.size == 1) _get(parts, 0)
+  else {
+    mt size = 0
+    for (part : parts) size += part._size
+    vl columns = _columns[T](size)
+    mt start = 0
+    for (part : parts) {
+      _copyRows(part._columns, 0, part._size, columns, start)
+      start += part._size
+      _resizeColumns(columns, start)
+    }
+    _Gathered(columns, size, size)
+  }
 
 // All rows of a chain, as the indexes of rows in some columns. This only copies
 // the columns if they differ between the batches.
@@ -2608,22 +2727,118 @@ class _Choosing[T](mt _columns: _Columns[T], mt _rows: Array[Int], vl _others: _
     else _others._add(batch)
 }
 
-fn _choose[T](run: (_Batch[T] => Boolean) => Unit): _Chosen[T] = {
-  vl result = _Choosing(_columns[T](0), _room[Int](0), _Gathered(_columns[T](0), 0, 0))
-  run(batch => {
-    result._add(batch)
-    true
-  })
-  vl others = result._others
-  if (others._size == 0) _Chosen(result._columns, result._rows)
-  else _Chosen(others._columns, Array.tabulate(others._size) { i => i })
+fn _choose[T](source: _Source[T]): _Chosen[T] = {
+  vl parts = _perPart(source, () => _Choosing(_columns[T](0), _room[Int](0), _Gathered(_columns[T](0), 0, 0)), (result, batch) => result._add(batch))
+  mt others = 0
+  for (part : parts) others += part._others._size
+  if (others == 0) {
+    mt columns = _get(parts, 0)._columns
+    for (part : parts) if (part._rows.size > 0) columns = part._columns
+    _Chosen(columns, _resultsOf(for (part : parts) yield _Part(part._rows)))
+  }
+  else _Chosen(_together(for (part : parts) yield part._others)._columns, Array.tabulate(others) { i => i })
 }
 
-fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Array[Int] = {
+// Few rows of larger columns get columns of their own.
+fn _compact[T](chosen: _Chosen[T]): _Chosen[T] = {
+  vl rows = chosen._rows
+  vl size = rows.size
+  if (size >= 1024) chosen
+  else {
+    vl columns = _columns[T](size)
+    _copyRows(chosen._columns, rows, 0, size, columns, 0)
+    _resizeColumns(columns, size)
+    _Chosen(columns, Array.tabulate(size) { i => i })
+  }
+}
+
+fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean, isSafe: Boolean): Array[Int] = {
   vl columns = all._columns
-  vl pairs = for (row : all._rows) yield (key(columns, row), row)
-  _sort(pairs, (a, b) => isBefore(a[0], b[0]))
+  vl rows = all._rows
+  vl size = rows.size
+  vl hasThreads = isSafe && size > 1024 && _parallel_threads() > 1
+  vl pairs = _room[(K, Int)](size)
+  // While it is still empty, because its elements are not set at first. So each of them needs this too.
+  if (hasThreads) _share(pairs)
+  vl making = _inParallel(_blocksFor(size), hasThreads, 100000L, false, () => _Count(0), (into, start, end) =>
+    for (i : start * 1024 until (if (size - start * 1024 < (end - start) * 1024) size else end * 1024)) {
+      vl row = _get(rows, i)
+      vl pair = (key(columns, row), row)
+      if (hasThreads) _share(pair)
+      _put(pairs, i, pair)
+    }
+  )
+  _resize(pairs, size)
+  vl threads = if (isSafe && pairs.size >= 10000) _parallel_threads() else 1
+  if (threads == 1) _sort(pairs, (a, b) => isBefore(a[0], b[0]))
+  else _sortWithThreads(pairs, (a, b) => isBefore(a[0], b[0]), threads)
   for (pair : pairs) yield pair[1]
+}
+
+// Does the same as '_sort'. Each thread sorts a part. Then all of them merge the
+// parts, where each one makes a piece of the result.
+fn _sortWithThreads[T](items: Array[T], isBefore: (T, T) => Boolean, threads: Int): Unit = {
+  vl size = items.size
+  mt runs = 1
+  while (runs < threads) runs *= 2
+  mt width = (size - 1) / runs + 1
+  vl first = width
+  vl sorting = _inParallel(runs, true, -1L, false, () => _Count(0), (into, start, end) =>
+    for (run : start until end) _sortPart(items, run * first, if (size - run * first < first) size else (run + 1) * first, isBefore)
+  )
+  vl other = _room[T](size)
+  // While it is still empty, because its elements are not set at first.
+  _share(other)
+  _resize(other, size)
+  mt isInOther = false
+  while (width < size) {
+    if (isInOther) _mergeWithThreads(other, items, width, isBefore, threads)
+    else _mergeWithThreads(items, other, width, isBefore, threads)
+    isInOther = !isInOther
+    width = if (width > size / 2) size else width * 2
+  }
+  if (isInOther) _move(other, items, 0, size, 0)
+  // Its elements are all back in 'items'.
+  _resize(other, 0)
+}
+
+fn _sortPart[T](items: Array[T], start: Int, end: Int, isBefore: (T, T) => Boolean): Unit = if (start < end) {
+  vl part = _room[T](end - start)
+  _resize(part, end - start)
+  _move(items, part, start, end, 0)
+  _sort(part, isBefore)
+  _move(part, items, 0, end - start, start)
+  _resize(part, 0)
+}
+
+// Does the same as '_mergeRuns'.
+fn _mergeWithThreads[T](from: Array[T], to: Array[T], width: Int, isBefore: (T, T) => Boolean, threads: Int): Unit = {
+  vl size = from.size
+  vl pairs = if (width > size / 2) 1 else (size - 1) / (width * 2) + 1
+  vl pieces = (threads * 2 - 1) / pairs + 1
+  vl merging = _inParallel(pairs * pieces, true, -1L, false, () => _Count(0), (into, first, last) =>
+    for (piece : first until last) {
+      vl start = piece / pieces * width * 2
+      vl middle = if (size - start < width) size else start + width
+      vl end = if (size - middle < width) size else middle + width
+      vl before = ((end - start).toLong * (piece % pieces).toLong / pieces.toLong).toInt
+      vl after = ((end - start).toLong * (piece % pieces + 1).toLong / pieces.toLong).toInt
+      vl left = _leftOnes(from, start, middle, end, before, isBefore)
+      vl leftEnd = _leftOnes(from, start, middle, end, after, isBefore)
+      _merge(from, to, start + left, start + leftEnd, middle + before - left, middle + after - leftEnd, start + before, isBefore)
+    }
+  )
+}
+
+// How many of the first 'count' elements after a merge come from the left run.
+fn _leftOnes[T](items: Array[T], start: Int, middle: Int, end: Int, count: Int, isBefore: (T, T) => Boolean): Int = {
+  mt low = if (count > end - middle) count - (end - middle) else 0
+  mt high = if (count < middle - start) count else middle - start
+  while (low < high) {
+    vl half = (low + high) / 2
+    if (isBefore(_get(items, middle + count - half - 1), _get(items, start + half))) high = half else low = half + 1
+  }
+  low
 }
 
 // Reading CSV files
@@ -2655,7 +2870,7 @@ fn _readCsv[T](
       else {
         vl columns = rows._columns
         vl size = rows._size
-        Ok(Dataset(next => _scan(columns, size, next)))
+        Ok(Dataset(() => _scan(columns, size)))
       }
     }
   }
@@ -2731,15 +2946,15 @@ fn _datasetOf[T](items: Array[T]): Dataset[T] = {
   vl columns = _columns[T](size)
   for (i : 0 until size) _putRow(columns, i, _get(items, i))
   _resizeColumns(columns, size)
-  Dataset(next => _scan(columns, size, next))
+  Dataset(() => _scan(columns, size))
 }
 
 // The result of 'groupBy'. '_keys' gives the key of each row in a batch.
-class _Grouped[K, T](_run: (_Batch[T] => Boolean) => Unit, _keys: _Batch[T] => Array[K]) {
+class _Grouped[K, T](_source: () => _Source[T], _isSafe: Boolean, _keys: _Batch[T] => Array[K]) {
   fn toMap: Map[K, Vector[T]] = {
     vl groups = _newTable[K, MtVector[T]](0)
     vl keys = _keys
-    _run(batch => {
+    _source()._each(batch => {
       vl columns = batch._columns
       vl found = keys(batch)
       for (i : 0 until batch._size) {
@@ -2763,44 +2978,189 @@ class _Grouped[K, T](_run: (_Batch[T] => Boolean) => Unit, _keys: _Batch[T] => A
   // Gives each key with its result. 'first' starts the state of a group with its
   // first row, 'update' adds another row, and 'finish' makes the result.
   fn _aggregate[A, R](first: (_Columns[T], Int) => A, update: (A, _Columns[T], Int) => A, finish: (K, A) => R): Dataset[(K, R)] = {
-    vl run = _run
+    vl source = _source
     vl keys = _keys
-    Dataset(next => {
-      vl groups = _newTable[K, A](0)
-      run(batch => {
-        vl columns = batch._columns
-        vl found = keys(batch)
-        for (i : 0 until batch._size) {
-          vl key = _get(found, i)
-          vl row = batch._at(i)
-          vl index = groups._find(key)
-          if (index < 0) groups._put(key, first(columns, row))
-          else {
-            vl states = groups._values
-            _put(states, index, update(_take(states, index), columns, row))
-          }
-        }
-        true
-      })
-      vl found = groups._keys
-      vl states = groups._values
-      vl size = found.size
-      vl results = _columns[(K, R)](size)
-      for (i : 0 until size) {
-        vl key = _get(found, i)
-        _putRow(results, i, (key, finish(key, _get(states, i))))
-      }
-      _resizeColumns(results, size)
-      _scan(results, size, next)
+    vl isSafe = _isSafe && _isSafe(first) && _isSafe(update) && _isSafe(finish) && _canShare[R]()
+    Dataset(() => {
+      vl results = _groups(source(), isSafe, keys, first, update, finish)
+      _scan(results._columns, results._size)
     })
   }
 }
 
-// The rows of 'agg', without the keys that 'toMap' needs.
-fn _withoutKey[K, R](keyed: Dataset[(K, R)]): Dataset[R] = {
-  vl run = keyed._run
-  Dataset(next => run(batch => next(_Batch(_secondColumns(batch._columns), batch._rows, batch._start, batch._size, batch._isShared))))
+fn _groups[K, T, A, R](
+  source: _Source[T],
+  isSafe: Boolean,
+  keys: _Batch[T] => Array[K],
+  first: (_Columns[T], Int) => A,
+  update: (A, _Columns[T], Int) => A,
+  finish: (K, A) => R
+): _Gathered[(K, R)] = {
+  vl run = source._run
+  vl blocks = source._blocks
+  vl threads = if (isSafe && source._isSafe && blocks > 4) _parallel_threads() else 1
+  vl groups = _newTable[K, A](0)
+  vl none = _room[Int](0)
+  vl start = _parallel_clock()
+  mt block = 0
+  mt isLong = false
+  while (block < blocks && !isLong) {
+    run(block, batch => {
+      _addRows(groups, batch, keys(batch), none, 0, batch._size, none, first, update)
+      true
+    })
+    block += 1
+    if (threads > 1) {
+      vl time = _parallel_clock() - start
+      isLong = time > 100000L && time / block.toLong * (blocks - block).toLong > 400000L
+    }
+  }
+  if (isLong) _groupsWithThreads(source, threads * 2, keys, first, update, finish)
+  else {
+    vl size = groups._keys.size
+    vl results = _columns[(K, R)](size)
+    for (i : 0 until size) {
+      vl key = _get(groups._keys, i)
+      _putRow(results, i, (key, finish(key, _get(groups._values, i))))
+    }
+    _resizeColumns(results, size)
+    _Gathered(results, size, size)
+  }
 }
+
+// Adds the rows of a batch at the indexes from 'start' until 'end' in 'order', or
+// just these if 'order' is empty. 'starts' then gets the number of each group that
+// a row starts. Both ways share this loop, so that it is fast in both.
+fn _addRows[K, T, A](
+  groups: _Table[K, A],
+  batch: _Batch[T],
+  keys: Array[K],
+  order: Array[Int],
+  start: Int,
+  end: Int,
+  starts: Array[Int],
+  first: (_Columns[T], Int) => A,
+  update: (A, _Columns[T], Int) => A
+): Unit = {
+  vl columns = batch._columns
+  vl isOrdered = order.size > 0
+  for (j : start until end) {
+    vl i = if (isOrdered) _get(order, j) else j
+    vl key = _get(keys, i)
+    vl row = batch._at(i)
+    vl hash = _hash(key)
+    vl slot = groups._slotOf(key, hash)
+    if (slot < 0) {
+      if (isOrdered) _set(starts, i, groups._keys.size)
+      groups._appendNew(key, hash, first(columns, row))
+    }
+    else {
+      vl states = groups._values
+      vl index = _entryAt(groups._groups, slot)
+      _put(states, index, update(_take(states, index), columns, row))
+    }
+  }
+}
+
+// The rows of a batch, spread by the hashes of their keys. '_order' has the
+// indexes in the batch, and '_ends' where each part of it ends. '_starts' has the
+// number of the group in its part for a row that starts one, and -1 for others.
+class _Spread[K, T](vl _batch: _Batch[T], vl _keys: Array[K], vl _order: Array[Int], vl _ends: Array[Int], vl _starts: Array[Int]) {
+  // Adds the rows of a part, and returns how many groups they start.
+  fn _addTo[A](groups: _Table[K, A], part: Int, first: (_Columns[T], Int) => A, update: (A, _Columns[T], Int) => A): Int = {
+    vl before = groups._keys.size
+    _addRows(groups, _batch, _keys, _order, _startOf(part), _get(_ends, part), _starts, first, update)
+    groups._keys.size - before
+  }
+
+  // Writes the results of the groups that start here, in the order of their first rows.
+  fn _finish[A, R](results: _Columns[(K, R)], start: Int, parts: Array[_Groups[K, A]], finish: (K, A) => R): Unit = {
+    vl places = Array.fill(_starts.size, 0)
+    mt place = start
+    for (i : 0 until _starts.size) {
+      _set(places, i, place)
+      if (_get(_starts, i) >= 0) place += 1
+    }
+    for (part : 0 until parts.size) _finishPart(results, places, part, _get(parts, part), finish)
+  }
+
+  // A function of its own, so that threads don't have to count references to 'groups' for each row.
+  fn _finishPart[A, R](results: _Columns[(K, R)], places: Array[Int], part: Int, groups: _Groups[K, A], finish: (K, A) => R): Unit =
+    for (j : _startOf(part) until _get(_ends, part)) {
+      vl i = _get(_order, j)
+      vl group = _get(_starts, i)
+      if (group >= 0) {
+        vl key = _get(groups._keys, group)
+        vl result = (key, finish(key, _get(groups._states, group)))
+        // 'results' is for several threads already, so its rows have to be too.
+        _share(result)
+        _putRow(results, _get(places, i), result)
+      }
+    }
+
+  fn _startOf(part: Int): Int = if (part == 0) 0 else _get(_ends, part - 1)
+}
+
+// The groups that one thread has found, and how many of them start in each batch.
+class _Groups[K, A](vl _keys: Array[K], vl _states: Array[A], vl _counts: Array[Int])
+
+fn _spreadKeys[K, T](batch: _Batch[T], keys: Array[K], count: Int): _Spread[K, T] = {
+  vl parts = Array.tabulate(keys.size) { i => (_hash(_get(keys, i)) & 2147483647) % count }
+  vl ends = Array.fill(count, 0)
+  for (part : parts) _set(ends, part, _get(ends, part) + 1)
+  mt sum = 0
+  for (part : 0 until count) {
+    sum += _get(ends, part)
+    _set(ends, part, sum - _get(ends, part))
+  }
+  vl order = Array.fill(keys.size, 0)
+  for (i : 0 until keys.size) {
+    vl part = _get(parts, i)
+    vl place = _get(ends, part)
+    _set(order, place, i)
+    _set(ends, part, place + 1)
+  }
+  _Spread(batch, keys, order, ends, Array.fill(keys.size, -1))
+}
+
+// Each group belongs to one thread, which sees its rows in the usual order. So the
+// results are exactly the same as with one thread, also for decimal numbers.
+fn _groupsWithThreads[K, T, A, R](
+  source: _Source[T],
+  count: Int,
+  keys: _Batch[T] => Array[K],
+  first: (_Columns[T], Int) => A,
+  update: (A, _Columns[T], Int) => A,
+  finish: (K, A) => R
+): _Gathered[(K, R)] = {
+  vl batches = _resultsOf(_perPart(source, () => _Part(_room[_Spread[K, T]](0)), (into, batch) => _push(into._items, _spreadKeys(batch, keys(batch), count))))
+  // The first one of these has no part, because the caller doesn't start alone.
+  vl all = _inParallel(count, true, -1L, false, () => _Part(_room[_Groups[K, A]](0)), (into, start, end) =>
+    for (part : start until end) {
+      vl groups = _newTable[K, A](0)
+      vl counts = Array.tabulate(batches.size) { b => _get(batches, b)._addTo(groups, part, first, update) }
+      _push(into._items, _Groups(groups._keys, groups._values, counts))
+    }
+  )
+  vl parts = _resultsOf(all)
+  // The groups come in the order of their first rows.
+  vl places = Array.fill(batches.size + 1, 0)
+  for (part : parts, b : 0 until batches.size) _set(places, b + 1, _get(places, b + 1) + _get(part._counts, b))
+  for (b : 0 until batches.size) _set(places, b + 1, _get(places, b + 1) + _get(places, b))
+  vl size = _get(places, batches.size)
+  vl results = _columns[(K, R)](size)
+  // While it is still empty, because its rows are not set at first.
+  _share(results)
+  _resizeColumns(results, size)
+  vl finishing = _inParallel(batches.size, true, 100000L, false, () => _Count(0), (into, start, end) =>
+    for (b : start until end) if (_get(places, b) < _get(places, b + 1)) _get(batches, b)._finish(results, _get(places, b), parts, finish)
+  )
+  _Gathered(results, size, size)
+}
+
+// The rows of 'agg', without the keys that 'toMap' needs.
+fn _withoutKey[K, R](keyed: Dataset[(K, R)]): Dataset[R] =
+  _step(keyed._source, true, (batch, next) => next(_Batch(_secondColumns(batch._columns), batch._rows, batch._start, batch._size, batch._isShared)))
 
 fn _distinctOf[T](value: T): _Table[T, Boolean] = {
   vl result = _newTable[T, Boolean](0)
@@ -2853,8 +3213,8 @@ class _Matches(mt _left: Array[Int], mt _right: Array[Int]) {
   }
 
   fn _clear(): Unit = {
-    _left = _room[Int](1024)
-    _right = _room[Int](1024)
+    _left = _room[Int](0)
+    _right = _room[Int](0)
   }
 }
 
@@ -2865,16 +3225,22 @@ fn _joined[T, U, K](
   rightKey: (_Columns[U], Int) => K,
   fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
 ): Dataset[(T, U)] = {
-  vl run = left._run
-  Dataset(next => {
-    vl others = _choose(right._run)
+  vl source = left._source
+  vl other = right._source
+  vl isSafe = _isSafe(leftKey) && _isSafe(fits) && _canShare[U]() && _canShare[K]()
+  Dataset(() => {
+    vl others = _compact(_choose(other()))
     vl lookup = _lookup(others, rightKey)
-    vl matches = _Matches(_room[Int](1024), _room[Int](1024))
-    vl goesOn = _Count(1)
-    run(batch => {
+    vl size = others._rows.size
+    vl from = source()
+    vl hasThreads = from._isSafe && isSafe && from._blocks > 8 && _parallel_threads() > 1
+    vl run = from._run
+    _Source(from._blocks, from._isSafe && isSafe, (block, next) => run(block, batch => {
+      vl matches = _Matches(_room[Int](batch._size), _room[Int](batch._size))
+      mt goesOn = true
       vl columns = batch._columns
       mt i = 0
-      while (goesOn._value > 0 && i < batch._size) {
+      while (goesOn && i < batch._size) {
         vl row = batch._at(i)
         mt other = lookup._find(leftKey(columns, row))
         while (other >= 0) {
@@ -2884,13 +3250,14 @@ fn _joined[T, U, K](
         }
         i += 1
         if (matches._left.size >= 1024 || i == batch._size && matches._left.size > 0) {
-          vl pairs = _pairColumns(columns, matches._left, others._columns, matches._right)
-          if (!next(_Batch(pairs, _room[Int](0), 0, matches._left.size, false))) goesOn._value = 0
+          vl texts = if (hasThreads && size < matches._left.size / 2) _copyTexts(others._columns, size) else others._columns
+          vl pairs = _pairColumns(columns, matches._left, texts, matches._right)
+          if (!next(_Batch(pairs, _room[Int](0), 0, matches._left.size, false))) goesOn = false
           matches._clear()
         }
       }
-      goesOn._value > 0
-    })
+      goesOn
+    }))
   })
 }
 
@@ -2901,16 +3268,22 @@ fn _leftJoined[T, U, K](
   rightKey: (_Columns[U], Int) => K,
   fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
 ): Dataset[(T, U+)] = {
-  vl run = left._run
-  Dataset(next => {
-    vl others = _choose(right._run)
+  vl source = left._source
+  vl other = right._source
+  vl isSafe = _isSafe(leftKey) && _isSafe(fits) && _canShare[U]() && _canShare[K]()
+  Dataset(() => {
+    vl others = _compact(_choose(other()))
     vl lookup = _lookup(others, rightKey)
-    vl matches = _Matches(_room[Int](1024), _room[Int](1024))
-    vl goesOn = _Count(1)
-    run(batch => {
+    vl size = others._rows.size
+    vl from = source()
+    vl hasThreads = from._isSafe && isSafe && from._blocks > 8 && _parallel_threads() > 1
+    vl run = from._run
+    _Source(from._blocks, from._isSafe && isSafe, (block, next) => run(block, batch => {
+      vl matches = _Matches(_room[Int](batch._size), _room[Int](batch._size))
+      mt goesOn = true
       vl columns = batch._columns
       mt i = 0
-      while (goesOn._value > 0 && i < batch._size) {
+      while (goesOn && i < batch._size) {
         vl row = batch._at(i)
         mt other = lookup._find(leftKey(columns, row))
         mt isAlone = true
@@ -2925,20 +3298,21 @@ fn _leftJoined[T, U, K](
         if (isAlone) matches._add(row, -1)
         i += 1
         if (matches._left.size >= 1024 || i == batch._size) {
-          vl size = matches._left.size
-          vl found = _columns[U+](size)
-          for (j : 0 until size) {
+          vl count = matches._left.size
+          vl texts = if (hasThreads && size < count / 2) _copyTexts(others._columns, size) else others._columns
+          vl found = _columns[U+](count)
+          for (j : 0 until count) {
             vl other = _get(matches._right, j)
-            _putRow(found, j, if (other < 0) None else Some(_row(others._columns, other)))
+            _putRow(found, j, if (other < 0) None else Some(_row(texts, other)))
           }
-          _resizeColumns(found, size)
-          vl pairs = _pairColumns(columns, matches._left, found, Array.tabulate(size) { j => j })
-          if (!next(_Batch(pairs, _room[Int](0), 0, size, false))) goesOn._value = 0
+          _resizeColumns(found, count)
+          vl pairs = _pairColumns(columns, matches._left, found, Array.tabulate(count) { j => j })
+          if (!next(_Batch(pairs, _room[Int](0), 0, count, false))) goesOn = false
           matches._clear()
         }
       }
-      goesOn._value > 0
-    })
+      goesOn
+    }))
   })
 }
 
@@ -3090,6 +3464,7 @@ class Future[out T](vl _state: Array[Long], vl _outcome: _Outcome[T]) {
 
   fn _result(status: Int): T = {
     if (status == 2) _stop("this Future was cancelled, so it has no result")
+    if (status == 3) _stop("the program is stuck, because everything waits for something else")
     _get(_outcome._results, 0)
   }
 
@@ -3097,7 +3472,7 @@ class Future[out T](vl _state: Array[Long], vl _outcome: _Outcome[T]) {
   fn cancel(): Unit = _future_cancel(_state)
 
   object {
-    fn _create[T](work: => T): Future[T] = {
+        fn _create[T](work: => T): Future[T] = {
       vl state = Array.fill(4, 0L)
       vl outcome = _Outcome(_room[T](1))
       vl task = _Task(() => {
@@ -3110,6 +3485,18 @@ class Future[out T](vl _state: Array[Long], vl _outcome: _Outcome[T]) {
       vl future = Future(state, outcome)
       _share(task)
       _future_start(task, state)
+      future
+    }
+
+    // Work for '_inParallel', which does without the compiler's checks and the result.
+    fn _begin(work: => Unit): Future[Unit] = {
+      vl state = Array.fill(4, 0L)
+      vl task = _Task(() => work)
+      vl future = Future(state, _Outcome(_room[Unit](0)))
+      _share(task)
+      // The task doesn't refer to it here, but the threads do.
+      _share(state)
+      _parallel_start(task, state)
       future
     }
 
@@ -3160,3 +3547,190 @@ class Shared[T](vl _lock: Array[Long], vl _value: T) {
 fn _lock_make(lock: Array[Long]): Unit = _native
 fn _lock_take(lock: Array[Long]): Boolean = _native
 fn _lock_give(lock: Array[Long]): Unit = _native
+
+// Takes values from some 'Future's to others, in their order. 'futures.c' knows
+// what is where in '_values', and which 'Future's wait. A value is there for one
+// receiver only, but its sender can keep it, so the compiler rejects changeable ones.
+class Channel[T](vl _state: Array[Long], vl _values: _Values[T]) {
+  // Waits while the channel is full.
+  fn send(value: T): Unit = {
+    // Whoever receives it can use it at once.
+    _share(value)
+    mt isSent = false
+    while (!isSent) {
+      if (!_channel_wait(_state, true)) _stop("the program is stuck, because everything waits for something else")
+      vl place = _channel_begin(_state, true)
+      if (place == -2) _stop("this Channel is closed, so it takes no more values")
+      if (place >= 0) {
+        _values._add(place, value)
+        _channel_end(_state, true)
+        isSent = true
+      }
+    }
+  }
+
+  // Waits for the next value. It is 'None' once the channel is closed and empty.
+  fn receive(): T+ = {
+    mt result: T+ = None
+    mt isOver = false
+    while (!isOver) {
+      if (!_channel_wait(_state, false)) _stop("the program is stuck, because everything waits for something else")
+      vl place = _channel_begin(_state, false)
+      if (place == -2) isOver = true
+      if (place >= 0) {
+        result = _values._remove(place)
+        _channel_end(_state, false)
+        isOver = true
+      }
+    }
+    result
+  }
+
+  // No more values can be sent. Those that are in there can still be received.
+  fn close(): Unit = _channel_close(_state)
+
+  object {
+    fn _create[T](size: Int): Channel[T] = {
+      if (size < 1) _stop("a Channel needs room for at least 1 value, not $size")
+      vl state = Array.fill(16, 0L)
+      _channel_make(state, size)
+      // Several threads count references to it.
+      _share(state)
+      Channel(state, _Values(_room[T+](0)))
+    }
+  }
+}
+
+// It grows up to the size of the channel, but only if that many values wait in it.
+class _Values[T](mt _items: Array[T+]) {
+  fn _add(place: Int, value: T): Unit =
+    if (place == _items.size) _push(_items, Some(value)) else _items[place] = Some(value)
+
+  fn _remove(place: Int): T+ = {
+    vl value = _items[place]
+    _items[place] = None
+    value
+  }
+}
+
+fn _channel_make(state: Array[Long], size: Int): Unit = _native
+fn _channel_wait(state: Array[Long], sends: Boolean): Boolean = _native
+fn _channel_begin(state: Array[Long], sends: Boolean): Int = _native
+fn _channel_end(state: Array[Long], sends: Boolean): Unit = _native
+fn _channel_close(state: Array[Long]): Unit = _native
+
+// Parallel collections
+
+// The results for a part of a collection.
+class _Part[R](mt _items: Array[R])
+
+// Calls 'work' for all parts of the positions from 0 until 'size', each with
+// something from 'make' that collects its results. Gives these back in order.
+//
+// Unless 'least' is negative, the caller starts alone, because calling other threads
+// takes longer than most small collections need. If it isn't done soon, and the rest
+// seems to take 'least' nanoseconds or more, all threads take parts of that until
+// none is left. The caller works too, so this never only waits for others. Without
+// 'isSafe', it does everything.
+// 'canWait' says whether 'work' can, so that something can end it in the middle.
+// There are no results if it waits for something that never comes.
+fn _inParallel[A](size: Int, isSafe: Boolean, least: Long, canWait: Boolean, make: () => A, work: (A, Int, Int) => Unit): Array[A] = {
+  vl first = make()
+  vl threads = if (isSafe && size > 1) _parallel_threads() else 1
+  mt next = 0
+  if (threads > 1 && least >= 0L) {
+    vl start = _parallel_clock()
+    mt step = 1
+    mt isShort = true
+    while (next < size && isShort) {
+      vl end = if (size - next < step) size else next + step
+      work(first, next, end)
+      next = end
+      if (step < 16) step *= 2
+      vl time = _parallel_clock() - start
+      isShort = time < 30000L || time / next.toLong * (size - next).toLong < least
+    }
+  }
+  vl left = size - next
+  if (left <= 1 || threads == 1) {
+    if (left > 0) work(first, next, size)
+    Array.fill(1, first)
+  }
+  else {
+    // Several parts for each thread, because some take longer than others.
+    vl count = if (left / 8 < threads) left else threads * 8
+    vl none = make()
+    vl results = Array.fill(count, none)
+    vl state = Array.fill(4, 0L)
+    vl counts = Array.fill(2, 0L)
+    vl helpers = Array.tabulate((if (count < threads) count else threads) - 1) { i =>
+      Future._begin(_workOnParts(next, left, results, state, counts, make, work))
+    }
+    _workOnParts(next, left, results, state, counts, make, work)
+    vl isStuck = _parallel_wait(state, canWait) == 3
+    mt all = _room[A](count + 1)
+    if (!isStuck) {
+      _push(all, first)
+      // A helper can still hold on to 'results', so nothing of these may stay there.
+      for (i : 0 until count) {
+        _push(all, _get(results, i))
+        _set(results, i, none)
+      }
+    }
+    all
+  }
+}
+
+// The same for 'parallel', whose work can do everything.
+fn _withThreads[A](size: Int, make: () => A, work: (A, Int, Int) => Unit): Array[A] = {
+  vl results = _inParallel(size, true, 0L, true, make, work)
+  if (results.size == 0) _stop("the program is stuck, because everything waits for something else")
+  results
+}
+
+fn _workOnParts[A](start: Int, size: Int, results: Array[A], state: Array[Long], counts: Array[Long], make: () => A, work: (A, Int, Int) => Unit): Unit = {
+  vl count = results.size
+  vl least = size / count
+  vl larger = size % count
+  mt goesOn = true
+  while (goesOn) {
+    // Whoever has taken a part has to do it, so being cancelled only counts before that.
+    _parallel_check()
+    vl part = _parallel_next(counts)
+    if (part < count) {
+      vl from = start + part * least + (if (part < larger) part else larger)
+      vl result = make()
+      work(result, from, from + least + (if (part < larger) 1 else 0))
+      _set(results, part, result)
+      if (_parallel_end(counts) == count) _future_finish(state)
+    }
+    else goesOn = false
+  }
+}
+
+// Puts the results together. This empties the parts.
+fn _resultsOf[T](parts: Array[_Part[T]]): Array[T] =
+  if (parts.size == 1) _get(parts, 0)._items
+  else {
+    mt size = 0
+    for (part : parts) size += part._items.size
+    vl result = _room[T](size)
+    _resize(result, size)
+    mt start = 0
+    for (part : parts) {
+      vl items = part._items
+      vl count = items.size
+      _move(items, result, 0, count, start)
+      _resize(items, 0)
+      start += count
+    }
+    result
+  }
+
+fn _parallel_clock(): Long = _native
+fn _parallel_threads(): Int = _native
+fn _parallel_next(counts: Array[Long]): Int = _native
+fn _parallel_end(counts: Array[Long]): Int = _native
+fn _parallel_start(task: _Task, state: Array[Long]): Unit = _native
+fn _parallel_check(): Unit = _native
+fn _parallel_wait(state: Array[Long], canWait: Boolean): Int = _native

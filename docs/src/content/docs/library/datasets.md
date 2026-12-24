@@ -55,6 +55,30 @@ working on 3
 Dataset(1, 4, 9)
 ```
 
+## All cores
+
+Work on a `Dataset` that takes longer than about 0.1 milliseconds uses all processor cores, without being asked to. The rows and their order stay the same, down to the last digit of a sum of decimal numbers. Short work runs on one core as usual, because calling the others would take longer.
+
+A step that others could notice stays on one core, so that everything happens in order. So does the rest of its chain, up to the next `groupBy` or `collect()`. These are steps that
+
+- print, wait, or use files, the time or random numbers
+- use or make something changeable, such as an `Array` or an object of a class with an `mt`
+
+```jez
+record Sale(shop: String, price: Double)
+
+fn main(): Unit = {
+  vl sales = (0 until 100000).map(i => Sale("shop ${i % 3}", (i % 10).toDouble)).toDataset
+  print(sales.filter(price > 2).groupBy(shop).agg(shop, sum(price)))
+}
+```
+
+```text title="Output"
+Dataset((shop 0, 140004.0), (shop 1, 139997.0), (shop 2, 139999.0))
+```
+
+Some work always uses one core: `take` and `headOption`, which often need only the first rows, `toMap` after `groupBy`, the calculation of windows, and reading a CSV file. If several rows have a mistake that stops the program, the message can be about any of them.
+
 ## Groups
 
 `groupBy` takes one or more columns. `toMap` then gives each group as a `Vector`, and `agg` makes one row from each group.

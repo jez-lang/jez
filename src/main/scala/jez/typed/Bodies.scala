@@ -619,7 +619,7 @@ private final class Bodies(
         val tpe = typer.valueType(value, expr.span)
         Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadValue(value, tpe))
       }
-      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported || data.isFuture || data.isShared)).map { data =>
+      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported || data.isFuture || data.isShared || data.isChannel)).map { data =>
         // Some types of the library check what a program creates.
         data.companion.get("_create").filter(_ => !typer.isLibrary && data.isLibrary).fold(Meaning.Create(data.cases.head))(Meaning.Function(_, None, isExact = false))
       }
@@ -660,8 +660,17 @@ private final class Bodies(
     case syntax.Expr.Select(target: syntax.Expr.Super, name) => replaced(target, name, scope)
 
     case syntax.Expr.Select(target, name) =>
-      val receiver = infer(target, None, scope)
+      // `parallel` is no value of its own, but says how to do what comes after it.
+      val spread = target match
+        case syntax.Expr.Select(source, "parallel") if !typer.isLibrary && !isTypeOf(source, scope) => Some(infer(source, None, scope)).filter(value => isUnknown(value) || canSpread(value.tpe))
+        case _                                                                                       => None
+      val receiver = spread.getOrElse(infer(target, None, scope))
       if isUnknown(receiver) then Meaning.Value(Expr.Invalid)
+      else if spread.isDefined then
+        if parallel.contains(name) then Meaning.Function(collectionMethod(s"_parallel${name.capitalize}"), Some(receiver), isExact = false)
+        else Meaning.Value(invalid(s"'parallel' has no '$name', only ${parallel.init.mkString(", ")} and ${parallel.last}", expr.span))
+      else if name == "parallel" && canSpread(receiver.tpe) then
+        Meaning.Value(invalid("'parallel' needs an operation after it, such as in 'xs.parallel.map(f)'", expr.span))
       else
         val conversion =
           if receiver.tpe.isNumber then conversions.get(name)
@@ -676,6 +685,16 @@ private final class Bodies(
           .getOrElse(Meaning.Value(invalid(s"${receiver.tpe.show} has no member '$name'", expr.span)))
 
     case _ => Meaning.Value(infer(expr, None, scope))
+
+  private val parallel = Vector("map", "filter", "flatMap", "reduce", "sum", "count", "foreach")
+
+  /** Whether `parallel` can stand after a value of this type. */
+  private def canSpread(tpe: Type): Boolean =
+    elementOf(tpe).isDefined && !Members.dataOf(tpe).exists(_.definition eq DataType.Dataset) && extensions("parallel").flatten.isEmpty
+
+  private def isTypeOf(expr: syntax.Expr, scope: Scope): Boolean = expr match
+    case syntax.Expr.Name(name) => isTypeName(name, scope)
+    case _                      => false
 
   /** `Color.values`. */
   private def valuesOf(data: DataType, span: Span): Expr =
@@ -998,7 +1017,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1224,7 +1243,7 @@ private final class Bodies(
       val item = element(array)
       val rest = checked(1, Type.Int) :: (if changes then List(checked(2, item)) else Nil)
       Expr.Builtin(operation, array :: rest, if changes then Type.Unit else item)
-    def rowOf(columns: Expr): Type = columns.tpe.known.asInstanceOf[Type.Data].args.head
+    def rowOf(columns: Expr): Type = columns.tpe.known.asInstanceOf[Type.Data].args.head.known
     def made(operation: Operation, tpe: Type, args: Expr*) = Expr.Builtin(operation, args.toList, tpe)
     name match
       case "_get"    => Some(onElement(Operation.Get, changes = false))
@@ -1244,6 +1263,7 @@ private final class Bodies(
       case "_putRow"  => Some { val columns = value(0); made(Operation.PutRow, Type.Unit, columns, checked(1, Type.Int), checked(2, rowOf(columns))) }
       case "_resizeColumns" => Some(made(Operation.ResizeColumns, Type.Unit, value(0), checked(1, Type.Int)))
       case "_copyRows"      => Some(made(Operation.CopyRows, Type.Unit, args.indices.map(value)*))
+      case "_copyTexts" => Some { val columns = value(0); made(Operation.CopyTexts, columns.tpe, columns, checked(1, Type.Int)) }
       case "_secondColumns" =>
         Some { val columns = value(0); made(Operation.SecondColumns, Type.Data(DataType.Columns, List(rowOf(columns).asInstanceOf[Type.Data].args.last)), columns) }
       case "_pairColumns" =>
@@ -1252,6 +1272,8 @@ private final class Bodies(
       case "_matches" => Some(made(Operation.Matches, Type.Int, value(0), checked(1, Type.Int), checked(2, Type.Int)))
       case "_zeros"  => Some(made(Operation.Zeros, Type.Int, checked(0, Type.Int)))
       case "_isOnly" => Some(made(Operation.IsOnly, Type.Boolean, value(0)))
+      case "_isSafe" => Some(made(Operation.IsSafe, Type.Boolean, value(0)))
+      case "_canShare" => Some(made(Operation.CanShare(typeArgs.get.head), Type.Boolean))
       case "_share"  => Some(made(Operation.Share, Type.Unit, value(0)))
       case "_less"   => Some(made(Operation.Less, Type.Boolean, value(0), value(1)))
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
@@ -1331,6 +1353,7 @@ private final class Bodies(
               case range: Expr.MakeRange => Some(range.start.tpe)
               case _                     => Some(Type.Int)
           case Type.Unknown => Some(Type.Unknown)
+          case Type.Data(DataType.Channel, List(element)) => Some(element)
           case tpe =>
             val found = elementOf(tpe)
             if found.isEmpty then errors.report(s"'for' can't go through ${tpe.show}", source.values.span)
@@ -1353,7 +1376,15 @@ private final class Bodies(
           case _ =>
             val variable = Variable("element", element.get, mutable = false)
             (variable, Expr.Block(List(Statement.TakeApart(pattern, Expr.Read(variable))), filtered))
-        if isUnknown(values) || element.get.known == Type.Unknown then Expr.Invalid else Expr.ForEach(variable, values, complete, ends.headOption.map(check(_, Type.Boolean, scope)))
+        if isUnknown(values) || element.get.known == Type.Unknown then Expr.Invalid
+        else
+          val goesOn = ends.headOption.map(check(_, Type.Boolean, scope))
+          values.tpe.known match
+            case Type.Data(DataType.Channel, _) =>
+              val (setup, channel) = named(values)
+              val loop = Expr.ForEach(variable, callMethod(channel, "receive", Nil, source.values.span), complete, goesOn)
+              if setup.isEmpty then loop else Expr.Block(setup, loop)
+            case _ => Expr.ForEach(variable, values, complete, goesOn)
 
     if !loop.yields then loops(loop.sources, None, scope)(check(loop.body, Type.Unit, _))
     else
@@ -1376,7 +1407,9 @@ private final class Bodies(
         val size = Option.when(loop.sources.length == 1 && first.filters.isEmpty && elementOf(through.tpe).isDefined) {
           if arrayOf(through).isDefined then Expr.Size(arrayOf(through).get) else callMethod(through, "_expected", Nil, loop.span)
         }
-        val tpe = sameKind(through.tpe, element, loop.span)
+        val tpe = through.tpe.known match
+          case Type.Data(DataType.Channel, _) => Type.Data(DataType.Vector, List(element))
+          case kind                           => sameKind(kind, element, loop.span)
         val collected = Expr.FromArray(Expr.Collected(result, element, size, body), tpe)
         if setup.isEmpty then collected else Expr.Block(setup, collected)
 
@@ -1511,6 +1544,9 @@ private final class Bodies(
     if !function.isLibrary then function.name
     else if function.name.startsWith("_sorted") then "sorted"
     else if function.name == "_joinedBy" then "join"
+    else if function.name.startsWith("_parallel") then
+      val name = function.name.stripPrefix("_parallel")
+      s"${name.head.toLower}${name.tail}"
     else if function.name.startsWith("_queue") then DataType.MtPriorityQueue.name
     else if function.name == "_create" then function.owner.fold(function.name)(_.name)
     else function.name
