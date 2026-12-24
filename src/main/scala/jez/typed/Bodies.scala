@@ -1059,6 +1059,11 @@ private final class Bodies(
           else if call.args.nonEmpty && call.args.forall(_.name.contains("reverse")) then "_sortedAs"
           else "_sortedBy"
         Meaning.Function(collectionMethod(form), Some(receiver), isExact = false)
+      // With a time limit, `await` comes from 'jez.time'.
+      case Meaning.Function(function, Some(receiver), _) if name == "await" && call.args.nonEmpty && function.owner.exists(_.isFuture) =>
+        extended(receiver, "_awaitIn", target.span) match
+          case Some((method, value)) => Meaning.Function(method, Some(value), isExact = false)
+          case None                  => Meaning.Value(invalid("a time limit for 'await' needs an import of 'jez.time'", call.span))
       case other => other
     found match
       case Meaning.Function(function, receiver, isExact) if function.params.isDefined =>

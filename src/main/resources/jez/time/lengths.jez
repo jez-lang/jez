@@ -301,6 +301,12 @@ class Stopwatch {
 // Waits at least this long. Other programs can make it longer.
 fn sleep(duration: Duration): Unit = if (duration > Duration.zero) _clock_sleep(duration._seconds, duration._nanos)
 
+// 'future.await(5.seconds)'
+extension[T] (future: Future[T]) {
+  fn _awaitIn(limit: Duration): T+ =
+    if (limit > Duration.zero) future._awaitFor(limit._seconds, limit._nanos) else future._awaitFor(0L, 0)
+}
+
 fn _clock_now(): Long = _native
 fn _clock_steady(): Long = _native
 private fn _clock_sleep(seconds: Long, nanoseconds: Int): Int = _native

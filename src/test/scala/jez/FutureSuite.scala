@@ -49,22 +49,22 @@ class FutureSuite extends ProgramChecks:
       Files.delete(folder)
 
   /** Compiles a program, and runs it once for each number of workers. */
-  private def runWith(source: String, mode: BuildMode, workers: List[Int], options: List[String] = Nil, input: String = ""): List[Outcome] =
+  private def runWith(source: String, mode: BuildMode, workers: List[Int], options: List[String] = Nil, input: String = "", environments: List[Map[String, String]] = List(Map.empty)): List[Outcome] =
     inFolder { folder =>
       val executable = folder.resolve("program")
       Compiler(checkMemory = mode == BuildMode.Development, options = options)
         .compile("test.jez", source, mode, executable, Packages.none).left.foreach(problems => fail("\n" + problems))
       val inputFile = Files.writeString(folder.resolve("input"), input)
-      workers.map { count =>
+      for count <- workers; environment <- environments yield
         val (output, errors) = (folder.resolve("output"), folder.resolve("errors"))
         val builder = ProcessBuilder(executable.toString).directory(folder.toFile).redirectInput(inputFile.toFile).redirectOutput(output.toFile).redirectError(errors.toFile)
         builder.environment().put("JEZ_WORKERS", count.toString)
+        environment.foreach(builder.environment().put(_, _))
         val process = builder.start()
         if !process.waitFor(60, TimeUnit.SECONDS) then
           process.destroyForcibly().waitFor()
           fail(s"the program doesn't end with $count workers")
         Outcome(process.exitValue(), Files.readString(output), Files.readString(errors))
-      }
     }
 
   /** Runs the program with one, two and eight workers, and looks for races. */
@@ -98,7 +98,7 @@ class FutureSuite extends ProgramChecks:
 
   testFuture(
     "ones that wait for each other",
-    """vl first = Future { sleep((20).milliseconds); 1 }
+    """vl first = Future { sleep(20.milliseconds); 1 }
       |vl all = (1 to 50).map(i => Future { first.await() + i })
       |print(all.map(f => f.await()).sum)
       |print(Future { Future { 3 } }.await().await())"""
@@ -112,10 +112,69 @@ class FutureSuite extends ProgramChecks:
   )("20100")
 
   testFuture(
-    "work that 'main' doesn't wait for",
-    """vl slow = Future { sleep((50).milliseconds); print("done") }
+    "the end of 'main' cancels what is left",
+    """vl slow = Future { sleep(1.minutes); print("done") }
+      |vl endless = Future { while (true) Future.check() }
+      |vl all = (1 to 100).map(i => Future { sleep((i % 3).milliseconds); slow.await() })
+      |sleep(2.milliseconds)
       |print("end")"""
-  )("end", "done")
+  )("end")
+
+  testFuture(
+    "cancel",
+    """vl clock = Stopwatch()
+      |fn deep(n: Int, text: String): Int = if (n == 0) { sleep(1.minutes); 1 } else { vl longer = "$text $n"; deep(n - 1, longer) + longer.size }
+      |vl all = (1 to 50).map(i => Future { deep(i, "x") })
+      |sleep(1.milliseconds)
+      |for (f : all) f.cancel()
+      |vl calculates = Future { mt n = 0L; while (n >= 0L) { n += 1L; Future.check() }; n }
+      |sleep(5.milliseconds)
+      |calculates.cancel()
+      |vl done = Future { 3 }
+      |print(done.await())
+      |done.cancel()
+      |print(done.await())
+      |print(clock.elapsed < 20.seconds)"""
+  )("3", "3", "true")
+
+  testFuture(
+    "one that nothing refers to any more is cancelled",
+    """fn start(): Int = { vl lost = Future { sleep(1.minutes); print("lost") }; 1 }
+      |print(start())
+      |vl parent = Future { vl child = Future { sleep(1.minutes); print("child") }; child.await(); 1 }
+      |print(parent.await(3.milliseconds))
+      |parent.cancel()
+      |sleep(20.milliseconds)
+      |vl held = Vector(Future { sleep(5.milliseconds); 1 }, Future { 2 })
+      |sleep(10.milliseconds)
+      |print(held.map(f => f.await()))
+      |fn passed(): Future[Int] = { vl f = Future { sleep(3.milliseconds); 7 }; f }
+      |print(passed().await())"""
+  )("1", "None", "Vector(1, 2)", "7")
+
+  testFuture(
+    "time limits",
+    """vl slow = Future { sleep(1.minutes); 1 }
+      |vl quick = Future { sleep(2.milliseconds); 2 }
+      |print("${slow.await(1.milliseconds)} ${quick.await(1.minutes)} ${quick.await(0.seconds)} ${slow.await(0.seconds)}")
+      |vl inside = Future { (1 to 100).map(i => slow.await((i % 5).milliseconds)).filter(x => x == None).size }
+      |print(inside.await())
+      |vl close = (1 to 300).map(i => Future { sleep(3.milliseconds); i })
+      |print(close.map(f => { f.await(3.milliseconds); f.await() }).sum)
+      |print(close.map(f => Future { f.await(1.milliseconds).getOrElse(0) }).map(f => f.await()).sum)"""
+  )("None Some(2) Some(2) None", "100", "45150", "45150")
+
+  testFuture(
+    "cancelling and finishing at the same time",
+    """mt sum = 0
+      |for (round : 1 to 300) {
+      |  vl f = Future { sleep(((round % 4) * 50).microseconds); "text $round" }
+      |  vl waits = Future { f.await(((round % 3) * 60).microseconds); 1 }
+      |  if (round % 2 == 0) sleep(((round % 5) * 40).microseconds)
+      |  if (round % 3 == 0) waits.cancel() else sum += waits.await()
+      |}
+      |print(sum)"""
+  )("200")
 
   testFuture(
     "data that never changes",
@@ -197,6 +256,86 @@ class FutureSuite extends ProgramChecks:
     val body = "vl all = (1 to 20000).map(i => Future { sleep(1.seconds); 1 })\nprint(all.map(f => f.await()).sum)"
     assertEquals(runWith(program(body), BuildMode.Release, List(8)), List(Outcome(0, "20000\n", "")))
   }
+
+  private val everything =
+    """record Row(id: Int, name: String)
+      |record Wrapped(text: String) { fn toString: String = { Future.check(); "<$text>" } }
+      |trait Step { fn run(text: String): String }
+      |class Slow(vl name: String) extends Step { fn run(text: String): String = { Future.check(); "$name $text" } }
+      |class Quick(vl name: String) extends Step { fn run(text: String): String = "$name $text" }
+      |fn tried(n: Int): Result[String, String] = { Future.check(); if (n % 3 == 0) Err("no $n") else Ok("yes $n") }
+      |fn both(n: Int): Result[String, String] = { vl a = tried(n)?; vl b = tried(n + 1)?; Ok(a + b) }
+      |fn paused[T](x: T): T = { Future.check(); x }
+      |fn work(name: String): String = {
+      |  vl counts = MtMap[String, Vector[String]]()
+      |  mt parts = Vector[String]()
+      |  for (i : 1 to 3) {
+      |    vl text = "$name $i"
+      |    parts = parts.append(paused(text))
+      |    counts[text] = Vector(text, paused("$i"))
+      |    if (i == 2) counts[paused(text)] = parts.map(p => paused(p + "!"))
+      |  }
+      |  vl steps = List[Step](Slow("a"), Quick("b"), Slow("c"))
+      |  mt text = name
+      |  for (step : steps) text = step.run(text)
+      |  vl sorted = Vector("c $name", "a $name", "d $name", "b $name", "e $name", "z", "y", "x", "w", "v").sorted(x => paused(x))
+      |  vl rows = Dataset(Row(1, "one $name"), Row(2, "two $name"), Row(3, "three")).filter(r => paused(r.id) > 1).toVector
+      |  vl groups = sorted.groupBy(x => paused(x.size))
+      |  vl results = (1 to 4).map(i => both(i).getOrElse("none $i"))
+      |  vl child = Future { paused("child $name") + paused("!") }
+      |  vl children = (1 to 3).map(i => Future { sleep(10.microseconds); "$i ${child.await()}" })
+      |  mt n = 0
+      |  while (paused(n) < 3 && paused("$name $n").size > 0) n += 1
+      |  vl maybe: String+ = Some(paused("some $name"))
+      |  vl found = maybe match { case Some(x) => paused(x + x) case None => "" }
+      |  "${Wrapped(text)} ${counts.size} $sorted $rows ${groups.size} $results ${children.map(f => f.await())} $found $n"
+      |}
+      |fn main(): Unit = {
+      |  vl works = Vector("first", "second").map(name => Future { work(name) })
+      |  vl clock = Stopwatch()
+      |  sleep(15.milliseconds)
+      |}
+      |""".stripMargin
+
+  test("nothing leaks, wherever the work is cancelled") {
+    val outcomes = runWith("import jez.time.*\n" + everything, BuildMode.Development, List(1, 4), environments = (0 to 160).map(at => Map("JEZ_CANCEL_AT" -> at.toString)).toList)
+    assertEquals(outcomes.distinct, List(Outcome(0, "", "")))
+  }
+
+  test("awaiting a cancelled one stops the program") {
+    val body = "vl f = Future { sleep(1.minutes); 1 }\nf.cancel()\nprint(f.await())"
+    for outcome <- runWith(program(body), BuildMode.Release, List(1, 8)) do
+      assertEquals(outcome, Outcome(1, "", "test.jez:32:7: this Future was cancelled, so it has no result\n"))
+  }
+
+  test("work that can't be left early") {
+    // The sorting has to end before the work can. After 'main', it never gets the result.
+    val body =
+      """vl slow = Future { sleep(1.minutes); 1 }
+        |vl sorts = Future { Vector("b", "a", "c").sorted(x => slow.await()) }
+        |vl other = Future { Vector("b", "a", "c").sorted(x => { sleep(1.milliseconds); x }) }
+        |sleep(1.milliseconds)
+        |other.cancel()
+        |sleep(5.milliseconds)
+        |print("end")""".stripMargin
+    for outcome <- runWith(program(body), BuildMode.Release, List(1, 8)) do assertEquals(outcome, Outcome(0, "end\n", ""))
+  }
+
+  test("the program ends while a Future waits for a line") {
+    val body = "vl line = Future { input() }\nsleep(20.milliseconds)\nline.cancel()\nvl next = Future { input(\"? \") }\nsleep(300.milliseconds)\nprint(\"end\")"
+    inFolder { folder =>
+      val executable = folder.resolve("program")
+      Compiler().compile("test.jez", program(body), BuildMode.Release, executable).left.foreach(problems => fail(problems))
+      // Its input stays open.
+      val process = ProcessBuilder(executable.toString).start()
+      if !process.waitFor(20, TimeUnit.SECONDS) then
+        process.destroyForcibly()
+        fail("the program doesn't end")
+      assertEquals(String(process.getInputStream.readAllBytes()), "? end\n")
+    }
+  }
+
+  testRejected("a time limit without 'jez.time'", "print(Future { 1 }.await(5))")("expected Duration")
 
   test("a mistake stops the whole program") {
     val body = "vl bad = Future { vl xs = Vector(1); xs[3] }\nsleep(30.seconds)\nprint(bad.await())"

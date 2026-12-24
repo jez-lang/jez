@@ -48,6 +48,10 @@ object Lowering:
     val beginLine = "jez_begin_line"
     val endLine = "jez_end_line"
     val startTask = "jez_future_start"
+    val cancelFuture = "jez_future_cancel"
+
+    /** The work of a `Future` can be cancelled in these. */
+    val waiting = Set("jez_future_wait", "jez_future_check", "jez_clock_sleep", "jez_input_read")
     val characterFrom = "jez_character_from"
     val characterAt = "jez_character_at"
     val equal = "jez_text_equal"
@@ -66,6 +70,7 @@ object Lowering:
       External(endText, Nil, CoreType.Text),
       External(beginLine, Nil, CoreType.Unit),
       External(endLine, Nil, CoreType.Unit),
+      External(cancelFuture, List(CoreType.Array(CoreType.Int64)), CoreType.Unit),
       External(characterFrom, List(CoreType.Text, CoreType.Int32), CoreType.Int32),
       External(characterAt, List(CoreType.Text, CoreType.Int32), CoreType.Int32),
       External(equal, List(CoreType.Text, CoreType.Text), CoreType.Bool),
@@ -176,7 +181,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       finished = overCases.values.toList.map(_())
     val all = functions.result() ++ finished
     checkFutures(all)
-    core.Program(all, entry, dataTypes.layouts, dataTypes.arrays.toList, Runtime.all ++ natives.values, ordered(all), taskRunner)
+    core.Program(all, entry, dataTypes.layouts, dataTypes.arrays.toList, (Runtime.all ++ natives.values).distinctBy(_.name), ordered(all), taskRunner)
 
   /** The values outside of functions, each after those that it needs. Otherwise, they keep the order of the source. */
   private def ordered(functions: List[core.Function]): List[core.Global] =
@@ -260,7 +265,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         natives.getOrElseUpdate(name, {
           val startsTask = name == Runtime.startTask
           if startsTask then taskRunner = Some(request(library.function("_run_task"), Nil))
-          core.External(name, function.parameters.map(p => typeOf(p.variable.tpe)), typeOf(function.result), takes = if startsTask then Set(0) else Set.empty)
+          core.External(name, function.parameters.map(p => typeOf(p.variable.tpe)), typeOf(function.result), takes = if startsTask then Set(0, 1) else Set.empty, waits = Runtime.waiting(name))
         })
         name
       case body =>
@@ -355,6 +360,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case DataKind.Trait => dataTypes.addOpen(keyOf(data))
       case DataKind.Class =>
         val types = data.definition.typeParams.zip(data.args).toMap
+        if data.definition.isFuture then dataTypes.end(keyOf(data), Runtime.cancelFuture)
         dataTypes.addShared(keyOf(data), storedFields(data.definition).map(field => fieldType(field, field.tpe.get.replace(types))))
       case DataKind.Array => throw IllegalArgumentException("an array has no layout")
       case DataKind.Record | DataKind.Enum =>

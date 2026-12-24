@@ -938,6 +938,10 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     line(s"call void @jez_keep(ptr ${link.text})")
     link
 
+  /** Calls the `ending` of an object that is about to be freed, while it still holds its fields. */
+  private def end(data: String, layout: Layout, caseIndex: Int): Unit =
+    for name <- layout.ending do line(s"call void @$name(${loadField(data, layout, caseIndex, 0).typed})")
+
   /** Tells the weak references to an object that it is freed. `giveUp` is the function that drops the link. */
   private def unlink(data: String, layout: Layout, caseIndex: Int, giveUp: String): Unit =
     if layout.isObserved then
@@ -982,6 +986,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       val isOnly = register(Type.Bool, s"icmp eq ${references.typed}, 1")
       line(s"br ${isOnly.typed}, label %only$id, label %shared$id")
       startBlock(s"only$id")
+      end(data.text, layout, caseIndex)
       dropUnused()
       unlink(data.text, layout, caseIndex, "@jez_drop")
       release(data.text, layout, caseIndex)
@@ -1139,6 +1144,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     val cases = boxedCases
     for (layout, caseIndex, number) <- cases do
       startBlock(s"case$number")
+      end("%data", layout, caseIndex)
       for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if program.isCounted(tpe) do
         eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void @jez_give_up(ptr $reference)"))
       unlink("%data", layout, caseIndex, "@jez_give_up")

@@ -3077,34 +3077,58 @@ fn _joinedParts[T](parts: Array[Vector[T]]): Vector[T] = {
 }
 
 // Work that runs at the same time as the rest of the program. 'futures.c' runs it.
-class Future[out T](vl _state: Array[Long], mt _results: Array[T]) {
-  fn await(): T = {
-    _future_wait(_state)
-    _get(_results, 0)
+// When nothing refers to it any more, the compiler's code cancels it. So its
+// work only refers to what is in it. '_state' is a 'State' in C and has to come first.
+class Future[out T](vl _state: Array[Long], vl _outcome: _Outcome[T]) {
+  fn await(): T = _result(_future_wait(_state, -1L, 0))
+
+  // The result, or 'None' if the time is up.
+  fn _awaitFor(seconds: Long, nanoseconds: Int): T+ = {
+    vl status = _future_wait(_state, seconds, nanoseconds)
+    if (status == 0) None else Some(_result(status))
   }
+
+  fn _result(status: Int): T = {
+    if (status == 2) _stop("this Future was cancelled, so it has no result")
+    _get(_outcome._results, 0)
+  }
+
+  // Ends the work as soon as it waits. Nothing happens if it has ended already.
+  fn cancel(): Unit = _future_cancel(_state)
 
   object {
     fn _create[T](work: => T): Future[T] = {
-      vl future = Future(Array.fill(1, 0L), _room[T](1))
+      vl state = Array.fill(4, 0L)
+      vl outcome = _Outcome(_room[T](1))
       vl task = _Task(() => {
         vl result = work
         // Others can use the result as soon as it is there.
         _share(result)
-        _push(future._results, result)
-        _future_finish(future._state)
+        _push(outcome._results, result)
+        _future_finish(state)
       })
+      vl future = Future(state, outcome)
       _share(task)
-      _future_start(task)
+      _future_start(task, state)
       future
     }
+
+    // Lets work that takes long without waiting end here if it is cancelled.
+    fn check(): Unit = _future_check()
   }
 }
 
+class _Outcome[T](mt _results: Array[T])
 class _Task(vl _work: () => Unit)
 
-// What 'futures.c' calls for each task.
-fn _run_task(task: _Task): Unit = task._work()
+// What 'futures.c' calls for each task. It can be cancelled before it has started.
+fn _run_task(task: _Task): Unit = {
+  _future_check()
+  task._work()
+}
 
-fn _future_start(task: _Task): Unit = _native
-fn _future_wait(state: Array[Long]): Unit = _native
+fn _future_start(task: _Task, state: Array[Long]): Unit = _native
+fn _future_wait(state: Array[Long], seconds: Long, nanoseconds: Int): Int = _native
+fn _future_check(): Unit = _native
 fn _future_finish(state: Array[Long]): Unit = _native
+fn _future_cancel(state: Array[Long]): Unit = _native

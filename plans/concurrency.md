@@ -1,6 +1,6 @@
 # Plan: concurrency
 
-`Future`, `Shared`, `Channel`, parallel collections, and a `Dataset` that uses all cores. Stages 0 and 1 are built.
+`Future`, `Shared`, `Channel`, parallel collections, and a `Dataset` that uses all cores. Stages 0 to 2 are built.
 
 ## Decisions
 
@@ -77,9 +77,25 @@ Left for later: two threads could follow a weak reference while the object is be
 Left for later stages:
 
 - Reading a CSV file blocks its worker. Only `File` and `input` use extra threads.
-- Nothing is cancelled yet. The program waits at the end of `main` for all `Future`s, also for those that nothing refers to.
 - For a function value, the check looks at all functions of the same type in the program. So it can reject one that is fine, if another one of its type uses changeable data.
 - A recursion without end in a `Future` stops the program without a message, as in `main`.
+
+## What stage 2 showed
+
+| Finding | What follows |
+| --- | --- |
+| A function that can wait gives back its result or that it was cancelled, and its callers then return as with `?`. `jez.core.Cancelling` does this before references are counted, so the counting frees everything without rules of its own. | Channels and other new ways to wait only need a mark on their function in C. |
+| Some functions of the library take elements out of an array while they call the program's code, such as sorting. Returning there would free such an element twice. | They hold off the cancelling until they are done. This only concerns functions whose callback can wait. |
+| A test cancels one program at each of the 150 places where its work can end. | Nothing leaks. Later stages add their ways to wait to this program. |
+| Starting a `Future` and waiting for it takes about 0.2 µs, 15% more than before. `slowSum` is as fast as before. | Accepted |
+
+Decided on the way:
+
+- `input` can be cancelled. The line that it was waiting for goes to the next `input`. Reading and writing files always finishes.
+- `await(limit)` needs `jez.time`, where lengths of time come from.
+- A collection of `Future`s that nothing uses is dropped and cancels them, without an error of the compiler. Only a single unused `Future` is an error.
+- On x86-64, this ran on macOS, because Java gets stuck in the emulator for Linux. CI runs it on Linux.
+- Inside `Future.check()`, other `Future`s of the same core don't get a turn.
 
 ## How it works
 
@@ -98,7 +114,7 @@ Each one is a pull request of its own.
 | --- | --- | --- |
 | 0 (done) | Memory for several threads: marks, lists for each thread, and no global state in the C files (texts that are being put together, `input`, files, zones, random numbers) | All tests also pass with a switch that turns this on for every program. Without it, the benchmarks don't change. |
 | 1 (done) | `Future`, `await()`, stacks for ARM and x86-64, threads, `sleep`, the checks of the compiler | 100,000 sleeping `Future`s on macOS, nested ones never lock, and `slowSum` on all cores is at least 8 times as fast as on one of 14 |
-| 2 | Cancelling and time limits | Nothing leaks, wherever the work is cancelled |
+| 2 (done) | Cancelling and time limits | Nothing leaks, wherever the work is cancelled |
 | 3 | `Shared` | Many `Future`s that count to a million together get the exact result |
 | 4 | `Channel` | Nothing is lost or doubled with several senders and receivers. If every `Future` waits for another one, the program stops with a message. |
 | 5 | `xs.parallel` | The same results as without it, and faster from a size that is measured |

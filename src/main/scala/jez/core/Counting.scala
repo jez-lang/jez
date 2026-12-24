@@ -11,7 +11,7 @@ import scala.collection.mutable
   * value and hands it over at its last use, so data is freed as early as
   * possible, and a value that is used once is never counted. `LetMutable`
   * locals keep their value until they get another one or go out of scope. So do
-  * locals that lead to data with weak references. Otherwise, the program could
+  * locals that lead to data with weak references or with an `ending`. Otherwise, the program could
   * see when the last use was. Names that start with a dot are not from the
   * source, so they don't count for this.
   *
@@ -60,7 +60,7 @@ private final class Ownership(program: Program):
       case Type.Array(element) => dataIn(element)
       case _                   => None
     val users = program.layouts.flatMap(layout => layout.cases.flatten.flatMap(dataIn).map(_ -> layout.name)).groupMap(_._1)(_._2)
-    Ownership.closure(program.layouts.filter(_.isObserved).map(_.name), users)
+    Ownership.closure(program.layouts.filter(layout => layout.isObserved || layout.ending.isDefined).map(_.name), users)
 
   /** The functions that may change which references some array or object holds. */
   private val noisy: Set[String] =

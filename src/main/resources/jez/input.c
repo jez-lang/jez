@@ -41,37 +41,124 @@ Text *jez_argument(int32_t index) { return readable_text(argument_values[index +
 typedef struct {
   char *bytes;
   size_t capacity;
-  ssize_t length;
+  ssize_t length;  // -1 at the end of the input
 } Line;
 
-static void do_read_line(void *data) {
-  Line *line = data;
-  line->length = getline(&line->bytes, &line->capacity, stdin);
+#ifdef JEZ_THREADS
+// One helper thread reads the lines, because nothing can stop it while it waits
+// for one. If the `Future` that asked is cancelled, the next one gets the line.
+// This doesn't use `stdin`, which would stay locked, also when the program ends.
+
+static struct {
+  pthread_mutex_t lock;
+  bool is_reading, has_line;
+  Line line;
+  Waiting *waiting;  // the first one gets the next line
+  Job job;
+
+  // Only for the thread that reads.
+  char bytes[8192];
+  size_t at, end;
+} lines = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void read_line(Line *line) {
+  line->length = 0;
+  for (;;) {
+    if (lines.at == lines.end) {
+      ssize_t size;
+      do size = read(STDIN_FILENO, lines.bytes, sizeof lines.bytes);
+      while (size < 0 && errno == EINTR);
+      lines.at = 0;
+      lines.end = size > 0 ? (size_t)size : 0;
+      if (size <= 0) {
+        if (line->length == 0) line->length = -1;
+        return;
+      }
+    }
+    const char *start = lines.bytes + lines.at;
+    const char *found = memchr(start, '\n', lines.end - lines.at);
+    size_t size = found != NULL ? (size_t)(found - start) + 1 : lines.end - lines.at;
+    if (line->capacity - (size_t)line->length < size) {
+      line->capacity = ((size_t)line->length + size) * 2;
+      line->bytes = realloc(line->bytes, line->capacity);
+      if (line->bytes == NULL) out_of_memory();
+    }
+    memcpy(line->bytes + line->length, start, size);
+    line->length += (ssize_t)size;
+    lines.at += size;
+    if (found != NULL) return;
+  }
 }
+
+static void read_shared_line(void *unused) {
+  (void)unused;
+  Line line = {NULL, 0, 0};
+  read_line(&line);
+  pthread_mutex_lock(&lines.lock);
+  lines.line = line;
+  lines.has_line = true;
+  lines.is_reading = false;
+  if (lines.waiting != NULL) wake_waiting(lines.waiting->fiber);
+  pthread_mutex_unlock(&lines.lock);
+}
+
+// Returns -1 also if the `Future` is cancelled.
+static Line next_line(void) {
+  Line line = {NULL, 0, -1};
+  Worker *worker = own->worker;
+  pthread_mutex_lock(&lines.lock);
+  if (worker == NULL) read_line(&line);
+  else {
+    Waiting waiting = {worker->current, NULL, true};
+    Waiting **last = &lines.waiting;
+    while (*last != NULL) last = &(*last)->next;
+    *last = &waiting;
+    while (!is_cancelled(worker->current)) {
+      if (lines.has_line && lines.waiting == &waiting) {
+        line = lines.line;
+        lines.has_line = false;
+        break;
+      }
+      if (!lines.has_line && !lines.is_reading) {
+        lines.is_reading = true;
+        lines.job = (Job){read_shared_line, NULL, NULL, NULL};
+        start_job(&lines.job);
+      }
+      begin_wait(worker->current);
+      pthread_mutex_unlock(&lines.lock);
+      wait_for_call(worker, 0);
+      pthread_mutex_lock(&lines.lock);
+    }
+    remove_waiting(&lines.waiting, &waiting);
+    // The next one takes the line, or starts to read another one.
+    if (lines.waiting != NULL) wake_waiting(lines.waiting->fiber);
+  }
+  pthread_mutex_unlock(&lines.lock);
+  return line;
+}
+#else
+static Line next_line(void) {
+  Line line = {own->line_bytes, own->line_capacity, 0};
+  own->line_bytes = NULL;
+  line.length = getline(&line.bytes, &line.capacity, stdin);
+  return line;
+}
+#endif
 
 // Returns whether there was a line. The end of the line is not part of it. The
 // line stays in `line_bytes` until `jez_input_text` takes it.
 bool jez_input_read(const Text *question) {
   fwrite(question->bytes, 1, (size_t)question->length, stdout);
   fflush(stdout);
+  Line line = next_line();
   Own *mine = own;
-  // Another `Future` of this thread can read a line in the meantime.
-  Line line = {mine->line_bytes, mine->line_capacity, 0};
-  mine->line_bytes = NULL;
-  mine->line_capacity = 0;
-  block(do_read_line, &line);
   free(mine->line_bytes);
-  if (line.length < 0) {
-    free(line.bytes);
-    mine->line_bytes = NULL;
-    mine->line_capacity = 0;
-    return false;
-  }
+  mine->line_bytes = line.bytes;
+  mine->line_capacity = line.capacity;
+  if (line.length < 0) return false;
   size_t length = (size_t)line.length;
   if (length > 0 && line.bytes[length - 1] == '\n') length--;
   if (length > 0 && line.bytes[length - 1] == '\r') length--;
-  mine->line_bytes = line.bytes;
-  mine->line_capacity = line.capacity;
   mine->line_length = length;
   return true;
 }

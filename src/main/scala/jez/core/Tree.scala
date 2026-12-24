@@ -43,9 +43,11 @@ final case class Global(name: String, tpe: Type, start: String, isOwn: Boolean =
   *
   * There can be `Weak` references to boxed data if `isObserved` is set. It then
   * lives until the end of every `Let` that names it or something that leads to
-  * it, so that the program can tell when such a reference stops working.
+  * it, so that the program can tell when such a reference stops working. The
+  * same goes for data with an `ending`, a function in C that gets its first
+  * field just before the data is freed.
   */
-final case class Layout(name: String, cases: List[List[Type]], boxed: Boolean, isObserved: Boolean = false)
+final case class Layout(name: String, cases: List[List[Type]], boxed: Boolean, isObserved: Boolean = false, ending: Option[String] = None)
 
 final case class Function(
     name: String,
@@ -58,9 +60,10 @@ final case class Param(name: String, tpe: Type)
 
 /** A function in `runtime.c`. It borrows its arguments, except those whose
   * indexes are in `takes`, and its result belongs to the caller. If it
-  * `stops`, it ends the program and never returns.
+  * `stops`, it ends the program and never returns. If it `waits`, the work
+  * of a `Future` can be cancelled in it.
   */
-final case class External(name: String, params: List[Type], result: Type, takes: Set[Int] = Set.empty, stops: Boolean = false)
+final case class External(name: String, params: List[Type], result: Type, takes: Set[Int] = Set.empty, stops: Boolean = false, waits: Boolean = false)
 
 enum Type:
   case Bool, Int32, Int64, Float32, Float64

@@ -12,6 +12,7 @@ private final class DataTypes:
   private val unfinished = mutable.Set.empty[String]
   private val shared = mutable.Set.empty[String]
   private val observed = mutable.Set.empty[String]
+  private val endings = mutable.Map.empty[String, String]
   private val open = mutable.Set.empty[String]
 
   /** The types of the elements of all arrays. */
@@ -46,6 +47,9 @@ private final class DataTypes:
   /** Lets weak references refer to the data. */
   def observe(name: String): Unit = observed += name
   def isObserved(name: String): Boolean = observed(name)
+
+  /** Makes the program call a function in C just before the data is freed. */
+  def end(name: String, function: String): Unit = endings(name) = function
 
   /** Adds data that gets its cases one by one, from `addCase`. */
   def addOpen(name: String): String =
@@ -96,7 +100,7 @@ private final class DataTypes:
       counts.flatMap(_.keys).distinct.map(slot => counts.map(_.getOrElse(slot, 0)).max).sum
 
     cases.keys.foreach(visit(_): Unit)
-    cases.map((name, cases) => Layout(name, cases, boxed(name), observed(name))).toList
+    cases.map((name, cases) => Layout(name, cases, boxed(name), observed(name), endings.get(name))).toList
 
 private object DataTypes:
 

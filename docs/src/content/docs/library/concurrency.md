@@ -34,7 +34,6 @@ Future { print("lost") }
 ^
 ```
 
-The program ends when all its `Future`s have ended.
 
 ## Waiting
 
@@ -53,9 +52,88 @@ fn main(): Unit = {
 500500
 ```
 
+`await` can have a time limit. It then gives `None` if the time is up, and the `Future` goes on:
+
+```jez
+import jez.time.*
+
+fn main(): Unit = {
+  vl slow = Future { sleep(1.minutes); 1 }
+  vl quick = Future { 2 }
+  print(slow.await(10.milliseconds))
+  print(quick.await(10.seconds))
+}
+```
+
+```text title="Output"
+None
+Some(2)
+```
+
 Each one that waits takes about 16 KB of memory. On macOS, 100,000 can wait at once. On Linux, it is about 32,000, or more if the system is new.
 
 A `Future` stays on the core that started it. If another one there calculates for a long time without waiting, it only goes on after that.
+
+## Cancelling
+
+`cancel()` ends the work of a `Future` as soon as it waits: at `await`, `sleep` or `input`. Everything that it holds is freed. Work that calculates for a long time without waiting can call `Future.check()`, which ends it there:
+
+```jez
+import jez.time.*
+
+fn main(): Unit = {
+  vl search = Future {
+    mt n = 0L
+    while (true) { n += 1L; Future.check() }
+    n
+  }
+  print(search.await(10.milliseconds))
+  search.cancel()
+}
+```
+
+```text title="Output"
+None
+```
+
+You rarely need to call it, because a `Future` that nothing refers to any more is cancelled by itself. One with a name lives until the end of its block. So work that belongs to a cancelled `Future` or a finished function never goes on in the background:
+
+```jez
+import jez.time.*
+
+fn first(): Int = {
+  vl helper = Future { sleep(1.minutes); print("too late") }
+  1
+}
+
+fn main(): Unit = {
+  print(first())
+}
+```
+
+```text title="Output"
+1
+```
+
+To keep one running, return it or store it somewhere. The end of `main` cancels all that are left.
+
+A cancelled `Future` has no result, so `await()` on one stops the program:
+
+```jez
+import jez.time.*
+
+fn main(): Unit = {
+  vl job = Future { sleep(1.minutes); 1 }
+  job.cancel()
+  print(job.await())
+}
+```
+
+```text title="The program stops"
+test.jez:6:9: this Future was cancelled, so it has no result
+```
+
+Cancelling doesn't undo anything, such as what the work has already written to a file. If it waits in the middle of sorting, in the function that says what to sort by, it ends after the sorting.
 
 ## Mistakes
 
