@@ -69,7 +69,7 @@ final case class Param(name: String, tpe: Type)
 final case class External(name: String, params: List[Type], result: Type, takes: Set[Int] = Set.empty, stops: Boolean = false, waits: Boolean = false)
 
 enum Type:
-  case Bool, Int32, Int64, Float32, Float64
+  case Bool, Int8, Int16, Int32, Int64, Float32, Float64
 
   /** The data that the program's layout with this name describes. */
   case Data(name: String)
@@ -90,7 +90,7 @@ enum Type:
   /** A type with a single value, for code that only has an effect. It takes no space. */
   case Unit
 
-  def isWhole: Boolean = this == Int32 || this == Int64
+  def isWhole: Boolean = this == Int8 || this == Int16 || this == Int32 || this == Int64
   def isDecimal: Boolean = this == Float32 || this == Float64
   def isNumber: Boolean = isWhole || isDecimal
 

@@ -95,7 +95,7 @@ good
 
 ## Numbers
 
-The number types are the same as in Scala. `Int` has 32 bits and `Long` has 64. `Float` and `Double` are for decimals.
+The number types are the same as in Scala. `Int` has 32 bits and `Long` has 64. `Float` and `Double` are for decimals. `Byte` and `Short` have 8 and 16 bits, and are described [below](#small-numbers).
 
 | Written | Type |
 | --- | --- |
@@ -120,7 +120,7 @@ print(count / 2)
 1
 ```
 
-The conversions are `toInt`, `toLong`, `toFloat` and `toDouble`.
+The conversions are `toInt`, `toLong`, `toFloat`, `toDouble`, `toByte` and `toShort`.
 
 A whole number that gets too big stops the program in a development build and wraps around in a release build. Dividing a whole number by zero always stops it:
 
@@ -145,6 +145,41 @@ print(1e10)
 2.0
 1.0E10
 ```
+
+### Small numbers
+
+A `Byte` goes from -128 to 127 and a `Short` from -32,768 to 32,767. They save memory in arrays, collections and records. Calculations with them give an `Int`, as in Scala:
+
+```jez
+vl level: Byte = 100
+vl sum = level + level
+print(sum)
+print((sum / 2).toByte)
+```
+
+```text title="Output"
+200
+100
+```
+
+Like a calculation, a conversion to `Byte` or `Short` that doesn't fit stops a development build. In a release build, it keeps the lowest bits.
+
+Data from outside often counts bytes from 0 to 255. `toUnsigned` gives such a number, and `lowByte` turns it back into a `Byte`. A written `0xFF` fits as well:
+
+```jez
+vl last: Byte = 0xFF
+print(last)
+print(last.toUnsigned)
+print(255.lowByte == last)
+```
+
+```text title="Output"
+-1
+255
+true
+```
+
+`sum` and `avg` don't work on them, because the result would hardly ever fit. Use `map(_.toInt)` first. For many bytes, see [`Bytes`](/jez/library/strings/#bytes).
 
 ## Operators
 

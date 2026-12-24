@@ -58,7 +58,7 @@ object Lowering:
     val waitingForParts = Set("jez_parallel_wait", "jez_parallel_check")
 
     /** What the names of functions start with that give the same result each time and change nothing. */
-    private val pure = List("jez_text_", "jez_character_", "jez_math_", "jez_zone_", "jez_decimal_", vector, exact)
+    private val pure = List("jez_text_", "jez_bytes_", "jez_character_", "jez_math_", "jez_zone_", "jez_decimal_", vector, exact)
     private val pureOnes = Set(writeString, writeCharacter, beginText, endText)
 
     /** Whether nobody can notice when and on which thread a function in C runs. */
@@ -137,6 +137,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   import Lowering.{Isolated, Isolation, KnownFunction, Mistake, Runtime, Unsupported, largestType, placeParam}
 
   private val library = Library.standard
+  private lazy val json = JsonCode(keyOf)
 
   private val functions = List.newBuilder[core.Function]
   private val requested = mutable.Set.empty[String]
@@ -367,6 +368,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private def actual(tpe: Type): Type = tpe.replace(typeParams)
 
   private def coreType(tpe: Type): core.Type = actual(tpe) match
+    case Type.Byte                        => core.Type.Int8
+    case Type.Short                       => core.Type.Int16
     case Type.Int                         => core.Type.Int32
     case Type.Long                        => core.Type.Int64
     case Type.Float                       => core.Type.Float32
@@ -552,6 +555,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       val types = typeArgs.map(actual)
       val name = nameOf(function, types)
       val params = function.typeParams.zip(types).toMap
+      // In a function with type parameters, the type is only known here.
+      if !isInLibrary then
+        for (param, tpe) <- params; needed <- param.requirement; problem <- JsonCode.message(needed.definition, tpe) do throw Mistake(SourceError(problem, call.span))
       val isolation = function.owner.filter(_ => function.isLibrary).flatMap { owner =>
         if owner.isFuture && function.name == "_create" then Some(Isolation.InFuture)
         else if (owner eq DataType.Collection) && function.name.startsWith("_parallel") then Some(Isolation.InParallel)
@@ -589,6 +595,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         else if data.definition.isClass then Core.Call(constructor(data), values ++ Option.when(stops.canStop(data.definition))(callPlace(span)))
         else Core.Make(layoutOf(data), dataCase.index, values)
       }
+
+    case Expr.Default(field, dataCase, typeArgs) =>
+      val data = Type.Data(dataCase.definition, typeArgs.map(actual))
+      default(field, s"${keyOf(data)}.object.${dataCase.name}", dataCase.definition.typeParams.zip(data.args).toMap)
 
     case Expr.Copy(original, dataCase, args) =>
       val layout = layoutOf(dataOf(original.tpe))
@@ -742,7 +752,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private def not(value: Core): Core = Core.If(value, Core.BoolConst(false), Core.BoolConst(true))
 
   private def whole(value: Long, tpe: Type): Core =
-    if tpe.known == Type.Int then Core.Int32Const(value.toInt) else Core.IntConst(value)
+    tpe.known match
+      case Type.Int                 => Core.Int32Const(value.toInt)
+      case small if small.isSmall => Core.Convert(Core.Int32Const(value.toInt), coreType(small))
+      case _                        => Core.IntConst(value)
 
   /** Evaluates `value` once and gives `body` a way to read it several times. */
   private def once(value: Core)(body: Core => Core): Core =
@@ -1269,6 +1282,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         requestOnce(name)(core.Function(name, Nil, coreType(tpe), Core.Then(Core.Stop("this can't be reached"), Core.Call(name, Nil))))
         Core.Then(Core.Call(Runtime.stop, List(Core.Local(placeParam), expr(arg(0)))), Core.Call(name, Nil))
       case Operation.ToChar => expr(arg(0))
+      case Operation.WriteJson(tpe)   => expr(json.write(actual(tpe), arg(0), arg(1)))
+      case Operation.ReadJson(tpe)    => expr(json.read(actual(tpe), arg(0)))
+      case Operation.ReadJsonKey(tpe) => expr(json.readKey(actual(tpe), arg(0)))
       case Operation.Matches =>
         once(expr(arg(0)))(array => once(expr(arg(1)))(index => once(expr(arg(2)))(Core.MatchingBytes(array, index, _))))
       case Operation.Zeros => Core.TrailingZeros(expr(arg(0)))
@@ -1766,7 +1782,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   /** Compares two values whose type has an order. */
   private def compare(op: CompareOp, tpe: Type, left: Core, right: Core): Core = tpe match
-    case basic if basic.isWhole || basic == Type.Char => Core.Binary(wholeOp(op), left, right)
+    case basic if basic.isWhole || basic.isSmall || basic == Type.Char => Core.Binary(wholeOp(op), left, right)
     case basic if basic.isNumber                     => Core.Binary(decimalOp(op), left, right)
     case _                                           => Core.Binary(wholeOp(op), order(tpe, left, right), Core.Int32Const(0))
 
@@ -1778,7 +1794,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       Core.If(isLess, Core.BoolConst(true), both(isNumber(left), Core.If(isNumber(right), Core.BoolConst(false), Core.BoolConst(true))))
     else isLess
 
-  private def hasRank(tpe: Type): Boolean = tpe.isNumber || tpe == Type.Char
+  private def hasRank(tpe: Type): Boolean = tpe.isNumeric || tpe == Type.Char
 
   /** A whole number for each value of a type that has a rank. Of two values, one
     * has a lower number exactly if `isBefore` puts it before the other.
@@ -1826,7 +1842,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       val product = Core.Binary(BinaryOp.WrappingMul, number, Core.IntConst(0x9e3779b97f4a7c15L))
       Core.Convert(Core.Binary(BinaryOp.UnsignedShiftRight, product, Core.IntConst(32)), core.Type.Int32)
     tpe match
-      case Type.Int | Type.Char => mixed(Core.Convert(value, core.Type.Int64))
+      case Type.Byte | Type.Short | Type.Int | Type.Char => mixed(Core.Convert(value, core.Type.Int64))
       case Type.Long =>
         // The product alone would leave out what only differs in the first bits.
         once(value)(value => mixed(Core.Binary(BinaryOp.Xor, value, Core.Binary(BinaryOp.UnsignedShiftRight, value, Core.IntConst(32)))))
@@ -1949,7 +1965,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val name = s"${keyOf(data)} (write)"
     requestOnce(name) {
       val value = Core.Local("value")
-      val body = perCase(data, value) { dataCase =>
+      // `Json` prints as the text that it stands for.
+      val body = if JsonCode.isJson(data) then callFunction(data.definition.methods("_writeTo"), Nil, List(value)) else perCase(data, value) { dataCase =>
         val fields = dataCase.fieldTypes(data.args).zipWithIndex.map((tpe, index) => write(tpe, Core.Field(value, dataCase.index, index)))
         val separated = fields.flatMap(field => List(Core.WriteText(", "), field)).drop(1)
         val parts = if dataCase.params.isEmpty then Nil else (Core.WriteText("(") :: separated) :+ Core.WriteText(")")
@@ -2038,25 +2055,27 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val from = actual(convert.value.tpe)
     val to = actual(convert.tpe)
     val value = expr(convert.value)
-    val converted = Core.Convert(value, coreType(to))
-    val alwaysFits = from == to || !to.isWhole || from == Type.Int
+    // As in Scala, a decimal number becomes an Int on the way to a smaller type.
+    def converting(value: Core) = Core.Convert(if from.isDecimal && to.isSmall then Core.Convert(value, core.Type.Int32) else value, coreType(to))
+    val converted = converting(value)
+    def isWhole(tpe: Type) = tpe.isWhole || tpe.isSmall || tpe == Type.Char
+    val alwaysFits = !isWhole(to) || isWhole(from) && from.bits <= to.bits
     if mode == BuildMode.Release || isInLibrary || alwaysFits then converted
     else
       once(value) { v =>
         val fails =
-          if from == Type.Long then
-            Core.Binary(BinaryOp.NotEqual, Core.Convert(Core.Convert(v, core.Type.Int32), core.Type.Int64), v)
+          if isWhole(from) then Core.Binary(BinaryOp.NotEqual, Core.Convert(converting(v), coreType(from)), v)
           else
             // The fraction is dropped, so -2147483648.5 still fits in Int. For Long,
             // no Double lies between the smallest Long and the one below it.
             val wide = Core.Convert(v, core.Type.Float64)
+            val limit = math.pow(2, to.bits - 1)
             val aboveLowest =
-              if to == Type.Int then Core.Binary(BinaryOp.DecimalGreater, wide, Core.Float64Const(Int.MinValue.toDouble - 1))
+              if to != Type.Long then Core.Binary(BinaryOp.DecimalGreater, wide, Core.Float64Const(-limit - 1))
               else Core.Binary(BinaryOp.DecimalGreaterOrEqual, wide, Core.Float64Const(Long.MinValue.toDouble))
-            val limit = if to == Type.Int then Int.MaxValue.toDouble + 1 else Long.MaxValue.toDouble // rounds up to 2^63
             val fits = Core.If(aboveLowest, Core.Binary(BinaryOp.DecimalLess, wide, Core.Float64Const(limit)), Core.BoolConst(false))
             Core.If(fits, Core.BoolConst(false), Core.BoolConst(true)) // also stops for NaN
-        stopIf(fails, tooBig(to), convert.span)(Core.Convert(v, coreType(to)))
+        stopIf(fails, tooBig(to), convert.span)(converting(v))
       }
 
   private def plainOp(op: ArithmeticOp): BinaryOp = op match

@@ -387,6 +387,8 @@ private final class Layouts(program: Program, threads: Threads):
   def typeName(tpe: Type): String = tpe match
     case Type.Unit    => "{}"
     case Type.Bool    => "i1"
+    case Type.Int8    => "i8"
+    case Type.Int16   => "i16"
     case Type.Int32   => "i32"
     case Type.Int64   => "i64"
     case Type.Float32 => "float"
@@ -416,7 +418,8 @@ private final class Layouts(program: Program, threads: Threads):
   /** The size and the alignment in bytes, which are the same on all 64-bit systems that jez runs on. */
   def sizeOf(tpe: Type): (Int, Int) = tpe match
     case Type.Unit                 => (0, 1)
-    case Type.Bool                 => (1, 1)
+    case Type.Bool | Type.Int8     => (1, 1)
+    case Type.Int16                => (2, 2)
     case Type.Int32 | Type.Float32 => (4, 4)
     case Type.Int64 | Type.Float64 => (8, 8)
     case Type.Array(_) | Type.Text | Type.Weak(_) => (8, 8)
@@ -812,7 +815,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       val written = expr(value, locals)
       written.tpe match
         case Type.Bool              => line(s"call void @jez_write_bool(i1 zeroext ${written.text})")
-        case Type.Int32 | Type.Int64 => line(s"call void @jez_write_int64(${convert(written, Type.Int64).typed})")
+        case whole if whole.isWhole => line(s"call void @jez_write_int64(${convert(written, Type.Int64).typed})")
         case Type.Float32           => line(s"call void @jez_write_float32(${written.typed})")
         case Type.Float64           => line(s"call void @jez_write_float64(${written.typed})")
         case other                  => throw IllegalArgumentException(s"$other can't be written")
@@ -1221,7 +1224,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       operations > 0 && op != BinaryOp.WrappingDiv && op != BinaryOp.Rem && isCheap(left, locals, operations - 1) && isCheap(right, locals, operations - 1)
     case _ => false
 
-  private def isNumber(tpe: Type): Boolean = tpe == Type.Bool || tpe == Type.Int32 || tpe == Type.Int64
+  private def isNumber(tpe: Type): Boolean = tpe == Type.Bool || tpe.isWhole
 
   private def binary(op: BinaryOp, left: Value, right: Value): Value =
     val tpe = left.tpe
@@ -1275,8 +1278,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     def by(instruction: String): Value = register(to, s"$instruction ${from.typed} to ${typeName(to)}")
     (from.tpe, to) match
       case (same, _) if same == to          => from
-      case (Type.Int32, Type.Int64)         => by("sext")
-      case (Type.Int64, Type.Int32)         => by("trunc")
+      case (whole, _) if whole.isWhole && to.isWhole => by(if layouts.sizeOf(whole)._1 < layouts.sizeOf(to)._1 then "sext" else "trunc")
       case (Type.Float32, Type.Float64)     => by("fpext")
       case (Type.Float64, Type.Float32)     => by("fptrunc")
       case (whole, _) if whole.isWhole      => by("sitofp")

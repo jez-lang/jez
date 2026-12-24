@@ -7,9 +7,9 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 
 | Part | Works today | Decided, doesn't run yet |
 | --- | --- | --- |
-| [Basics](/jez/language/basics/) | Numbers, `Boolean`, `vl`, `mt`, values outside functions, blocks, `if`, tuples | `Byte` and `Short`, `vl (a, b) = ...` outside functions |
+| [Basics](/jez/language/basics/) | Numbers, also `Byte` and `Short`, `Boolean`, `vl`, `mt`, values outside functions, blocks, `if`, tuples | `vl (a, b) = ...` outside functions |
 | [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, partly applied functions, functions inside functions, `xs: Int*`, `body: => T`, `main` with arguments or a `Result` | Types inside functions |
-| [Records and enums](/jez/language/records-and-enums/) | `copy`, `==`, methods, companions, `match`, `Color.values` | `vl` in a record body |
+| [Records and enums](/jez/language/records-and-enums/) | `copy`, also with paths, annotations for names in files, `==`, methods, companions, `match`, `Color.values` | `vl` in a record body |
 | [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super`, extensions | Adding a trait to a type of the library, standalone objects, `==` in a trait |
 | [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out`, type aliases | Using a `Box[Circle]` as a `Box[Shape]` |
 | [Loops](/jez/language/loops/) | `for`, `while`, ranges, `yield` | |
@@ -17,14 +17,15 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Files and packages](/jez/language/files-and-packages/) | Imports and packages | Importing from a type, or a package itself |
 | [Memory](/jez/language/memory/) | Reference counting, `weak` fields with a class | `weak` fields with a trait |
 | [Arrays](/jez/library/arrays/) | All of it | |
-| [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods, `input` | |
+| [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods, `Bytes`, `input` | |
 | [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, `SortedMap`, `SortedSet`, methods, slices | `xs.lazy`, merging the steps of a chain |
 | [More collections](/jez/library/more-collections/) | `Counter`, `MultiMap`, `BiMap`, `OrderedMap`, `OrderedSet`, `MtDeque`, `MtKeyedQueue`, `MtLruCache`, `MtDisjointSet`, `Span`, `RangeSet`, `RangeMap`, `IntervalIndex`, `BitSet`, `PrefixMap` | |
 | [Graphs](/jez/library/graphs/) | `jez.graph` | |
 | [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, CSV files, work on all processor cores | |
-| [Files](/jez/library/files/) | `File` with `read`, `write` and `close` | |
+| [Files](/jez/library/files/) | `File` with `read`, `write`, `readBytes`, `writeBytes` and `close` | |
+| [JSON](/jez/library/json/) | `toJson`, `Json.read`, `Json.parse`, `as` | Reaching into a `Json` with dots, and changing it |
 | [Concurrency](/jez/library/concurrency/) | `Future`, `await`, time limits, cancelling, `sleep`, `Shared`, `Channel`, `xs.parallel` | |
 | [Dates and time](/jez/library/time/) | `jez.time` | |
 | [Random numbers and math](/jez/library/random-math/) | `jez.math`, `jez.math.precise`, `jez.math.vector`, `jez.random` | |
 
-JSON and HTTP are meant to come later, as separate libraries.
+More for JSON comes next, then YAML, HOCON and Avro, all as packages of the standard library. HTTP follows.

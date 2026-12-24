@@ -26,7 +26,9 @@ final class Clang(command: String = "clang"):
       val shared = options ++ List(
         "-O2",
         "-ffp-contract=on", // what CORE-MATH recommends
-        "-fno-math-errno" // so that a square root is only an instruction
+        "-fno-math-errno", // so that a square root is only an instruction
+        "-ffunction-sections", // each function on its own, so that the linker can leave it out
+        "-fdata-sections"
       )
       val parts = sources.keys.filter(!_.contains("/")).toList.sorted
       // One call compiles its files one after another, so there is a call for each processor core.
@@ -39,7 +41,8 @@ final class Clang(command: String = "clang"):
           "-o",
           executable.toAbsolutePath.toString,
           "program.ll",
-          "runtime.c"
+          "runtime.c",
+          Clang.onlyUsed
         ) ++ parts.map(_.stripSuffix(".c") + ".o") :+ "-lm" // C's math library
         finish(start(folder, "log", shared ++ linking))
       }
@@ -61,6 +64,9 @@ final class Clang(command: String = "clang"):
 object Clang:
   /** The part of every program that is written in C, as one file. */
   private lazy val runtime: Array[Byte] =
-    List("characters.c", "rapidhash.c", "runtime.c", "futures.c", "io.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c").map(read).reduce(_ ++ _)
+    List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "futures.c", "io.c", "bytes.c", "json.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c").map(read).reduce(_ ++ _)
+
+  /** Tells the linker to leave out the functions in C that a program doesn't use. */
+  private val onlyUsed: String = if sys.props("os.name").startsWith("Mac") then "-Wl,-dead_strip" else "-Wl,--gc-sections"
 
   private[llvm] def read(name: String): Array[Byte] = Using.resource(getClass.getResourceAsStream(s"/jez/$name"))(_.readAllBytes())

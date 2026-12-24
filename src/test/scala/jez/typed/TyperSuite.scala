@@ -133,7 +133,6 @@ class TyperSuite extends munit.FunSuite:
 
   // Parts of jez that come later
   testBodyError("vl x = «0L to 5", "a range of Long outside 'for' can't be compiled yet")
-  testError("fn main(): Unit = ()\nfn f(a: «Byte): Int = 1", "the type 'Byte' can't be compiled yet")
   testError("fn main(): Unit = ()\n«object P { fn f(): Int = 1 }", "an object can't be compiled yet")
 
   // Functions inside functions

@@ -126,119 +126,17 @@ void jez_write_identity(const void *data) {
   put(text, 8);
 }
 
-// Writes a positive number the way Scala does, given as `%e` text such as "1.250e+03".
-// Numbers from 0.001 up to 10 million are written out, and others get an exponent.
-static void write_scientific(char *text) {
-  char *exponent_mark = strchr(text, 'e');
-  int exponent = atoi(exponent_mark + 1);
-  *exponent_mark = '\0';
-
-  // Leaves only the digits, without the point and the zeros at the end.
-  char *digits = text + 1;
-  digits[0] = text[0];
-  int count = (int)strlen(digits);
-  while (count > 1 && digits[count - 1] == '0') count--;
-
-  bool plain = exponent >= -3 && exponent < 7;
-  int whole = plain ? exponent + 1 : 1;  // how many digits stand before the point
-  if (whole <= 0) {
-    put_text("0.");
-    for (int i = whole; i < 0; i++) put_char('0');
-    put(digits, (size_t)count);
-  } else {
-    for (int i = 0; i < whole; i++) put_char(i < count ? digits[i] : '0');
-    put_char('.');
-    if (count > whole)
-      put(digits + whole, (size_t)(count - whole));
-    else
-      put_char('0');
-  }
-  if (!plain) {
-    char mark[16];
-    snprintf(mark, sizeof mark, "E%d", exponent);
-    put_text(mark);
-  }
+void jez_write_float64(double value) {
+  char text[26];
+  int length = decimal_to_text(value, text);
+  put(text, (size_t)length);
 }
 
-// Changes "1.25e+03" to "1.26e+03". Returns false if all digits are 9.
-static bool next_digits(char *text) {
-  for (char *digit = strchr(text, 'e') - 1; digit >= text; digit--) {
-    if (*digit >= '0' && *digit < '9') {
-      ++*digit;
-      return true;
-    }
-    if (*digit == '9') *digit = '0';
-  }
-  return false;
+void jez_write_float32(float value) {
+  char text[26];
+  int length = single_to_text(value, text);
+  put(text, (size_t)length);
 }
-
-// Writes a number from 0.001 up to 10 million if it has at most 15 digits. Among
-// those, only one reads back as the number, so this finds the right one. It is much
-// faster than the functions of C, which also make threads wait for each other.
-static bool write_short(double value) {
-  double power = 1;
-  for (int decimals = 1; decimals <= 18; decimals++) {
-    power *= 10;
-    double digits = rint(value * power);
-    if (digits > 1e15) break;
-    if (digits / power != value) continue;
-    uint64_t whole = (uint64_t)digits / (uint64_t)power, rest = (uint64_t)digits % (uint64_t)power;
-    char text[20];
-    text[0] = '.';
-    for (int i = decimals; i > 0; i--) {
-      text[i] = (char)('0' + rest % 10);
-      rest /= 10;
-    }
-    jez_write_int64((int64_t)whole);
-    put(text, (size_t)decimals + 1);
-    return true;
-  }
-  return false;
-}
-
-static bool reads_back(const char *text, double value, bool single) {
-  return single ? strtof(text, NULL) == (float)value : strtod(text, NULL) == value;
-}
-
-// Looks for the fewest digits that read back as the same number. It starts at
-// two digits because Scala does: the smallest double is 4.9E-324.
-static void write_decimal(double value, bool single) {
-  if (isnan(value)) {
-    put_text("NaN");
-    return;
-  }
-  if (signbit(value)) {
-    put_char('-');
-    value = -value;
-  }
-  if (isinf(value)) {
-    put_text("Infinity");
-    return;
-  }
-  if (value == 0) {
-    put_text("0.0");
-    return;
-  }
-  int decimals = 1;
-  if (!single && value >= 0.001 && value < 1e7) {
-    if (write_short(value)) return;
-    decimals = 14;
-  }
-  char text[32];
-  int most = single ? 8 : 16;
-  for (; decimals <= most; decimals++) {
-    snprintf(text, sizeof text, "%.*e", decimals, value);
-    if (reads_back(text, value, single)) break;
-    // Above a power of two, numbers lie further apart than below it. There the
-    // next digits can still read back when the closest ones, just below, don't.
-    if (next_digits(text) && reads_back(text, value, single)) break;
-  }
-  write_scientific(text);
-}
-
-void jez_write_float64(double value) { write_decimal(value, false); }
-
-void jez_write_float32(float value) { write_decimal(value, true); }
 
 // Only one thread can stop the program. Others that try it wait until it has ended.
 static void begin_to_stop(void) {
@@ -911,15 +809,7 @@ static bool is_decimal(const char *at, int32_t length) {
 bool jez_text_is_decimal(const Text *text) { return is_decimal(text->bytes, text->length); }
 
 static double to_decimal(const char *bytes, int32_t length) {
-  char small[64];
-  // C needs a 0 at the end.
-  char *copy = length < (int32_t)sizeof small ? small : malloc((size_t)length + 1);
-  if (copy == NULL) out_of_memory();
-  memcpy(copy, bytes, (size_t)length);
-  copy[length] = 0;
-  double result = strtod(copy, NULL);
-  if (copy != small) free(copy);
-  return result;
+  return text_to_decimal(bytes, length);
 }
 
 double jez_text_to_decimal(const Text *text) { return to_decimal(text->bytes, text->length); }

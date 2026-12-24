@@ -1,0 +1,204 @@
+// The package 'jez.json': values of the program as JSON and back.
+//
+// '_writeJson', '_readJson' and '_readJsonKey' stand for code that the compiler
+// makes for each type, in 'JsonCode.scala'. That code calls most functions here.
+// What reads a value gives 'None' after a mistake, and the reader remembers it.
+
+// What the type parameters below require. The compiler checks it by looking at the type.
+trait _Written
+trait _Readable
+
+extension[T: _Written] (value: T) {
+  // The value as JSON. A field that is 'None' is left out, or written as 'null' with 'nulls = true'.
+  fn toJson(pretty: Boolean = false, nulls: Boolean = false): String = {
+    _json_start()
+    _writeJson[T](value, nulls)
+    vl text = _json_done()
+    if (pretty) _json_pretty(text) else text
+  }
+
+  fn toJsonValue: Json = {
+    _json_start()
+    _writeJson[T](value, true)
+    // This text is right, except that a 'Json' in it can have a key twice.
+    Json.parse(_json_done(), lastWins = true, limits = JsonLimits(depth = 2147483647)).getOrElse(Json.Null)
+  }
+}
+
+// Reads a value that is the whole text.
+fn _readAll[T: _Readable](text: String, strict: Boolean, lastWins: Boolean, limits: JsonLimits): Result[T, JsonError] =
+  _tooLong(text, limits) match {
+    case Some(error) => Err(error)
+    case None => {
+      vl reader = _fullBytes(_json_size())
+      _json_open(reader, text, limits.depth, strict, lastWins)
+      vl value = _readJson[T](reader)
+      vl result = if (_json_finish(reader)) value match {
+        case Some(found) => Ok(found)
+        case None        => Err(_jsonError(reader))
+      } else Err(_jsonError(reader))
+      // The reader has the address of the text, which must live until here.
+      _json_keep_input(text)
+      result
+    }
+  }
+
+// Writing
+
+fn _writeDecimal(value: Double, place: String): Unit = {
+  if (!(value - value == 0.0)) _stopAtDecimal("$value", place)
+  _json_put_decimal(value)
+}
+
+fn _writeSingle(value: Float, place: String): Unit = {
+  if (!(value - value == 0.0f)) _stopAtDecimal("$value", place)
+  _json_put_single(value)
+}
+
+fn _stopAtDecimal(value: String, place: String): Unit =
+  _stop(if (place.isEmpty) "$value can't be written in JSON" else "$place is $value, which can't be written in JSON")
+
+fn _writeBytes(value: Bytes): Unit = _json_put_text(value.toBase64())
+fn _writeJsonValue(value: Json): Unit = value._writeTo()
+
+// Reading
+
+fn _readText(reader: Array[Byte]): String+ = {
+  vl value = _json_text(reader)
+  if (_json_failed(reader)) None else Some(value)
+}
+
+fn _readCharacter(reader: Array[Byte]): Char+ = _character(reader, _json_text(reader))
+fn _readKeyCharacter(reader: Array[Byte]): Char+ = _character(reader, _json_key(reader))
+
+fn _character(reader: Array[Byte], text: String): Char+ =
+  if (_json_failed(reader)) None
+  else if (text.size == 1) Some(text[0])
+  else {
+    _json_fail(reader, "expected one character, found ${text.size}")
+    None
+  }
+
+fn _readBoolean(reader: Array[Byte]): Boolean+ = {
+  vl value = _json_boolean(reader)
+  if (_json_failed(reader)) None else Some(value)
+}
+
+fn _readByte(reader: Array[Byte]): Byte+ = {
+  vl value = _json_whole(reader, 8)
+  if (_json_failed(reader)) None else Some(value.toByte)
+}
+
+fn _readShort(reader: Array[Byte]): Short+ = {
+  vl value = _json_whole(reader, 16)
+  if (_json_failed(reader)) None else Some(value.toShort)
+}
+
+fn _readInt(reader: Array[Byte]): Int+ = {
+  vl value = _json_whole(reader, 32)
+  if (_json_failed(reader)) None else Some(value.toInt)
+}
+
+fn _readLong(reader: Array[Byte]): Long+ = {
+  vl value = _json_whole(reader, 64)
+  if (_json_failed(reader)) None else Some(value)
+}
+
+fn _readDouble(reader: Array[Byte]): Double+ = {
+  vl value = _json_decimal(reader)
+  if (_json_failed(reader)) None else Some(value)
+}
+
+fn _readFloat(reader: Array[Byte]): Float+ = {
+  vl value = _json_single(reader)
+  if (_json_failed(reader)) None else Some(value)
+}
+
+fn _readJsonValue(reader: Array[Byte]): Json+ = {
+  // Keys that are there several times share a text. Only a value with parts can have any.
+  vl first = _json_peek(reader)
+  vl value = _readAny(reader, Array.fill(if (first == 123 || first == 91) 32 else 0, ""))
+  if (_json_failed(reader)) None else Some(value)
+}
+
+fn _readBytes(reader: Array[Byte]): Bytes+ = {
+  vl text = _json_text(reader)
+  if (_json_failed(reader)) None
+  else Bytes.fromBase64(text) match {
+    case Ok(bytes) => Some(bytes)
+    case Err(_) => {
+      _json_fail(reader, "expected bytes as a text in Base64")
+      None
+    }
+  }
+}
+
+fn _readKeyText(reader: Array[Byte]): String+ = {
+  vl value = _json_key(reader)
+  if (_json_failed(reader)) None else Some(value)
+}
+
+fn _readKeyWhole(reader: Array[Byte], bits: Int): Long+ = {
+  vl text = _json_key(reader)
+  if (_json_failed(reader)) None
+  else if (_text_is_whole(text, bits)) Some(_text_to_whole(text))
+  else {
+    _json_fail(reader, "expected a whole number of $bits bits as the key, found \"$text\"")
+    None
+  }
+}
+
+fn _readItems[T](reader: Array[Byte]): Array[T]+ = {
+  mt items = _room[T](0)
+  _json_begin(reader, 91)
+  while (_json_item(reader)) _readJson[T](reader) match {
+    case Some(item) => _push(items, item)
+    case None       => ()
+  }
+  if (_json_failed(reader)) None else Some(_fitting(items))
+}
+
+fn _readMap[K, V](reader: Array[Byte]): Map[K, V]+ = {
+  vl table = _newTable[K, V](0)
+  _json_begin(reader, 123)
+  while (_json_has_key(reader)) _readJsonKey[K](reader) match {
+    case Some(key) => {
+      if (table._find(key) >= 0) _json_twice(reader)
+      _readJson[V](reader) match {
+        case Some(value) => table._put(key, value)
+        case None        => ()
+      }
+    }
+    case None => ()
+  }
+  if (_json_failed(reader)) None else Some(Map(table))
+}
+
+fn _entriesOf[K, V](map: Map[K, V]): Array[(K, V)] = map._fresh
+
+// Whether a tuple of 'size' values has another one.
+fn _hasItem(reader: Array[Byte], size: Int): Boolean =
+  if (_json_item(reader)) true
+  else {
+    _json_fail(reader, "expected a list with $size values, but it has fewer")
+    false
+  }
+
+fn _endItems(reader: Array[Byte], size: Int): Unit =
+  if (_json_item(reader)) _json_fail(reader, "expected a list with $size values, but it has more")
+
+fn _readTag(reader: Array[Byte], key: String): String+ = {
+  vl value = _json_tag(reader, key)
+  if (_json_failed(reader)) None else Some(value)
+}
+
+// Leaves no room for more elements, because an array with a few would take much more memory than it needs.
+fn _fitting[T](items: Array[T]): Array[T] = if (items.size < 8 && items.size > 0) _copy(items) else items
+
+// Written in C, in 'json.c'.
+
+fn _json_put_comma(): Unit = _native
+fn _json_tag(reader: Array[Byte], key: String): String = _native
+fn _json_unknown(reader: Array[Byte]): Unit = _native
+fn _json_twice(reader: Array[Byte]): Unit = _native
+fn _json_missing(reader: Array[Byte], name: String): Unit = _native

@@ -12,12 +12,27 @@ sealed abstract class Type:
     case other           => other
 
   final def isWhole: Boolean = known == Type.Int || known == Type.Long
+
+  /** Whether this type only stores whole numbers. Calculations turn them into `Int`. */
+  final def isSmall: Boolean = known == Type.Byte || known == Type.Short
+
+  /** The size of a type of whole numbers. */
+  final def bits: Int = known match
+    case Type.Byte => 8
+    case Type.Short => 16
+    case Type.Long => 64
+    case _         => 32
+
+  /** Whether calculations have results of this type. */
   final def isNumber: Boolean = isWhole || known == Type.Float || known == Type.Double
 
   final def isDecimal: Boolean = isNumber && !isWhole
 
+  /** Whether this is a type of numbers, which can be converted to the others. */
+  final def isNumeric: Boolean = isNumber || isSmall
+
   /** Whether `<` and the like work on values of this type. */
-  final def isOrdered: Boolean = isNumber || known == Type.Char || known == Type.String
+  final def isOrdered: Boolean = isNumeric || known == Type.Char || known == Type.String
 
   final def replace(params: Map[TypeParam, Type]): Type = known match
     case param: Type.Param            => params.getOrElse(param.param, param)
@@ -47,6 +62,8 @@ sealed abstract class Type:
 
 object Type:
   sealed abstract class Basic(val name: String) extends Type
+  case object Byte extends Basic("Byte")
+  case object Short extends Basic("Short")
   case object Int extends Basic("Int")
   case object Long extends Basic("Long")
   case object Float extends Basic("Float")
@@ -55,6 +72,9 @@ object Type:
   case object Unit extends Basic("Unit")
   case object Char extends Basic("Char")
   case object String extends Basic("String")
+
+  /** `Bytes` is only another name for this. */
+  def bytes: Type = Data(DataType.Vector, List(Byte))
 
   def array(element: Type): Type = Data(DataType.Array, List(element))
   val range: Type = Data(DataType.Range, Nil)
@@ -124,6 +144,9 @@ final class DataType(
     val origin: String = ""
 ):
   var cases: List[DataCase] = Nil
+
+  /** The key that tells the cases of an enum apart in a file. */
+  var tag: String = "type"
   var methods: Map[String, Signature] = Map.empty
   var companion: Map[String, Signature] = Map.empty
 
@@ -245,16 +268,19 @@ object DataType:
   val Character: DataType = library("_Character", DataKind.Record)
   val Whole: DataType = library("_Whole", DataKind.Record)
 
+  /** The methods of a `Vector[Byte]`, which is also called `Bytes`. */
+  val Bytes: DataType = library("_Bytes", DataKind.Record)
+
   /** The traits that stand for basic types in 'jez.math'. */
   val Number: DataType = library("_Number", DataKind.Trait)
   val Integer: DataType = library("_Integer", DataKind.Trait)
   val Decimal: DataType = library("_Decimal", DataKind.Trait)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Future, Shared, Channel, Text, Character, Whole, Number, Integer, Decimal
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Future, Shared, Channel, Text, Character, Whole, Bytes, Number, Integer, Decimal
   )
 
-  private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, SortedMap, SortedSet, Items, Text, Character, Whole)
+  private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, SortedMap, SortedSet, Items, Text, Character, Whole, Bytes)
 
   /** The collections that methods such as `map` can give. */
   val creatable = scala.collection.immutable.Set(Array, Dataset, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet)
@@ -303,6 +329,7 @@ final class Constructor:
 /** `params` is empty for a case without parentheses. */
 final class DataCase(val definition: DataType, val name: String, val index: Int, val params: Option[List[Parameter]]):
   def parameters: List[Parameter] = params.getOrElse(Nil)
+  var naming: Naming = Naming(name)
 
   /** How the case is written outside its enum. */
   def fullName: String = if definition.isEnum && !definition.isLibrary then s"${definition.name}.$name" else name
@@ -316,6 +343,9 @@ final class DataCase(val definition: DataType, val name: String, val index: Int,
   */
 final class Parameter(val variable: Variable, val hasDefault: Boolean, val kind: ParamKind = ParamKind.Single):
   def name: String = variable.name
+
+  /** Annotations of a field change this. */
+  var naming: Naming = Naming(name)
 
   /** Filled in once all definitions are known. */
   var default: Option[Expr] = None

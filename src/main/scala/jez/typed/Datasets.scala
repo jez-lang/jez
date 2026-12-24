@@ -496,6 +496,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         else if tpe == Type.Unit then bodies.invalid("this has no value", args.head.span)
         else
           name match
+            case "sum" | "avg" if tpe.isSmall                 => wrong("only stores numbers. Add '.toInt' to it")
             case "sum" | "avg" if !tpe.isNumber               => wrong("is not a number")
             case "min" | "max" if !bodies.isOrdered(tpe)      => wrong(s"doesn't extend Ordered[${tpe.show}]")
             case "sum"                                        => added(code)
@@ -528,13 +529,15 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         val Type.Data(definition, args) = element.known: @unchecked
         val record = definition.cases.head
         val places = Variable("places", Type.array(Type.Int), mutable = false)
-        val fields = record.parameters.zip(record.fieldTypes(args)).zipWithIndex.map { case ((field, tpe), index) =>
+        // A field with '@skip' gets its default value.
+        val read = record.parameters.zip(record.fieldTypes(args)).filterNot(_._1.naming.isSkipped)
+        val fields = read.zipWithIndex.map { case ((field, tpe), index) =>
           val place = Expr.Builtin(Operation.Get, List(Expr.Read(places), Expr.WholeNumber(index, Type.Int)), Type.Int)
           field -> readField(tpe, place, call.span)
         }
         for case (field, None) <- fields do
           errors.report(s"'readCsv' can't read the field '${field.name}' of ${element.show}. It can read numbers, Boolean, Char, String and optional ones of these", call.span)
-        if fields.exists(_._2.isEmpty) || record.parameters.isEmpty || written.exists(_.value == Expr.Invalid) then Expr.Invalid
+        if fields.exists(_._2.isEmpty) || read.isEmpty || written.exists(_.value == Expr.Invalid) then Expr.Invalid
         else
           def texts(values: List[String]) = Expr.MakeArray(Type.String, values.map(Expr.Text(_)))
           def described(tpe: Type): String = tpe.known match
@@ -542,7 +545,9 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
             case Type.Int                                => "an Int"
             case other                                   => s"a ${other.show}"
           val make = Expr.Lambda(List(places), Expr.Create(record, args, fields.map((field, value) => Argument(field, value.get))))
-          val others = List(texts(record.parameters.map(_.name)), texts(record.fieldTypes(args).map(described)), make)
+          val names = read.map(_._1.naming)
+          val aliases = Expr.MakeArray(Type.array(Type.String), names.map(one => texts(one.aliases)))
+          val others = List(texts(names.map(_.name)), aliases, texts(read.map((_, tpe) => described(tpe))), make)
           Expr.Call(function, List(element), None, written ++ function.parameters.drop(options.length).zip(others).map(Argument(_, _)), isExact = false)(call.span)
       case Some(List(element)) =>
         if element.known == Type.Unknown then Expr.Invalid else bodies.invalid(s"'readCsv' needs a record for the rows, but ${element.show} isn't one", call.span)
@@ -555,10 +560,12 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     def bits(count: Int) = Expr.WholeNumber(count, Type.Int)
     tpe.known match
       case Type.String  => Some(read("_csv_text"))
+      case Type.Byte    => Some(Expr.Convert(read("_csv_whole", bits(8)), Type.Byte)(span))
+      case Type.Short   => Some(Expr.Convert(read("_csv_whole", bits(16)), Type.Short)(span))
       case Type.Int     => Some(Expr.Convert(read("_csv_whole", bits(32)), Type.Int)(span))
       case Type.Long    => Some(read("_csv_whole", bits(64)))
       case Type.Double  => Some(read("_csv_decimal"))
-      case Type.Float   => Some(Expr.Convert(read("_csv_decimal"), Type.Float)(span))
+      case Type.Float   => Some(read("_csv_single"))
       case Type.Boolean => Some(read("_csv_boolean"))
       case Type.Char    => Some(read("_csv_character"))
       case Type.Data(DataType.Option, List(value)) if value.known != Type.Unknown && !value.known.isInstanceOf[Type.Data] =>

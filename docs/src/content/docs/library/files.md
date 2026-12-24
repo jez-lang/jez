@@ -37,6 +37,8 @@ Err(can't read 'missing.txt': No such file or directory)
 
 `read()` gives the whole text. The file has to be in UTF-8. To read a table, use [`Dataset.readCsv`](/jez/library/datasets/).
 
+`readBytes()` accepts any file, such as an image, and gives its [`Bytes`](/jez/library/strings/#bytes).
+
 ## Writing
 
 The first `write` creates the file, or replaces what is in it. Further ones on the same `File` add to it. After `close()`, the next `write` starts over:
@@ -61,6 +63,21 @@ line 1
 line 2
 line 3
 Ok(new)
+```
+
+`writeBytes` does the same with `Bytes`:
+
+```jez
+import jez.io.File
+
+fn main(): Unit = {
+  File("data.bin").writeBytes(Bytes(1, 2, 0xFF))
+  print(File("data.bin").readBytes())
+}
+```
+
+```text title="Output"
+Ok(Vector(1, 2, -1))
 ```
 
 You don't have to call `close()`. A file is never left open: once `write` gives `Ok`, the system has the text, even if the program stops right after it.

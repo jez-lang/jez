@@ -1,0 +1,196 @@
+// The package 'jez.json'.
+
+enum Json {
+  case Null
+  case Bool(value: Boolean)
+  case Whole(value: Long)
+  case Decimal(value: Double)
+  case Number(digits: String)
+  case Text(value: String)
+  case List(items: Vector[Json])
+  case Object(fields: Vector[(String, Json)])
+
+  object {
+    fn parse(text: String, lastWins: Boolean = false, limits: JsonLimits = JsonLimits()): Result[Json, JsonError] = {
+      _tooLong(text, limits) match {
+        case Some(error) => Err(error)
+        case None => {
+          vl reader = _fullBytes(_json_size())
+          _json_open(reader, text, limits.depth, false, lastWins)
+          vl value = _readAny(reader, Array.fill(256, ""))
+          vl result = if (_json_finish(reader)) Ok(value) else Err(_jsonError(reader))
+          // The reader has the address of the text, which must live until here.
+          _json_keep_input(text)
+          result
+        }
+      }
+    }
+
+    // Reads a value of any type that has a form in JSON. An unknown field is a mistake if 'strict' is true.
+    fn read[T: _Readable](
+      text: String,
+      strict: Boolean = false,
+      lastWins: Boolean = false,
+      limits: JsonLimits = JsonLimits()
+    ): Result[T, JsonError] = _readAll[T](text, strict, lastWins, limits)
+  }
+
+  // The same as 'Json.read' for a value that has been parsed already.
+  fn as[T: _Readable](strict: Boolean = false): Result[T, JsonError] =
+    // The place in this text would help nobody.
+    _readAll[T](this.toJson(), strict, true, JsonLimits(depth = 2147483647)).mapErr(error => JsonError(error.reason, error.path, 0, 0))
+
+  fn _writeTo(): Unit = this match {
+    case Null => _json_put_raw("null")
+    case Bool(value) => _json_put_raw(if (value) "true" else "false")
+    case Whole(value) => _json_put_whole(value)
+    case Decimal(value) =>
+      if (value - value != 0.0) _stop("a JSON number must be finite") else _json_put_decimal(value)
+    case Number(digits) => _json_put_raw(digits)
+    case Text(value) => _json_put_text(value)
+    case List(items) => {
+      _json_put_raw("[")
+      for (i : 0 until items.size) {
+        if (i > 0) _json_put_raw(",")
+        _get(items._toArray, i)._writeTo()
+      }
+      _json_put_raw("]")
+    }
+    case Object(fields) => {
+      _json_put_raw("{")
+      for (i : 0 until fields.size) {
+        vl (key, value) = _get(fields._toArray, i)
+        _json_put_member(key, i > 0)
+        value._writeTo()
+      }
+      _json_put_raw("}")
+    }
+  }
+}
+
+record JsonLimits(depth: Int = 128, bytes: Int = 2147483647)
+
+// The line is 0 if there was no text, only a 'Json'.
+record JsonError(reason: String, path: String, line: Int, column: Int) extends Error {
+  fn message: String = {
+    vl place = if (path.isEmpty) reason else "$path: $reason"
+    if (line == 0) place else "$place (line $line, column $column)"
+  }
+}
+
+fn _tooLong(text: String, limits: JsonLimits): JsonError+ = {
+  vl bytes = _text_bytes(text)
+  if (bytes > limits.bytes) Some(JsonError("the text has $bytes bytes, and ${limits.bytes} are allowed", "", 1, 1)) else None
+}
+
+fn _jsonError(r: Array[Byte]): JsonError =
+  JsonError(_json_reason(r), _json_path(r), _json_line(r), _json_column(r))
+
+fn _readAny(r: Array[Byte], seen: Array[String]): Json = _json_peek(r) match {
+  case 123 => _readObject(r, seen)
+  case 91 => _readList(r, seen)
+  case 34 => Json.Text(_json_text(r))
+  case 116 | 102 => Json.Bool(_json_boolean(r))
+  case 110 =>
+    _json_null(r)
+    Json.Null
+  case _ => _json_number(r) match {
+    case 1 => Json.Whole(_json_last_whole(r))
+    case 2 => Json.Decimal(_json_last_decimal(r))
+    case 3 => Json.Number(_json_last_digits(r))
+    case _ => Json.Null
+  }
+}
+
+private fn _readList(r: Array[Byte], seen: Array[String]): Json = {
+  mt items = _room[Json](2)
+  if (_json_begin(r, 91)) while (_json_item(r)) _push(items, _readAny(r, seen))
+  Json.List(Vector(if (_json_item_capacity(items) == items.size) items else _copy(items)))
+}
+
+private fn _readObject(r: Array[Byte], seen: Array[String]): Json = {
+  mt fields = _room[(String, Json)](4)
+  mt hashes = 0L
+  mt table: _Table[String, Int]+ = None
+  if (_json_begin(r, 123)) while (_json_has_key(r)) {
+    vl key = _json_shared_key(r, seen)
+    if (!_json_failed(r)) {
+      vl hash = _json_key_hash(r)
+      vl bits = (1L << (hash & 63)) | (1L << ((hash >>> 6) & 63))
+      mt index = -1
+      table match {
+        case Some(lookup) =>
+          vl slot = lookup._slotOf(key, hash)
+          if (slot < 0) lookup._appendNew(key, hash, fields.size)
+          else index = _get(lookup._values, _entryAt(lookup._groups, slot))
+        case None =>
+          if ((hashes & bits) == bits) {
+            mt i = 0
+            while (i < fields.size && index < 0) {
+              if (_get(fields, i)[0] == key) index = i
+              i += 1
+            }
+          }
+          hashes = hashes | bits
+      }
+      if (index >= 0) {
+        _json_twice(r)
+        vl value = _readAny(r, seen)
+        _set(fields, index, (_get(fields, index)[0], value))
+      } else {
+        _push(fields, (key, _readAny(r, seen)))
+        if (fields.size == 32) {
+          vl lookup = _newTable[String, Int](64)
+          for (i : 0 until fields.size) {
+            vl name = _get(fields, i)[0]
+            lookup._appendNew(name, _hash(name), i)
+          }
+          table = Some(lookup)
+        }
+      }
+    }
+  }
+  Json.Object(Vector(if (_json_field_capacity(fields) == fields.size) fields else _copy(fields)))
+}
+
+fn _json_size(): Int = _native
+fn _json_open(r: Array[Byte], text: String, depth: Int, strict: Boolean, lastWins: Boolean): Unit = _native
+fn _json_peek(r: Array[Byte]): Int = _native
+fn _json_begin(r: Array[Byte], opening: Int): Boolean = _native
+fn _json_item(r: Array[Byte]): Boolean = _native
+fn _json_field(r: Array[Byte], names: String, expected: Int): Int = _native
+fn _json_has_key(r: Array[Byte]): Boolean = _native
+fn _json_key(r: Array[Byte]): String = _native
+fn _json_shared_key(r: Array[Byte], seen: Array[String]): String = _native
+fn _json_null(r: Array[Byte]): Boolean = _native
+fn _json_boolean(r: Array[Byte]): Boolean = _native
+fn _json_text(r: Array[Byte]): String = _native
+fn _json_whole(r: Array[Byte], bits: Int): Long = _native
+fn _json_decimal(r: Array[Byte]): Double = _native
+fn _json_single(r: Array[Byte]): Float = _native
+fn _json_number(r: Array[Byte]): Int = _native
+fn _json_last_whole(r: Array[Byte]): Long = _native
+fn _json_last_decimal(r: Array[Byte]): Double = _native
+fn _json_last_digits(r: Array[Byte]): String = _native
+fn _json_skip(r: Array[Byte]): Unit = _native
+fn _json_fail(r: Array[Byte], reason: String): Unit = _native
+fn _json_finish(r: Array[Byte]): Boolean = _native
+fn _json_failed(r: Array[Byte]): Boolean = _native
+fn _json_reason(r: Array[Byte]): String = _native
+fn _json_path(r: Array[Byte]): String = _native
+fn _json_line(r: Array[Byte]): Int = _native
+fn _json_column(r: Array[Byte]): Int = _native
+fn _json_put_raw(text: String): Unit = _native
+fn _json_put_text(text: String): Unit = _native
+fn _json_put_whole(value: Long): Unit = _native
+fn _json_put_decimal(value: Double): Unit = _native
+fn _json_put_single(value: Float): Unit = _native
+fn _json_pretty(text: String): String = _native
+
+fn _json_key_hash(r: Array[Byte]): Int = _native
+fn _json_put_member(key: String, comma: Boolean): Unit = _native
+fn _json_start(): Unit = _native
+fn _json_done(): String = _native
+fn _json_item_capacity(items: Array[Json]): Int = _native
+fn _json_field_capacity(fields: Array[(String, Json)]): Int = _native
+fn _json_keep_input(text: String): Unit = _native

@@ -135,16 +135,12 @@ object Typer:
     var meaning: Option[(List[TypeParam], Type)] = None
 
   private val basicTypes =
-    List(Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap
-
-  /** Decided for jez, but without code to run them yet. */
-  private val laterTypes = Set("Byte", "Short")
-  private[typed] val laterNames = laterTypes
+    List(Type.Byte, Type.Short, Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap + ("Bytes" -> Type.bytes)
 
   /** The type parameters that can be named at some place. */
   private[typed] type TypeNames = Map[String, TypeParam]
 
-  private final case class CaseSource(name: String, params: Option[List[syntax.Param]], span: Span)
+  private final case class CaseSource(name: String, params: Option[List[syntax.Param]], span: Span, annotations: List[syntax.Annotation] = Nil)
 
   /** A type definition, with what the source says about it. */
   private final case class DataSource(
@@ -153,7 +149,8 @@ object Typer:
       cases: List[CaseSource],
       parents: List[syntax.Type],
       members: List[syntax.Statement],
-      span: Span
+      span: Span,
+      annotations: List[syntax.Annotation]
   )
 
 /** Finds the definitions of a file, and leaves the code in them to `Bodies`. */
@@ -487,19 +484,20 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
         typeParams: List[syntax.TypeParam],
         cases: List[CaseSource],
         parents: List[syntax.Type],
-        members: List[syntax.Statement]
+        members: List[syntax.Statement],
+        annotations: List[syntax.Annotation] = Nil
     ) =
       val known = if isLibrary && isMain then DataType.known.find(_.name == name) else None
-      Some(DataSource(known.getOrElse(DataType(name, openTypeParams(typeParams), kind, isLibrary, origin)), typeParams, cases, parents, members, statement.span))
+      Some(DataSource(known.getOrElse(DataType(name, openTypeParams(typeParams), kind, isLibrary, origin)), typeParams, cases, parents, members, statement.span, annotations))
 
     statement match
-      case Definition.Record(_, name, typeParams, params, parents, members) =>
-        source(DataKind.Record, name, typeParams, List(CaseSource(name, Some(params), statement.span)), parents, members)
+      case Definition.Record(_, name, typeParams, params, parents, members, annotations) =>
+        source(DataKind.Record, name, typeParams, List(CaseSource(name, Some(params), statement.span)), parents, members, annotations)
       case Definition.Class(_, name, typeParams, params, parents, members) =>
         source(DataKind.Class, name, typeParams, List(CaseSource(name, Some(params), statement.span)), parents, members)
-      case Definition.Enum(_, name, typeParams, parents, members) =>
-        val cases = members.collect { case one: Definition.EnumCase => CaseSource(one.name, one.params, one.span) }
-        source(DataKind.Enum, name, typeParams, cases, parents, members)
+      case Definition.Enum(_, name, typeParams, parents, members, annotations) =>
+        val cases = members.collect { case one: Definition.EnumCase => CaseSource(one.name, one.params, one.span, one.annotations) }
+        source(DataKind.Enum, name, typeParams, cases, parents, members, annotations)
       case Definition.Trait(_, name, typeParams, parents, members) =>
         source(DataKind.Trait, name, typeParams, Nil, parents, members)
       case _ => None
@@ -550,8 +548,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
             numbers(arg.isDecimal, "a Double or a Float").map(_ + (if arg.isWhole then ". Convert it with '.toDouble'" else ""))
           case _ => None
         val isForNumbers = Set(DataType.Number, DataType.Integer, DataType.Decimal)(written.definition)
-        for problem <- numberProblem do errors.report(problem, span)
-        if !isBasic && !isForNumbers && !Members.as(arg, written.definition).exists(Inference(errors).same(_, needed)) then
+        val isForJson = JsonCode.needs(written.definition).isDefined
+        for problem <- numberProblem.orElse(JsonCode.message(written.definition, arg)) do errors.report(problem, span)
+        if !isBasic && !isForNumbers && !isForJson && !Members.as(arg, written.definition).exists(Inference(errors).same(_, needed)) then
           errors.report(s"${arg.show} doesn't extend ${needed.show}, which '${param.name}' requires", span)
     }
 
@@ -575,6 +574,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     data.cases = source.cases.zipWithIndex.map { (one, index) =>
       DataCase(data, one.name, index, one.params.map(parameters(_, typeNames, scopeFor(Place.File, typeNames))))
     }
+    Annotations(errors).read(data, source.annotations, data.cases.zip(source.cases).map((made, one) => (made, one.annotations, one.params.getOrElse(Nil))))
     if data.isClass then
       for one <- source.cases; param <- one.params.getOrElse(Nil) if param.kind == ParamKind.OnDemand do
         errors.report("a class parameter can't be evaluated only when used", param.span)
@@ -935,8 +935,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
           if args.nonEmpty then errors.report(s"'$name' takes no type arguments", tpe.span)
           basic
         case None =>
-          if laterTypes(name) then errors.notYet(s"the type '$name'", tpe.span)
-          else undefined(path.head, s"there is no type '$name'", tpe.span)
+          undefined(path.head, s"there is no type '$name'", tpe.span)
           Type.Unknown
     case syntax.Type.Tuple(elements) if elements.length > DataType.largestTuple =>
       errors.report(s"a tuple can't have more than ${DataType.largestTuple} values", tpe.span)

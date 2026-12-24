@@ -188,7 +188,7 @@ can't read 'people.csv': No such file or directory
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `delimiter` | `","` | What stands between two values |
-| `header` | `true` | The first line has the names of the columns. They are matched with the names of the fields, in any order. With `false`, the columns are in the order of the fields. |
+| `header` | `true` | The first line has the names of the columns. They are matched with the names of the fields, in any order. [Annotations](/jez/language/records-and-enums/#names-in-files) can give a field another name. With `false`, the columns are in the order of the fields. |
 | `nullValue` | `""` | The text that stands for a missing value |
 | `ignoreInvalidRows` | `false` | Leave out rows that don't fit the record, instead of giving an `Err` |
 

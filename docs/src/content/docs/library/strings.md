@@ -163,6 +163,33 @@ JEZ
 Vector(97, 98, 99)
 ```
 
+## Bytes
+
+`Bytes` is another name for `Vector[Byte]`, so all methods of a [`Vector`](/jez/library/collections/) work. Each byte takes one byte of memory. A few methods are only for bytes:
+
+```jez
+vl bytes = "Zoë".toBytes
+print(bytes)
+print(bytes.toText)
+print(bytes.toHex)
+print(bytes.toBase64())
+print(Bytes(1, 0xFF).toText.mapErr(_.message))
+```
+
+```text title="Output"
+Vector(90, 111, -61, -85)
+Ok(Zoë)
+5a6fc3ab
+Wm/Dqw==
+Err(these bytes are not text in UTF-8)
+```
+
+- `toText` gives a [`Result`](/jez/language/errors/), because not all bytes are text in UTF-8.
+- `toBase64(forUrl = true)` uses `-` and `_`, and leaves out `=` at the end, so the result can stand in an address.
+- `Bytes.fromHex` and `Bytes.fromBase64` go the other way and give a `Result` too. `fromBase64` reads both forms.
+
+[`File`](/jez/library/files/) reads and writes bytes.
+
 ## Input
 
 `input` shows a question and reads a line. It gives a `String+`, which is `None` when the input has ended.

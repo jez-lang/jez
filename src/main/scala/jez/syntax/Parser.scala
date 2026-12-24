@@ -158,9 +158,10 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     skipSemicolons()
     while !isSymbol("}") && kind != TokenKind.End do
       val start = current.span
-      if place == Place.InEnum && isKeyword("case") then result ++= enumCases()
+      val annotations = readAnnotations()
+      if place == Place.InEnum && isKeyword("case") then result ++= enumCases(annotations)
       else
-        val definition = member(place)
+        val definition = member(place, annotations)
         if definition.isInstanceOf[Definition.Companion] then
           companions += 1
           if companions > 1 then fail("a type can have only one companion 'object'", start)
@@ -188,8 +189,27 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
   private def optionalBody(place: Place): List[Statement] =
     if continues("{") then body(place) else Nil
 
-  private def member(place: Place): Statement =
-    val start = here
+  /** Reads the annotations in front of something, such as `@name("e-mail")`. */
+  private def readAnnotations(): List[Annotation] =
+    val result = List.newBuilder[Annotation]
+    while isSymbol("@") do
+      val start = here
+      advance()
+      val annotationName = name("the name of an annotation")
+      val args = if sameLine && accept(Symbol("(")) then commaSeparated(")")(argument()) else Nil
+      result += node(start)(Annotation(annotationName, args))
+    result.result()
+
+  private def rejectAnnotations(annotations: List[Annotation], what: String): Unit =
+    for first <- annotations.headOption do
+      fail(s"an annotation can't stand before $what, only before a record, an enum, a field or a case", first.span)
+
+  private def member(place: Place, annotations: List[Annotation] = Nil): Statement =
+    if !isKeyword("record") && !isKeyword("enum") && !isKeyword("private") then
+      if kind == TokenKind.End || isSymbol("}") then
+        for last <- annotations.lastOption do fail("an annotation needs a record, an enum, a field or a case after it", last.span)
+      rejectAnnotations(annotations, kind.describe)
+    val start = annotations.headOption.fold(here)(_.span.start)
     val modifiers = readModifiers(place)
     val keyword = current.span
     def allowed(places: Place*)(what: String): Unit =
@@ -218,12 +238,13 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
         if text == "extension" && modifiers.nonEmpty then
           undecided("an extension with a modifier", Span(start, keyword.end))
         advance()
+        if text != "record" && text != "enum" then rejectAnnotations(annotations, s"'$text'")
         text match
           case "type"      => alias(start, modifiers)
-          case "record"    => record(start, modifiers)
+          case "record"    => record(start, modifiers, annotations)
           case "class"     => classDefinition(start, modifiers)
           case "trait"     => traitDefinition(start, modifiers)
-          case "enum"      => enumDefinition(start, modifiers)
+          case "enum"      => enumDefinition(start, modifiers, annotations)
           case "object"    => objectDefinition(start, modifiers)
           case "extension" => extensionDefinition(start)
       case Keyword("case") if peek(1) == Keyword("class") =>
@@ -376,6 +397,8 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
 
   private def param(what: String): Param =
     val start = here
+    val annotations = readAnnotations()
+    if what != "a record field" && what != "an enum field" then rejectAnnotations(annotations, what)
     val field = paramField(what)
     val paramName = name("a parameter name")
     expect(":", s"and the type of '$paramName'")
@@ -393,7 +416,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
       if onDemand then ParamKind.OnDemand
       else if repeated then ParamKind.Repeated
       else ParamKind.Single
-    node(start)(Param(paramName, tpe, default, paramKind, field))
+    node(start)(Param(paramName, tpe, default, paramKind, field, annotations))
 
   private def paramField(what: String): Option[Field] =
     val first = current
@@ -452,14 +475,14 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     val tpe = typeExpr()
     node(start)(Definition.Alias(modifiers, aliasName, types, tpe))
 
-  private def record(start: Int, modifiers: Set[Modifier]): Definition =
+  private def record(start: Int, modifiers: Set[Modifier], annotations: List[Annotation]): Definition =
     val recordName = name("a name for the record")
     val types = typeParams()
     expect("(", "and the fields of the record")
     val params = functionParams("a record field")
     val traits = parents()
     val members = optionalBody(Place.InRecord)
-    node(start)(Definition.Record(modifiers, recordName, types, params, traits, members))
+    node(start)(Definition.Record(modifiers, recordName, types, params, traits, members, annotations))
 
   private def classDefinition(start: Int, modifiers: Set[Modifier]): Definition =
     val className = name("a name for the class")
@@ -478,7 +501,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     val members = optionalBody(Place.InTrait)
     node(start)(Definition.Trait(modifiers, traitName, types, traits, members))
 
-  private def enumDefinition(start: Int, modifiers: Set[Modifier]): Definition =
+  private def enumDefinition(start: Int, modifiers: Set[Modifier], annotations: List[Annotation]): Definition =
     val nameSpan = current.span
     val enumName = name("a name for the enum")
     val types = typeParams()
@@ -486,11 +509,11 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     val traits = parents()
     val members = body(Place.InEnum)
     if !members.exists(_.isInstanceOf[Definition.EnumCase]) then fail(s"'$enumName' needs at least one 'case'", nameSpan)
-    node(start)(Definition.Enum(modifiers, enumName, types, traits, members))
+    node(start)(Definition.Enum(modifiers, enumName, types, traits, members, annotations))
 
   /** Reads `case Circle(r: Double)`, or `case Red, Green`, which gives a node for each name. */
-  private def enumCases(): List[Definition] =
-    val start = here
+  private def enumCases(annotations: List[Annotation]): List[Definition] =
+    val start = annotations.headOption.fold(here)(_.span.start)
     advance()
     val cases = List.newBuilder[Definition]
     var caseStart = start
@@ -504,8 +527,10 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
       if sameLine && isKeyword("extends") then undecided("a 'case' with 'extends'", current.span)
       if params.isDefined && (continues(",") || caseStart != start) then
         fail("a 'case' with fields needs its own line and its own 'case'", Span(nameStart, previousEnd))
-      cases += node(caseStart)(Definition.EnumCase(caseName, params))
+      cases += node(caseStart)(Definition.EnumCase(caseName, params, annotations))
+      val comma = current.span
       val more = sameLine && accept(Symbol(","))
+      if more && annotations.nonEmpty then fail("a 'case' with an annotation needs its own line and its own 'case'", comma)
       caseStart = here
       more
     do ()
@@ -869,12 +894,17 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
 
   private def argument(): Argument =
     val start = here
-    val argumentName = (kind, peek(1)) match
-      case (Identifier(name), Symbol("=")) =>
-        advance()
-        advance()
-        Some(name)
-      case _ => None
+    def path(from: Int): List[String] = (peek(from), peek(from + 1)) match
+      case (Identifier(name), Symbol("=")) => List(name)
+      case (Identifier(name), Symbol(".")) => path(from + 2) match
+          case Nil   => Nil
+          case names => name :: names
+      case _ => Nil
+    val names = path(0)
+    for _ <- names do
+      advance()
+      advance()
+    val argumentName = Option.when(names.nonEmpty)(names.mkString("."))
     val argumentValue = expr()
     val spread = accept(Symbol("*"))
     node(start)(Argument(argumentName, argumentValue, spread))
@@ -1008,6 +1038,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     result.result()
 
   private def blockStatement(): Statement = kind match
+    case Symbol("@")          => member(Place.InFunction, readAnnotations())
     case Keyword("vl" | "mt") => value(here, Set.empty)
     case Keyword("import")    => importStatement()
     case Keyword("case")      => unexpected("a statement")

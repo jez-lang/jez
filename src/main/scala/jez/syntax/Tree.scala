@@ -12,10 +12,10 @@ final case class SourceFile(statements: List[Statement])(using val span: Span) e
   lazy val definitions: Map[String, Boolean] =
     val found = statements.collect {
       case Definition.Function(modifiers, name, _, _, _, _) if name != "main" => name -> modifiers
-      case Definition.Record(modifiers, name, _, _, _, _)                     => name -> modifiers
+      case Definition.Record(modifiers, name, _, _, _, _, _)                   => name -> modifiers
       case Definition.Class(modifiers, name, _, _, _, _)                      => name -> modifiers
       case Definition.Trait(modifiers, name, _, _, _)                         => name -> modifiers
-      case Definition.Enum(modifiers, name, _, _, _)                          => name -> modifiers
+      case Definition.Enum(modifiers, name, _, _, _, _)                        => name -> modifiers
       case Definition.Alias(modifiers, name, _, _)                            => name -> modifiers
       case Definition.Object(modifiers, name, _, _)                           => name -> modifiers
       case Definition.Value(modifiers, _, Pattern.Bind(name), _, _) if name != "main" => name -> modifiers
@@ -70,7 +70,8 @@ enum Definition extends Statement:
       typeParams: List[TypeParam],
       params: List[Param],
       parents: List[Type],
-      members: List[Statement]
+      members: List[Statement],
+      annotations: List[Annotation] = Nil
   )(using val span: Span)
   case Class(
       modifiers: Set[Modifier],
@@ -94,11 +95,12 @@ enum Definition extends Statement:
       name: String,
       typeParams: List[TypeParam],
       parents: List[Type],
-      members: List[Statement]
+      members: List[Statement],
+      annotations: List[Annotation] = Nil
   )(using val span: Span)
 
   /** One branch of an enum. `params` is empty in `case Red`, and holds an empty list in `case Red()`. */
-  case EnumCase(name: String, params: Option[List[Param]])(using val span: Span)
+  case EnumCase(name: String, params: Option[List[Param]], annotations: List[Annotation] = Nil)(using val span: Span)
 
   /** A standalone `object Name`. */
   case Object(modifiers: Set[Modifier], name: String, parents: List[Type], members: List[Statement])(using val span: Span)
@@ -112,9 +114,18 @@ enum Variance:
 
 final case class TypeParam(name: String, variance: Variance, requirement: Option[Type])(using val span: Span) extends Node
 
-final case class Param(name: String, tpe: Type, default: Option[Expr], kind: ParamKind, field: Option[Field])(using
-    val span: Span
-) extends Node
+final case class Param(
+    name: String,
+    tpe: Type,
+    default: Option[Expr],
+    kind: ParamKind,
+    field: Option[Field],
+    annotations: List[Annotation] = Nil
+)(using val span: Span)
+    extends Node
+
+/** `@name("e-mail")` before a record, an enum, a field or a case. */
+final case class Annotation(name: String, args: List[Argument])(using val span: Span) extends Node
 
 enum ParamKind:
   case Single
@@ -213,7 +224,9 @@ enum TextPiece:
   case Characters(value: String)
   case Value(expr: Expr)
 
-/** `spread` is true for `values*`, which passes each element as an argument. */
+/** `spread` is true for `values*`, which passes each element as an argument.
+  * An argument of `copy` can have a path as its name, such as `address.city`.
+  */
 final case class Argument(name: Option[String], value: Expr, spread: Boolean)(using val span: Span) extends Node
 
 /** `name` is empty for `_`. */

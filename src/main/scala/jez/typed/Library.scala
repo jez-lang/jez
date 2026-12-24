@@ -23,6 +23,9 @@ final class Library private (core: LibraryFile):
 
   def function(name: String): Signature = core.functions(name)
 
+  /** A function of a package. */
+  def function(path: List[String], name: String): Signature = filesIn(path).flatMap(_.functions.get(name)).head
+
   /** The names in a package that programs can import, and whether they are private. Empty if there is no such package. */
   def definitions(path: List[String]): Option[Map[String, Boolean]] =
     Option(filesIn(path)).filter(_.nonEmpty).map(_.flatMap(file => file.extensionMethods ++ file.definitions).groupMapReduce(_._1)(_._2)(_ && _))
@@ -124,7 +127,7 @@ final class Stops private[typed] (signatures: List[Signature]):
     visit(code)
 
     private def visit(part: Any): Unit = part match
-      case Expr.Builtin(Operation.Stop | Operation.StopAt | Operation.Fail | Operation.Add | Operation.TooBig(_), _, _) => stops = true
+      case Expr.Builtin(Operation.Stop | Operation.StopAt | Operation.Fail | Operation.Add | Operation.TooBig(_) | _: Operation.WriteJson | _: Operation.ReadJson | _: Operation.ReadJsonKey, _, _) => stops = true
       case call: Expr.Call =>
         parts += call.function
         parts ++= behind(call.function)

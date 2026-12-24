@@ -161,6 +161,14 @@ double jez_csv_decimal(int32_t field) {
   return 0;
 }
 
+// Rounded once. By way of a `double`, some numbers end up one step away.
+float jez_csv_single(int32_t field) {
+  CsvField found = csv.fields[field];
+  if (!jez_csv_is_null(field) && is_decimal(found.start, found.length)) return text_to_single(found.start, found.length);
+  fail_at(field);
+  return 0;
+}
+
 bool jez_csv_boolean(int32_t field) {
   CsvField found = csv.fields[field];
   if (!jez_csv_is_null(field)) {

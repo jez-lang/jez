@@ -55,6 +55,10 @@ object Expr:
   final case class Create(dataCase: DataCase, typeArgs: List[Type], args: List[Argument], span: Span = Span(0, 0)) extends Expr:
     def tpe = Type.Data(dataCase.definition, typeArgs)
 
+  /** The default value of a field. */
+  final case class Default(field: Parameter, dataCase: DataCase, typeArgs: List[Type]) extends Expr:
+    def tpe = field.variable.tpe.replace(dataCase.definition.typeParams.zip(typeArgs).toMap)
+
   /** A record like `original`, except for the fields in `args`. */
   final case class Copy(original: Expr, dataCase: DataCase, args: List[Argument]) extends Expr:
     def tpe = original.tpe
@@ -293,6 +297,11 @@ enum Operation:
 
   /** Copies rows to places that have none. With 5 arguments the rows lie next to each other, with 6 an array has their indexes. */
   case CopyRows
+
+  /** Turns a value of the type into JSON, or reads one, or the key of an object. `JsonCode` makes the code for it. */
+  case WriteJson(tpe: Type)
+  case ReadJson(tpe: Type)
+  case ReadJsonKey(tpe: Type)
 
 enum ArithmeticOp:
   case Add, Subtract, Multiply, Divide, Remainder

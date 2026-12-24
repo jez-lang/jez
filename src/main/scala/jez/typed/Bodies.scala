@@ -77,7 +77,7 @@ private object Bodies:
   /** The methods of collections whose elements have positions. */
   private val needsPositions = Set("indexOf", "reversed", "sorted", "distinct")
 
-  private val conversions = Map("toInt" -> Type.Int, "toLong" -> Type.Long, "toFloat" -> Type.Float, "toDouble" -> Type.Double)
+  private val conversions = Map("toByte" -> Type.Byte, "toShort" -> Type.Short, "toInt" -> Type.Int, "toLong" -> Type.Long, "toFloat" -> Type.Float, "toDouble" -> Type.Double)
 
   private val arithmetic = Map(
     "+" -> ArithmeticOp.Add,
@@ -165,6 +165,9 @@ private final class Bodies(
     /** A type such as `List`, whose elements can be written after it. */
     case NewCollection(definition: DataType)
 
+    /** `Bytes(1, 2)`. */
+    case NewBytes
+
     /** `Array.fill` or `Array.tabulate`. */
     case NewArray(function: String)
 
@@ -211,7 +214,7 @@ private final class Bodies(
     else convert(typed, expected).getOrElse {
       val hint = source match
         case syntax.Expr.If(_, _, None)                         => ". An 'if' without 'else' has no value"
-        case _ if tpe.isNumber && expected.isNumber             => s". Convert it with '.to${expected.show}'"
+        case _ if tpe.isNumeric && expected.isNumeric           => s". Convert it with '.to${expected.show}'"
         case _                                                  => ""
       val what = expected.known match
         case Type.Data(DataType.Items, List(element)) =>
@@ -558,23 +561,27 @@ private final class Bodies(
     case _                                               => false
 
   /** Types expressions that should have the same type, so that written numbers adapt to the others. */
-  private def together(parts: List[(syntax.Expr, Scope)], hint: Option[Type]): List[Expr] =
+  private def together(parts: List[(syntax.Expr, Scope)], hint: Option[Type], widens: Boolean = false): List[Expr] =
     val written = parts.map((expr, _) => isWritten(expr))
     if written.forall(identity) then
       val common = writtenType(parts.map(_._1), hint)
       parts.map((expr, scope) => infer(expr, Some(common), scope))
     else
-      val others = parts.zip(written).map { case ((expr, scope), isWritten) => Option.when(!isWritten)(infer(expr, hint, scope)) }
-      val needed = others.flatten.map(_.tpe).find(_.isNumber).orElse(hint)
+      val others = parts.zip(written).map { case ((expr, scope), isWritten) => Option.when(!isWritten)(widened(infer(expr, hint, scope), widens)) }
+      val needed = others.flatten.map(_.tpe).find(_.isNumeric).orElse(hint)
       parts.zip(others).map { case ((expr, scope), typed) => typed.getOrElse(infer(expr, needed, scope)) }
+
+  /** With `calculates`, a `Byte` or `Short` becomes an `Int`. */
+  private def widened(value: Expr, calculates: Boolean = true): Expr =
+    if calculates && value.tpe.isSmall then Expr.Convert(value, Type.Int)(Span(0, 0)) else value
 
   private def writtenType(numbers: List[syntax.Expr], hint: Option[Type]): Type =
     val decimal = numbers.exists(hasDecimal)
-    hint.map(_.known).filter(t => t.isNumber && !(decimal && t.isWhole)).getOrElse(if decimal then Type.Double else Type.Int)
+    hint.map(_.known).filter(t => t.isNumeric && !(decimal && !t.isDecimal)).getOrElse(if decimal then Type.Double else Type.Int)
 
   private def wholeNumber(number: syntax.Expr.WholeNumber, hint: Option[Type]): Expr =
     val syntax.Expr.WholeNumber(value, hex, long) = number
-    val tpe = if long then Type.Long else hint.map(_.known).filter(_.isNumber).getOrElse(Type.Int)
+    val tpe = if long then Type.Long else hint.map(_.known).filter(_.isNumeric).getOrElse(Type.Int)
     // As in Scala, hexadecimal digits give the bits, so 0xFFFFFFFF is the Int -1.
     def fitting(size: Int): Option[Long] =
       if value.bitLength < size then Some(value.toLong)
@@ -583,7 +590,7 @@ private final class Bodies(
     tpe match
       case Type.Float | Type.Double => decimal(BigDecimal(value), tpe, number.span)
       case _ =>
-        fitting(if tpe == Type.Int then 32 else 64) match
+        fitting(tpe.bits) match
           case Some(fits) => Expr.WholeNumber(fits, tpe)
           case None =>
             val advice = if tpe == Type.Int && fitting(64).isDefined then s". Write an 'L' after it to make it a Long" else ""
@@ -644,6 +651,7 @@ private final class Bodies(
           ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(fileValue).orElse(record).orElse(collection).orElse(libraryCase).getOrElse {
             if name == "print" || name == "printch" then Meaning.Print(endsLine = name == "print")
             else if name == "input" && !typer.isLibrary then Meaning.Function(Library.standard.function(name), None, isExact = false)
+            else if name == "Bytes" then Meaning.NewBytes
             else if types.contains(name) || typer.isAlias(name) then Meaning.Value(invalid(s"'$name' is a type, not a value", expr.span))
             else Meaning.Value(undefined(name, hint, expr.span))
           }
@@ -656,6 +664,11 @@ private final class Bodies(
       dataCase.map(Meaning.Create(_)).orElse(data.companion.get(name).filter(_ => !isHidden(data, name)).map(Meaning.Function(_, None, isExact = false))).orElse(values).getOrElse {
         Meaning.Value(invalid(s"'$typeName' has no '$name'", expr.span))
       }
+
+    case syntax.Expr.Select(syntax.Expr.Name("Bytes"), name) if !scope.names.contains("Bytes") && !functions.contains("Bytes") && !values.contains("Bytes") =>
+      DataType.Bytes.companion.get(name).filter(_ => !name.startsWith("_") || typer.isLibrary) match
+        case Some(function) => Meaning.Function(function, None, isExact = false)
+        case None           => Meaning.Value(invalid(s"'Bytes' has no '$name'", expr.span))
 
     case syntax.Expr.Select(target: syntax.Expr.Super, name) => replaced(target, name, scope)
 
@@ -673,10 +686,14 @@ private final class Bodies(
         Meaning.Value(invalid("'parallel' needs an operation after it, such as in 'xs.parallel.map(f)'", expr.span))
       else
         val conversion =
-          if receiver.tpe.isNumber then conversions.get(name)
+          if receiver.tpe.isNumeric then conversions.get(name)
           else if receiver.tpe.known == Type.Char && name == "toInt" then Some(Type.Int)
           else None
-        conversion.map(tpe => Meaning.Value(Expr.Convert(receiver, tpe)(expr.span)))
+        def unsigned = Option.when(receiver.tpe.isSmall && name == "toUnsigned") {
+          val mask = Expr.WholeNumber((1L << receiver.tpe.known.bits) - 1, Type.Int)
+          Meaning.Value(Expr.Arithmetic(ArithmeticOp.And, widened(receiver), mask)(expr.span))
+        }
+        conversion.map(tpe => Meaning.Value(Expr.Convert(receiver, tpe)(expr.span))).orElse(unsigned)
           .orElse(member(receiver, name, expr.span, scope))
           .orElse(Option.when(name == "size" && receiver.tpe.known == Type.String)(Meaning.Value(Expr.Size(receiver))))
           .orElse(Option.when(name == "toString")(Meaning.Value(text(receiver, target))))
@@ -730,6 +747,7 @@ private final class Bodies(
     case Type.String => Some(DataType.Text)
     case Type.Char   => Some(DataType.Character)
     case Type.Int    => Some(DataType.Whole)
+    case Type.Data(DataType.Vector, List(element)) if element.known == Type.Byte => Some(DataType.Bytes)
     case _           => None
 
   // Extensions
@@ -761,7 +779,7 @@ private final class Bodies(
         case DataType.Number  => known.isNumber
         case DataType.Integer => known.isWhole
         case DataType.Decimal => known.isDecimal
-        case _                => false
+        case other            => JsonCode.needs(other).isDefined && JsonCode.message(other, known).isEmpty
   )
 
   private def hasExtension(tpe: Type, name: String): Boolean =
@@ -789,8 +807,8 @@ private final class Bodies(
   /** Whether an operator works on a type without a method for it. */
   private def isBuiltIn(symbol: String, tpe: Type): Boolean = symbol match
     case "==" | "!="           => true
-    case Bodies.negation       => tpe.isNumber
-    case "+"                   => tpe.isNumber || tpe.known == Type.String
+    case Bodies.negation       => tpe.isNumeric
+    case "+"                   => tpe.isNumeric || tpe.known == Type.String
     case "[]"                  =>
       tpe.known match
         case Type.String | Type.Data(DataType.Array | DataType.Vector | DataType.MtVector, _) => true
@@ -800,7 +818,7 @@ private final class Bodies(
       tpe.known match
         case Type.String | Type.Data(DataType.Array | DataType.MtVector, _) => true
         case _                                                              => false
-    case _ if arithmetic.contains(symbol)  => if arithmetic(symbol).isOnBits || arithmetic(symbol).isShift then tpe.isWhole else tpe.isNumber
+    case _ if arithmetic.contains(symbol)  => if arithmetic(symbol).isOnBits || arithmetic(symbol).isShift then tpe.isWhole || tpe.isSmall else tpe.isNumeric
     case _ if comparisons.contains(symbol) => tpe.isOrdered || extendsOrdered(tpe)
     case _                                 => false
 
@@ -811,7 +829,7 @@ private final class Bodies(
       case Type.Char                          => name == "toInt"
       case Type.Data(DataType.Array, _)       => name == "size"
       case Type.Data(DataType.Dataset, _)     => Datasets.operations(name)
-      case known                              => known.isNumber && conversions.contains(name)
+      case known                              => known.isNumeric && conversions.contains(name) || known.isSmall && name == "toUnsigned"
     def inData = Members.dataOf(tpe).orElse(methodsOf(tpe).map(_.self)).exists { data =>
       !isHidden(data.definition, name) && hasMember(data, name) && !(name == "copy" && data.definition.isLibrary)
     }
@@ -934,7 +952,6 @@ private final class Bodies(
       // After an error, nothing is known about the type that is needed here.
       if hint.exists(_.known == Type.Unknown) then Expr.Invalid
       else invalid(s"'$name' needs the name of its enum here. Write ${cases.mkString(" or ")}", span)
-    else if Typer.laterNames(name) then notYet(s"'$name'", span)
     else
       typer.undefined(name, s"'$name' is not defined", span)
       Expr.Invalid
@@ -964,9 +981,12 @@ private final class Bodies(
       case Meaning.Create(dataCase) =>
         val what = if dataCase.definition.isEnum then "a case with fields" else "a type"
         invalid(s"'$name' is $what. Create a value with parentheses", expr.span)
+      // `user.toJson` and `json.as[User]` need no parentheses if they get no arguments.
+      case Meaning.Function(function, receiver @ Some(_), isExact) if function.parameters.forall(_.hasDefault) && function.typeParams.exists(_.requirement.exists(needed => JsonCode.needs(needed.definition).isDefined)) =>
+        invoke(function, receiver, isExact, typeArgs, Some(Nil), expr.span, hint, scope)
       case Meaning.Function(function, receiver, isExact) if canBeFunction || needsFunction(hint) =>
         functionValue(function, receiver, isExact, typeArgs, expr.span, hint, scope)
-      case Meaning.NewCollection(_) => invalid(s"'$name' is a type. Create a value with parentheses", expr.span)
+      case Meaning.NewCollection(_) | Meaning.NewBytes => invalid(s"'$name' is a type. Create a value with parentheses", expr.span)
       case Meaning.Print(endsLine) if hint.exists(_.known.isInstanceOf[Type.Function]) =>
         lambda(List((None, None, expr.span)), hint, expr.span, scope) { (params, _, _) =>
           val value = Expr.Read(params.head)
@@ -1017,7 +1037,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_readJsonKey") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1029,7 +1049,7 @@ private final class Bodies(
           case Some(_) => ownMethod.exists(_.signature.ownTypeParams.nonEmpty)
           case None =>
             val function = scope.owner.filter(_ => scope.self.isEmpty).flatMap(_.companion.get(name)).orElse(functions.get(name))
-            function.fold(!values.contains(name) && types.contains(name) || hint.exists(caseOf(_, name).isDefined) || scope.owner.exists(_.findCase(name).isDefined))(f => f.params.isDefined || f.ownTypeParams.nonEmpty)
+            function.fold(!values.contains(name) && (types.contains(name) || name == "Bytes") || hint.exists(caseOf(_, name).isDefined) || scope.owner.exists(_.findCase(name).isDefined))(f => f.params.isDefined || f.ownTypeParams.nonEmpty)
       }
     case syntax.Expr.Select(syntax.Expr.Name(typeName), _) if isTypeName(typeName, scope) => true
     case syntax.Expr.Select(target, name) =>
@@ -1093,11 +1113,16 @@ private final class Bodies(
         create(dataCase, typeArgs, Some(call.args), call.span, hint, scope)
       case Meaning.Copy(receiver, Type.Data(definition, args)) =>
         val record = definition.cases.head
-        Expr.Copy(receiver, record, arguments("copy", record.parameters, record.fieldTypes(args), call.args, None, call.span, scope))
+        if call.args.exists(_.name.exists(_.contains('.'))) then copyWithPaths(receiver, call.args, scope)
+        else Expr.Copy(receiver, record, arguments("copy", record.parameters, record.fieldTypes(args), call.args, None, call.span, scope))
       case Meaning.Print(endsLine) => print(name, endsLine, call, scope)
       case Meaning.OnDataset(data, name) => datasets.operation(data, name, call.args, call.span, hint, scope)
       case Meaning.NewArray(function) => filledArray(function, typeArgs, call, hint, scope)
       case Meaning.NewCollection(DataType.MtPriorityQueue) => newQueue(typeArgs, call, hint, scope)
+      case Meaning.NewBytes => newCollection(DataType.Vector, Some(typeArgs.fold(List(Type.Byte)) { _ =>
+        errors.report("'Bytes' takes no type arguments", call.span)
+        List(Type.Byte)
+      }), call, hint, scope)
       case Meaning.NewCollection(definition) => newCollection(definition, typeArgs, call, hint, scope)
       case Meaning.Value(value) =>
         def report(value: Expr): Unit =
@@ -1287,6 +1312,9 @@ private final class Bodies(
       case "_zero"   => Some(made(Operation.Zero, typeArgs.get.head))
       case "_stop"   => Some(made(Operation.Stop, Type.Unit, checked(0, Type.String)))
       case "_stopAt" => Some(made(Operation.StopAt, Type.Unit, checked(0, Type.Int), checked(1, Type.Int)))
+      case "_writeJson"   => Some(made(Operation.WriteJson(typeArgs.get.head), Type.Unit, value(0), checked(1, Type.Boolean)))
+      case "_readJson"    => Some(made(Operation.ReadJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
+      case "_readJsonKey" => Some(made(Operation.ReadJsonKey(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_fail"   => Some(made(Operation.Fail, typeArgs.map(_.head).orElse(hint).get, checked(0, Type.String)))
       case "_toChar" => Some(made(Operation.ToChar, Type.Char, checked(0, Type.Int)))
       case "_from" =>
@@ -1569,6 +1597,7 @@ private final class Bodies(
         name match
           case "sorted" | DataType.MtPriorityQueue.name | "min" | "max" | "minOption" | "maxOption" | "toSortedSet" if !isOrdered(tpe) =>
             wrong(s"${tpe.show} doesn't extend Ordered[${tpe.show}]")
+          case "sum" if tpe.isSmall => wrong(s"a sum of ${tpe.show} hardly ever fits in a ${tpe.show}. Use 'map(_.toInt)' first")
           case "sum" if !tpe.isNumber => wrong(s"${tpe.show} is not a number")
           case "toMap" | "toSortedMap" if !Members.dataOf(tpe).exists(_.definition eq DataType.tuple(2)) => wrong(s"${tpe.show} is not a pair")
           case "distinct"                                                                => typer.checkKey(tpe, span)
@@ -1617,6 +1646,59 @@ private final class Bodies(
     if dataCase.parameters.exists(parameter => isInside(parameter) && !parameter.hasDefault) then
       errors.report(s"a ${dataCase.name} can't be created like this", span)
     Expr.Create(dataCase, typeArgs, typedArgs, span)
+
+  /** `user.copy(address.city = "Warsaw")`. The values are evaluated in the order in which they are written. */
+  private def copyWithPaths(receiver: Expr, args: List[syntax.Argument], scope: Scope): Expr =
+    val errorsBefore = errors.count
+    val changes = scala.collection.mutable.ListBuffer.empty[(List[String], Expr)]
+    val (original, start) = named(receiver)
+    val setups = original.to(scala.collection.mutable.ListBuffer)
+
+    /** The type of what the path leads to from a value of type `tpe`. `before` is the path up to that value. */
+    def typeAt(tpe: Type, path: List[String], before: List[String], span: Span): Option[Type] = (path, tpe.known) match
+      case (Nil, found) => Some(found)
+      case (name :: rest, Type.Data(definition, typeArgs)) if definition.isRecord && !definition.isLibrary =>
+        val record = definition.cases.head
+        record.parameters.indexWhere(_.name == name) match
+          case -1 =>
+            errors.report(if before.isEmpty then s"'copy' has no parameter '$name'" else s"${tpe.show} has no field '$name'", span)
+            None
+          case index => typeAt(record.fieldTypes(typeArgs)(index), rest, before :+ name, span)
+      case (name :: _, found) =>
+        if found != Type.Unknown then errors.report(s"'copy' can't change '$name' in '${before.mkString(".")}', because ${found.show} is not a record", span)
+        None
+
+    for (arg, position) <- args.zipWithIndex do
+      val fields = Members.dataOf(receiver.tpe).get.definition.cases.head.parameters.map(_.name)
+      val path = arg.name match
+        case Some(name) => name.split('.').toList
+        case None if position < fields.length && args.take(position).forall(_.name.isEmpty) => List(fields(position))
+        case None =>
+          errors.report("an argument without a name can't follow one with a name", arg.span)
+          Nil
+      if arg.spread then errors.report("only a parameter with '*' takes an argument with '*'", arg.span)
+      for (other, _) <- changes.find((other, _) => path.nonEmpty && (other.startsWith(path) || path.startsWith(other))) do
+        val (one, two) = (other.mkString("."), path.mkString("."))
+        errors.report(if one == two then s"the parameter '$one' is given twice" else s"'$one' and '$two' can't both be given, because one is a part of the other", arg.span)
+      val tpe = if path.isEmpty then None else typeAt(receiver.tpe, path, Nil, arg.span)
+      val (before, value) = named(check(arg.value, tpe.getOrElse(Type.Unknown), scope))
+      setups ++= before
+      changes += path -> value
+
+    def copied(place: Expr, changes: List[(List[String], Expr)]): Expr =
+      val Type.Data(definition, typeArgs) = place.tpe.known: @unchecked
+      val record = definition.cases.head
+      val changed = for
+        (parameter, index) <- record.parameters.zipWithIndex
+        inside = changes.collect { case (name :: rest, value) if name == parameter.name => rest -> value }
+        if inside.nonEmpty
+      yield Argument(parameter, inside match
+        case List((Nil, value)) => value
+        case deeper             => copied(Expr.Field(place, record, index, record.fieldTypes(typeArgs)(index)), deeper)
+      )
+      Expr.Copy(place, record, changed)
+    if errors.count > errorsBefore || changes.exists((_, value) => isUnknown(value)) then Expr.Invalid
+    else Expr.Block(setups.toList, copied(start, changes.toList))
 
   /** Types the arguments of a call. `needsAll` is the name to use when one
     * without a default is missing, or empty if they can all be left out.
@@ -1737,7 +1819,7 @@ private final class Bodies(
     val operator = prefix.operator
     if operator == "!" then Expr.Not(check(prefix.operand, Type.Boolean, scope))
     else
-      val operand = infer(prefix.operand, hint, scope)
+      val operand = widened(infer(prefix.operand, hint, scope))
       if isUnknown(operand) then operand
       else if operator == "-" && operand.tpe.isNumber then Expr.Negate(operand)(prefix.span)
       else if operator == "~" && operand.tpe.isWhole then
@@ -1771,9 +1853,9 @@ private final class Bodies(
     else if symbol == "||" then Expr.Either(check(left, Type.Boolean, scope), check(right, Type.Boolean, scope))
     else if arithmetic.contains(symbol) then
       val op = arithmetic(symbol)
-      if op.isShift then arithmeticOn(op, infix, infer(left, hint, scope), infer(right, None, scope))
+      if op.isShift then arithmeticOn(op, infix, widened(infer(left, hint, scope)), widened(infer(right, None, scope)))
       else
-        operands(symbol, left, right, hint, scope) match
+        operands(symbol, left, right, hint, scope, widens = true) match
           case Left(data)                     => operator(symbol, data, Some(right), infix.span, scope)
           case Right((leftValue, rightValue)) if op == ArithmeticOp.Add && List(leftValue, rightValue).exists(_.tpe.known == Type.String) =>
             joined(leftValue, rightValue, infix.span)
@@ -1812,7 +1894,7 @@ private final class Bodies(
     val tpe = parts.head.tpe
     if parts.exists(isUnknown) then Expr.Invalid
     else
-      parts.find(!_.tpe.isNumber).map(wrong => wrongOperand("between", wrong.tpe, between.span))
+      parts.find(!_.tpe.isNumeric).map(wrong => wrongOperand("between", wrong.tpe, between.span))
         .orElse(parts.find(_.tpe.known != tpe.known).map(other => differentOperands("between", tpe, other.tpe, between.span)))
         .getOrElse {
           val (setups, reads) = parts.map(named).unzip
@@ -1864,14 +1946,16 @@ private final class Bodies(
       if isUnknown(receiver) then Expr.Invalid
       else invalid(s"${receiver.tpe.show} has no member '${infix.operator}'", infix.span)
 
-  /** Types both sides, or only the left one if it is data or has an extension for the operator, whose methods decide about the right side. */
-  private def operands(symbol: String, left: syntax.Expr, right: syntax.Expr, hint: Option[Type], scope: Scope): Either[Expr, (Expr, Expr)] =
-    def both(values: List[Expr]) = Right((values.head, values.last))
-    if isWritten(left) then both(together(List(left -> scope, right -> scope), hint))
+  /** Types both sides, or only the left one if it is data or has an extension for the operator, whose methods decide about the right side.
+    * With `widens`, a `Byte` or `Short` becomes an `Int`.
+    */
+  private def operands(symbol: String, left: syntax.Expr, right: syntax.Expr, hint: Option[Type], scope: Scope, widens: Boolean = false): Either[Expr, (Expr, Expr)] =
+    def both(values: List[Expr]) = Right((widened(values.head, widens), widened(values.last, widens)))
+    if isWritten(left) then both(together(List(left -> scope, right -> scope), hint, widens))
     else
-      val leftValue = infer(left, hint.filter(_.isNumber), scope)
+      val leftValue = widened(infer(left, hint.filter(_.isNumber), scope), widens)
       if Members.dataOf(leftValue.tpe).isDefined || !isBuiltIn(symbol, leftValue.tpe) && hasExtension(leftValue.tpe, symbol) then Left(leftValue)
-      else Right((leftValue, infer(right, Some(leftValue.tpe), scope)))
+      else Right((leftValue, widened(infer(right, Some(leftValue.tpe), scope), widens)))
 
   private def equalOperands(left: syntax.Expr, right: syntax.Expr, scope: Scope): List[Expr] =
     if isWritten(left) then together(List(left -> scope, right -> scope), None)
@@ -1901,7 +1985,7 @@ private final class Bodies(
         case None => None
 
   private def differentOperands(operator: String, left: Type, right: Type, span: Span): Expr =
-    val advice = if left.isNumber && right.isNumber then ". Convert one of them, for example with '.toDouble'" else ""
+    val advice = if left.isNumeric && right.isNumeric then s". Convert one of them, for example with '${if left.isSmall || right.isSmall then ".toInt" else ".toDouble"}'" else ""
     invalid(s"'$operator' needs the same type on both sides, but has ${left.show} and ${right.show}$advice", span)
 
   // Matching
@@ -2046,7 +2130,6 @@ private final class Bodies(
         case (Type.Data(definition, _), List(single)) if definition.isEnum =>
           errors.report(s"'${definition.name}' has no case '$single'", span)
         case (_, List(single)) => undefined(single, Some(matched), span): Unit
-        case _ if Typer.laterNames(path.head) => errors.notYet(s"'$name'", span)
         case _                                => typer.undefined(path.head, s"'$name' is not defined", span)
     found
 

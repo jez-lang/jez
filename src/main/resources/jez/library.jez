@@ -2342,6 +2342,11 @@ record _Text(_text: String) {
   fn toUpperCase: String = _text_upper(_text)
   fn toLowerCase: String = _text_lower(_text)
   fn trim: String = _text_trim(_text)
+  fn toBytes: Bytes = {
+    vl result = _fullBytes(_text_bytes(_text))
+    _bytes_from_text(_text, result)
+    Vector(result)
+  }
   fn contains(part: String): Boolean = _text_find(_text, part, 0) >= 0
   fn startsWith(part: String): Boolean = _text_starts(_text, part)
   fn endsWith(part: String): Boolean = _text_ends(_text, part)
@@ -2420,11 +2425,58 @@ record _Character(_character: Char) {
 }
 
 record _Whole(_number: Int) {
+  // The lowest 8 bits, so 255 becomes -1.
+  fn lowByte: Byte = _number.toByte
+
   fn toChar: Char = {
     if (_number < 0 || _number > 0x10FFFF || _number >= 0xD800 && _number < 0xE000) _stop("there is no character with the number $_number")
     _toChar(_number)
   }
 }
+
+// 'Bytes' is another name for 'Vector[Byte]', which has these methods too.
+record _Bytes(_bytes: Vector[Byte]) {
+  fn toText: Result[String, Error] =
+    if (_bytes_are_text(_bytes._toArray)) Ok(_bytes_text(_bytes._toArray)) else Err(_BytesError("these bytes are not text in UTF-8"))
+  fn toHex: String = _bytes_hex(_bytes._toArray)
+  fn toBase64(forUrl: Boolean = false): String = _bytes_base64(_bytes._toArray, forUrl)
+
+  object {
+    fn fromHex(text: String): Result[Bytes, Error] = {
+      vl result = _fullBytes(_text_bytes(text) / 2)
+      if (_bytes_from_hex(text, result)) Ok(Vector(result)) else Err(_BytesError("this is not a text of pairs of hexadecimal digits"))
+    }
+
+    fn fromBase64(text: String): Result[Bytes, Error] = {
+      vl result = _fullBytes(_text_bytes(text) / 4 * 3 + 3)
+      vl size = _bytes_from_base64(text, result)
+      if (size < 0) Err(_BytesError("this is not a text in Base64"))
+      else {
+        _resize(result, size)
+        Ok(Vector(result))
+      }
+    }
+  }
+}
+
+record _BytesError(message: String) extends Error
+
+// An array whose content is not set yet.
+fn _fullBytes(size: Int): Array[Byte] = {
+  vl result = _room[Byte](size)
+  _resize(result, size)
+  result
+}
+
+// Written in C, in 'bytes.c'.
+
+fn _bytes_from_text(text: String, to: Array[Byte]): Unit = _native
+fn _bytes_are_text(from: Array[Byte]): Boolean = _native
+fn _bytes_text(from: Array[Byte]): String = _native
+fn _bytes_hex(from: Array[Byte]): String = _native
+fn _bytes_from_hex(text: String, to: Array[Byte]): Boolean = _native
+fn _bytes_base64(from: Array[Byte], isForUrl: Boolean): String = _native
+fn _bytes_from_base64(text: String, to: Array[Byte]): Int = _native
 
 // Written in C, in 'runtime.c'. Positions in strings are in bytes.
 
@@ -2845,7 +2897,7 @@ fn _leftOnes[T](items: Array[T], start: Int, middle: Int, end: Int, count: Int, 
 
 record _CsvError(message: String) extends Error
 
-// Makes a dataset of a file. 'names' and 'types' describe the fields of 'T'.
+// Makes a dataset of a file. 'names', 'aliases' and 'types' describe the fields of 'T'.
 // 'make' reads the current row, and gets the place of each field in it.
 fn _readCsv[T](
   path: String,
@@ -2854,6 +2906,7 @@ fn _readCsv[T](
   nullValue: String = "",
   ignoreInvalidRows: Boolean = false,
   names: Array[String],
+  aliases: Array[Array[String]],
   types: Array[String],
   make: Array[Int] => T
 ): Result[Dataset[T], Error] =
@@ -2864,7 +2917,7 @@ fn _readCsv[T](
     if (problem.nonEmpty) Err(_CsvError("can't read '$path': $problem"))
     else {
       vl rows = _Gathered(_columns[T](0), 0, 0)
-      vl error = _readRows(path, header, ignoreInvalidRows, names, types, make, rows)
+      vl error = _readRows(path, header, ignoreInvalidRows, names, aliases, types, make, rows)
       _csv_close()
       if (error.nonEmpty) Err(_CsvError(error))
       else {
@@ -2881,6 +2934,7 @@ fn _readRows[T](
   header: Boolean,
   ignoreInvalidRows: Boolean,
   names: Array[String],
+  aliases: Array[Array[String]],
   types: Array[String],
   make: Array[Int] => T,
   rows: _Gathered[T]
@@ -2895,7 +2949,8 @@ fn _readRows[T](
     else {
       vl found = Array.tabulate(width) { i => _csv_text(i) }
       for (i : 0 until names.size) {
-        vl place = found._positionOf(_get(names, i))
+        mt place = found._positionOf(_get(names, i))
+        for (other : _get(aliases, i)) if (place < 0) place = found._positionOf(other)
         if (place < 0 && error.isEmpty) error = "$path:${_csv_line()}: the header has no column '${_get(names, i)}'"
         _set(places, i, place)
       }
@@ -2938,6 +2993,7 @@ fn _csv_is_null(field: Int): Boolean = _native
 fn _csv_text(field: Int): String = _native
 fn _csv_whole(field: Int, bits: Int): Long = _native
 fn _csv_decimal(field: Int): Double = _native
+fn _csv_single(field: Int): Float = _native
 fn _csv_boolean(field: Int): Boolean = _native
 fn _csv_character(field: Int): Char = _native
 

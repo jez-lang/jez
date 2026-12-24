@@ -70,8 +70,8 @@ class ParserSuite extends munit.FunSuite:
     val file = parsed(Samples.program)
     val names = file.statements.map {
       case Import(path, List(ImportSelector.Named(name))) => (path :+ name).mkString("import ", ".", "")
-      case Definition.Record(_, name, _, _, _, members)   => s"record $name ${members.length}"
-      case Definition.Enum(_, name, _, _, members)        => s"enum $name ${members.length}"
+      case Definition.Record(_, name, _, _, _, members, _)  => s"record $name ${members.length}"
+      case Definition.Enum(_, name, _, _, members, _)       => s"enum $name ${members.length}"
       case Definition.Function(_, name, _, _, _, _)       => s"fn $name"
       case other                                          => other.toString
     }
@@ -379,7 +379,7 @@ class ParserSuite extends munit.FunSuite:
   test("operators with other parameter counts") {
     val source = "record V(x: Int) {\n vl y = 1\n fn -(): V = this\n fn []=(i: Int, value: Int): Unit = ()\n}"
     only(parsed(source).statements) match
-      case Definition.Record(_, _, _, _, _, members) =>
+      case Definition.Record(_, _, _, _, _, members, _) =>
         assertEquals(members.collect { case f: Definition.Function => f.name }, List("-", "[]="))
       case other => fail(s"unexpected tree: $other")
   }
@@ -388,7 +388,7 @@ class ParserSuite extends munit.FunSuite:
     val operators = List("+", "-", "*", "/", "%", "==", "<", ">", "<=", ">=", "[]")
     val source = operators.map(o => s"fn $o(a: Int): Int = a").mkString("record V(x: Int) {\n", "\n", "\n}")
     only(parsed(source).statements) match
-      case Definition.Record(_, _, _, _, _, members) =>
+      case Definition.Record(_, _, _, _, _, members, _) =>
         assertEquals(members.collect { case f: Definition.Function => f.name }, operators)
       case other => fail(s"unexpected tree: $other")
   }

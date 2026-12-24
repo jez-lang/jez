@@ -25,6 +25,24 @@ Point(3.0, 2.0)
 true
 ```
 
+`copy` also reaches into records inside the record. Write the path to the field:
+
+```jez
+record Address(city: String, street: String)
+record User(name: String, address: Address)
+
+fn main(): Unit = {
+  vl ann = User("Ann", Address("Gdynia", "Morska 1"))
+  print(ann.copy(address.city = "Warsaw", name = "Anna"))
+}
+```
+
+```text title="Output"
+User(Anna, Address(Warsaw, Morska 1))
+```
+
+Every step of a path has to be a record, so it can't go through an optional field or a collection.
+
 There is no `new`. A record that holds an array is still a record, but the content of that array can change.
 
 The compiler can store small records in place, without giving them their own memory. See [Memory](/jez/language/memory/).
@@ -143,6 +161,52 @@ fn main(): Unit = {
 
 ```text title="Output"
 13
+```
+
+## Names in files
+
+A field often has another name in a file than in the program. Annotations say so. Only jez defines them, and they stand before a record, an enum, a field or a case. The program itself uses the names that you wrote.
+
+```jez
+@names(snakeCase)
+record User(
+  id: Int,
+  fullName: String,
+  @name("e-mail") @alias("mail") email: String+,
+  @skip password: String = ""
+)
+
+fn main(): Unit = print(User(1, "Ann Lee", None))
+```
+
+```text title="Output"
+User(1, Ann Lee, None, )
+```
+
+For this record, the columns of a CSV file are `id`, `full_name` and `e-mail` or `mail`.
+
+| Annotation | Before | Meaning |
+| --- | --- | --- |
+| `@name("e-mail")` | A field or a case | Its name in files |
+| `@names(snakeCase)` | A record or an enum | A rule for all names in it that have no `@name`, also for the fields of cases. `fullName` becomes `full_name` with `snakeCase`, `full-name` with `kebabCase`, `fullName` with `camelCase` and `FULL_NAME` with `upperCase`. |
+| `@alias("mail")` | A field or a case | One more name to accept when reading. There can be several. |
+| `@skip` | A field with a default value | Leaves the field out. After reading, it has its default value. |
+| `@tag("kind")` | An enum | The key that tells the cases apart, instead of `type` |
+
+[JSON](/jez/library/json/) uses all of them, and [`Dataset.readCsv`](/jez/library/datasets/#csv-files) those of fields and records.
+
+Two fields can't have the same name:
+
+```jez
+record User(@name("mail") email: String, mail: String)
+
+fn main(): Unit = ()
+```
+
+```text title="Compiler error"
+test.jez:1:42: the fields 'email' and 'mail' both have the name 'mail'
+record User(@name("mail") email: String, mail: String)
+                                         ^
 ```
 
 ## Match
