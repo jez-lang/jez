@@ -101,6 +101,8 @@ print(sum)
 28
 ```
 
+The numbers can also be of the type `Long`, as in `1L to 5000000000L`. With a name, that is a `LongRange`.
+
 `print` shows the numbers of a range, and `==` compares them:
 
 ```jez

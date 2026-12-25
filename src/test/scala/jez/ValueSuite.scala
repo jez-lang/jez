@@ -231,13 +231,12 @@ class ValueSuite extends ProgramChecks:
     "test.jez:2:1: 'a' is defined twice",
     "test.jez:3:1: 'a' is defined twice",
     "test.jez:5:1: 'P' is defined twice",
-    "test.jez:6:4: a pattern in front of a value outside a function can't be compiled yet",
     "test.jez:7:13: expected Int, found String",
     "test.jez:8:8: '?' can only be used in a function, because it can end it",
     "test.jez:9:8: can't tell which type 'T' stands for here. Write the type of the value",
     "test.jez:10:8: 'nothing' is not defined",
     "test.jez:11:1: only a field of a class can be 'weak'",
-    "test.jez:12:8: a window outside a function can't be compiled yet"
+    "test.jez:12:8: a window can only be defined in a function, next to the Dataset that uses it"
   )
 
   testErrors("a private value of another package", "import a.x\nfn main(): Unit = print(x)")("a/x.jez" -> "private vl x = 1")(

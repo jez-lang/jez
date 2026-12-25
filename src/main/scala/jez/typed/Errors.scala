@@ -2,13 +2,13 @@ package jez.typed
 
 import scala.collection.mutable.ListBuffer
 
-import jez.syntax.{SourceError, Span}
+import jez.syntax.{Lifting, SourceError, Span}
 
 /** Collects the errors of a program. */
 private final class Errors:
   private val found = ListBuffer.empty[SourceError]
 
-  def report(message: String, span: Span): Unit = report(SourceError(message, span))
+  def report(message: String, span: Span): Unit = report(SourceError(Lifting.clean(message), span))
 
   def report(error: SourceError): Unit = found += error
 

@@ -7,8 +7,8 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 
 | Part | Works today | Decided, doesn't run yet |
 | --- | --- | --- |
-| [Basics](/jez/language/basics/) | Numbers, also [small ones](/jez/language/basics/#small-numbers) such as `Byte` and `UInt`, `Bool`, `vl`, `mt`, values outside functions, blocks, `if`, tuples | `vl (a, b) = ...` outside functions |
-| [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, partly applied functions, functions inside functions, `xs: Int*`, `body: => T`, `main` with arguments or a `Result` | Types inside functions |
+| [Basics](/jez/language/basics/) | Numbers, also [small ones](/jez/language/basics/#small-numbers) such as `Byte` and `UInt`, `Bool`, `vl`, `mt`, values outside functions, blocks, `if`, tuples | |
+| [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, partly applied functions, functions inside functions, `xs: Int*`, `body: => T`, `main` with arguments or a `Result`, types inside functions | |
 | [Records and enums](/jez/language/records-and-enums/) | `copy`, also with paths, annotations for names in files, `==`, methods, companions, `match`, `Color.values` | `vl` in a record body |
 | [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super`, extensions | Adding a trait to a type of the library, standalone objects, `==` in a trait |
 | [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out`, type aliases | Using a `Box[Circle]` as a `Box[Shape]` |

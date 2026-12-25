@@ -115,6 +115,7 @@ Beep
 
 - A trait can have finished methods, but no stored fields.
 - Replacing a finished method needs `override`.
+- The defaults of a method's parameters stand in the trait. They also count when the method is called on a type that replaces it.
 - A field can fill in a method without parentheses, as `name` does in `Person`.
 - `super.greet()` calls the method that was replaced. `super` always means the traits that the type itself extends.
 

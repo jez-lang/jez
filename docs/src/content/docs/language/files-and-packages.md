@@ -66,6 +66,8 @@ fn main(): Unit = print(small)
 List(20, 90)
 ```
 
+A pattern in front of the `=` gives names to several parts at once, as in `vl (host, port) = ("localhost", 8080)`.
+
 Each value is worked out once, before `main` starts. They go from top to bottom, but a value that another one needs comes first, so their order in the file doesn't matter. A value that needs itself is an error. A value that the program never uses isn't worked out at all.
 
 There is no `mt` outside functions.

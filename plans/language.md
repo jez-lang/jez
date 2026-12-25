@@ -18,16 +18,19 @@ Each stage has tests, docs and a commit of its own.
 
 | Stage | What | Notes |
 | --- | --- | --- |
-| 1 | Small gaps | `vl (a, b) = …` outside functions and in classes, types inside functions, ranges of `Long` as values, defaults in methods that a trait already has, marked values in functions |
+| 1, done | Small gaps | `vl (a, b) = …` outside functions and in classes, types inside functions, ranges of `Long` as values, defaults in methods that a trait already has, marked values in functions |
 | 2 | Objects and imports | `object Config { … }`, values in companions, `import shop.Color.Red`, `import shop.orders` and then `orders.Order` |
 | 3 | Types | `vl` in a record body, enums with shared fields, cases with type parameters, `==` in a trait, `weak` fields with a trait |
 | 4 | Traits for more types | Adding a trait to `String`, `Int`, `List[T]` and others, and only for some types: `extension [T: Ordered](b: Box[T]) extends Ordered[Box[T]]` |
 | 5 | `in` and `out` | `Box[Circle]` as `Box[Shape]`, also for the types of the library |
-| 6 | Loops and lambdas | `for … yield` over `T+` and `Result`, `((a, b), c) => …`, backticks |
+| 6 | Loops, lambdas and patterns | `for … yield` over `T+` and `Result`, `((a, b), c) => …`, backticks, `case List(a, rest*)` |
 | 7 | Numbers | `ULong` with its own arithmetic. `Half` only stores, like `Byte`, and calculates as `Float`, with functions in `jez.math.vector` |
 
 ## Rules worked out from the decisions
 
+- **A type in a function** is like one outside of it that nobody else can name. It can't use the function's values or type parameters. The compiler moves it out in `Lifting.scala`.
+- **Defaults** of a trait's method stay in the trait, and count for every type that replaces the method. Two different defaults for one method would depend on the type of the variable.
+- **`LongRange`** is the type of `1L to n` when it has a name. `size` stops the program if there are more than an `Int` can count.
 - **A `vl` in a record body** is worked out when the record is made, also by `copy`. It isn't part of `==`, `print`, `copy` or files, because it follows from the fields.
 - **Values of an object** follow the rule for values outside functions: worked out before `main`, and only if the program uses them.
 - **A trait for a type of the library** has to be added in the file that defines the trait, so two files can't disagree. Neither can two packages.

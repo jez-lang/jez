@@ -341,7 +341,7 @@ final class JsonCode(keyOf: Type => String):
   // Small parts of code
 
   private def function(name: String, params: List[Variable], result: Type)(body: => Expr): Signature =
-    val made = Signature(name, Place.File, Nil, Some(params.map(Parameter(_, hasDefault = false))), result, isPrivate = false, isInfix = false, isOverride = false, isFinished = true, isLibrary = true)
+    val made = Signature(name, Place.File, Nil, Some(params.map(Parameter(_, writesDefault = false))), result, isPrivate = false, isInfix = false, isOverride = false, isFinished = true, isLibrary = true)
     made.checkBodyLater(() => body)
     made
 
@@ -473,7 +473,7 @@ private[jez] object JsonCode:
         else if definition eq DataType.Option then look(data.args.head, path)
         else if isCollection(data) then
           val canRead = !definition.isImported || definition.companion.get("from").exists(_.parameters.length == 1)
-          val isUnfit = Set("Dataset", "ChunkedDataset", "MtPriorityQueue", "Range", "BiMap", "Counter")(definition.name) || !canRead
+          val isUnfit = Set("Dataset", "ChunkedDataset", "MtPriorityQueue", "Range", "LongRange", "BiMap", "Counter")(definition.name) || !canRead
           if definition.isTrait then at(path, tpe, "is a trait")
           else if reads && definition.isLibrary && isUnfit then at(path, tpe, s"isn't made from $format directly. Read a Vector or a Map first")
           else entryOf(data) match

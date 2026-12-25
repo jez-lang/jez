@@ -975,6 +975,50 @@ record Range(_start: Int, _last: Int, _step: Int) extends _Collection[Int] {
   }
 }
 
+// The same for 'Long', which 'for' only needs if the range has a name.
+record LongRange(_start: Long, _last: Long, _step: Long) extends _Collection[Long] {
+  fn isEmpty: Bool = if (_step > 0L) _start > _last else _start < _last
+
+  // A Double is exact enough to tell whether an Int can hold the number.
+  fn _fitsInt: Bool = isEmpty || (_last.toDouble - _start.toDouble) / _step.toDouble < 2147483646.0
+
+  fn size: Int = {
+    if (!_fitsInt) _stop("this range has too many numbers for 'size', which is an Int")
+    _expected
+  }
+
+  // Divides first, because the whole distance can be too big for a Long.
+  fn _expected: Int = if (isEmpty || !_fitsInt) 0 else (_last / _step - _start / _step + _rest(_last % _step - _start % _step)).toInt + 1
+
+  fn _rest(difference: Long): Long = if (_step > 0L) (if (difference < 0L) -1L else 0L) else if (difference > 0L) -1L else 0L
+  fn [](index: Int): Long = _start + _position(index, size).toLong * _step
+
+  // Adding a step never goes past the last number.
+  fn lazy: Lazy[Long] = {
+    vl range = this
+    Lazy(() => {
+      vl next = _Next(range._start, !range.isEmpty)
+      () => if (next._isThere) {
+        vl result = next._value
+        next._isThere =
+          if (range._step > 0L) range._last >= -9223372036854775807L - 1L + range._step && result <= range._last - range._step
+          else range._last <= 9223372036854775807L + range._step && result >= range._last - range._step
+        if (next._isThere) next._value = result + range._step
+        Some(result)
+      } else None
+    })
+  }
+}
+
+class _Next(mt _value: Long, mt _isThere: Bool)
+
+fn _longRange(start: Long, end: Long, includesEnd: Bool, step: Long): LongRange = {
+  if (step == 0L) _stop("the step of a range can't be 0")
+  vl isEmpty = if (step > 0L) start > end || !includesEnd && start == end else start < end || !includesEnd && start == end
+  if (isEmpty) LongRange(1L, 0L, 1L)
+  else LongRange(start, if (includesEnd) end else if (step > 0L) end - 1L else end + 1L, step)
+}
+
 // Lists
 
 enum List[out T] extends _Collection[T] {

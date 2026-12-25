@@ -133,7 +133,6 @@ class TyperSuite extends munit.FunSuite:
   testError("«fn main(a: Int): Unit = ()", "'main' can only have one parameter, an 'Array[String]' with the arguments of the program")
 
   // Parts of jez that come later
-  testBodyError("vl x = «0L to 5", "a range of Long outside 'for' can't be compiled yet")
   testError("fn main(): Unit = ()\n«object P { fn f(): Int = 1 }", "an object can't be compiled yet")
 
   // Functions inside functions

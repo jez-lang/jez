@@ -4,12 +4,12 @@ import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 
 import jez.syntax
-import jez.syntax.{Definition, Import, ImportSelector, Modifier, ParamKind, SourceError, SourceFile, Span, Variance}
+import jez.syntax.{Definition, Import, ImportSelector, Lifting, LocalType, Modifier, ParamKind, SourceError, SourceFile, Span, Variance}
 
 /** A source file of a program. `path` is its package. `unread` are files that it
-  * could use, but that have a syntax error.
+  * could use, but that have a syntax error. `localTypes` came out of functions.
   */
-final case class ProgramFile(tree: SourceFile, name: String = "", path: List[String] = Nil, unread: List[UnreadFile] = Nil)
+final case class ProgramFile(tree: SourceFile, name: String = "", path: List[String] = Nil, unread: List[UnreadFile] = Nil, localTypes: List[LocalType] = Nil)
 
 final case class UnreadFile(text: String, error: SourceError):
   private lazy val words = "[\\p{L}_][\\p{L}\\p{Nd}_]*".r.findAllIn(text).toSet
@@ -27,7 +27,11 @@ object Typer:
   /** The same for a program with several files. The first one has `main`. */
   def checkAll(files: List[ProgramFile]): Either[List[SourceError], Program] =
     val shared = Shared()
-    val typers = files.zipWithIndex.map((file, index) => Typer(file, isMain = index == 0, shared, Some(Library.standard)))
+    val lifted = files.map { file =>
+      val (tree, types) = Lifting.lift(file.tree)
+      file.copy(tree = tree, localTypes = types)
+    }
+    val typers = lifted.zipWithIndex.map((file, index) => Typer(file, isMain = index == 0, shared, Some(Library.standard)))
     define(typers, shared)
     val main = typers.head.main()
     val imported = files.flatMap(_.tree.statements).collect { case one: Import if one.path.head == "jez" => one.path }.distinct
@@ -142,8 +146,9 @@ object Typer:
 
   private final case class CaseSource(name: String, params: Option[List[syntax.Param]], span: Span, annotations: List[syntax.Annotation] = Nil)
 
-  /** A type definition, with what the source says about it. */
+  /** A type definition, with what the source says about it. `name` is the one after `Lifting`. */
   private final case class DataSource(
+      name: String,
       data: DataType,
       typeParams: List[syntax.TypeParam],
       cases: List[CaseSource],
@@ -190,7 +195,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
 
   private def declareTypes(): Unit =
     for source <- sources do
-      val name = source.data.name
+      val name = source.name
       if ownTypes.contains(name) then errors.report(s"'$name' is defined twice", source.span)
       else if isBuiltIn(name) then errors.report(s"'$name' is already a type of jez", source.span)
       else ownTypes += name -> source.data
@@ -201,7 +206,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
 
   /** Finds the values outside of functions. `fillInValues` looks at what the source says about them. */
   private def declareValues(): Unit =
-    for case definition @ Definition.Value(_, _, syntax.Pattern.Bind(name), _, _) <- statements do
+    for case definition: Definition.Value <- statements; name <- definition.target.names do
       if ownTypes.contains(name) || ownAliases.contains(name) || ownValues.contains(name) then errors.report(s"'$name' is defined twice", definition.span)
       else ownValues += name -> FileValue(name, origin, isLibrary, definition.span)
 
@@ -261,7 +266,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       errors.report(s"'$name' is defined in ${files.init.mkString(", ")} and ${files.last}, so it isn't clear which one is meant", span)
     // What can't be compiled yet is reported where it is defined.
     else if outside.get(name).forall(_.exists(_.isKnown)) then
-      errors.report(message, span)
+      val isOfFunction = file.localTypes.exists(one => one.span.start <= span.start && span.end <= one.span.end && one.outside(name))
+      errors.report(if isOfFunction then s"a type inside a function can't use '$name' of the function. Give it a field for that" else message, span)
       // The definition may be in a file that could not be read.
       for unread <- file.unread if unread.mentions(name) do errors.report(unread.error)
 
@@ -416,7 +422,25 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
                 value.expr = bodies.valueOf(definition.value, value.tpe, scopeFor(Place.File, Map.empty))
                 if value.tpe.isEmpty then value.tpe = Some(value.expr.tpe)
             }
-        case target => errors.notYet("a pattern in front of a value outside a function", target.span)
+        case target =>
+          // One hidden value holds the whole, and each name takes its part.
+          val whole = FileValue(target.names.mkString("(", ", ", ")"), origin, isLibrary, definition.span)
+          whole.tpe = definition.tpe.map(typeOf(_, Map.empty))
+          var isStarted = false
+          shared.values(whole) = { () =>
+            if !isStarted then
+              isStarted = true
+              whole.expr = bodies.valueOf(definition.value, whole.tpe, scopeFor(Place.File, Map.empty))
+              if whole.tpe.isEmpty then whole.tpe = Some(whole.expr.tpe)
+          }
+          for name <- target.names; value <- ownValues.get(name) if value.span == definition.span do
+            var isStarted = false
+            shared.values(value) = { () =>
+              if !isStarted then
+                isStarted = true
+                value.expr = bodies.partOf(whole, target, name, scopeFor(Place.File, Map.empty))
+                value.tpe = Some(value.expr.tpe)
+            }
 
   /** The type of a value outside of functions. If it isn't written, it is that of what stands behind the `=`. */
   def valueType(value: FileValue, span: Span): Type =
@@ -488,13 +512,16 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
         annotations: List[syntax.Annotation] = Nil
     ) =
       val known = if isLibrary && isMain then DataType.known.find(_.name == name) else None
-      Some(DataSource(known.getOrElse(DataType(name, openTypeParams(typeParams), kind, isLibrary, origin)), typeParams, cases, parents, members, statement.span, annotations))
+      val shown = Lifting.shown(name)
+      // Its number tells a type in a function apart from others of the file.
+      val place = if shown == name then origin else s"$origin#${name.drop(shown.length + 1)}"
+      Some(DataSource(name, known.getOrElse(DataType(shown, openTypeParams(typeParams), kind, isLibrary, place)), typeParams, cases, parents, members, statement.span, annotations))
 
     statement match
       case Definition.Record(_, name, typeParams, params, parents, members, annotations) =>
-        source(DataKind.Record, name, typeParams, List(CaseSource(name, Some(params), statement.span)), parents, members, annotations)
+        source(DataKind.Record, name, typeParams, List(CaseSource(Lifting.shown(name), Some(params), statement.span)), parents, members, annotations)
       case Definition.Class(_, name, typeParams, params, parents, members, annotations) =>
-        source(DataKind.Class, name, typeParams, List(CaseSource(name, Some(params), statement.span)), parents, members, annotations)
+        source(DataKind.Class, name, typeParams, List(CaseSource(Lifting.shown(name), Some(params), statement.span)), parents, members, annotations)
       case Definition.Enum(_, name, typeParams, parents, members, annotations) =>
         val cases = members.collect { case one: Definition.EnumCase => CaseSource(one.name, one.params, one.span, one.annotations) }
         source(DataKind.Enum, name, typeParams, cases, parents, members, annotations)
@@ -603,19 +630,23 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
 
   private def fillInClass(source: DataSource, typeNames: TypeNames): Unit =
     val data = source.data
-    val values = source.members.collect { case value @ Definition.Value(_, _, syntax.Pattern.Bind(_), _, _) => value }
+    val values = source.members.collect { case value: Definition.Value => value }
     val params = source.cases.flatMap(_.params.getOrElse(Nil)).zip(data.cases.head.parameters).map { (param, typed) =>
       val access = param.field.fold(Access.Unmarked)(field => if field.isPrivate then Access.Private else Access.Public)
       val field = ObjectField(param.name, param.field.exists(_.mutable), access)
       field.tpe = Some(typed.variable.tpe)
       field
     }
-    val others = values.map { value =>
+    val others = values.flatMap { value =>
       for tpe <- value.tpe do checkVariance(tpe, typeNames, if value.mutable then Variance.Exact else Variance.Out)
       val access = if value.modifiers(Modifier.Private) then Access.Private else Access.Public
-      val field = ObjectField(value.target.asInstanceOf[syntax.Pattern.Bind].name, value.mutable, access, isWeak = value.modifiers(Modifier.Weak))
-      field.tpe = value.tpe.map(typeOf(_, typeNames))
-      (field, value)
+      val isWhole = value.target.isInstanceOf[syntax.Pattern.Bind]
+      if value.modifiers(Modifier.Weak) && !isWhole then errors.report("a value that is taken apart can't be 'weak'", value.span)
+      value.target.names.map { name =>
+        val field = ObjectField(name, value.mutable, access, isWeak = isWhole && value.modifiers(Modifier.Weak))
+        if isWhole then field.tpe = value.tpe.map(typeOf(_, typeNames))
+        (field, value)
+      }
     }
     data.fields = params
     for (field, value) <- others do
@@ -657,7 +688,11 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
             errors.report(s"'$shown' replaces the one of '$owner', so it needs 'override'", span)
           for one <- inherited.find(!agrees(method, _)) do
             errors.report(s"'$shown' doesn't fit '${one.owner.definition.name}', which has '${Members.show(one)}'", span)
-          if method.parameters.exists(_.hasDefault) then errors.notYet("a default in a method that a trait already has", span)
+          if method.parameters.exists(_.hasDefault) then errors.report(s"a default for '$shown' has to stand in '$owner', so that every call uses the same one", span)
+          else
+            for one <- inherited; (own, param) <- method.parameters.zip(one.signature.parameters) if param.hasDefault && own.inherited.isEmpty do
+              val typeArgs = one.owner.definition.typeParams.zip(one.owner.args) ++ one.signature.ownTypeParams.zip(method.ownTypeParams.map(Type.Param(_)))
+              own.inherited = Some(InheritedDefault(param, one.signature, typeArgs.toMap + (one.owner.definition.extender -> data.self)))
         case (None, Some((tpe, access))) =>
           if access == Access.Private then errors.report(s"'$shown' can't be private, because '$owner' has it", span)
           else if finished.nonEmpty then errors.report(s"'$owner' already defines '$shown', so a field can't have this name", span)

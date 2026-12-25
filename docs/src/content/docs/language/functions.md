@@ -269,4 +269,22 @@ fn main(): Result[Unit, String] = {
 '12x' is not a number
 ```
 
-Types can't be defined inside functions yet.
+## Types in functions
+
+A record, an enum, a class, a trait or a type alias that only one function needs can stand inside it:
+
+```jez
+fn longest(words: List[String]): String = {
+  record Found(word: String, length: Int)
+
+  words.map(w => Found(w, w.size)).sorted(_.length).last.word
+}
+
+fn main(): Unit = print(longest(List("tea", "coffee", "milk")))
+```
+
+```text title="Output"
+coffee
+```
+
+Such a type can't use the values and type parameters of the function. Give it a field for what it needs.

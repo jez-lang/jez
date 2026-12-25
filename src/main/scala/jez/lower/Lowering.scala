@@ -486,7 +486,13 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     if types.isEmpty then "" else types.map(keyOf).mkString("[", ", ", "]")
 
   /** Calls the function that evaluates a parameter's default. */
-  private def default(parameter: Parameter, owner: String, params: Map[TypeParam, Type]): Core =
+  private def default(parameter: Parameter, owner: String, params: Map[TypeParam, Type]): Core = parameter.inherited match
+    case Some(InheritedDefault(from, function, typeArgs)) =>
+      val types = typeArgs.map((param, tpe) => param -> tpe.replace(params))
+      default(from, nameOf(function, function.typeParams.map(types)), types)
+    case None => ownDefault(parameter, owner, params)
+
+  private def ownDefault(parameter: Parameter, owner: String, params: Map[TypeParam, Type]): Core =
     // Only a default inside a function can use something from around it.
     val used = captured(Nil, parameter.default.get)
     val name = requestOnce(s"$owner.${parameter.name}.default") {
@@ -1197,12 +1203,13 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
     tpe match
       case Type.String => once(values)(overText(_, body, and))
-      case Type.Data(DataType.Range, _) =>
+      case Type.Data(definition @ (DataType.Range | DataType.LongRange), _) =>
+        val number = if definition eq DataType.Range then Type.Int else Type.Long
         once(values) { range =>
           val List(start, last, step) = List.tabulate(3)(Core.Field(range, 0, _))
-          val goesUp = Core.Binary(BinaryOp.SignedGreater, step, Core.Int32Const(0))
+          val goesUp = Core.Binary(BinaryOp.SignedGreater, step, whole(0, number))
           val isFilled = Core.If(goesUp, Core.Binary(BinaryOp.SignedLessOrEqual, start, last), Core.Binary(BinaryOp.SignedGreaterOrEqual, start, last))
-          overRange(RangeParts(start, last, step, isFilled, Type.Int), body, and)
+          overRange(RangeParts(start, last, step, isFilled, number), body, and)
         }
       case Type.Data(DataType.Array | DataType.Vector | DataType.Items, _) =>
         once(values)(array => once(Core.Length(array))(size => upTo(size)(index => body(Core.Element(array, index)))))

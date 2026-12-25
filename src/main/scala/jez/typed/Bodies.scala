@@ -3,7 +3,7 @@ package jez.typed
 import scala.annotation.tailrec
 
 import jez.syntax
-import jez.syntax.{Definition, ParamKind, Span, TextPiece, Variance}
+import jez.syntax.{Definition, Modifier, ParamKind, Span, TextPiece, Variance}
 
 /** What a name in a block stands for. */
 private enum Entry:
@@ -188,8 +188,19 @@ private final class Bodies(
 
   /** Types a value that is defined outside of functions. */
   def valueOf(expr: syntax.Expr, declared: Option[Type], scope: Scope): Expr =
-    if declared.isEmpty && isFree("Window", scope) && Datasets.window(expr).isDefined then notYet("a window outside a function", expr.span)
+    if declared.isEmpty && isFree("Window", scope) && Datasets.window(expr).isDefined then invalid("a window can only be defined in a function, next to the Dataset that uses it", expr.span)
     else inference.completing(define(expr, declared, scope))
+
+  /** One of the names in the pattern of a value that is defined outside of functions. */
+  def partOf(whole: FileValue, target: syntax.Pattern, name: String, scope: Scope): Expr =
+    val tpe = typer.valueType(whole, target.span)
+    val read = Expr.ReadValue(whole, tpe)
+    if isUnknown(read) then Expr.Invalid
+    else
+      val (pattern, inner) = apart(target, read, tpe, mutable = false, scope)
+      (pattern, inner.names.get(name)) match
+        case (Some(pattern), Some(Entry.Defined(variable))) => inference.completing(Expr.Block(List(Statement.TakeApart(pattern, read)), Expr.Read(variable)))
+        case _                                              => Expr.Invalid
 
   /** Types an expression in a place that needs `expected`. `Unit` accepts any
     * value and drops it, as in Scala.
@@ -1265,8 +1276,8 @@ private final class Bodies(
       case Type.Unknown => (Nil, None)
       case Type.Function(inputs, result) =>
         val params = value match
-          case Expr.Lambda(variables, _) => variables.map(v => Parameter(v, hasDefault = false))
-          case _                         => inputs.map(tpe => Parameter(Variable("_", tpe, mutable = false), hasDefault = false))
+          case Expr.Lambda(variables, _) => variables.map(v => Parameter(v, writesDefault = false))
+          case _                         => inputs.map(tpe => Parameter(Variable("_", tpe, mutable = false), writesDefault = false))
         val (setup, function) = value match
           case _: Expr.Lambda => (Nil, value)
           case _              => this.named(value)
@@ -1302,7 +1313,7 @@ private final class Bodies(
     val List(element) = typeArguments(name, DataType.Array.typeParams, written, call.span): @unchecked
     useHint(Type.array(element), hint)
     val params = List("size" -> Type.Int, if name == "fill" then "value" -> element else "function" -> Type.Function(List(Type.Int), element))
-      .map((name, tpe) => Parameter(Variable(name, tpe, mutable = false), hasDefault = false))
+      .map((name, tpe) => Parameter(Variable(name, tpe, mutable = false), writesDefault = false))
     val args = arguments(name, params, params.map(_.variable.tpe), call.args, Some(name), call.span, scope)
     def index = Variable("index", Type.Int, mutable = false)
     params.flatMap(param => args.find(_.parameter eq param)).map(_.value) match
@@ -2126,7 +2137,10 @@ private final class Bodies(
     else if symbol == "->" then tuple(List(left, right), infix.span, hint, scope)
     else if symbol == "to" || symbol == "until" || symbol == "by" then
       range(infix, scope) match
-        case Some(range: Expr.MakeRange) if range.start.tpe.known == Type.Long => notYet("a range of Long outside 'for'", infix.span)
+        case Some(range: Expr.MakeRange) if range.start.tpe.known == Type.Long =>
+          val made = Library.standard.function("_longRange")
+          val args = List(range.start, range.end, Expr.Bool(range.includesEnd), range.step.getOrElse(Expr.WholeNumber(1, Type.Long)))
+          Expr.Call(made, Nil, None, made.parameters.zip(args).map(Argument(_, _)), isExact = false)(infix.span)
         case Some(range)                                                      => range
         case None                                                             => infixMethod(infix, scope)
     else infixMethod(infix, scope)
@@ -2535,8 +2549,19 @@ private final class Bodies(
             val variable = Variable(name, tpe, isMutable)
             before += Statement.Define(variable, typed)
             add(found, variable)
-        case definition: Definition.Value =>
-          errors.notYet("a pattern in front of a class's value", definition.span)
+        case Definition.Value(_, isMutable, target, written, value) =>
+          val declared = written.map(typer.typeOf(_, scope.typeNames))
+          val typed = inference.completing(define(value, declared, early))
+          val (pattern, inner) = apart(target, typed, declared.getOrElse(typed.tpe), isMutable, early)
+          pattern.foreach(before += Statement.TakeApart(_, typed))
+          for name <- target.names; field <- data.fields.find(f => f.name == name && !constructor.values.contains(f)) do
+            inner.names.get(name) match
+              case Some(Entry.Defined(variable)) =>
+                field.tpe = Some(variable.tpe)
+                add(field, variable)
+              case _ =>
+                field.tpe = Some(Type.Unknown)
+                names += name -> Entry.Broken
         case expr: syntax.Expr => before += Statement.Run(inference.completing(infer(expr, None, early)))
         case other             => errors.notYet(describe(other), other.span)
     // From here on, a changeable field is the one of the object.
@@ -2568,7 +2593,7 @@ private final class Bodies(
       span: Span
   ): Expr =
     val names = statements.collect {
-      case value: Definition.Value       => boundNames(value.target)
+      case value: Definition.Value       => value.target.names
       case function: Definition.Function => List(function.name)
     }.flatten
     val typed = List.newBuilder[Statement]
@@ -2588,7 +2613,7 @@ private final class Bodies(
         val (functions, more) = rest.span(_.isInstanceOf[Definition.Function])
         run(more, typer.locals(functions.collect { case function: Definition.Function => function }, scope))
       case other :: more =>
-        notYet(describe(other), other.span): Unit
+        errors.report(s"${describe(other)} has to stand outside of functions", other.span)
         run(more, scope)
 
     val result = run(statements, outer.copy(names = outer.names ++ names.map(_ -> Entry.Later)))
@@ -2596,7 +2621,8 @@ private final class Bodies(
 
   /** Returns the scope for the statements after the definition. */
   private def define(definition: Definition.Value, scope: Scope, add: Statement => Unit): Scope =
-    if definition.modifiers.nonEmpty then notYet("a marked value in a function", definition.span): Unit
+    for modifier <- definition.modifiers do
+      errors.report(if modifier == Modifier.Weak then "only a field of a class can be 'weak'" else "a value in a function can't be private, because nothing outside sees it", definition.span)
     (definition.target, definition.value) match
       case (syntax.Pattern.Bind(name), window) if definition.tpe.isEmpty && !definition.mutable && isFree("Window", scope) && Datasets.window(window).isDefined =>
         scope.copy(names = scope.names.updated(name, Entry.Window(window, scope)))
@@ -2606,7 +2632,7 @@ private final class Bodies(
     val declared = definition.tpe.map(typer.typeOf(_, scope.typeNames))
     val value = define(definition.value, declared, scope)
     val tpe = declared.getOrElse(value.tpe)
-    for name <- boundNames(definition.target) if scope.names.get(name).exists(_ != Entry.Later) do
+    for name <- definition.target.names if scope.names.get(name).exists(_ != Entry.Later) do
       errors.report(s"'$name' is defined twice in this block", definition.span)
     definition.target match
       case syntax.Pattern.Bind(name) =>
@@ -2621,26 +2647,21 @@ private final class Bodies(
         add(Statement.Run(value))
         scope
       case target =>
-        val errorsBefore = errors.count
-        val (pattern, inner) = patternScope(target, tpe, definition.mutable, scope)
-        if errors.count == errorsBefore && !isUnknown(value) then
-          if Coverage.missing(List(pattern), tpe).isDefined then
-            errors.report("this pattern doesn't fit every value. Use 'match'", target.span)
-          add(Statement.TakeApart(pattern, value))
+        val (pattern, inner) = apart(target, value, tpe, definition.mutable, scope)
+        pattern.foreach(pattern => add(Statement.TakeApart(pattern, value)))
         inner
+
+  /** Types the pattern of a definition, and returns the scope after it. There is no pattern if something is wrong. */
+  private def apart(target: syntax.Pattern, value: Expr, tpe: Type, mutable: Boolean, scope: Scope): (Option[Pattern], Scope) =
+    val errorsBefore = errors.count
+    val (pattern, inner) = patternScope(target, tpe, mutable, scope)
+    if errors.count == errorsBefore && !isUnknown(value) then
+      if Coverage.missing(List(pattern), tpe).isDefined then errors.report("this pattern doesn't fit every value. Use 'match'", target.span)
+      (Some(pattern), inner)
+    else (None, inner)
 
   /** Types the value of a definition. */
   private def define(value: syntax.Expr, declared: Option[Type], scope: Scope): Expr = (declared, value) match
     case (Some(tpe), _)                                            => check(value, tpe, scope)
     case (None, _: syntax.Expr.Name | _: syntax.Expr.Select)       => read(value, None, None, scope, canBeFunction = true)
     case (None, _)                                                 => infer(value, None, scope)
-
-  private def boundNames(pattern: syntax.Pattern): List[String] = pattern match
-    case syntax.Pattern.Bind(name)           => List(name)
-    case syntax.Pattern.Alias(name, inner)   => name :: boundNames(inner)
-    case syntax.Pattern.Typed(name, _)       => name.toList
-    case syntax.Pattern.Constructor(_, args) => args.flatMap(boundNames)
-    case syntax.Pattern.Tuple(elements)      => elements.flatMap(boundNames)
-    case syntax.Pattern.Cons(head, tail)     => boundNames(head) ++ boundNames(tail)
-    case syntax.Pattern.Either(options)      => options.flatMap(boundNames)
-    case _                                   => Nil

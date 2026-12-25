@@ -18,9 +18,9 @@ final case class SourceFile(statements: List[Statement])(using val span: Span) e
       case Definition.Enum(modifiers, name, _, _, _, _)                        => name -> modifiers
       case Definition.Alias(modifiers, name, _, _)                            => name -> modifiers
       case Definition.Object(modifiers, name, _, _)                           => name -> modifiers
-      case Definition.Value(modifiers, _, Pattern.Bind(name), _, _) if name != "main" => name -> modifiers
     }
-    found.map((name, modifiers) => name -> modifiers(Modifier.Private)).toMap
+    val values = for case Definition.Value(modifiers, _, target, _, _) <- statements; name <- target.names if name != "main" yield name -> modifiers
+    (found ++ values).map((name, modifiers) => name -> modifiers(Modifier.Private)).toMap
 
   /** The names of the methods that extensions add, and whether all methods with this name are private. */
   lazy val extensionMethods: Map[String, Boolean] =
@@ -240,6 +240,18 @@ final case class ForSource(target: Pattern, values: Expr, filters: List[Expr])(u
 final case class MatchCase(pattern: Pattern, condition: Option[Expr], body: Expr)(using val span: Span) extends Node
 
 enum Pattern extends Node:
+
+  /** What the pattern gives a name, from left to right. */
+  def names: List[String] = this match
+    case Bind(name)           => List(name)
+    case Alias(name, inner)   => name :: inner.names
+    case Typed(name, _)       => name.toList
+    case Constructor(_, args) => args.flatMap(_.names)
+    case Tuple(elements)      => elements.flatMap(_.names)
+    case Cons(head, tail)     => head.names ++ tail.names
+    case Either(options)      => options.flatMap(_.names)
+    case _                    => Nil
+
   case Wildcard()(using val span: Span)
 
   /** A name starting with a small letter, which receives the value. */

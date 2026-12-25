@@ -243,6 +243,7 @@ object DataType:
 
   val Array: DataType = library("Array", DataKind.Array, "T" -> Fixed)
   val Range: DataType = library("Range", DataKind.Record)
+  val LongRange: DataType = library("LongRange", DataKind.Record)
   val Option: DataType = library("Option", DataKind.Enum, "T" -> Out)
   val Result: DataType = library("Result", DataKind.Enum, "T" -> Out, "E" -> Out)
   val Ordered: DataType = library("Ordered", DataKind.Trait, "T" -> In)
@@ -322,7 +323,7 @@ object DataType:
   val Decimal: DataType = library("_Decimal", DataKind.Trait)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Lazy, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, ChunkedDataset, ChunkedGroups, Future, Shared, Channel, Text, Character, Whole, Bytes, Exact, Number, Integer, Decimal
+    Array, Range, LongRange, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Lazy, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, ChunkedDataset, ChunkedGroups, Future, Shared, Channel, Text, Character, Whole, Bytes, Exact, Number, Integer, Decimal
   )
 
   private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, SortedMap, SortedSet, Items, Text, Character, Whole, Bytes)
@@ -336,7 +337,7 @@ object DataType:
   val largestTuple = 22
   private val tuples = (2 to largestTuple).map { size =>
     val data = library(s"_Tuple$size", DataKind.Record, (1 to size).map(i => s"T$i" -> Out)*)
-    val fields = data.typeParams.map(param => Parameter(Variable("_", Type.Param(param), mutable = false), hasDefault = false))
+    val fields = data.typeParams.map(param => Parameter(Variable("_", Type.Param(param), mutable = false), writesDefault = false))
     data.cases = scala.List(DataCase(data, "", 0, Some(fields)))
     data
   }
@@ -386,8 +387,12 @@ final class DataCase(val definition: DataType, val name: String, val index: Int,
 /** A function's parameter, or a field. The variable of `xs: T*` is a `Vector[T]`, and
   * that of `x: => T` is a function without parameters.
   */
-final class Parameter(val variable: Variable, val hasDefault: Boolean, val kind: ParamKind = ParamKind.Single):
+final class Parameter(val variable: Variable, writesDefault: Boolean, val kind: ParamKind = ParamKind.Single):
   def name: String = variable.name
+  def hasDefault: Boolean = writesDefault || inherited.isDefined
+
+  /** For a method that replaces one of a trait: the parameter there, if it has a default. */
+  var inherited: Option[InheritedDefault] = None
 
   /** Annotations of a field change this. */
   var naming: Naming = Naming(name)
@@ -397,6 +402,9 @@ final class Parameter(val variable: Variable, val hasDefault: Boolean, val kind:
 
   /** Filled in once all definitions are known. */
   var default: Option[Expr] = None
+
+/** The default of a trait's method. `typeArgs` says what its type parameters stand for in the method that replaces it. */
+final case class InheritedDefault(parameter: Parameter, function: Signature, typeArgs: Map[TypeParam, Type])
 
 /** An `extension`. `target` is the type that it adds methods to. */
 final class Extension(val typeParams: List[TypeParam], val target: Type)
