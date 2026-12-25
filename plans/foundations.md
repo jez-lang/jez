@@ -1,6 +1,6 @@
 # Plan: the base of the language
 
-What is worth taking from the research roadmap for the compiler, the memory layout and the basic types. Also the new name `Bool`, and smaller types of numbers. Stages 1 to 5 are built, the rest isn't.
+What is worth taking from the research roadmap for the compiler, the memory layout and the basic types. Also the new name `Bool`, and smaller types of numbers. All seven stages are built.
 
 All numbers are from an M4 Pro on 2026-12-25, for release builds, unless it says otherwise. The best of 5 or 7 runs counts.
 
@@ -128,31 +128,50 @@ Built on 2026-12-25, in `library.jez`. `_sortBy` chooses between three ways: by 
 
 ## Stage 6: Chains as one loop
 
-`xs.filter(…).map(…).map(…).sum` takes 7.3 ms for 5 million numbers, and the loop for the same result 0.43 ms. The chain writes three collections that nobody needs, and the processor can't work on several elements at once.
+Built on 2026-12-25, in `Chains.scala` and `Lowering.scala`. `ChainSuite` tests it.
 
-- The compiler joins steps if only the next one uses the result of the last one, and the functions only calculate. Then nobody can see the other order.
-- If a function can stop the program, for example with an index, another element may be the first to stop it. That is allowed, because nothing else happens in between.
-- Start with `map`, `filter` and `flatMap`, and with `sum`, `size`, `foreach`, `toVector` and `fold` at the end.
-- `xs.lazy` is decided, but not built. If this stage works, few programs need it: only for endless sequences and for stopping early. So try this first.
+| 5 million numbers, unless it says otherwise | Before | Now |
+| --- | --- | --- |
+| `xs.filter(…).map(…).map(…).sum` | 4.8 ms | 0.5 ms, like the loop |
+| `(0 until n).map(…).filter(…).sum` | 10.3 ms | 0.4 ms |
+| `xs.filter(…).size` | 3.0 ms | 0.2 ms |
+| `xs.filter(…).map(…)` | 3.1 ms | 2.1 ms |
+| `flatMap(…).map(…).sum`, 2 million numbers | 2.3 ms | 1.2 ms |
+| `list.map(…).filter(…).size`, 1 million | 6.7 ms | 0.5 ms |
+| A chain over 3 elements | 28 ns | 1.5 ns |
 
-This is the largest stage. Begin with a prototype for `map`, `filter` and `sum`, and go on only if it reaches half the speed of the loop.
+- **How:** a method such as `sum` gets a copy whose `this` is not a collection but the steps in front of it. Its `for (x : this)` goes through the start of the chain, and each element passes all steps.
+- **Which methods:** all methods of `_Collection` that go through `this` exactly once and need it for nothing else. The compiler finds them itself. So `join`, `count`, `exists`, `take`, `groupBy`, `distinct` and `zip` work too, but not `sorted`, `reduce`, `min` and `max`.
+- **When:** either everything in the chain only calculates, or the steps always give a result and read nothing that can change. The second case allows any function in `foreach`. A method that can stop early, such as `exists`, also needs steps that always give a result.
+- **Development builds** join less, because there each `+` can stop the program.
+- **The compiler decides at the end,** when it knows all functions. Until then it keeps both ways, and then it drops the functions that nothing uses. Building programs takes as long as before.
+- **A little slower:** `people.filter(…).map(_.name).join(",")` with 500,000 records, 0.46 instead of 0.42 ms.
+- **Not joined yet:** `for (x : xs.map(…))`, and steps such as `take` or `zipWithIndex` in the middle.
+- The new benchmark `pipelines` takes 0.8 ms for each round, and Java's streams 6.2 ms. The other 31 stayed the same.
+- `xs.lazy` is still only decided. Few programs need it now: only for endless sequences, and for stopping early after steps that can stop the program.
 
 ## Stage 7: Use memory again in place
 
-When `insert(tree, key)` takes a node apart and makes a new one of the same size, and nobody else refers to the old one, the new one can take its place. The compiler then neither frees nor creates memory, and only writes the fields that change.
+Built on 2026-12-25, in `Reuse.scala`, `Parting.scala`, `Counting.scala` and `Inlining.scala`. `ReuseSuite` tests it, also with AddressSanitizer.
 
-| A million inserts into a tree, in C++ written like the code that jez makes | Now | In place |
+| | Before | Now |
 | --- | --- | --- |
-| Memory that was never used | 96 to 125 ms | 55 ms |
-| Memory that an earlier tree left behind | 341 to 383 ms | 234 to 310 ms |
+| 40,000 times `state.copy(items = state.items.append(x))` | 262 ms | 0.1 ms |
+| 40,000 times `items = items.append(x)` in a class | 239 ms | 0.1 ms |
+| 100 trees with 1,000 inserts each | 2.7 ms | 2.0 ms |
+| A tree with 50,000 inserts | 5.8 ms | 4.7 ms |
+| A tree with a million inserts, where an earlier tree left its memory | 307 ms | 242 ms |
+| 100,000 inserts into it, while the old version stays | 88 ms | 66 ms |
 
-- jez itself takes 101 to 128 ms and 335 to 406 ms for the same, so the model is close.
-- The method is "drop-guided reuse" (Lorenzen and Leijen, ICFP 2022). It works after the counting is in the program, so it can follow `Counting.insert`. It needs at most a constant amount of extra memory for each call, which earlier methods didn't guarantee.
-- It only helps if a value has one owner. The first paper (Perceus) saw more than a factor of 2 for a red-black tree, and little where much is shared.
-- Rebuilding a whole tree gains little: 6 ms on top of 22 ms for creating it.
-- Development builds that check memory must still see each value.
+- **Taking a node apart and making one of the same size** now keeps the memory, and writes only the fields that change. This is "drop-guided reuse" (Lorenzen and Leijen, ICFP 2022). The compiler decides it after the counting is in the program.
+- **Memory also goes to a function** that makes the new node, such as `balance` or `node`, if that function isn't recursive.
+- **The larger gain wasn't in this plan:** `copy` read the fields one by one while the old record still referred to them. So `append` copied the whole vector each time, and a loop took quadratic time. Now the fields move out of the old record first. The same goes for `State(state.items.append(x), …)`, nested fields as in `copy(address.tags = …)`, and fields of objects.
+- **A field of an object** only moves out if nothing that runs in between can read or change that field in any object of the class.
+- **Less than the model promised** for a million inserts: most of that time goes to waiting for memory. Rebuilding a whole tree stayed the same, as expected.
+- Of the 32 benchmarks, `balanced` takes 11% less time, and the others stayed the same. Building a program takes about 5% longer.
+- Development builds use memory again too, so the tests cover it.
 
-**Also found:** the second tree takes 3 times as long as the first one, in jez and in the model, because the free memory is scattered. Handing it out in the order of its addresses could help, and needs a trial.
+**Still open:** the second tree takes longer than the first one, because the free memory is scattered. Lists of free memory for each 64 KB, as in mimalloc, could help more than sorting it. That changes how all small objects get their memory, so it needs a trial of its own.
 
 ## The rest of the roadmap
 

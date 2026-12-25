@@ -1,0 +1,19 @@
+// Chains of steps over numbers and records, such as 'filter' and 'map'.
+record Sale(product: Int, amount: Int, price: Double)
+
+fn round(sales: Vector[Sale], number: Int): Double = {
+  vl numbers = (0 until 1000000).map(_ * 7 + number).filter(_ % 3 != 0).map(x => (x ^ 5) & 1023).sum
+  vl income = sales.filter(_.amount > number % 5).map(s => s.amount.toDouble * s.price).filter(_ > 20.0).sum
+  vl products = sales.map(_.product).filter(_ % 2 == 0).map(_ + number).foldLeft(0, (a, b) => (a * 31 + b) & 65535)
+  vl pairs = (0 until 1000).flatMap(x => Vector(x, x + 1)).map(_ * 2 + number).count(_ % 3 == 0)
+  numbers.toDouble + income + products.toDouble + pairs.toDouble
+}
+
+fn main(): Unit = {
+  vl sales = (0 until 200000).toVector.map(i => Sale(i % 100, i % 11, (i % 50).toDouble * 0.5))
+  mt i = 0
+  while (i < 40) {
+    print(round(sales, i))
+    i += 1
+  }
+}

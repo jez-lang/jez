@@ -15,11 +15,11 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Loops](/jez/language/loops/) | `for`, `while`, ranges, `yield` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports and packages | Importing from a type, or a package itself |
-| [Memory](/jez/language/memory/) | Reference counting, `weak` fields with a class | `weak` fields with a trait |
+| [Memory](/jez/language/memory/) | Reference counting, changes in place, `weak` fields with a class | `weak` fields with a trait |
 | [Arrays](/jez/library/arrays/) | All of it | |
 | [Exact numbers](/jez/library/decimal/) | `Decimal` with 38 digits, `Rounding`, in JSON, YAML, HOCON, CSV and Datasets | |
 | [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods, `Bytes`, `input` | |
-| [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, `SortedMap`, `SortedSet`, methods, slices | `xs.lazy`, merging the steps of a chain |
+| [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, `SortedMap`, `SortedSet`, methods, slices, chains of steps as one loop | `xs.lazy` |
 | [More collections](/jez/library/more-collections/) | `Counter`, `MultiMap`, `BiMap`, `OrderedMap`, `OrderedSet`, `MtDeque`, `MtKeyedQueue`, `MtLruCache`, `MtDisjointSet`, `Span`, `RangeSet`, `RangeMap`, `IntervalIndex`, `BitSet`, `PrefixMap` | |
 | [Graphs](/jez/library/graphs/) | `jez.graph` | |
 | [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, CSV and JSON files, also larger than memory, work on all processor cores | |

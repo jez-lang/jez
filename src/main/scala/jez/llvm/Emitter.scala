@@ -14,9 +14,10 @@ object Emitter:
   /** With `checkMemory`, all memory goes through functions in `runtime.c` that find mistakes.
     * With `findsRaces`, clang's ThreadSanitizer looks at all functions.
     */
-  def emit(program: Program, checkMemory: Boolean = false, threads: Threads = Threads.One, findsRaces: Boolean = false): String =
+  def emit(counted: Program, checkMemory: Boolean = false, threads: Threads = Threads.One, findsRaces: Boolean = false): String =
     val texts = Texts(threads)
-    val layouts = Layouts(program, threads)
+    val layouts = Layouts(counted, threads)
+    val program = Reuse.insert(counted, layouts.roomFor)
     def emitter = FunctionEmitter(program, layouts, texts, checkMemory, threads)
     val functions = program.functions.map(f => emitter.emit(f))
     val counting = List(ownAccess(threads), references(threads), freeLists(threads), emitter.freeing) ++ Option.when(!threads.isOne)(emitter.sharing)
@@ -547,6 +548,11 @@ private final class Layouts(program: Program, threads: Threads):
     val fields = layout.cases(caseIndex).map(sizeOf) ++ Option.when(layout.isObserved)((8, 8))
     structSize((4, 4) :: (4, 4) :: fields.sortBy(-_._2))._1.max(16)
 
+  /** The memory that data of a case gets, if it lives on the heap and could leave its memory to other data. */
+  def roomFor(name: String, caseIndex: Int): Option[Int] =
+    val layout = program.layout(name).get
+    Option.when(layout.boxed && !layout.isObserved && layout.cases(caseIndex).nonEmpty)((boxSize(layout, caseIndex) + 15) / 16 * 16)
+
   /** A constant of this type that holds no references. */
   def blank(tpe: Type): String = tpe match
     case Type.Data(_) =>
@@ -798,6 +804,26 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     case Expr.Make(name, caseIndex, fields) =>
       make(program.layout(name).get, caseIndex, fields.map(expr(_, locals)))
 
+    case Expr.MakeIn(room, name, caseIndex, fields, isSame, unchanged) =>
+      val layout = program.layout(name).get
+      val values = fields.map(expr(_, locals))
+      val memory = expr(Expr.Local(room), locals)
+      val id = freshId()
+      line(s"%none$id = icmp eq ptr ${memory.text}, null")
+      line(s"br i1 %none$id, label %fresh$id, label %again$id")
+      startBlock(s"fresh$id")
+      val fresh = make(layout, caseIndex, values)
+      val after = currentBlock
+      line(s"br label %made$id")
+      startBlock(s"again$id")
+      // The count is still that of one reference.
+      if !isSame then storeInBox(memory.text, layout, caseIndex, s"i32 ${layouts.number(layout, caseIndex)}", 1)
+      for (value, index) <- values.zipWithIndex if !unchanged(index) do
+        storeInBox(memory.text, layout, caseIndex, value.typed, layouts.boxPosition(layout, caseIndex, index))
+      line(s"br label %made$id")
+      startBlock(s"made$id")
+      register(fresh.tpe, s"phi ptr [ ${fresh.text}, %$after ], [ ${memory.text}, %again$id ]")
+
     case Expr.Field(place, caseIndex, index) => field(expr(place, locals), caseIndex, index)
     case Expr.CaseOf(place)                  => caseOf(expr(place, locals))
 
@@ -909,9 +935,19 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       eachReference(expr(value, locals))(reference => line(s"call void @jez_drop(ptr $reference)"))
       unit
 
-    case Expr.Open(name, caseIndex, names, body) =>
-      val values = open(expr(Expr.Local(name), locals), caseIndex, names.map(_._2))
-      expr(body, locals ++ names.map(_._1).zip(values.map(Local.Fixed(_))))
+    case Expr.Open(name, caseIndex, names, body, room) =>
+      val (values, memory) = open(expr(Expr.Local(name), locals), caseIndex, names.map(_._2), room.isDefined)
+      expr(body, locals ++ names.map(_._1).zip(values.map(Local.Fixed(_))) ++ room.map(_ -> Local.Fixed(memory)))
+    case Expr.FreeRoom(name, size) =>
+      val id = freshId()
+      val memory = expr(Expr.Local(name), locals)
+      line(s"%unused$id = icmp eq ptr ${memory.text}, null")
+      line(s"br i1 %unused$id, label %given$id, label %give$id")
+      startBlock(s"give$id")
+      release(memory.text, size)
+      line(s"br label %given$id")
+      startBlock(s"given$id")
+      unit
 
     case Expr.Write(value) =>
       val written = expr(value, locals)
@@ -991,10 +1027,8 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     if layout.boxed then
       if fields.isEmpty then Value(layouts.plainAddress(caseIndex), tpe)
       else
-        val box = layouts.boxName(layout, caseIndex)
         val data = Value(allocate(layouts.boxSize(layout, caseIndex)), tpe)
-        def store(value: String, position: Int): Unit =
-          line(s"store $value, ptr ${register(tpe, s"getelementptr inbounds $box, ptr ${data.text}, i32 0, i32 $position").text}")
+        def store(value: String, position: Int): Unit = storeInBox(data.text, layout, caseIndex, value, position)
         store(s"i32 ${threads.oneReference}", 0)
         store(s"i32 ${layouts.number(layout, caseIndex)}", 1)
         for (value, index) <- fields.zipWithIndex do store(value.typed, layouts.boxPosition(layout, caseIndex, index))
@@ -1016,9 +1050,14 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         register(tpe, s"insertvalue ${data.typed}, ${value.typed}, ${shape.positionOf(slot)}")
       }
 
+  private def storeInBox(address: String, layout: Layout, caseIndex: Int, value: String, position: Int): Unit =
+    val place = register(Type.Data(layout.name), s"getelementptr inbounds ${layouts.boxName(layout, caseIndex)}, ptr $address, i32 0, i32 $position")
+    line(s"store $value, ptr ${place.text}")
+
+  /** Data of the same size class can take over the memory. */
   private def allocate(size: Int): String =
     val address = s"%r${freshId()}"
-    line(s"$address = " + (if isSmall(size) then s"call ptr @jez_new(i64 ${sizeClass(size)})" else s"call ptr @jez_allocate(i64 $size)"))
+    line(s"$address = " + (if isSmall(size) then s"call ptr @jez_new(i64 ${sizeClass(size)})" else s"call ptr @jez_allocate(i64 ${sizeClass(size) * 16})"))
     address
 
   /** Where the address of the link is in observed data. */
@@ -1080,20 +1119,23 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
   private def sizeClass(size: Int): Int = (size + 15) / 16
 
   /** Gives back the memory of an object, but not what it refers to. */
-  private def release(address: String, layout: Layout, caseIndex: Int): Unit =
-    val size = layouts.boxSize(layout, caseIndex)
+  private def release(address: String, size: Int): Unit =
     if isSmall(size) then line(s"call void @jez_recycle(ptr $address, i64 ${sizeClass(size)})")
     else line(s"call void @jez_release(ptr $address)")
 
-  /** Returns the fields with the given indexes, which now belong to the caller, and gives up `data`. */
-  private def open(data: Value, caseIndex: Int, indexes: List[Int]): List[Value] =
+  /** Returns the fields with the given indexes, which now belong to the caller, and gives up `data`.
+    * With `keepsRoom`, the memory also goes to the caller if nothing else refers to the data. Otherwise, it is null.
+    */
+  private def open(data: Value, caseIndex: Int, indexes: List[Int], keepsRoom: Boolean): (List[Value], Value) =
     val layout = layouts.layout(data.tpe)
     val values = indexes.map(field(data, caseIndex, _))
     val unused = layout.cases(caseIndex).indices.filter(i => !indexes.contains(i) && program.isCounted(layout.cases(caseIndex)(i)))
     def dropUnused(): Unit =
       for index <- unused do
         eachReference(field(data, caseIndex, index))(reference => line(s"call void @jez_drop(ptr $reference)"))
-    if !layout.boxed then dropUnused()
+    if !layout.boxed then
+      dropUnused()
+      (values, Value("null", data.tpe))
     else
       val id = freshId()
       val references = countOf(data.text)
@@ -1103,7 +1145,8 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       end(data.text, layout, caseIndex)
       dropUnused()
       unlink(data.text, layout, caseIndex, "@jez_drop")
-      release(data.text, layout, caseIndex)
+      if !keepsRoom then release(data.text, layouts.boxSize(layout, caseIndex))
+      val only = currentBlock
       line(s"br label %opened$id")
       startBlock(s"shared$id")
       for value <- values do eachReference(value)(reference => line(s"call void @jez_keep(ptr $reference)"))
@@ -1111,9 +1154,11 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         val fewer = register(Type.Int32, s"sub ${references.typed}, 1")
         line(s"store ${fewer.typed}, ptr ${data.text}")
       else line(s"call void @jez_drop(ptr ${data.text})")
+      val shared = currentBlock
       line(s"br label %opened$id")
       startBlock(s"opened$id")
-    values
+      val memory = if keepsRoom then register(data.tpe, s"phi ptr [ ${data.text}, %$only ], [ null, %$shared ]") else Value("null", data.tpe)
+      (values, memory)
 
   private def field(data: Value, caseIndex: Int, index: Int): Value =
     val layout = layouts.layout(data.tpe)

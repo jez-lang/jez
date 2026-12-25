@@ -17,6 +17,7 @@ import time
 PROGRAMS = {
     "trees": "Trees",
     "chain": "Chains",
+    "pipelines": "Pipelines",
     "balanced": "Balanced",
     "planets": "Planets",
     "steps": "Steps",

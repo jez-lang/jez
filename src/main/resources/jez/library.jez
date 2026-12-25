@@ -152,6 +152,11 @@ record _Items[out T](_array: Array[T])
 // 'overElements' in 'Lowering.scala' knows. So a type in a package needs its own
 // '_toArray' or '_fresh'. Without one, these call each other forever.
 //
+// After 'map', 'filter' and 'flatMap', a method can work without a collection if
+// it goes through 'this' exactly once and needs it for nothing else, apart from
+// '_expected'. 'Chains.scala' decides that. It then uses the method from here,
+// also if the type has its own.
+//
 // '_Same' is a 'Vector' for a type that can't be written with its elements. If
 // 'filter' or 'partition' should keep the type, it needs its own.
 trait _Collection[out T] {

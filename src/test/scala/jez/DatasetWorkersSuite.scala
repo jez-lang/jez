@@ -148,8 +148,8 @@ class DatasetWorkersSuite extends WorkerChecks:
     val loaded = Loader.load("test.jez", program(body), Packages.none)
     val found = for
       checked <- loaded.files.flatMap(Typer.checkAll)
-      lowered <- Lowering.lower(checked, BuildMode.Development, loaded.sources)
-    yield lowered.functions.filter(_.name.startsWith(".answer ")).map(_.body).collect { case core.Expr.BoolConst(value) => value }
+      decisions <- Lowering.decisions(checked, BuildMode.Development, loaded.sources)
+    yield decisions
     found.fold(problems => fail(problems.toString), identity)
 
   test("what keeps the work on one thread") {

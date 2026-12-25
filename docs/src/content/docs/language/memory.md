@@ -12,6 +12,33 @@ jez has no garbage collector. A program counts the references to its data and fr
 
 The compiler leaves out the counting where it can see that it isn't needed, for example when a function only reads what it gets.
 
+## Changing data that nothing else uses
+
+Records, enum values and collections like `Vector` never change, so each step makes a new one. If nothing else uses the old one, the program takes its place instead of copying it:
+
+```jez
+record State(items: Vector[Int], count: Int)
+
+fn added(state: State, x: Int): State =
+  state.copy(items = state.items.append(x), count = state.count + 1)
+
+fn main(): Unit = {
+  mt state = State(Vector(), 0)
+  for (x : 1 to 3) state = added(state, x)
+  vl before = state
+  state = added(state, 4)
+  print(before)
+  print(state)
+}
+```
+
+```text title="Output"
+State(Vector(1, 2, 3), 3)
+State(Vector(1, 2, 3, 4), 4)
+```
+
+The first three calls of `added` add to the same vector. The last one copies it, because `before` still needs the old one. The same goes for a field of an object, as in `items = items.append(x)`, and for a function that takes a tree apart and makes a new one from its parts.
+
 ## Objects that refer to each other
 
 Two objects that refer to each other keep each other alive, so they are never freed. Mark one direction with `weak`, which doesn't count as a use:

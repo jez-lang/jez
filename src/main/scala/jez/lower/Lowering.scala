@@ -33,7 +33,17 @@ object Lowering:
     * generic definition compares or prints functions.
     */
   def lower(program: Program, mode: BuildMode, sources: Sources): Either[String, core.Program] =
-    try Right(Lowering(mode, sources, Library.standard.stopsWith(program.imported)).program(program.main))
+    attempt(program, mode, sources)(_.program(program.main))
+
+  /** What the compiler decides about the steps of `Dataset`s and of chains, for tests. */
+  private[jez] def decisions(program: Program, mode: BuildMode, sources: Sources): Either[String, List[Boolean]] =
+    attempt(program, mode, sources) { lowering =>
+      val _ = lowering.program(program.main)
+      lowering.decisions.toList.map(_._2)
+    }
+
+  private def attempt[A](program: Program, mode: BuildMode, sources: Sources)(run: Lowering => A): Either[String, A] =
+    try Right(run(Lowering(mode, sources, Library.standard.stopsWith(program.imported))))
     catch
       case unsupported: Unsupported => Left(s"${sources.main}: ${unsupported.getMessage}")
       case mistake: Mistake         => Left(sources.render(mistake.error))
@@ -58,7 +68,7 @@ object Lowering:
     val waitingForParts = Set("jez_parallel_wait", "jez_parallel_check")
 
     /** What the names of functions start with that give the same result each time and change nothing. */
-    private val pure = List("jez_text_", "jez_bytes_", "jez_character_", "jez_math_", "jez_zone_", "jez_decimal_", "jez_csv_field_", "jez_csv_put_", "jez_json_", "jez_avro_", vector, exact)
+    private val pure = List("jez_text_", "jez_bytes_", "jez_character_", "jez_math_", "jez_zone_", "jez_decimal_", "jez_csv_field_", "jez_csv_put_", "jez_json_", "jez_avro_", vector, exact, "llvm.")
     private val pureOnes = Set(writeString, writeCharacter, beginText, endText)
 
     /** Whether nobody can notice when and on which thread a function in C runs. */
@@ -125,6 +135,31 @@ object Lowering:
     case InUse extends Isolation("a 'use' of a Shared")
     case InParallel extends Isolation("the work of 'parallel'")
 
+  /** The steps of a chain, as `this` of a method that goes through their results. */
+  private final case class Chain(source: Source, steps: List[Step]):
+    /** The values that the steps use, for the parameters of a function. */
+    def params: List[core.Param] = source.params ++ steps.flatMap(_.function.fields)
+    def name: String = source.name + steps.map(step => s" ${step.kind} ${step.function.name}").mkString
+
+  private enum Source:
+    case Items(tpe: Type, place: core.Param, shown: String)
+
+    /** The numbers from `start` until `end`. */
+    case Numbers(start: core.Param, end: core.Param)
+
+    def params: List[core.Param] = this match
+      case Items(_, place, _)  => List(place)
+      case Numbers(start, end) => List(start, end)
+    def name: String = this match
+      case Items(_, _, shown) => shown
+      case Numbers(_, _)      => "until"
+
+  /** `kind` is `map`, `filter` or `flatMap`. */
+  private final case class Step(kind: String, function: KnownFunction)
+
+  /** What the name of a function starts with that gives an answer from the end of the lowering. */
+  private val answerName = ".answer "
+
   /** A mistake in the program that only shows here. */
   private final class Mistake(val error: SourceError) extends Exception(error.message, null, false, false)
 
@@ -134,7 +169,7 @@ object Lowering:
 private final case class Use(name: String, tpe: Type, isInLibrary: Boolean)
 
 private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
-  import Lowering.{Isolated, Isolation, KnownFunction, Mistake, Runtime, Unsupported, largestType, placeParam}
+  import Lowering.{Chain, Isolated, Isolation, KnownFunction, Mistake, Runtime, Source, Step, Unsupported, answerName, largestType, placeParam}
 
   private val library = Library.standard
   private lazy val json = JsonCode(keyOf)
@@ -165,6 +200,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   /** Functions that say whether several threads can do something, once all types and functions are known. */
   private val answers = mutable.ListBuffer.empty[(String, Answers => Boolean)]
+  private val decisions = mutable.LinkedHashMap.empty[String, Boolean]
 
   /** What each `Channel` takes from one `Future` to another, and where it is created. */
   private val sent = mutable.ListBuffer.empty[(Type, Span)]
@@ -184,6 +220,13 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   /** The parameters of the current copy that stand for known functions. */
   private var knownFunctions = Map.empty[Variable, KnownFunction]
+
+  /** The variable of the current copy that stands for the results of a chain. */
+  private var knownChain = Option.empty[(Variable, Chain)]
+  private val collectionMethods = Chains.Methods()
+
+  /** The functions of lambdas in chains, which can be lowered twice, with the function around them and the values that they use. */
+  private val chained = java.util.IdentityHashMap[Expr.Lambda, (String, List[Core], KnownFunction)]
 
   /** The function that runs the work of a `Future`, if the program has one. */
   private var taskRunner = Option.empty[String]
@@ -214,8 +257,32 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val written = functions.result() ++ finished
     val found = Answers(written)
     checkIsolation(found)
-    val all = written ++ answers.map((name, answer) => core.Function(name, Nil, core.Type.Bool, Core.BoolConst(answer(found))))
-    core.Program(all, entry, dataTypes.layouts, dataTypes.arrays.toList, (Runtime.all ++ natives.values).distinctBy(_.name), ordered(all), taskRunner)
+    val globals = ordered(written)
+    for (name, answer) <- answers do decisions(name) = answer(found)
+    val all = decided(written, entry :: globals.map(_.start) ++ taskRunner)
+    core.Program(all, entry, dataTypes.layouts, dataTypes.arrays.toList, (Runtime.all ++ natives.values).distinctBy(_.name), globals, taskRunner)
+
+  /** Puts in what `later` has asked for. Only the functions that something still uses stay. */
+  private def decided(functions: List[core.Function], roots: List[String]): List[core.Function] =
+    def fill(expr: Core): Core = expr match
+      case Core.If(Core.Call(name, _), yes, no) if decisions.contains(name) => fill(if decisions(name) then yes else no)
+      case Core.Call(name, _) if decisions.contains(name)                   => Core.BoolConst(decisions(name))
+      case other                                                            => other.mapParts(fill)
+    val byName = functions.map(function => function.name -> function).toMap
+    val used = mutable.LinkedHashMap.empty[String, core.Function]
+    val waiting = mutable.Queue.from(roots)
+    def visit(expr: Core): Unit =
+      expr match
+        case Core.Call(name, _) => waiting += name
+        case _                  => ()
+      expr.parts.foreach(visit)
+    while waiting.nonEmpty do
+      val name = waiting.dequeue()
+      for function <- byName.get(name) if !used.contains(name) do
+        val finished = function.copy(body = fill(function.body))
+        used(name) = finished
+        visit(finished.body)
+    functions.flatMap(function => used.get(function.name))
 
   /** The values outside of functions, each after those that it needs. Otherwise, they keep the order of the source. */
   private def ordered(functions: List[core.Function]): List[core.Global] =
@@ -265,6 +332,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         current = name
         isInLibrary = false
         knownFunctions = Map.empty
+        knownChain = None
         make
       }
     name
@@ -276,6 +344,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         current = name
         isInLibrary = false
         knownFunctions = Map.empty
+        knownChain = None
         make
       }
     name
@@ -284,7 +353,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     * library's functions have a copy for each one, so that `xs.map(f)` calls `f`
     * directly. What such a function uses from outside are further parameters.
     */
-  private def request(function: Signature, typeArgs: List[Type], known: Map[Variable, KnownFunction] = Map.empty): String =
+  private def request(function: Signature, typeArgs: List[Type], known: Map[Variable, KnownFunction] = Map.empty, chain: Option[Chain] = None): String =
     function.body match
       case Expr.Native(_) =>
         // C has a function for each type.
@@ -308,12 +377,20 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           val function = known(param)
           param -> function.copy(fields = function.fields.zipWithIndex.map((field, i) => core.Param(s"function$index.$i", field.tpe)))
         }.toMap
-        val name = nameOf(function, typeArgs) + all.flatMap(known.get).map(f => s" with ${f.name}").mkString
+        val through = chain.map { chain =>
+          def renamed(params: List[core.Param], name: String) = params.zipWithIndex.map((param, i) => core.Param(s"$name.$i", param.tpe))
+          val source = chain.source match
+            case Source.Items(tpe, place, shown) => Source.Items(tpe, place.copy(name = "source.0"), shown)
+            case Source.Numbers(start, end)      => Source.Numbers(start.copy(name = "source.0"), end.copy(name = "source.1"))
+          Chain(source, chain.steps.zipWithIndex.map((step, i) => step.copy(function = step.function.copy(fields = renamed(step.function.fields, s"step$i")))))
+        }
+        val name = nameOf(function, typeArgs) + all.flatMap(known.get).map(f => s" with ${f.name}").mkString + through.fold("")(chain => s" over ${chain.name}")
         requestOnce(name) {
           typeParams = function.typeParams.zip(typeArgs).toMap
           isInLibrary = function.isLibrary
           knownFunctions = inside
-          val params = all.flatMap(p => inside.get(p).fold(List(core.Param(nameFor(p), coreType(p.tpe))))(_.fields)) ++ outside(function).map(p => core.Param(nameFor(p), coreType(p.tpe)))
+          knownChain = function.self.zip(through)
+          val params = through.fold(Nil)(_.params) ++ all.filter(p => through.isEmpty || !function.self.contains(p)).flatMap(p => inside.get(p).fold(List(core.Param(nameFor(p), coreType(p.tpe))))(_.fields)) ++ outside(function).map(p => core.Param(nameFor(p), coreType(p.tpe)))
           val place = if stops.canStop(function) then List(placeOfCall) else Nil
           core.Function(name, params ++ place, coreType(function.result), expr(body))
         }
@@ -552,40 +629,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Expr.ReadValue(value, tpe)     => fileValue(value, tpe)
     case Expr.Assign(variable, value)   => Core.Assign(nameFor(variable), expr(value))
 
-    case call @ Expr.Call(function, typeArgs, receiver, _, isExact) =>
-      val types = typeArgs.map(actual)
-      val name = nameOf(function, types)
-      val params = function.typeParams.zip(types).toMap
-      // In a function with type parameters, the type is only known here.
-      if !isInLibrary then
-        for (param, tpe) <- params; needed <- param.requirement; problem <- JsonCode.message(needed.definition, tpe) do throw Mistake(SourceError(problem, call.span))
-      val isolation = function.owner.filter(_ => function.isLibrary).flatMap { owner =>
-        if owner.isFuture && function.name == "_create" then Some(Isolation.InFuture)
-        else if (owner eq DataType.Collection) && function.name.startsWith("_parallel") then Some(Isolation.InParallel)
-        else if !owner.isShared then None
-        else if function.name == "_create" then Some(Isolation.ForShared)
-        else Option.when(function.name == "use")(Isolation.InUse)
-      }
-      if function.isLibrary && function.name == "_create" && function.owner.exists(_.isChannel) then sent += types.head -> call.span
-      // In a lambda, the checks see where a function value comes from.
-      val args = if isolation.exists(kind => kind == Isolation.InUse || kind == Isolation.InParallel) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
-      val known = if function.isLibrary then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
-      val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
-      for kind <- isolation; (_, work) <- known do
-        isolated += Isolated(kind, work, Option.when(kind == Isolation.InFuture || kind == Isolation.InUse)(types.last), call.span)
-      // Each result has only one owner, so it can be changeable. But the elements are used by several threads.
-      if isolation.contains(Isolation.InParallel) then spread += actual(receiver.get.tpe) -> call.span
-      // The data of a `Shared` can refer to what its functions use from outside, so other threads can reach it.
-      val shares = if isolation.exists(kind => kind == Isolation.ForShared || kind == Isolation.InUse) then known.flatMap((_, work) => work.fields.map(field => Core.Share(Core.Local(field.name)))) else Nil
-      def complete(self: List[Core]): Core =
-        withArguments(function.parameters.filter(p => !known.exists(_._1.eq(p))), others)(default(_, name, params)) { values =>
-          val made = callFunction(function, types, self ++ values, known.map((parameter, found) => function.parameters.indexOf(parameter) -> found).toMap, isExact, call.span)
-          shares.foldRight(made)(Core.Then(_, _))
-        }
-      receiver match
-        case None                       => complete(Nil)
-        case Some(self) if args.isEmpty => complete(List(expr(self)))
-        case Some(self)                 => once(expr(self))(value => complete(List(value)))
+    case OnChain(made) => made
+
+    case call: Expr.Call => directCall(call)
 
     case Expr.Create(dataCase, typeArgs, args, span) =>
       val types = typeArgs.map(actual)
@@ -697,6 +743,43 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Expr.While(condition, body)                => Core.While(expr(condition), expr(body))
     case Expr.Print(pieces, endsLine)               => print(pieces, endsLine)
     case Expr.Invalid                               => throw IllegalArgumentException("a program with errors can't be lowered")
+
+  /** A call that evaluates its receiver first. */
+  private def directCall(call: Expr.Call): Core =
+    val Expr.Call(function, typeArgs, receiver, _, isExact) = call
+    val types = typeArgs.map(actual)
+    val name = nameOf(function, types)
+    val params = function.typeParams.zip(types).toMap
+    // In a function with type parameters, the type is only known here.
+    if !isInLibrary then
+      for (param, tpe) <- params; needed <- param.requirement; problem <- JsonCode.message(needed.definition, tpe) do throw Mistake(SourceError(problem, call.span))
+    val isolation = function.owner.filter(_ => function.isLibrary).flatMap { owner =>
+      if owner.isFuture && function.name == "_create" then Some(Isolation.InFuture)
+      else if (owner eq DataType.Collection) && function.name.startsWith("_parallel") then Some(Isolation.InParallel)
+      else if !owner.isShared then None
+      else if function.name == "_create" then Some(Isolation.ForShared)
+      else Option.when(function.name == "use")(Isolation.InUse)
+    }
+    if function.isLibrary && function.name == "_create" && function.owner.exists(_.isChannel) then sent += types.head -> call.span
+    // In a lambda, the checks see where a function value comes from.
+    val args = if isolation.exists(kind => kind == Isolation.InUse || kind == Isolation.InParallel) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
+    val known = if function.isLibrary then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
+    val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
+    for kind <- isolation; (_, work) <- known do
+      isolated += Isolated(kind, work, Option.when(kind == Isolation.InFuture || kind == Isolation.InUse)(types.last), call.span)
+    // Each result has only one owner, so it can be changeable. But the elements are used by several threads.
+    if isolation.contains(Isolation.InParallel) then spread += actual(receiver.get.tpe) -> call.span
+    // The data of a `Shared` can refer to what its functions use from outside, so other threads can reach it.
+    val shares = if isolation.exists(kind => kind == Isolation.ForShared || kind == Isolation.InUse) then known.flatMap((_, work) => work.fields.map(field => Core.Share(Core.Local(field.name)))) else Nil
+    def complete(self: List[Core]): Core =
+      withArguments(function.parameters.filter(p => !known.exists(_._1.eq(p))), others)(default(_, name, params)) { values =>
+        val made = callFunction(function, types, self ++ values, known.map((parameter, found) => function.parameters.indexOf(parameter) -> found).toMap, isExact, call.span)
+        shares.foldRight(made)(Core.Then(_, _))
+      }
+    receiver match
+      case None                       => complete(Nil)
+      case Some(self) if args.isEmpty => complete(List(expr(self)))
+      case Some(self)                 => once(expr(self))(value => complete(List(value)))
 
   private def passUp(pass: Expr.PassUp): Core =
     once(expr(pass.value)) { value =>
@@ -1003,6 +1086,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       names -= variable
       def passing(value: Core): Core = Core.Let(nameFor(variable), value, expr(body))
       values match
+        case Expr.Read(ChainOf(chain)) => overChain(chain, passing, and)
         // The most common loop gets the simplest form.
         case Expr.MakeRange(start, end, false, None) =>
           val tpe = start.tpe.known
@@ -1159,7 +1243,16 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val Expr.Collected(result, element, size, body) = collected
     /** The number of rounds and the way to go through them, if every one gives an element. */
     body match
-      case Expr.ForEach(variable, values, Expr.Collect(`result`, value), None) if size.isDefined && isArray(values.tpe) && !holdsReferences(actual(element)) =>
+      case Expr.ForEach(variable, Expr.Read(ChainOf(chain)), Expr.Collect(`result`, value), None)
+          if chain.steps.forall(_.kind == "map") && hasPositions(chain.source) && !holdsReferences(actual(element)) =>
+        once(sizeOf(chain.source)) { size =>
+          building(element, size) { set =>
+            names -= variable
+            counting(size)(index => through(chain.steps, elementAt(chain.source, index), identity)(result => Core.Let(nameFor(variable), result, set(index, expr(value)))))
+          }
+        }
+      case Expr.ForEach(variable, values, Expr.Collect(`result`, value), None)
+          if size.isDefined && !isChain(values) && isArray(values.tpe) && !holdsReferences(actual(element)) =>
         once(expr(values)) { array =>
           once(Core.Length(array)) { size =>
             building(element, size) { set =>
@@ -1192,6 +1285,197 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private def roomFor(size: Core): Core =
     val isTooMany = Core.Binary(BinaryOp.SignedLess, size, Core.Int32Const(0))
     Core.Then(Core.If(isTooMany, Core.Stop("a collection can't have more than 2147483647 elements"), Core.UnitConst), size)
+
+  // Chains
+
+  /** The chain that a variable stands for. */
+  private object ChainOf:
+    def unapply(variable: Variable): Option[Chain] = knownChain.collect { case (`variable`, chain) => chain }
+
+  private def isChain(value: Expr): Boolean = value match
+    case Expr.Read(ChainOf(_)) => true
+    case _                     => false
+
+  /** A call of a method on the result of `map`, `filter` or `flatMap`. If nobody
+    * can notice, the method goes through the collection in front of these steps,
+    * and each element passes all of them before the next one starts. So no
+    * collection holds the results in between.
+    */
+  private object OnChain:
+    def unapply(call: Expr.Call): Option[Core] =
+      if call.isExact || !call.function.isLibrary then None
+      else
+        call.receiver.flatMap {
+          case Expr.Read(ChainOf(chain)) =>
+            // Such a method was chosen because it needs no more than this.
+            if call.function.name == "_expected" then
+              val isKnown = chain.steps.forall(_.kind == "map") && hasPositions(chain.source)
+              Some(if isKnown then sizeOf(chain.source) else Core.Int32Const(0))
+            else
+              val types = call.typeArgs.map(actual)
+              val known = call.args.flatMap(arg => functionInChain(arg.value).map(arg.parameter -> _))
+              val others = call.args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
+              val name = request(call.function, types, known.map((parameter, found) => parameter.variable -> found).toMap, Some(chain))
+              Some(callOnChain(name, call.function, types, chain.params.map(p => Core.Local(p.name)), known, others, call.span))
+          case receiver: Expr.Call =>
+            for
+              method <- DataType.Collection.methods.get(call.function.name) if !method.name.startsWith("_parallel")
+              passing = collectionMethods.passing(method) if passing != Chains.Passing.Never
+              owner <- call.function.owner if owner.isCollection || (owner eq DataType.Collection)
+              (source, steps) <- stepsOf(receiver)
+              if call.args.forall(arg => functionInChain(arg.value).isDefined || !actual(arg.value.tpe).isInstanceOf[Type.Function])
+            yield withStart(source)(source => joined(call.copy(receiver = Some(startingAt(receiver, source)))(call.span), method, passing, source, steps))
+          case _ => None
+        }
+
+  /** The steps in front of a method, with the collection where they start. */
+  private def stepsOf(receiver: Expr): Option[(Expr, List[Step])] = receiver match
+    case call @ Expr.Call(function, _, Some(before), List(Argument(_, value)), false)
+        if function.isLibrary && function.owner.exists(_ eq DataType.Collection) && Chains.isStep(function) && isOrdered(call.tpe) && canStartChain(before.tpe) && !isChain(before) =>
+      functionInChain(value).map { found =>
+        val step = Step(function.name, found)
+        stepsOf(before).fold((before, List(step)))((source, steps) => (source, steps :+ step))
+      }
+    case _ => None
+
+  /** Names what a chain starts with, so that both ways to evaluate the chain can use it. */
+  private def withStart(start: Expr)(body: Expr => Core): Core =
+    def named(value: Expr)(body: Expr => Core): Core = value match
+      case Expr.Read(variable) if !variable.mutable => body(value)
+      case _: Expr.WholeNumber                      => body(value)
+      case _ =>
+        val variable = Variable("start", value.tpe, mutable = false)
+        val from = expr(value)
+        Core.Let(nameFor(variable), from, body(Expr.Read(variable)))
+    start match
+      case range @ Expr.MakeRange(from, end, false, None) => named(from)(from => named(end)(end => body(Expr.MakeRange(from, end, false, None)(range.span))))
+      case _                                              => named(start)(body)
+
+  /** The same steps after another start. */
+  private def startingAt(receiver: Expr.Call, start: Expr): Expr.Call =
+    val before = receiver.receiver.get match
+      case call: Expr.Call if stepsOf(call).isDefined => startingAt(call, start)
+      case _                                          => start
+    receiver.copy(receiver = Some(before))(receiver.span)
+
+  /** Whether a type keeps its elements as they are given, which a `Set` doesn't. */
+  private def isOrdered(tpe: Type): Boolean = actual(tpe) match
+    case Type.Data(DataType.Vector | DataType.List | DataType.Array | DataType.MtVector, _) => true
+    case _                                                                                  => false
+
+  private def canStartChain(tpe: Type): Boolean = actual(tpe) match
+    case Type.Data(DataType.Dataset | DataType.Option, _) => false
+    case Type.Data(definition, _)                         => (definition eq DataType.Array) || definition.isCollection
+    case _                                                => false
+
+  /** The function of a lambda, which is the same one if the lambda is lowered again. */
+  private def inChain(lambda: Expr.Lambda): KnownFunction =
+    val values = captured(lambda).map(variable => Core.Local(nameFor(variable)))
+    Option(chained.get(lambda)).collect { case (around, used, found) if around == current && used == values => found }.getOrElse {
+      val made = functionOf(lambda)
+      val _ = chained.put(lambda, (current, values, made))
+      made
+    }
+
+  /** The function that an argument stands for. */
+  private def functionInChain(value: Expr): Option[KnownFunction] = value match
+    case lambda: Expr.Lambda => Some(inChain(lambda))
+    case Expr.Read(variable) => knownFunctions.get(variable)
+    case _                   => None
+
+  /** Evaluates a call in one loop with the `steps` in front of it, if that turns out to be possible. */
+  private def joined(call: Expr.Call, method: Signature, passing: Chains.Passing, start: Expr, steps: List[Step]): Core =
+    val data = dataOf(call.receiver.get.tpe)
+    val owner = Members.as(data, DataType.Collection).get
+    val types = data :: owner.args ++ call.typeArgs.map(actual).takeRight(method.ownTypeParams.length)
+    val args = call.args.map(arg => arg.copy(parameter = method.parameters(call.function.parameters.indexWhere(_ eq arg.parameter))))
+    val known = args.flatMap(arg => functionInChain(arg.value).map(arg.parameter -> _))
+    val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
+    val startType = actual(start.tpe)
+    val source = start match
+      case Expr.MakeRange(from, _, false, None) if from.tpe.known == Type.Int => Source.Numbers(core.Param("start", core.Type.Int32), core.Param("end", core.Type.Int32))
+      case _                                                                  => Source.Items(startType, core.Param("source", coreType(startType)), keyOf(startType))
+    val name = request(method, types, known.map((parameter, found) => parameter.variable -> found).toMap, Some(Chain(source, steps)))
+    val areSimple = others.forall(arg => isSimple(arg.value))
+    val inputTypes = startType :: others.map(arg => actual(arg.value.tpe)) ++ (known.map(_._2) ++ steps.map(_.function)).flatMap(_.tpe.params)
+    val inputs = inputTypes.map(Use("", _, isInLibrary = false)) ++ (known.map(_._2) ++ steps.map(_.function)).flatMap(_.uses)
+    val isPossible = later { answers =>
+      def end = steps.forall(step => answers.effects.alwaysEnds(step.function.name))
+      // Nobody can see the order of functions that only calculate, as long as all of them run.
+      areSimple && (passing == Chains.Passing.Whole || end) && answers.onlyCalculates(name, inputs)
+      // Whatever else happens can neither change what such steps give nor tell when they run.
+      || end && answers.canShare(startType) && steps.forall(step => answers.isSafe(step.function) && step.function.tpe.params.forall(answers.canShare))
+    }
+
+    val from = start match
+      case Expr.MakeRange(from, end, _, _) if source.isInstanceOf[Source.Numbers] => List(expr(from), expr(end))
+      case _                                                                      => List(expr(start))
+    /** The steps use the values from now, even if the other arguments change a variable. */
+    def withFields(rest: List[core.Param], values: List[Core])(body: List[Core] => Core): Core = rest match
+      case field :: more => once(Core.Local(field.name))(value => withFields(more, values :+ value)(body))
+      case Nil           => body(values)
+    val together = withFields(steps.flatMap(_.function.fields), Nil)(fields => callOnChain(name, method, types, from ++ fields, known, others, call.span))
+    Core.If(isPossible, together, directCall(call))
+
+  /** Calls the function `name`, which `request` has made from `method` for a chain. `values` are those that the chain needs. */
+  private def callOnChain(
+      name: String,
+      method: Signature,
+      typeArgs: List[Type],
+      values: List[Core],
+      known: List[(Parameter, KnownFunction)],
+      others: List[Argument],
+      span: Span
+  ): Core =
+    def functionFor(parameter: Parameter) = known.collectFirst { case (`parameter`, function) => function }
+    withArguments(method.parameters.filter(functionFor(_).isEmpty), others)(default(_, nameOf(method, typeArgs), method.typeParams.zip(typeArgs).toMap)) { found =>
+      val rest = found.iterator
+      val args = method.parameters.flatMap(parameter => functionFor(parameter).fold(List(rest.next()))(_.fields.map(field => Core.Local(field.name))))
+      Core.Call(name, values ++ args ++ Option.when(stops.canStop(method))(callPlace(span)))
+    }
+
+  /** Whether evaluating something does nothing else, so that it doesn't matter when it happens. */
+  private def isSimple(value: Expr): Boolean = value match
+    case _: (Expr.WholeNumber | Expr.DecimalNumber | Expr.Bool | Expr.Character | Expr.Text | Expr.Read | Expr.ReadValue) | Expr.UnitValue => true
+    case Expr.Negate(operand)                                                                                                             => isSimple(operand)
+    case Expr.MakeArray(_, elements)                                                                                                      => elements.forall(isSimple)
+    case _                                                                                                                                => false
+
+  private def overChain(chain: Chain, body: Core => Core, and: Core => Core): Core =
+    def round(value: Core): Core = through(chain.steps, value, and)(body)
+    chain.source match
+      case Source.Items(tpe, place, _) => overElements(tpe, Core.Local(place.name), round, and)
+      case Source.Numbers(start, end) =>
+        val name = nameTemporary()
+        val current = Core.Local(name)
+        val next = Core.Assign(name, Core.Binary(BinaryOp.WrappingAdd, current, Core.Int32Const(1)))
+        val isInside = Core.Binary(BinaryOp.SignedLess, current, Core.Local(end.name))
+        Core.LetMutable(name, Core.Local(start.name), Core.While(and(isInside), Core.Then(once(current)(round), next)))
+
+  /** Lets one element pass the steps, and gives what comes out to `body`. */
+  private def through(steps: List[Step], value: Core, and: Core => Core)(body: Core => Core): Core = steps match
+    case Nil => body(value)
+    case Step(kind, function) :: rest =>
+      def result(input: Core) = Core.Call(function.name, function.fields.map(field => Core.Local(field.name)) :+ input)
+      kind match
+        case "map"    => through(rest, result(value), and)(body)
+        case "filter" => once(value)(value => Core.If(result(value), through(rest, value, and)(body), Core.UnitConst))
+        case _        => overElements(function.tpe.result, result(value), through(rest, _, and)(body), and)
+
+  /** Whether each element has a known position, if all steps are `map`. */
+  private def hasPositions(source: Source): Boolean = source match
+    case Source.Items(tpe, _, _) => isArray(tpe)
+    case _: Source.Numbers       => true
+
+  private def sizeOf(source: Source): Core = source match
+    case Source.Items(_, place, _) => Core.Length(Core.Local(place.name))
+    case Source.Numbers(start, end) =>
+      val (first, last) = (Core.Local(start.name), Core.Local(end.name))
+      once(Core.If(Core.Binary(BinaryOp.SignedLess, first, last), Core.Binary(BinaryOp.WrappingSub, last, first), Core.Int32Const(0)))(roomFor)
+
+  private def elementAt(source: Source, index: Core): Core = source match
+    case Source.Items(_, place, _) => Core.Element(Core.Local(place.name), index)
+    case Source.Numbers(start, _)  => Core.Binary(BinaryOp.WrappingAdd, Core.Local(start.name), index)
 
   private def isArray(tpe: Type): Boolean = actual(tpe) match
     case Type.Data(DataType.Array | DataType.Vector | DataType.Items, _) => true
@@ -1478,7 +1762,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private final class Answers(functions: List[core.Function]):
     lazy val needs = Needs(functions, Map.empty, Map.empty)
     val sharing = Sharing(behind, layout => usesBehind.getOrElse(layout, Vector.empty), layoutOf, data => dataTypes.isObserved(keyOf(data)))
-    private lazy val written = functions.map(_.name).toSet
+    val effects = Effects(functions)
+    private lazy val written = functions.map(_.name).toSet ++ answers.map(_._1)
     private lazy val pure = (Runtime.all ++ natives.values).filter(Runtime.isPure).map(_.name).toSet
     private val known = mutable.Map.empty[String, Boolean]
 
@@ -1487,14 +1772,24 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     /** Whether nobody can notice when and on which thread the work runs. */
     def isSafe(work: KnownFunction): Boolean = work.uses.forall(sharing.problem(_).isEmpty) && known.getOrElseUpdate(work.name, {
       val (read, called) = needs.usedBy(work.name)
-      called.forall(name => written(name) || pure(name)) && fileValues.forall { (value, global) =>
-        !read(global.name) || !global.isOwn && value.tpe.forall(tpe => sharing.problem(Use(value.name, tpe, value.isLibrary)).isEmpty)
-      }
+      called.forall(name => written(name) || pure(name)) && readsOnlyFixed(read)
     })
+
+    /** Whether none of these globals can change. */
+    private def readsOnlyFixed(names: Set[String]): Boolean = fileValues.forall { (value, global) =>
+      !names(global.name) || !global.isOwn && value.tpe.forall(tpe => sharing.problem(Use(value.name, tpe, value.isLibrary)).isEmpty)
+    }
+
+    /** Whether a function gives a result and does nothing else that anybody can notice. `inputs` are what it gets. */
+    def onlyCalculates(name: String, inputs: List[Use]): Boolean =
+      val (read, called) = needs.usedBy(name)
+      called.forall(name => written(name) || pure(name))
+      // Without changeable data from outside, everything that changes is its own.
+      && (!called.exists(effects.changesData) || inputs.forall(sharing.problem(_).isEmpty) && readsOnlyFixed(read))
 
   /** Asks something that only shows once all types and functions are known. */
   private def later(answer: Answers => Boolean): Core =
-    val name = s".answer ${answers.length}"
+    val name = s"$answerName${answers.length}"
     answers += name -> answer
     Core.Call(name, Nil)
 

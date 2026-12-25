@@ -23,14 +23,16 @@ import scala.collection.mutable
   */
 object Counting:
 
-  def insert(program: Program): Program =
+  def insert(original: Program): Program =
+    val parting = Parting(original, Ownership(original).isObserved)
+    val program = original.copy(functions = original.functions.map(parting.change))
     val ownership = Ownership(program)
     // A function that turns out to need an argument can make its callers need theirs.
     var result = List.empty[Function]
     var before = -1
     while ownership.size != before do
       before = ownership.size
-      result = program.functions.map(FunctionCounting(program, ownership, _).insert())
+      result = program.functions.map(FunctionCounting(program, ownership, parting, _).insert())
     program.copy(functions = result)
 
 /** Knows which parameters functions take over. All others are borrowed. */
@@ -63,16 +65,28 @@ private final class Ownership(program: Program):
     Ownership.closure(program.layouts.filter(layout => layout.isObserved || layout.ending.isDefined).map(_.name), users)
 
   /** The functions that may change which references some array or object holds. */
-  private val noisy: Set[String] =
+  private lazy val noisy: Set[String] =
     def isNoisy(function: Function): Boolean =
       val locals = quickTypes.localsOf(function)
       def find(expr: Expr): Boolean = quickTypes.changesReferences(expr, locals.get) || expr.parts.exists(find)
       find(function.body)
-    val callers = program.functions.flatMap(f => Ownership.callees(f.body).map(_ -> f.name)).groupMap(_._1)(_._2)
     Ownership.closure(program.functions.filter(isNoisy).map(_.name), callers)
 
   /** Whether everything that is alive during a call of the function still holds the same references after it. */
   def isQuiet(function: String): Boolean = !noisy(function)
+
+  private val usingField = mutable.Map.empty[(String, Int), Set[String]]
+  private lazy val callers = program.functions.flatMap(f => Ownership.callees(f.body).map(_ -> f.name)).groupMap(_._1)(_._2)
+
+  /** Whether a call of the function can read or change this field of some object. */
+  def usesField(function: String, layout: String, index: Int): Boolean =
+    usingField.getOrElseUpdate((layout, index), {
+      def isUsing(function: Function): Boolean =
+        lazy val locals = quickTypes.localsOf(function)
+        def find(expr: Expr): Boolean = Ownership.usesField(expr, layout, index, name => locals.get(name), quickTypes) || expr.parts.exists(find)
+        find(function.body)
+      Ownership.closure(program.functions.filter(isUsing).map(_.name), callers)
+    })(function)
 
   /** Whether a call of `from` can lead to a call of `to`. */
   def leadsTo(from: String, to: String): Boolean =
@@ -86,6 +100,15 @@ private final class Ownership(program: Program):
     })(to)
 
 private object Ownership:
+
+  /** Whether an expression itself, and not one inside it, reads or changes a field of objects with the layout. */
+  def usesField(expr: Expr, layout: String, index: Int, locals: String => Option[Type], types: QuickTypes): Boolean =
+    def isIn(place: Expr, field: Int) = field == index && types.of(place, locals).forall(_ == Type.Data(layout))
+    expr match
+      case Expr.Load(place, _, field)        => isIn(place, field)
+      case Expr.Store(place, _, field, _)    => isIn(place, field)
+      case Expr.AppendTo(place, _, field, _) => isIn(place, field)
+      case _                                 => false
 
   /** Everything that can be reached from `start` over `next`, and `start` itself. */
   private def closure(start: List[String], next: Map[String, List[String]]): Set[String] =
@@ -107,7 +130,7 @@ private object Ownership:
     visit(expr)
     result.toSet
 
-private final class FunctionCounting(program: Program, ownership: Ownership, function: Function):
+private final class FunctionCounting(program: Program, ownership: Ownership, parting: Parting, function: Function):
 
   /** `owned` holds the locals that the expression reads and that hand over
     * their value at their last use. `changed` holds the locals that it assigns to.
@@ -245,7 +268,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.TextConst(_)                     => all(Type.Text)
       case Expr.StopAtIndex(_, index, size)      => all(Type.Unit, index, size)
       case Expr.Return(_, _)                     => stillReturns
-      case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted
+      case _: (Expr.Keep | Expr.Drop | Expr.Open | Expr.MakeIn | Expr.FreeRoom) => alreadyCounted
 
   private def fieldType(place: Expr, caseIndex: Int, index: Int): Type = facts(place).tpe match
     case Type.Data(name) => program.layout(name).get.cases(caseIndex)(index)
@@ -390,6 +413,14 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       if finished.isEmpty then read
       else withTemporary(read)(result => dropping(finished, result))
 
+    case Expr.Store(place @ Expr.Local(_), caseIndex, index, value) if canMoveOut(place, caseIndex, index, value) =>
+      // As in `Assign`, the new value can use up the old one. Nothing reads the field in the meantime.
+      val old = newTemporary()
+      localTypes(old) = facts(value).tpe
+      val next = parted(replacing(value, Expr.Load(place, caseIndex, index), Expr.Local(old)), old)
+      val held = after ++ facts(place).owned
+      finishing(place, after, Expr.Let(old, Expr.Load(place, caseIndex, index), Expr.Store(place, caseIndex, index, count(next, held))))
+
     case Expr.Store(place, caseIndex, index, value) =>
       val counted = count(value, after ++ facts(place).owned)
       val stored =
@@ -447,12 +478,13 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
     case Expr.Assign(name, value) =>
       lazy val counted = count(value, after)
       if !isCounted(value) then Expr.Assign(name, counted)
-      else if reads(value, name) && !facts(value).changed(name) then
+      else if Parting.reads(value, name) && !facts(value).changed(name) then
         // The old value isn't needed after this, so the new one can use it up.
         // In `tree = insert(tree, 1)`, that lets `insert` have the only reference.
         val old = newTemporary()
         localTypes(old) = localTypes(name)
-        Expr.Let(old, Expr.Local(name), Expr.Assign(name, count(reading(value, name, old), after)))
+        val next = parted(Parting.reading(value, name, old), old)
+        Expr.Let(old, Expr.Local(name), Expr.Assign(name, count(next, after)))
       else
         withTemporary(counted) { replacement =>
           withTemporary(Expr.Local(name))(old => Expr.Then(Expr.Assign(name, replacement), Expr.Drop(old)))
@@ -484,7 +516,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
     case Expr.Call(name, args)                  => call(name, args, after, isLast)
     case Expr.Make(name, caseIndex, fields)     => Expr.Make(name, caseIndex, sequence(fields, after))
     case Expr.Return(_, _)                      => stillReturns
-    case Expr.Keep(_) | Expr.Drop(_) | Expr.Open(_, _, _, _) => alreadyCounted
+    case _: (Expr.Keep | Expr.Drop | Expr.Open | Expr.MakeIn | Expr.FreeRoom) => alreadyCounted
     case Expr.UnitConst | Expr.BoolConst(_) | Expr.Int32Const(_) | Expr.IntConst(_) | Expr.Float32Const(_) |
         Expr.Float64Const(_) | Expr.WriteText(_) | Expr.Stop(_) =>
       expr
@@ -571,20 +603,37 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       val complete = if finished.isEmpty then result else withTemporary(result)(value => dropping(finished, value))
       names.zip(counted).foldRight(complete) { case ((name, arg), rest) => Expr.Let(name, arg, rest) }
 
-  private def reads(expr: Expr, name: String): Boolean =
-    def visit(part: Any): Boolean = part match
-      case Expr.Local(`name`) => true
-      case expr: Expr         => expr.productIterator.exists(visit)
-      case parts: List[?]     => parts.exists(visit)
-      case _                  => false
-    visit(expr)
+  /** Prepares an expression that got the local `old` instead of another value. */
+  private def parted(expr: Expr, old: String): Expr =
+    val next = parting.change(expr, localTypes.get, local => local == old || localTypes.contains(local) && !mutableLocals(local))
+    // What was found out about its names doesn't have to be true any more.
+    def forget(part: Expr): Unit =
+      part match
+        case Expr.Let(name, _, _)        => borrowed -= name
+        case Expr.LetMutable(name, _, _) => borrowed -= name
+        case _                           => ()
+      part.parts.foreach(forget)
+    forget(next)
+    val _ = facts(next) // finds the types of the new names
+    next
 
-  /** Makes an expression read the local `to` instead of `from`. */
-  private def reading(expr: Expr, from: String, to: String): Expr =
-    def change(part: Expr): Expr = part match
-      case Expr.Local(name) => Expr.Local(if name == from then to else name)
-      case other            => other.mapParts(change)
-    change(expr)
+  /** Whether the value of a field can move out of it while `value`, the next one, is worked out. */
+  private def canMoveOut(place: Expr, caseIndex: Int, index: Int, value: Expr): Boolean = facts(place).tpe match
+    case Type.Data(layout) if isCounted(value) =>
+      val field = Expr.Load(place, caseIndex, index)
+      def uses(expr: Expr): Boolean = expr == field || expr.parts.exists(uses)
+      def isUntouched(expr: Expr): Boolean = expr == field ||
+        !Ownership.usesField(expr, layout, index, localTypes.get, ownership.quickTypes) && (expr match
+          case Expr.Call(name, _) => !ownership.usesField(name, layout, index)
+          case _                  => true
+        ) && expr.parts.forall(isUntouched)
+      (place match
+        case Expr.Local(name) => !mutableLocals(name)
+        case _                => false
+      ) && !program.layout(layout).exists(_.ending.isDefined) && uses(value) && isUntouched(value)
+    case _ => false
+
+  private def replacing(expr: Expr, from: Expr, to: Expr): Expr = if expr == from then to else expr.mapParts(replacing(_, from, to))
 
   private def isRootOf(name: String, place: Expr): Boolean = place match
     case Expr.Local(root)        => root == name

@@ -285,4 +285,8 @@ List(4, 6)
 
 Each step of a chain acts as if it runs right away.
 
-Two decided parts are not built yet: the compiler will merge steps without side effects into one loop, and `xs.lazy` will run the steps only when needed.
+The compiler turns `map`, `filter` and `flatMap` and the method after them into one loop if nobody can notice. Then a chain is about as fast as a loop that you write yourself, and it makes no collections in between. This works for functions that only calculate. A step that prints, changes something or uses a random number runs for all elements before the next step starts.
+
+If an element can stop the program, for example with a division by zero, another element may now be the first to do that. The program still stops before anything else happens.
+
+`xs.lazy`, which will run the steps only when needed, is decided but not built yet.

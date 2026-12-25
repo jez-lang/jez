@@ -1,0 +1,164 @@
+package jez
+
+import jez.lower.{BuildMode, Lowering}
+import jez.typed.Typer
+
+/** Checks chains such as `xs.map(f).filter(g).sum`, which the compiler turns into one loop if nobody can notice. */
+class ChainSuite extends ProgramChecks:
+
+  private def program(body: String): String =
+    s"""import jez.random.Random
+       |class Counter(mt n: Int) {
+       |  fn next(): Int = { n += 1; n }
+       |}
+       |trait Shape { fn area: Double }
+       |record Square(side: Double) extends Shape { fn area: Double = side * side }
+       |record Box(a: Double, b: Double) extends Shape { fn area: Double = a * b }
+       |fn seen(x: Int): Int = { print("seen $$x"); x }
+       |fn twice[T](xs: Vector[T], f: T => T): Vector[T] = xs.map(x => f(x)).map(x => f(x)).filter(_ => true)
+       |fn main(): Unit = {
+       |vl xs = Vector(1, 2, 3, 4, 5, 6)
+       |$body
+       |}""".stripMargin
+
+  private def testBody(name: String, body: String)(expected: String*)(using munit.Location): Unit =
+    testProgram(name, program(body.stripMargin))(expected*)
+
+  testBody(
+    "side effects keep their order",
+    """print(xs.take(2).map(x => seen(x)).map(x => seen(x * 10)).sum)
+      |xs.take(2).map(_ + 1).foreach(x => print("each $x"))
+      |xs.take(2).map(x => seen(x)).foreach(x => print("each $x"))
+      |print(xs.map(x => seen(x)).filter(_ > 1).take(1))"""
+  )(
+    List("seen 1", "seen 2", "seen 10", "seen 20", "30", "each 2", "each 3", "seen 1", "seen 2", "each 1", "each 2") ++
+      (1 to 6).map(x => s"seen $x") :+ "Vector(2)" *
+  )
+
+  testBody(
+    "data that changes",
+    """vl counter = Counter(0)
+      |print(xs.map(_ => counter.next()).map(_ + counter.n))
+      |vl counters = Vector(Counter(1), Counter(2))
+      |print(counters.map(c => c.next()).map(_ + counters[1].n).sum)
+      |vl places = Array(1, 2, 3)
+      |(0 until 3).map(i => places[i]).foreach { x => if (x < 3) places[x] = 100 }
+      |print(places.toVector)
+      |vl grown = MtVector(1, 2, 3)
+      |grown.map(_ * 2).foreach { x => grown.add(x) }
+      |print(grown.toVector)
+      |mt offset = 1
+      |print(xs.map(_ + offset).foldLeft({ offset = 100; offset }, (a, b) => a + b))
+      |vl random = Random(5)
+      |vl again = Random(5)
+      |vl numbers = xs.map(_ => random.int(0 until 100)).map(_ + random.int(0 until 100))
+      |vl first = xs.map(_ => again.int(0 until 100))
+      |print(numbers == first.map(_ + again.int(0 until 100)))"""
+  )("Vector(7, 8, 9, 10, 11, 12)", "11", "Vector(1, 100, 100)", "Vector(1, 2, 3, 2, 4, 6)", "127", "true")
+
+  testBody(
+    "loops that end early",
+    """print(xs.map(_ * 2).filter(_ > 3).take(2))
+      |print("${xs.map(_ * 2).exists(_ == 4)} ${xs.map(_ * 2).forall(_ < 4)} ${xs.map(_ * 2).find(_ > 7)} ${xs.filter(_ > 9).headOption}")
+      |print((0 until 10).flatMap(x => 0 until x).map(_ + 1).takeWhile(_ < 3))
+      |print((0 until 5).flatMap(x => List(x, x)).filter(_ % 2 == 0).take(3))
+      |print("${xs.map(_ + 1).filter(_ > 3).contains(5)} ${xs.map(_ + 1).filter(_ > 3).indexOf(6)} ${xs.map(_ + 1).filter(_ > 3).dropWhile(_ < 6)}")"""
+  )("Vector(4, 6)", "true false Some(8) None", "Vector(1, 1, 2, 1, 2)", "Vector(0, 0, 2)", "true Some(2) Vector(6, 7)")
+
+  testBody(
+    "kinds of collections",
+    """print(List(3, 1, 2).map(_ * 2).filter(_ > 2).toList)
+      |print(Set(1, 2, 3).map(_ / 2).map(_ + 1).toVector.sorted)
+      |print(Map("a" -> 1, "b" -> 2).filter(p => p[1] > 1).map(p => (p[0], p[1] * 2)))
+      |print((10 to 1 by -3).map(_ + 1).filter(_ % 2 == 0))
+      |print((5 until 1).map(_ + 1).toVector.size + (5 until 1).map(_ + 1).filter(_ > 0).size)
+      |print(MtVector(1, 2, 3).map(_ + 1).filter(_ > 2).toVector)
+      |print(MtList(1, 2, 3).map(_ + 1).map(_ * 2).sum)
+      |print(Array(1, 2, 3).map(_ + 1).map(_ * 2).toVector)
+      |print(SortedMap("b" -> 2, "a" -> 1).toVector.map(_[1]).filter(_ > 0).map(_ * 3))"""
+  )("List(6, 4)", "Vector(1, 2)", "Map(b -> 4)", "Vector(8, 2)", "0", "Vector(3, 4)", "18", "Vector(4, 6, 8)", "Vector(3, 6)")
+
+  testBody(
+    "texts, records and traits",
+    """print(xs.map(x => "n$x").filter(_ != "n3").map(_ + "!").join(", "))
+      |print(xs.map(x => (x, "v$x")).filter(p => p[0] > 4).toMap)
+      |print(xs.map(x => Vector(x, x)).map(_.size).sum)
+      |vl shapes: Vector[Shape] = Vector(Square(2.0), Box(1.0, 3.0))
+      |print(shapes.map(_.area).filter(_ > 0.0).sum)
+      |print(twice(xs, _ * 3))
+      |print(twice(Vector("a", "b"), _ + "."))
+      |print(xs.map(x => Counter(x)).map(c => c.next() + c.next()).sum)"""
+  )("n1!, n2!, n4!, n5!, n6!", "Map(5 -> v5, 6 -> v6)", "12", "7.0", "Vector(9, 18, 27, 36, 45, 54)", "Vector(a.., b..)", "60")
+
+  testBody(
+    "other methods at the end",
+    """vl large = xs.map(_ + 1).filter(_ > 2)
+      |print("${xs.map(_ + 1).filter(_ > 2) == large} ${xs.map(_ + 1).filter(_ > 2).size} ${xs.map(_ + 1).filter(_ > 2).last}")
+      |print("${xs.map(_ + 1).filter(_ > 2).groupBy(_ % 2)} ${xs.map(_ + 1).map(_ % 3).distinct}")
+      |print(xs.map(_ + 1).filter(_ > 3).zip(xs.map(_ * 2)))
+      |print("${xs.map(_ + 1).filter(_ > 1).zipWithIndex.map(p => p[0] * p[1]).sum} ${xs.filter(_ > 2).map(_ * 2).count(_ > 6)}")
+      |print("${xs.map(_ + 1).filter(_ > 3).reduce(_ + _)} ${xs.map(_ + 1).filter(_ > 3).max} ${xs.map(-_).filter(_ < -1).sorted} ${xs.filter(_ > 2).map(_ + 1)[1]}")
+      |print("${xs.map(_ + 1).filter(_ > 3).append(1)} ${xs.map(_ + 1).filter(_ > 3) + xs.take(1)} ${xs.map(_ + 1).filter(_ > 3).partition(_ > 5)}")
+      |print(xs.map(x => xs.map(_ * x).filter(_ % 2 == 0).sum).filter(_ > 20).sum)
+      |mt total = 0
+      |for (x : xs.map(_ + 1).filter(_ % 2 == 0)) total += x
+      |print(total)"""
+  )(
+    "true 5 7",
+    "Map(1 -> Vector(3, 5, 7), 0 -> Vector(4, 6)) Vector(2, 0, 1)",
+    "Vector((4, 2), (5, 4), (6, 6), (7, 8))",
+    "85 3",
+    "22 7 Vector(-6, -5, -4, -3, -2) 5",
+    "Vector(4, 5, 6, 7, 1) Vector(4, 5, 6, 7, 1) (Vector(6, 7), Vector(4, 5))",
+    "348",
+    "12"
+  )
+
+  // If the compiler looked twice at what comes before each chain, this would take it 2^20 times as long.
+  testBody("a long chain", "print(xs" + ".map(_ + 1).distinct" * 20 + ")")("Vector(21, 22, 23, 24, 25, 26)")
+
+  test("steps that stop the program") {
+    val start = "vl few = Vector(1, 2, 0, 4)\n"
+    for
+      (body, message) <- List(
+        "few.map(12 / _).foreach(x => print(x))" -> "division by zero",
+        "print(few.map(12 / _).exists(_ == 6))" -> "division by zero",
+        "print(xs.map(few[_]).map(_ + 1).sum)" -> "there is no element 4, because the size is 4"
+      )
+      mode <- BuildMode.values
+    do
+      val outcome = run(program(start + body), mode)
+      assertEquals((outcome.status, outcome.output), (1, ""), body)
+      assert(outcome.errors.contains(message), outcome.errors)
+  }
+
+  /** What the compiler decides about each method that comes after a step. */
+  private def decisions(body: String, mode: BuildMode): List[Boolean] =
+    val loaded = Loader.load("test.jez", program(body), Packages.none)
+    val found = for
+      checked <- loaded.files.flatMap(Typer.checkAll)
+      decisions <- Lowering.decisions(checked, mode, loaded.sources)
+    yield decisions
+    found.fold(problems => fail(problems.toString), identity)
+
+  test("what becomes one loop") {
+    val start = "vl places = Array(1, 2, 3)\nvl counter = Counter(0)\n"
+    def isJoined(chain: String, mode: BuildMode): Boolean =
+      val found = decisions(s"$start$chain", mode)
+      assert(found.nonEmpty, chain)
+      found.last
+    val calculating = List(
+      "xs.map(_ + 1).sum", "xs.filter(_ > 1).size", "xs.map(x => \"$x\").join(\",\")", "xs.map(_ % 3).map(places[_]).sum",
+      "xs.map(_ + counter.n).foldLeft(0, (a, b) => a + b)", "(0 until 9).flatMap(x => 0 until x).toVector", "xs.map(_.toDouble).filter(_ > 0.5).map(_ * 2.0)"
+    )
+    for chain <- calculating; mode <- BuildMode.values do assert(isJoined(s"print($chain)", mode), s"$chain, $mode")
+    // In a development build, '+' can stop the program, and that would come too late or not at all.
+    for chain <- List("xs.map(_ + 1).foreach(x => print(x))", "print(xs.map(_ + 1).exists(_ == 3))") do
+      assert(isJoined(chain, BuildMode.Release), chain)
+      assert(!isJoined(chain, BuildMode.Development), chain)
+    val noticed = List(
+      "xs.map(x => seen(x)).foreach(x => print(x))", "print(xs.map(_ => counter.next()).map(_ + 1).sum)", "print(xs.map(places[_]).exists(_ == 1))",
+      "print(xs.map(_ => Random.int(0 until 9)).filter(_ > 3))", "(0 until 3).map(i => places[i]).foreach(i => places[0] = i)"
+    )
+    for chain <- noticed; mode <- BuildMode.values do assert(!isJoined(chain, mode), s"$chain, $mode")
+  }

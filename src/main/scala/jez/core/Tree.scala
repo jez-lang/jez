@@ -259,9 +259,19 @@ enum Expr:
   /** Gives up the data in the local `data`, which has the given case, and
     * evaluates `body` with some of its fields bound to names. Each name comes
     * with the index of its field. This saves counting: if nothing else refers
-    * to the data, its fields simply move to their names.
+    * to the data, its fields simply move to their names. With `room`, the memory
+    * of the data then gets that name instead of being freed. `jez.core.Reuse`
+    * adds that, `MakeIn` and `FreeRoom`.
     */
-  case Open(data: String, caseIndex: Int, names: List[(String, Int)], body: Expr)
+  case Open(data: String, caseIndex: Int, names: List[(String, Int)], body: Expr, room: Option[String] = None)
+
+  /** Like `Make`, but uses the memory with the name `room`, if there is any. It has the right size. With `isSame`, it still
+    * holds data of the same case, and the fields in `unchanged` still have their values.
+    */
+  case MakeIn(room: String, layout: String, caseIndex: Int, fields: List[Expr], isSame: Boolean, unchanged: Set[Int])
+
+  /** Frees the memory with the name `room`, if there is any. It has `size` bytes. */
+  case FreeRoom(room: String, size: Int)
 
   /** Writes a number or a `Bool` to the standard output, as text. */
   case Write(value: Expr)
@@ -329,13 +339,14 @@ enum Expr:
     case Return(value, tpe)                   => Return(change(value), tpe)
     case Keep(value)                          => Keep(change(value))
     case Drop(value)                          => Drop(change(value))
-    case Open(data, caseIndex, names, body)   => Open(data, caseIndex, names, change(body))
+    case Open(data, caseIndex, names, body, room) => Open(data, caseIndex, names, change(body), room)
+    case MakeIn(room, name, caseIndex, fields, isSame, unchanged) => MakeIn(room, name, caseIndex, fields.map(change), isSame, unchanged)
     case Write(value)                         => Write(change(value))
     case WriteIdentity(place)                 => WriteIdentity(change(place))
     case Share(place)                         => Share(change(place))
     case StopAtIndex(message, index, size)    => StopAtIndex(message, change(index), change(size))
     case UnitConst | BoolConst(_) | Int32Const(_) | IntConst(_) | Float32Const(_) | Float64Const(_) | TextConst(_) | Local(_) |
-        _: Expr.Global | WeakToNothing(_) | WriteText(_) | Stop(_) =>
+        _: Expr.Global | WeakToNothing(_) | WriteText(_) | Stop(_) | FreeRoom(_, _) =>
       this
 
 /** Operations on two values of the same type. The names spell out the exact

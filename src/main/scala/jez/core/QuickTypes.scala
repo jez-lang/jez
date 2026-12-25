@@ -52,7 +52,10 @@ private[core] final class QuickTypes(program: Program):
     def visit(expr: Expr): Unit = expr match
       case Expr.Let(name, value, body)        => bind(name, value, body)
       case Expr.LetMutable(name, value, body) => bind(name, value, body)
-      case _                                  => expr.parts.foreach(visit)
+      case Expr.Open(data, caseIndex, names, body, _) =>
+        for (name, index) <- names; tpe <- fieldOf(Expr.Local(data), caseIndex, index, found.get) do found(name) = tpe
+        visit(body)
+      case _ => expr.parts.foreach(visit)
     def bind(name: String, value: Expr, body: Expr): Unit =
       visit(value)
       of(value, found.get).foreach(found(name) = _)
