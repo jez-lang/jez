@@ -37,9 +37,26 @@ static bool is_utf8(const unsigned char *b, int32_t length) {
   return true;
 }
 
+// The number of the output that a path names, or -1. Linux would open the file behind it once more, with a place of its
+// own, so that what the program prints and what it writes there would replace each other.
+static int output_of(const char *name) {
+  if (strcmp(name, "/dev/stdout") == 0 || strcmp(name, "/dev/fd/1") == 0) return STDOUT_FILENO;
+  return strcmp(name, "/dev/stderr") == 0 || strcmp(name, "/dev/fd/2") == 0 ? STDERR_FILENO : -1;
+}
+
 // Returns NULL and sets `errno` if that fails.
 static FILE *open_file(const Text *path, const char *mode) {
   char *name = copy_of(path);
+  int output = mode[0] != 'r' && strlen(name) == (size_t)path->length ? output_of(name) : -1;
+  if (output >= 0) {
+    free(name);
+    // What the program has printed before comes first.
+    fflush(stdout);
+    int same = dup(output);
+    FILE *file = same < 0 ? NULL : fdopen(same, "wb");
+    if (file == NULL && same >= 0) close(same);
+    return file;
+  }
   // A 0 inside the name would cut it short and could open another file.
   FILE *file = strlen(name) == (size_t)path->length ? fopen(name, mode) : (errno = ENOENT, NULL);
   int error = errno;

@@ -83,6 +83,19 @@ class FileSuite extends ProgramChecks:
     finally Files.delete(file)
   }
 
+  // The output of the test is a file, which Linux would otherwise open a second time.
+  testProgram(
+    "what is written to /dev/stdout keeps its place between other output",
+    """import jez.io.File
+      |fn main(): Unit = {
+      |  vl out = File("/dev/stdout")
+      |  print("first line")
+      |  print(out.write("a\n"))
+      |  print(out.write("b\n"))
+      |  print("last")
+      |}""".stripMargin
+  )("first line", "a", "Ok(())", "b", "Ok(())", "last")
+
   private def testErrors(source: String, expected: String*)(using munit.Location): Unit =
     test(s"error: $source") {
       val executable = Files.createTempFile("jez-test", "")

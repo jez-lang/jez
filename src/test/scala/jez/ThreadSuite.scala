@@ -140,15 +140,22 @@ class ThreadSuite extends munit.FunSuite:
     try
       Files.writeString(
         measure,
+        // Linux counts what the process had before it became this program, for 'getrusage', but not for 'VmHWM'.
         """#include <stdio.h>
           |#include <sys/resource.h>
           |__attribute__((destructor)) static void show_most_memory(void) {
+          |  long kilobytes = 0;
+          |#ifdef __APPLE__
           |  struct rusage usage;
           |  getrusage(RUSAGE_SELF, &usage);
-          |#ifdef __APPLE__
-          |  usage.ru_maxrss /= 1024;
+          |  kilobytes = usage.ru_maxrss / 1024;
+          |#else
+          |  char line[256];
+          |  FILE *status = fopen("/proc/self/status", "r");
+          |  while (status != NULL && fgets(line, sizeof line, status) != NULL && sscanf(line, "VmHWM: %ld", &kilobytes) != 1) {}
+          |  if (kilobytes == 0) kilobytes = 1L << 40;
           |#endif
-          |  fprintf(stderr, "%ld", usage.ru_maxrss / 1024);
+          |  fprintf(stderr, "%ld", kilobytes / 1024);
           |}
           |""".stripMargin
       )
