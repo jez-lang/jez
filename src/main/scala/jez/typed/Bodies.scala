@@ -1599,7 +1599,10 @@ private final class Bodies(
           case Type.Data(DataType.Channel, List(element)) => Some(element)
           case tpe =>
             val found = elementOf(tpe)
-            if found.isEmpty then errors.report(s"'for' can't go through ${tpe.show}", source.values.span)
+            val hint = tpe match
+              case Type.Data(DataType.Option | DataType.Result, _) if first.isEmpty => " in a loop over a collection. Use 'match' or 'getOrElse' inside the loop"
+              case _                                                               => ""
+            if found.isEmpty then errors.report(s"'for' can't go through ${tpe.show}$hint", source.values.span)
             found.orElse(Some(Type.Unknown))
         val errorsBefore = errors.count
         val (pattern, inner) = patternScope(source.target, element.get, mutable = false, scope)
@@ -1629,10 +1632,13 @@ private final class Bodies(
               if setup.isEmpty then loop else Expr.Block(setup, loop)
             case _ => Expr.ForEach(variable, values, complete, goesOn)
 
-    if !loop.yields then loops(loop.sources, None, scope)(check(loop.body, Type.Unit, _))
+    val first = loop.sources.head
+    val source = values(first.values, scope)
+    source.tpe.known match
+      case Type.Data(definition @ (DataType.Option | DataType.Result), args) => return overOne(loop, source, definition, args, hint, scope)
+      case _                                                                 => ()
+    if !loop.yields then loops(loop.sources, Some(source), scope)(check(loop.body, Type.Unit, _))
     else
-      val first = loop.sources.head
-      val source = values(first.values, scope)
       // A name makes it possible to ask for the size first. A range in a loop is faster without one.
       val (setup, through) = if source.isInstanceOf[Expr.MakeRange] then (Nil, source) else named(source)
       val neededElement = hint.flatMap(tpe => if tpe.known == Type.String then Some(Type.Char) else elementOf(tpe)).filter(!_.known.isInstanceOf[Type.Open])
@@ -1656,6 +1662,58 @@ private final class Bodies(
         val collected = Expr.FromArray(Expr.Collected(result, element, size, body), tpe)
         if setup.isEmpty then collected else Expr.Block(setup, collected)
 
+  /** A loop over values that can be missing, or over results. It ends with the first one that is `None` or an error. */
+  private def overOne(loop: syntax.Expr.For, first: Expr, definition: DataType, args: List[Type], hint: Option[Type], scope: Scope): Expr =
+    val isOption = definition eq DataType.Option
+    val List(some, other) = definition.cases: @unchecked
+    val needed = hint.map(_.known).collect { case Type.Data(`definition`, args) => args.map(_.known) }
+    val neededElement = needed.map(_.head).filterNot(_.isInstanceOf[Type.Open])
+    val error = needed.map(_.last).filterNot(_.isInstanceOf[Type.Open]).getOrElse(args.last)
+    var result: List[Type] = Nil
+    if !isOption && !loop.yields then errors.report("a loop without 'yield' would lose the error of a Result. Use 'match'", loop.sources.head.values.span)
+
+    def steps(sources: List[syntax.ForSource], known: Option[Expr], scope: Scope): Expr = sources match
+      case Nil if loop.yields =>
+        val value = neededElement.fold(infer(loop.body, None, scope))(check(loop.body, _, scope))
+        if value.tpe.known == Type.Unit then errors.report("this has no value to collect", loop.body.span)
+        result = neededElement.getOrElse(value.tpe) :: (if isOption then Nil else List(error))
+        if isUnknown(value) then Expr.Invalid else Expr.Create(some, result, List(Argument(some.parameters.head, value)))
+      case Nil => check(loop.body, Type.Unit, scope)
+      case source :: others =>
+        val value = known.getOrElse(infer(source.values, None, scope))
+        val (element, failure) = value.tpe.known match
+          case Type.Unknown                  => (Type.Unknown, Type.Unknown)
+          case Type.Data(`definition`, args) => (args.head, args.last)
+          case found =>
+            val advice = found match
+              case Type.Data(DataType.Option, _) => ". Convert it with '.toResult(error)'"
+              case Type.Data(DataType.Result, _) => ". Convert it with '.toOption'"
+              case _                             => ""
+            errors.report(s"this loop goes through ${first.tpe.show}, so it can't go through ${found.show} too$advice", source.values.span)
+            (Type.Unknown, Type.Unknown)
+        val errorsBefore = errors.count
+        val (pattern, inner) = patternScope(source.target, element, mutable = false, scope)
+        if errors.count == errorsBefore && element.known != Type.Unknown && Coverage.missing(List(pattern), element).isDefined then
+          errors.report("this pattern doesn't fit every value", source.target.span)
+        for filter <- source.filters.headOption if !isOption do
+          errors.report("a loop over results can't have an 'if', because nothing says which error to give", filter.span)
+        val guard = source.filters.map(check(_, Type.Bool, inner)).reduceOption(Expr.Both(_, _))
+        val rest = steps(others, None, inner)
+        if isUnknown(rest) || element.known == Type.Unknown then Expr.Invalid
+        else
+          val ending =
+            if !loop.yields then Branch(Pattern.Anything, None, Expr.UnitValue)
+            else if isOption then Branch(Pattern.Anything, None, Expr.Create(other, result, Nil))
+            else
+              val variable = Variable("error", failure, mutable = false)
+              val converted = convert(Expr.Read(variable), error).getOrElse {
+                invalid(s"the errors of this loop are ${error.show}, but this one is ${failure.show}. Convert it with '.mapErr(…)'", source.values.span)
+              }
+              Branch(Pattern.Fits(other, List(Pattern.Bind(variable, Pattern.Anything))), None, Expr.Create(other, result, List(Argument(other.parameters.head, converted))))
+          Expr.Match(value, List(Branch(Pattern.Fits(some, List(pattern)), guard, rest), ending))
+
+    steps(loop.sources, Some(first), scope)
+
   /** The type of a collection like `container` with other elements. */
   private def sameKind(container: Type, element: Type, span: Span): Type =
     val result = Type.Same(container, element)
@@ -1670,7 +1728,7 @@ private final class Bodies(
           case Type.Same(container, element) if element.known.isInstanceOf[Type.Param] =>
             container.known match
               case Type.Data(DataType.Map | DataType.MtMap | DataType.SortedMap | DataType.Text, _) | Type.String =>
-                errors.notYet(s"collecting values of the type parameter '${element.show}' from ${container.show}", span)
+                errors.report(s"nothing says which collection holds values of the type parameter '${element.show}' from ${container.show}. Use 'toVector' first", span)
               case _ => ()
           case _ => ()
         tpe.known match
@@ -1821,7 +1879,7 @@ private final class Bodies(
     }
     if pairs.exists(_.isEmpty) then Expr.Invalid else steps.objectOf(pairs.flatten)
 
-  /** Makes `getOrElse` and `orElse` evaluate their argument only when they need it. */
+  /** Makes `getOrElse`, `orElse` and `toResult` evaluate their argument only when they need it. */
   private def lazily(call: Expr): Expr = call match
     case Expr.Call(function, _, Some(receiver), List(Argument(_, other)), _)
         if function.owner.exists(owner => (owner eq DataType.Option) || (owner eq DataType.Result)) && !isUnknown(receiver) =>
@@ -1836,6 +1894,13 @@ private final class Bodies(
           val (setup, read) = named(receiver)
           val choice = Expr.Match(read, List(Branch(Pattern.Fits(found, List(Pattern.Anything)), None, read), Branch(Pattern.Anything, None, other)))
           if setup.isEmpty then choice else Expr.Block(setup, choice)
+        case "toResult" =>
+          val (variable, List(ok, err)) = (Variable("value", receiver.tpe.known.asInstanceOf[Type.Data].args.head, mutable = false), DataType.Result.cases): @unchecked
+          val args = List(variable.tpe, other.tpe)
+          Expr.Match(receiver, List(
+            Branch(Pattern.Fits(found, List(Pattern.Bind(variable, Pattern.Anything))), None, Expr.Create(ok, args, List(Argument(ok.parameters.head, Expr.Read(variable))))),
+            Branch(Pattern.Anything, None, Expr.Create(err, args, List(Argument(err.parameters.head, other))))
+          ))
         case _ => call
     case _ => call
 
@@ -2354,22 +2419,44 @@ private final class Bodies(
         behind(found, tpe, written.span) { inner =>
           name.fold(Pattern.Anything)(name => Pattern.Bind(bind(name, inner, pattern.span), Pattern.Anything))
         }
-      case syntax.Pattern.Literal(_: syntax.Expr.UnitValue) => unsupported("'()' as a pattern", pattern.span)
+      case syntax.Pattern.Literal(_: syntax.Expr.UnitValue) =>
+        fits(Type.Unit, tpe, pattern.span)
+        Pattern.Anything
       case syntax.Pattern.Tuple(elements) if elements.length <= DataType.largestTuple =>
         fittingCase(DataType.tuple(elements.length).cases.head, elements, tpe, pattern.span)
-      case _: syntax.Pattern.Tuple => unsupported("such a large tuple pattern", pattern.span)
-      case syntax.Pattern.Literal(_)                                                 => unsupported("a string pattern with values in it", pattern.span)
+      case _: syntax.Pattern.Tuple   => wrong(s"a tuple can't have more than ${DataType.largestTuple} values", pattern.span)
+      case syntax.Pattern.Literal(_) => wrong("a pattern can only be a written value. Compare others after 'if', as in 'case x if x == y'", pattern.span)
       case syntax.Pattern.Cons(head, tail)                                           => fittingCase(DataType.List.findCase("_Cons").get, List(head, tail), tpe, pattern.span)
-      case _: syntax.Pattern.Rest                                                    => unsupported("a pattern with '*'", pattern.span)
+      case _: syntax.Pattern.Rest => wrong("only the pattern of a List, a Vector, an MtVector or an Array can take the remaining elements", pattern.span)
 
     def written(value: syntax.Expr, tpe: Type): Pattern =
       val typed = infer(value, Some(tpe), scope)
       fits(typed.tpe, tpe, value.span)
       Pattern.Is(typed)
 
-    def unsupported(what: String, span: Span): Pattern =
-      errors.notYet(what, span)
+    def wrong(problem: String, span: Span): Pattern =
+      errors.report(problem, span)
       Pattern.Anything
+
+    /** A pattern such as `List(a, rest*)`. */
+    def items(definition: DataType, args: List[syntax.Pattern], tpe: Type, span: Span): Pattern =
+      val element = inference.open(definition.typeParams.head, span)
+      behind(Type.Data(definition, List(element)), tpe, span) { inner =>
+        val (last, elements) = args.partition(_.isInstanceOf[syntax.Pattern.Rest])
+        def rest(tpe: Type) = last.headOption.map {
+          case syntax.Pattern.Rest(Some(name)) => Pattern.Bind(bind(name, tpe, last.head.span), Pattern.Anything)
+          case _                               => Pattern.Anything
+        }
+        val found = elements.map(typed(_, element))
+        definition match
+          case DataType.List =>
+            val List(cons, nil) = List("_Cons", "Nil").map(DataType.List.findCase(_).get)
+            val ending = rest(inner).getOrElse(Pattern.Fits(nil, Nil))
+            found.foldRight(ending)((one, tail) => Pattern.Fits(cons, List(one, tail)))
+          case DataType.Vector if found.isEmpty && last.nonEmpty => rest(inner).get
+          case DataType.Array => Pattern.Items(found, rest(inner), inner)
+          case _              => Pattern.Items(found, rest(Type.Data(DataType.Vector, List(element))), inner)
+      }
 
     /** A pattern for a case that the syntax itself names. */
     def fittingCase(dataCase: DataCase, args: List[syntax.Pattern], tpe: Type, span: Span): Pattern =
@@ -2379,7 +2466,11 @@ private final class Bodies(
       }
 
     def fitting(path: List[String], args: Option[List[syntax.Pattern]], tpe: Type, span: Span): Pattern =
-      findCase(path, tpe, span, scope) match
+      val collection = path match
+        case List(name) if caseOf(tpe, name).isEmpty => types.get(name).filter(Set(DataType.List, DataType.Vector, DataType.MtVector, DataType.Array))
+        case _          => None
+      if collection.isDefined && args.isDefined then items(collection.get, args.get, tpe, span)
+      else findCase(path, tpe, span, scope) match
         case None =>
           for arg <- args.getOrElse(Nil) do typed(arg, Type.Unknown)
           Pattern.Anything
@@ -2436,7 +2527,8 @@ private final class Bodies(
       case _                        => None
     if found.isEmpty then
       (matched.known, path) match
-        case (_, List(single)) if types.get(single).exists(data => data.isLibrary && !data.isImported) => errors.notYet(s"a pattern with '$single'", span)
+        case (_, List(single)) if types.get(single).exists(data => data.isLibrary && !data.isImported) =>
+          errors.report(s"'$single' can't be taken apart by a pattern", span)
         case (_, List(single)) if types.get(single).exists(data => data.isClass || data.isTrait) =>
           errors.report(s"'$single' can't be taken apart, because it isn't a record or a case. Write 'case x: $single'", span)
         case (_, List(single)) if types.get(single).exists(data => data.isImported && data.isRecord) =>

@@ -718,10 +718,11 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
   private def openExpr(): Expr =
     val start = here
     if startsLambda then
-      val params = lambdaParams()
+      val (params, definitions) = lambdaParams()
       expect("=>", "and the function body")
       val lambdaBody = closedExpr()
-      node(start)(Expr.Lambda(params, lambdaBody))
+      val complete = if definitions.isEmpty then lambdaBody else Expr.Block(definitions :+ lambdaBody)(using lambdaBody.span)
+      node(start)(Expr.Lambda(params, complete))
     else
       kind match
         case Keyword("if")    => ifExpr()
@@ -762,13 +763,30 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
       depth == 0 && peek(ahead) == Symbol("=>")
     case _ => false
 
-  private def lambdaParams(): List[LambdaParam] =
-    if accept(Symbol("(")) then commaSeparated(")")(lambdaParam(typed = true))
-    else List(lambdaParam(typed = false))
+  /** Returns the parameters, and the definitions that take some of them apart. */
+  private def lambdaParams(): (List[LambdaParam], List[Definition.Value]) =
+    if !accept(Symbol("(")) then (List(lambdaParam(typed = false)), Nil)
+    else
+      val definitions = List.newBuilder[Definition.Value]
+      var count = 0
+      val params = commaSeparated(")") {
+        val isPattern = (kind, peek(1)) match
+          case (Symbol("("), _)                                             => true
+          case (Identifier(first), Symbol("(" | "." | "@")) => first.head.isUpper || peek(1) == Symbol("@")
+          case (Identifier(_) | Symbol("_"), Symbol("::"))                  => true
+          case _                                                            => false
+        if !isPattern then lambdaParam(typed = true)
+        else
+          val target = targetPattern()
+          count += 1
+          val name = s"parameter $count"
+          definitions += Definition.Value(Set.empty, false, target, None, Expr.Name(name)(using target.span))(using target.span)
+          LambdaParam(Some(name), None)(using target.span)
+      }
+      (params, definitions.result())
 
   private def lambdaParam(typed: Boolean): LambdaParam =
     val start = here
-    if isSymbol("(") then undecided("taking a function parameter apart", current.span)
     val paramName = if accept(Symbol("_")) then None else Some(name("a parameter name"))
     val tpe = if typed && accept(Symbol(":")) then Some(typeExpr()) else None
     node(start)(LambdaParam(paramName, tpe))
@@ -1073,10 +1091,10 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
         val cases = matchCases()
         node(start)(Expr.MatchLambda(cases))
       else if startsLambda then
-        val params = lambdaParams()
+        val (params, definitions) = lambdaParams()
         expect("=>", "and the function body")
         val bodyStart = here
-        val statements = blockStatements(inCase = false)
+        val statements = definitions ++ blockStatements(inCase = false)
         val lambdaBody = node(bodyStart)(Expr.Block(statements))
         expect("}", "to close the block")
         node(start)(Expr.Lambda(params, lambdaBody))

@@ -213,6 +213,9 @@ enum Pattern:
   case HasType(outer: Type, tpe: Type, pattern: Pattern)
   case OneOf(options: List[Pattern])
 
+  /** Exactly these elements of an array or a vector, or at least these if there is a pattern for the rest. */
+  case Items(elements: List[Pattern], rest: Option[Pattern], tpe: Type)
+
 final case class Argument(parameter: Parameter, value: Expr)
 
 enum PrintPiece:

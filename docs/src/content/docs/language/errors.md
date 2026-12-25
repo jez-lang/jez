@@ -47,18 +47,20 @@ Some(Gdynia)
 None
 ```
 
-Optionals have these methods: `map`, `flatMap`, `filter`, `foreach`, `exists`, `forall`, `contains`, `isEmpty`, `nonEmpty`, `getOrElse` and `orElse`. There is no `get`. `getOrElse` and `orElse` evaluate their argument only if the value is missing.
+Optionals have these methods: `map`, `flatMap`, `filter`, `foreach`, `exists`, `forall`, `contains`, `isEmpty`, `nonEmpty`, `getOrElse`, `orElse` and `toResult`. There is no `get`. The last three evaluate their argument only if the value is missing.
 
 ```jez
 print("42".toInt.map(_ + 1))
 print("forty".toInt.getOrElse(0))
 print("forty".toInt.orElse("40".toInt))
+print("forty".toInt.toResult("not a number"))
 ```
 
 ```text title="Output"
 Some(43)
 0
 Some(40)
+Err(not a number)
 ```
 
 ## Results
@@ -89,6 +91,44 @@ Err('old' is not a number)
 ```
 
 Results have the methods `map`, `flatMap`, `mapErr`, `getOrElse`, `isOk`, `isErr` and `toOption`.
+
+## Loops over optionals and results
+
+`for` with `yield` can go through several optionals, and gives an optional. The first `None` ends it:
+
+```jez
+vl prices = Map("tea" -> 3, "cake" -> 5)
+print(for (tea : prices.get("tea"), cake : prices.get("cake")) yield tea + cake)
+print(for (tea : prices.get("tea"), soup : prices.get("soup")) yield tea + soup)
+```
+
+```text title="Output"
+Some(8)
+None
+```
+
+The same works for results, where the first `Err` ends the loop and is its value:
+
+```jez
+fn parse(text: String): Result[Int, String] = text.toInt.toResult("'$text' is not a number")
+
+fn area(width: String, height: String): Result[Int, String] =
+  for (w : parse(width), h : parse(height)) yield w * h
+
+fn main(): Unit = {
+  print(area("3", "4"))
+  print(area("3", "four"))
+}
+```
+
+```text title="Output"
+Ok(12)
+Err('four' is not a number)
+```
+
+- One loop goes through one kind. `toResult` and `toOption` turn one kind into the other.
+- An `if` works for optionals. For results, nothing would say which error to give.
+- Without `yield`, a loop over an optional runs its body once or not at all.
 
 ## Error types
 

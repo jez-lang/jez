@@ -250,6 +250,7 @@ enum Pattern extends Node:
     case Tuple(elements)      => elements.flatMap(_.names)
     case Cons(head, tail)     => head.names ++ tail.names
     case Either(options)      => options.flatMap(_.names)
+    case Rest(name)           => name.toList
     case _                    => Nil
 
   case Wildcard()(using val span: Span)

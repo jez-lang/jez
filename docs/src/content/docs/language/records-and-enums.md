@@ -304,6 +304,28 @@ fn canGo(light: Light): Bool = light match {
 
 A case that can never be reached is an error too.
 
+A pattern can also take apart a `List`, a `Vector`, an `MtVector` or an `Array`. `rest*` stands for the remaining elements, and `_*` leaves them out:
+
+```jez
+fn describe(words: Vector[String]): String = words match {
+  case Vector()               => "nothing"
+  case Vector("help")         => "help"
+  case Vector("add", name)    => "add $name"
+  case Vector(first, others*) => "$first and ${others.size} more"
+  case _                      => ""
+}
+
+fn main(): Unit =
+  for (line : List("", "add tea", "buy tea and milk")) print(describe(line.split(" ").filter(_.nonEmpty)))
+```
+
+```text title="Output"
+nothing
+add tea
+buy and 3 more
+```
+
+
 A pattern also works after `vl`:
 
 ```jez

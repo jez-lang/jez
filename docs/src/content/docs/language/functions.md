@@ -92,6 +92,29 @@ fn main(): Unit = repeat(3) { i =>
 
 Functions can't be printed or compared with `==`. Both are errors.
 
+### Taking parameters apart
+
+A parameter can be a pattern that fits every value, such as a tuple or a record:
+
+```jez
+record Point(x: Int, y: Int)
+
+fn main(): Unit = {
+  vl points = List(Point(1, 2), Point(3, 4))
+  print(points.map((Point(x, y)) => x * y))
+
+  vl nested = List(((1, 2), 3), ((4, 5), 6))
+  print(nested.map(((a, b), c) => a + b + c))
+}
+```
+
+```text title="Output"
+List(2, 12)
+List(6, 15)
+```
+
+For the elements of one tuple, the inner parentheses aren't needed: `ages.map((name, age) => …)`.
+
 ### What a lambda can change
 
 A lambda is isolated from the variables around it. It can read them, but not assign to them:

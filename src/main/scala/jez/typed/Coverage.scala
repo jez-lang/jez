@@ -21,6 +21,7 @@ object Coverage:
     case Has(dataCase: DataCase)
     case Equals(value: Expr)
     case HasType(tpe: Type)
+    case HasItems(count: Int, hasRest: Boolean, element: Type)
 
   /** Splits rows whose first pattern has options, and drops names. */
   private def simplified(row: Row): List[Row] = row match
@@ -32,7 +33,12 @@ object Coverage:
     case Pattern.Fits(dataCase, _) => Some(Test.Has(dataCase))
     case Pattern.Is(value)         => Some(Test.Equals(value))
     case Pattern.HasType(_, tpe, _)   => Some(Test.HasType(tpe.replace(Map.empty)))
+    case Pattern.Items(elements, rest, tpe) => Some(Test.HasItems(elements.length, rest.isDefined, elementOf(tpe)))
     case _                         => None
+
+  private def elementOf(tpe: Type): Type = tpe.known match
+    case Type.Data(_, List(element)) => element.replace(Map.empty)
+    case _                           => Type.Unknown
 
   /** The tests that together cover every value of the type, or `Nil` if there are too many. */
   private def allTests(tpe: Type): List[Test] = tpe.known match
@@ -43,6 +49,7 @@ object Coverage:
   private def fieldTypes(test: Test, tpe: Type): List[Type] = (test, tpe.known) match
     case (Test.Has(dataCase), Type.Data(_, args)) => dataCase.fieldTypes(args)
     case (Test.HasType(found), _)                 => List(found)
+    case (Test.HasItems(count, _, element), _)    => List.fill(count)(element)
     case _                                        => Nil
 
   /** What remains to be tested of a simplified row, once its first value has passed `test`. */
@@ -51,6 +58,8 @@ object Coverage:
     case Pattern.Is(value) :: rest                => Option.when(test == Test.Equals(value))(rest)
     case Pattern.HasType(_, tpe, pattern) :: rest =>
       Option.when(test == Test.HasType(tpe.replace(Map.empty)))(pattern :: rest)
+    case Pattern.Items(elements, more, tpe) :: rest =>
+      Option.when(test == Test.HasItems(elements.length, more.isDefined, elementOf(tpe)))(elements ++ rest)
     case _ :: rest                                => Some(List.fill(fields)(Pattern.Anything) ++ rest)
     case Nil                                      => None
 
@@ -77,7 +86,7 @@ object Coverage:
       if fields.isEmpty then dataCase.name else fields.mkString(" :: ")
     case Test.Has(dataCase) => dataCase.fullName + dataCase.params.fold("")(_ => fields.mkString("(", ", ", ")"))
     case Test.Equals(Expr.Bool(value)) => value.toString
-    case Test.Equals(_) | Test.HasType(_) => "_"
+    case Test.Equals(_) | Test.HasType(_) | Test.HasItems(_, _, _) => "_"
 
   private def addsTo(allRows: List[Row], row: Row, types: List[Type]): Boolean = types match
     case Nil => allRows.isEmpty

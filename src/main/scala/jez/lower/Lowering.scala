@@ -2353,6 +2353,20 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       fields.zipWithIndex.foldLeft(hasCase) { case (test, (field, index)) =>
         both(test, fits(field, Core.Field(place, dataCase.index, index)))
       }
+    case Pattern.Items(elements, rest, tpe) =>
+      withItems(tpe, place) { items =>
+        val size = Core.Length(items)
+        val count = Core.Int32Const(elements.length)
+        val hasSize = if rest.isDefined then Core.Binary(BinaryOp.SignedLessOrEqual, count, size) else Core.Binary(BinaryOp.Equal, size, count)
+        elements.zipWithIndex.foldLeft(hasSize) { case (test, (element, index)) =>
+          if hasTests(element) then both(test, once(Core.Element(items, Core.Int32Const(index)))(fits(element, _))) else test
+        }
+      }
+
+  /** The array with the elements of an array or a vector at `place`. */
+  private def withItems(tpe: Type, place: Core)(body: Core => Core): Core = dataOf(tpe) match
+    case Type.Data(DataType.MtVector, _) => once(Core.Load(place, 0, 0))(body)
+    case _                               => body(place)
 
   /** Gives the pattern's names to the parts of the data at `place`, for use in
     * `body`. All fields of a value are bound next to each other, before the
@@ -2373,6 +2387,14 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       }
       val inside = parts.foldRight(() => body) { case ((name, _, rest), next) => () => binding(rest, Core.Local(name), next()) }
       parts.foldRight(inside()) { case ((name, value, _), next) => Core.Let(name, value, next) }
+    case Pattern.Items(elements, rest, tpe) =>
+      withItems(tpe, place) { items =>
+        val named = elements.zipWithIndex.collect { case (element, index) if hasNames(element) => element -> Core.Element(items, Core.Int32Const(index)) }
+        val others = rest.filter(hasNames).map { pattern =>
+          pattern -> callLibrary("_part", dataOf(tpe).args, items, Core.Int32Const(elements.length), Core.Length(items))
+        }
+        (named ++ others).foldRight(() => body) { case ((pattern, value), next) => () => once(value)(binding(pattern, _, next())) }()
+      }
     case Pattern.HasType(outer, tpe, inner) =>
       if hasNames(inner) then once(Core.Call(typeCast(dataOf(outer), actual(tpe)), List(place)))(binding(inner, _, body)) else body
     case Pattern.Anything | Pattern.Is(_) | Pattern.OneOf(_) => body
@@ -2380,6 +2402,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private def hasNames(pattern: Pattern): Boolean = pattern match
     case Pattern.Bind(_, _)                                  => true
     case Pattern.Fits(_, fields)                             => fields.exists(hasNames)
+    case Pattern.Items(elements, rest, _)                    => (elements ++ rest).exists(hasNames)
     case Pattern.HasType(_, _, inner)                        => hasNames(inner)
     case Pattern.Anything | Pattern.Is(_) | Pattern.OneOf(_) => false
 

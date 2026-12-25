@@ -494,8 +494,9 @@ class ParserSuite extends munit.FunSuite:
 
   testUndecided("fn f(a: Int)«(»b: Int): Int = 1", "a second list of parameters")
   testBodyUndecided("f { a } «{» b }", "a second block after a call")
-  testBodyUndecided("((«(»a, b)) => a)", "taking a function parameter apart")
-  testBodyUndecided("«`»a`", "a name in backticks")
+  testBodyError("«`»a", "this name is never closed")
+  testBodyError("`a«.»b`", "a name in backticks can only have letters, digits, '_', '-' and spaces")
+  testBodyError("«`a `»", "a name can't be empty, and can't start or end with a space")
   testError("enum E(a: Int) { «case A» }", "'A' needs a value for 'a', as in 'case A extends E(a)'")
   testError("enum E(a: Int) { case A extends E(1, «2») }", "'E' has 1 shared field")
   testError("enum E(a: Int) { case A extends E(«b = 2») }", "'E' has no shared field 'b'")

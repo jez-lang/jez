@@ -42,7 +42,7 @@ enum Option[out T] {
 
   fn nonEmpty: Bool = !isEmpty
 
-  // The compiler evaluates the argument of these two, and of 'getOrElse' on
+  // The compiler evaluates the argument of these three, and of 'getOrElse' on
   // 'Result', only if there is no value. That is 'lazily' in 'Bodies.scala'.
   fn getOrElse(other: T): T = this match {
     case Some(value) => value
@@ -52,6 +52,11 @@ enum Option[out T] {
   fn orElse(other: T+): T+ = this match {
     case Some(_) => this
     case None    => other
+  }
+
+  fn toResult[E](error: E): Result[T, E] = this match {
+    case Some(value) => Ok(value)
+    case None        => Err(error)
   }
 
   fn map[B](f: T => B): B+ = this match {

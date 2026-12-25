@@ -86,6 +86,22 @@ private final class Lexer(source: String, base: Int):
       depth > 0
     do ()
 
+  /** Reads a name such as `type` in backticks, which can also be a word of the language or have a `-` or a space in it. */
+  private def quotedName(): TokenKind =
+    val start = offset
+    offset += 1
+    while !atEnd && {
+      val c = source.codePointAt(offset)
+      c == '_' || c == '-' || c == ' ' || java.lang.Character.isLetterOrDigit(c)
+    }
+    do offset += java.lang.Character.charCount(source.codePointAt(offset))
+    val name = source.substring(start + 1, offset)
+    if atEnd || peek() == '\n' then fail("this name is never closed", place(start, start + 1))
+    if peek() != '`' then fail("a name in backticks can only have letters, digits, '_', '-' and spaces", place(offset, offset + 1))
+    if name.trim.isEmpty || name.trim != name then fail("a name can't be empty, and can't start or end with a space", place(start, offset + 1))
+    offset += 1
+    Identifier(name)
+
   private def startsName(at: Int): Boolean =
     at < source.length && {
       val c = source.codePointAt(at)
@@ -165,7 +181,7 @@ private final class Lexer(source: String, base: Int):
       case None =>
         val here = place(offset, offset + 1)
         peek() match
-          case '`' => undecided("a name in backticks", here)
+          case '`' => quotedName()
           case _   => fail(s"unexpected character '${java.lang.Character.toString(source.codePointAt(offset))}'", here)
 
   // Strings

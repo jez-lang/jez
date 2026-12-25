@@ -51,6 +51,7 @@ object Lifting:
         case Param(name, _, _, _, _, _)                  => found += name
         case TypeParam(name, _, _)                       => found += name
         case Pattern.Bind(name)                          => found += name
+        case Pattern.Rest(name)                          => found ++= name
         case LambdaParam(name, _)                        => found ++= name
         case Definition.Function(_, name, _, _, _, _, _) => found += name
         case _                                           => ()

@@ -45,6 +45,22 @@ print(same)
 Array(5, 2)
 ```
 
+### Names in backticks
+
+A name in backticks can be a word of the language, or have a `-` or a space in it. This helps with names that come from somewhere else, such as the fields of a file:
+
+```jez
+import jez.json.toJson
+
+record Item(`type`: String, `unit-price`: Double)
+
+fn main(): Unit = print(Item("tea", 2.5).toJson())
+```
+
+```text title="Output"
+{"type":"tea","unit-price":2.5}
+```
+
 ## Blocks and lines
 
 Braces group code, and indentation has no meaning. The last expression in a block is its value.

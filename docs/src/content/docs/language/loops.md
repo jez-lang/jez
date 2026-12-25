@@ -69,6 +69,8 @@ print(squares)
 Vector(1, 4, 9)
 ```
 
+A loop can also go through [optionals and results](/jez/language/errors/#loops-over-optionals-and-results).
+
 ## Ranges
 
 `to` includes the end and `until` doesn't. `by` sets the step.

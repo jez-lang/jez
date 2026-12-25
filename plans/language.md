@@ -23,7 +23,7 @@ Each stage has tests, docs and a commit of its own.
 | 3, done | Types | `vl` in a record body, enums with shared fields, `==` in a trait, `weak` fields with a trait |
 | 4, done | Traits for more types | Adding a trait to `String`, `Int`, `List[T]` and others, and only for some types: `extension [T: Ordered](b: Box[T]) extends Ordered[Box[T]]` |
 | 5, done | `in` and `out` | `Box[Circle]` as `Box[Shape]`, also for the types of the library |
-| 6 | Loops, lambdas and patterns | `for … yield` over `T+` and `Result`, `((a, b), c) => …`, backticks, `case List(a, rest*)` |
+| 6, done | Loops, lambdas and patterns | `for … yield` over `T+` and `Result`, `((a, b), c) => …`, backticks, `case List(a, rest*)` |
 | 7 | Numbers | `ULong` with its own arithmetic. `Half` only stores, like `Byte`, and calculates as `Float`, with functions in `jez.math.vector` |
 
 ## Rules worked out from the decisions
@@ -44,4 +44,9 @@ Each stage has tests, docs and a commit of its own.
 - **Classes with `out`** can't be copied, because an object has an identity. `Room[Circle]` as `Room[Shape]` stays an error that says so.
 - **A copy for `out`** happens once where the value changes its type, never at each access.
 - **A trait with other arguments**, such as a `Source[Circle]` as a `Source[Shape]`, only changes what goes in and comes out of its methods.
+- **A loop over optionals or results** also works without `yield` for optionals. For results it doesn't, because it would lose the error. A loop over results has no `if`.
+- **`toResult`** is new for optionals, because the error for a mix of kinds names it.
+- **Patterns of collections** are for `List`, `Vector`, `MtVector` and `Array`. The rest of a list is a list, that of an array an array, and otherwise a vector. jez doesn't count sizes, so apart from lists such a `match` needs a case for everything else.
+- **Backticks** in a pattern are only a name, not a comparison as in Scala. A `.` isn't allowed in them.
+- **Values of a type parameter from a map or a string**: nothing says whether another map comes out, so this stays an error that names `toVector`.
 - **`Half`** has 16 bits after IEEE 754, with 5 for the exponent.
