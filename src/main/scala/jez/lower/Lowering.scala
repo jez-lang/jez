@@ -2205,9 +2205,13 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Place.Method(DataType.Ordered) if !typeArgs.head.isInstanceOf[Type.Data] =>
         once(args.head)(left => once(args.last)(order(typeArgs.head, left, _)))
       case Place.Method(owner) if owner.isTrait && !function.isPrivate && !isExact =>
-        val receiver = dataOf(typeArgs.head)
         val own = typeArgs.takeRight(function.ownTypeParams.length)
-        if receiver.definition.isTrait then
+        def ofType =
+          val (found, ofOwner) = Members.implementation(typeArgs.head, owner, function.name)
+            .getOrElse(throw Unsupported(s"${typeArgs.head.show} has no '${function.name}' of ${owner.name}"))
+          direct(found, ofOwner ++ own)
+        typeArgs.head match
+         case receiver: Type.Data if receiver.definition.isTrait =>
           val name = s"${nameOf(function, typeArgs)} (any)"
           val passesPlace = stops.canStopBehind(function)
           requestOver(name) {
@@ -2220,13 +2224,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
             core.Function(name, params, coreType(function.result.replace(types)), choosing(self, choices, name, params))
           }
           Core.Call(name, args ++ Option.when(passesPlace)(callPlace(span)))
-        else
-          Members.fieldFor(receiver, function.name) match
-            case Some(field) => at(args.head)(readField(receiver, field, _))
-            case None =>
-              val found = Members.method(receiver, function.name).get
-              val ofOwner = if found.owner.definition.isTrait then receiver :: found.owner.args else found.owner.args
-              direct(found.signature, ofOwner ++ own)
+         case receiver: Type.Data if !receiver.definition.isLibrary =>
+          Members.fieldFor(receiver, function.name).fold(ofType)(field => at(args.head)(readField(receiver, field, _)))
+         case _ => ofType
       case _ => direct(function, typeArgs)
 
   private def readField(data: Type.Data, name: String, place: Core): Core =
@@ -2236,7 +2236,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case None        => Core.Field(place, 0, definition.cases.head.parameters.indexWhere(_.name == name))
 
   /** The function that tells whether a type is behind a trait. */
-  private def typeTest(data: Type.Data, tpe: Type.Data): String =
+  private def typeTest(data: Type.Data, tpe: Type): String =
     val name = s"${keyOf(data)} is ${keyOf(tpe)}"
     requestOver(name) {
       val params = List(core.Param("value", coreType(data)))
@@ -2245,7 +2245,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     }
 
   /** The function that takes a value out of a trait, once `typeTest` has found that it has the type. */
-  private def typeCast(data: Type.Data, tpe: Type.Data): String =
+  private def typeCast(data: Type.Data, tpe: Type): String =
     val name = s"${keyOf(data)} to ${keyOf(tpe)}"
     requestOver(name) {
       val value = Core.Local("value")
@@ -2253,12 +2253,17 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       val never = choosing(value, Nil, name, params)
       val choices = behind(data).zipWithIndex.map { (found, index) =>
         val inside = Core.Field(value, index, 0)
-        if !isA(found, tpe) then never else if tpe.definition.isTrait then asTrait(found, tpe, inside) else inside
+        tpe match
+          case _ if !isA(found, tpe)                          => never
+          case needed: Type.Data if needed.definition.isTrait => asTrait(found, needed, inside)
+          case _                                              => inside
       }
       core.Function(name, params, coreType(tpe), choosing(value, choices, name, params))
     }
 
-  private def isA(tpe: Type, general: Type.Data): Boolean = Members.as(tpe, general.definition).contains(general)
+  private def isA(tpe: Type, general: Type): Boolean = general match
+    case data: Type.Data => Members.as(tpe, data.definition).contains(data)
+    case _               => tpe == general
 
   // Matching
 
@@ -2279,7 +2284,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Pattern.Bind(_, inner) => fits(inner, place)
     case Pattern.Is(value)      => equal(actual(value.tpe), place, expr(value))
     case Pattern.HasType(outer, tpe, inner) =>
-      val (data, found) = (dataOf(outer), dataOf(tpe))
+      val (data, found) = (dataOf(outer), actual(tpe))
       val name = typeTest(data, found)
       if !hasTests(inner) then Core.Call(name, List(place))
       else both(Core.Call(name, List(place)), once(Core.Call(typeCast(data, found), List(place)))(fits(inner, _)))
@@ -2313,7 +2318,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       val inside = parts.foldRight(() => body) { case ((name, _, rest), next) => () => binding(rest, Core.Local(name), next()) }
       parts.foldRight(inside()) { case ((name, value, _), next) => Core.Let(name, value, next) }
     case Pattern.HasType(outer, tpe, inner) =>
-      if hasNames(inner) then once(Core.Call(typeCast(dataOf(outer), dataOf(tpe)), List(place)))(binding(inner, _, body)) else body
+      if hasNames(inner) then once(Core.Call(typeCast(dataOf(outer), actual(tpe)), List(place)))(binding(inner, _, body)) else body
     case Pattern.Anything | Pattern.Is(_) | Pattern.OneOf(_) => body
 
   private def hasNames(pattern: Pattern): Boolean = pattern match

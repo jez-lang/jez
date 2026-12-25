@@ -871,28 +871,24 @@ private final class Bodies(
             case needed: Type.Data if needed.definition.isTrait => Members.as(found, needed.definition).exists(inference.same(_, needed))
             case _                                              => false
           )
-          isFor && (!strictly || opens.forall(open => open.param.requirement.forall(needed => meets(open.known, needed.definition))))
+          isFor && (!strictly || opens.forall(open => open.param.requirement.forall(needed => Members.meets(open.known, needed.definition))))
         }
 
-  private def meets(tpe: Type, needed: DataType): Boolean = Members.as(tpe, needed).isDefined || (tpe.known match
-    case _: Type.Open => true
-    case known =>
-      needed match
-        case DataType.Ordered => known.isOrdered
-        case DataType.Number  => known.isNumber
-        case DataType.Integer => known.isWhole
-        case DataType.Decimal => known.isDecimal
-        case other            => JsonCode.needs(other).isDefined && JsonCode.message(other, known).isEmpty
-  )
+  /** The method that a type of the library gets from a trait of the program that this file knows. */
+  private def fromTrait(tpe: Type, name: String): Option[Signature] =
+    if typer.isLibrary then None
+    else
+      types.values.iterator.filter(one => one.isTrait && one.added.nonEmpty).flatMap(Members.as(tpe, _))
+        .flatMap(Members.method(_, name)).map(_.signature).find(!_.isPrivate)
 
   private def hasExtension(tpe: Type, name: String): Boolean =
-    extensions(name).flatten.flatMap(extensionOf).exists(fits(_, tpe, strictly = false))
+    fromTrait(tpe, name).isDefined || extensions(name).flatten.flatMap(extensionOf).exists(fits(_, tpe, strictly = false))
 
   /** Finds the method of an extension for a value, which it returns as the type that the extension names. */
   private def extended(receiver: Expr, name: String, span: Span): Option[(Signature, Expr)] =
     def fitting(strictly: Boolean) =
       extensions(name).map(_.filter(method => extensionOf(method).exists(fits(_, receiver.tpe, strictly)))).find(_.nonEmpty)
-    fitting(strictly = true).orElse(fitting(strictly = false)).map { found =>
+    fromTrait(receiver.tpe, name).map(_ -> receiver).orElse(fitting(strictly = true).orElse(fitting(strictly = false)).map { found =>
       def target(method: Signature) = extensionOf(method).get.target
       // One for a `Circle` comes before one for every `Shape`.
       val closest = found.filter(one => found.forall(other => fits(extensionOf(other).get, target(one), strictly = false)))
@@ -905,7 +901,7 @@ private final class Bodies(
       val extension = extensionOf(method).get
       val opens = extension.typeParams.map(inference.open(_, span))
       method -> convert(receiver, extension.target.replace(extension.typeParams.zip(opens).toMap)).get
-    }
+    })
 
   /** Whether an operator works on a type without a method for it. */
   private def isBuiltIn(symbol: String, tpe: Type): Boolean = symbol match
@@ -2396,6 +2392,8 @@ private final class Bodies(
           extended.foreach(inference.same(_, outer))
           // Any type can extend two traits.
           if extended.isEmpty && !inner.definition.isTrait then fits(found, needed, span)
+          Pattern.HasType(outer, inner, pattern(inner))
+        case (inner, outer: Type.Data) if outer.definition.isTrait && !inner.isInstanceOf[Type.Data] && Members.as(inner, outer.definition).isDefined =>
           Pattern.HasType(outer, inner, pattern(inner))
         case _ =>
           fits(found, needed, span)

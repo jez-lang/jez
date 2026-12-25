@@ -19,11 +19,46 @@ object Members:
     data.definition.parents.flatMap { parent =>
       val actual = Type.Data(parent.definition, parent.args.map(_.replace(types)))
       actual :: ancestors(actual)
-    }.distinct
+    }.appendedAll(if data.definition.isTrait then Nil else data.definition.added.flatMap(traitsFrom(_, data))).distinct
 
   /** How a type sees `definition`, if it is the same or extends it. */
   def as(tpe: Type, definition: DataType): Option[Type.Data] =
     dataOf(tpe).flatMap(data => (data :: ancestors(data)).find(_.definition eq definition))
+      .orElse(definition.added.iterator.flatMap(traitsFrom(_, tpe)).find(_.definition eq definition))
+
+  /** What an extension's type parameters stand for in a type, if the extension adds its traits to that. */
+  private def matched(added: Added, tpe: Type): Option[Map[TypeParam, Type]] =
+    val found = parts(added.target, tpe).view.mapValues(_.replace(Map.empty)).toMap
+    def fits = added.target.replace(found) == tpe.replace(Map.empty)
+    def isMet(param: TypeParam) = param.requirement.forall(needed => meets(found(param), needed.definition))
+    Option.when(added.params.forall(found.contains) && fits && added.params.forall(isMet))(found)
+
+  /** The traits that an extension adds to a type. */
+  private def traitsFrom(added: Added, tpe: Type): List[Type.Data] =
+    matched(added, tpe).toList.flatMap(found => added.traits.map(one => Type.Data(one.definition, one.args.map(_.replace(found)))))
+
+  /** Whether a type fits what a type parameter requires. */
+  def meets(tpe: Type, needed: DataType): Boolean = as(tpe, needed).isDefined || (tpe.known match
+    case _: Type.Open => true
+    case known =>
+      needed match
+        case DataType.Ordered => known.isOrdered
+        case DataType.Number  => known.isNumber
+        case DataType.Integer => known.isWhole
+        case DataType.Decimal => known.isDecimal
+        case other            => JsonCode.needs(other).isDefined && JsonCode.message(other, known).isEmpty
+  )
+
+  /** What a type has for a trait's method, with the arguments for the first type parameters of that. */
+  def implementation(tpe: Type, owner: DataType, name: String): Option[(Signature, List[Type])] =
+    val own = dataOf(tpe).filterNot(_.definition.isLibrary)
+    val fitting = (own.fold(Nil)(_.definition.added) ++ owner.added).iterator
+      .filter(_.traits.exists(_.definition eq owner)).flatMap(one => matched(one, tpe).map(one -> _)).nextOption()
+    val fromExtension = fitting.flatMap((one, found) => one.methods.get(name).map(_ -> one.params.map(found)))
+    def ofType = dataOf(tpe).flatMap(method(_, name)).map(found => found.signature -> ownerArguments(tpe, found.signature))
+    def default = fitting.flatMap((one, _) => traitsFrom(one, tpe).flatMap(method(_, name)).find(_.signature.isFinished))
+      .map(found => found.signature -> (tpe.known :: found.owner.args))
+    fromExtension.orElse(if own.isDefined then ofType else default.orElse(ofType))
 
   /** A method, with the type or trait that defines it. */
   final case class Method(signature: Signature, owner: Type.Data)
@@ -48,10 +83,13 @@ object Members:
     case _                                                 => tpe.show
 
   /** The methods with this name in the type's traits, without those that another one of them replaces. */
-  def inherited(data: Type.Data, name: String): List[Method] =
+  def inherited(data: Type.Data, name: String): List[Method] = inherited(ancestors(data), name)
+
+  /** The same for some traits, together with all that they extend. */
+  def inherited(traits: List[Type.Data], name: String): List[Method] =
     val found =
       for
-        parent <- ancestors(data)
+        parent <- traits
         signature <- parent.definition.methods.get(name) if !signature.isPrivate
       yield Method(signature, parent)
     found.filter(one => !found.exists(other => ancestors(other.owner).exists(_.definition eq one.owner.definition)))

@@ -126,19 +126,22 @@ object Typer:
     val values = mutable.LinkedHashMap.empty[FileValue, () => Unit]
 
   /** An `extension` in the source. `added` are the traits that it adds to its
-    * type, whose methods see the type parameters in `names`.
+    * type, whose methods see the type parameters in `names`. `partly` is set if it
+    * adds them only to some types of a definition, or to a type of the library.
     */
   private[typed] final case class ExtensionSource(
       source: Definition.Extension,
       extension: Extension,
       added: List[Type.Data],
-      names: TypeNames
+      names: TypeNames,
+      partly: Option[Added] = None,
+      isBroken: Boolean = false
   ):
     val functions: List[Definition.Function] = source.members.collect { case function: Definition.Function => function }
 
     /** The names of what the traits have. */
     def inTraits: Set[String] =
-      added.flatMap(one => one :: Members.ancestors(one)).flatMap(_.definition.methods.values.filter(!_.isPrivate).map(_.name)).toSet
+      (added.flatMap(one => one :: Members.ancestors(one)) ++ partly.fold(Nil)(_.traits)).flatMap(_.definition.methods.values.filter(!_.isPrivate).map(_.name)).toSet
 
   /** A definition that a file can use, with its name in the file that has it. */
   private final case class Origin(typer: Typer, name: String):
@@ -328,8 +331,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       if target != Type.Unknown then
         for (param, written) <- params.zip(source.typeParams) if !mentions(target, param) do
           errors.report(s"the extended type doesn't contain '${param.name}', so nothing says what it stands for", written.span)
-      val (added, inside) = if source.parents.isEmpty then (Nil, names) else addTraits(source, params, target)
-      ExtensionSource(source, Extension(params, target), added, inside)
+      val extension = Extension(params, target)
+      if source.parents.isEmpty then ExtensionSource(source, extension, Nil, names) else addTraits(source, extension)
     }
     for one <- extensions; case Type.Data(data, _) <- List(one.extension.target) if one.added.nonEmpty do
       shared.extensions(data) = shared.extensions.getOrElse(data, Nil) :+ one
@@ -340,37 +343,81 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     case Type.Function(params, result) => (result :: params).exists(mentions(_, param))
     case _                             => false
 
-  /** Returns the added traits, and the type parameters as the methods for them see them. */
-  private def addTraits(source: Definition.Extension, params: List[TypeParam], target: Type): (List[Type.Data], TypeNames) =
+  private def addTraits(source: Definition.Extension, extension: Extension): ExtensionSource =
+    val (params, target) = (extension.typeParams, extension.target)
+    val names = namesOf(params)
+    // Whoever knows the type and the trait has to know this too.
+    def isHere(one: DataType) = ownTypes.values.exists(_ eq one)
     def nothing(report: => Unit) =
       report
-      (Nil, namesOf(params))
+      ExtensionSource(source, extension, Nil, names, isBroken = true)
+
+    /** Gives a trait to all types of a definition. */
+    def toAll(data: DataType, names: TypeNames) =
+      val found = source.parents.flatMap(tpe => parent(tpe, names).map(_ -> tpe.span))
+      val existing = Members.ancestors(data.self).map(_.definition)
+      for (one, span) <- found if existing.contains(one.definition) do errors.report(s"'${data.name}' already extends '${one.definition.name}'", span)
+      val added = found.map(_._1).filterNot(one => existing.contains(one.definition))
+      for one <- added.find(one => !isHere(data) && !isHere(one.definition)) do
+        errors.report(s"'${data.name}' can only get the trait '${one.definition.name}' in the file that defines one of them", source.span)
+      data.parents ++= added
+      for other <- data.added; one <- other.traits.find(one => added.contains(one)) do
+        errors.report(s"${other.target.show} gets the trait '${one.definition.name}' twice", source.span)
+      ExtensionSource(source, extension, added, names)
+
+    /** Gives a trait to a type of the library, or only to some types of a definition. */
+    def toSome(definition: Option[DataType]) =
+      val own = definition.filterNot(_.isLibrary)
+      val found = source.parents.flatMap(tpe => parent(tpe, names).map(_ -> tpe.span))
+      val problem = found.iterator.flatMap { (one, span) =>
+        val name = one.definition.name
+        val existing = own.fold(Nil)(data => Members.ancestors(data.self)).exists(_.definition eq one.definition)
+        val twice = (own.fold(Nil)(_.added) ++ one.definition.added).find(other => other.traits.exists(_.definition eq one.definition) && overlap(other.target, target))
+        val fromLibrary = (one :: Members.ancestors(one)).find(_.definition.isLibrary)
+        val message =
+          if existing then Some(s"'${own.get.name}' already extends '$name'")
+          else if twice.isDefined then Some(s"${twice.get.target.show} already gets the trait '$name', and only one extension can say how")
+          else if own.isEmpty && fromLibrary.isDefined then Some(s"${target.show} can't get the trait '$name', because ${if one.definition.isLibrary then "both are" else s"'${fromLibrary.get.definition.name}', which it extends, is"} part of the library")
+          else if own.isEmpty && !isHere(one.definition) then Some(s"${target.show} can only get the trait '$name' in the file that defines the trait")
+          else if own.exists(!isHere(_)) && !isHere(one.definition) then Some(s"'${own.get.name}' can only get the trait '$name' in the file that defines one of them")
+          else None
+        message.map(_ -> span)
+      }.nextOption()
+      problem match
+        case Some((message, span)) => nothing(errors.report(message, span))
+        case None =>
+          val added = Added(params, target, found.map(_._1))
+          own match
+            case Some(data) => data.added :+= added
+            case None       => for one <- added.traits.map(_.definition).distinct do one.added :+= added
+          ExtensionSource(source, extension, Nil, names, Some(added))
+
     target match
       case Type.Unknown => nothing(())
       case Type.Data(data, args) if !data.isLibrary && !data.isTrait && args.distinct.length == args.length && args.forall(_.isInstanceOf[Type.Param]) =>
-        val names = args.zip(data.typeParams).collect { case (Type.Param(param), own) => param.name -> own }.toMap
-        params.find(param => param.requirement.isDefined && names.get(param.name).exists(_.requirement.isEmpty)) match
-          case Some(param) => nothing(errors.notYet(s"a trait that depends on what '${param.name}' extends", source.span))
-          case None =>
-            val found = source.parents.flatMap(tpe => parent(tpe, names).map(_ -> tpe.span))
-            val existing = Members.ancestors(data.self).map(_.definition)
-            for (one, span) <- found if existing.contains(one.definition) do
-              errors.report(s"'${data.name}' already extends '${one.definition.name}'", span)
-            val added = found.map(_._1).filterNot(one => existing.contains(one.definition))
-            // Whoever knows the type and the trait has to know this too.
-            def isHere(one: DataType) = ownTypes.values.exists(_ eq one)
-            for one <- added.find(one => !isHere(data) && !isHere(one.definition)) do
-              errors.report(s"'${data.name}' can only get the trait '${one.definition.name}' in the file that defines one of them", source.span)
-            data.parents ++= added
-            (added, names)
-      case other => nothing(errors.notYet(s"adding a trait to ${other.show}", source.span))
+        val inside = args.zip(data.typeParams).collect { case (Type.Param(param), own) => param.name -> own }.toMap
+        // With further requirements, only some types get the trait.
+        if params.exists(param => param.requirement.isDefined && inside.get(param.name).exists(_.requirement.isEmpty)) then toSome(Some(data))
+        else toAll(data, inside)
+      case Type.Data(data, _) if !data.isTrait => toSome(Some(data))
+      case _: Type.Basic if target != Type.Unit => toSome(None)
+      case _: Type.Param => nothing(errors.report("an extension can't add a trait to every type", source.span))
+      case other         => nothing(errors.report(s"an extension can't add a trait to ${other.show}. Only a record, an enum, a class or a type of the library can get one", source.span))
+
+  /** Whether there can be a type that fits both. */
+  private def overlap(first: Type, second: Type): Boolean = (first.known, second.known) match
+    case (_: Type.Param, _) | (_, _: Type.Param)     => true
+    case (Type.Data(a, args), Type.Data(b, others)) => (a eq b) && args.zip(others).forall(overlap(_, _))
+    case (a, b)                                      => a == b
 
   /** Finds the methods of extensions. Those that a trait asks for become methods of the type. */
   private def fillInExtensions(): Unit =
-    for one <- extensions do
+    for one <- extensions if !one.isBroken do
       val target = one.source.target
       val (forTrait, others) = one.functions.partition(function => one.inTraits(internalName(function)))
-      for case Type.Data(data, _) <- List(one.extension.target) if forTrait.nonEmpty do
+      for added <- one.partly do
+        added.methods = signatures(forTrait, Place.Extended(one.extension), one.names, Set.empty, Some(target.name), forTrait = true)
+      for case Type.Data(data, _) <- List(one.extension.target) if forTrait.nonEmpty && one.partly.isEmpty do
         val fieldNames = if data.isEnum then Nil else data.cases.flatMap(_.parameters.map(_.name)) ++ data.fields.map(_.name)
         val (existing, added) = forTrait.partition(f => data.methods.contains(internalName(f)) || fieldNames.contains(f.name))
         for function <- existing do errors.report(s"'${data.name}' already has '${function.name}'", function.span)
@@ -505,6 +552,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
   private def checkTypes(): Unit = if !isLibrary then
     checkTypeImports()
     for source <- sources do checkTraits(source)
+    for one <- extensions; added <- one.partly do checkAdded(one, added)
 
   /** The function to start from. For a `main` with arguments or a `Result`, that is one that calls it. */
   private def main(): Option[Signature] =
@@ -746,17 +794,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
           data.fields.find(f => f.name == name && f.access != Access.Unmarked).map(f => (fieldType(data, f, source.span), f.access))
             .orElse(data.cases.headOption.filter(_ => data.isRecord).flatMap(_.parameters.find(_.name == name)).map(p => (p.variable.tpe, Access.Public)))
       (data.methods.get(name), field) match
-        case (Some(method), _) =>
-          if method.isPrivate then errors.report(s"'$shown' can't be private, because '$owner' has it", span)
-          if finished.nonEmpty && !method.isOverride then
-            errors.report(s"'$shown' replaces the one of '$owner', so it needs 'override'", span)
-          for one <- inherited.find(!agrees(method, _)) do
-            errors.report(s"'$shown' doesn't fit '${one.owner.definition.name}', which has '${Members.show(one)}'", span)
-          if method.parameters.exists(_.hasDefault) then errors.report(s"a default for '$shown' has to stand in '$owner', so that every call uses the same one", span)
-          else
-            for one <- inherited; (own, param) <- method.parameters.zip(one.signature.parameters) if param.hasDefault && own.inherited.isEmpty do
-              val typeArgs = one.owner.definition.typeParams.zip(one.owner.args) ++ one.signature.ownTypeParams.zip(method.ownTypeParams.map(Type.Param(_)))
-              own.inherited = Some(InheritedDefault(param, one.signature, typeArgs.toMap + (one.owner.definition.extender -> data.self)))
+        case (Some(method), _) => checkReplacing(method, inherited, data.self, span)
         case (None, Some((tpe, access))) =>
           if access == Access.Private then errors.report(s"'$shown' can't be private, because '$owner' has it", span)
           else if finished.nonEmpty then errors.report(s"'$owner' already defines '$shown', so a field can't have this name", span)
@@ -787,13 +825,47 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     for case function: Definition.Function <- source.members if function.modifiers(Modifier.Override) && !names.contains(internalName(function)) do
       errors.report("there is nothing to override", function.span)
 
+  /** Checks a method that stands for those of some traits, which a type extends. */
+  private def checkReplacing(method: Signature, inherited: List[Members.Method], tpe: Type, span: Span): Unit =
+    val finished = inherited.filter(_.signature.isFinished)
+    val owner = finished.headOption.getOrElse(inherited.head).owner.definition.name
+    val shown = Bodies.shownName(method.name)
+    if method.isPrivate then errors.report(s"'$shown' can't be private, because '$owner' has it", span)
+    if finished.nonEmpty && !method.isOverride then
+      errors.report(s"'$shown' replaces the one of '$owner', so it needs 'override'", span)
+    for one <- inherited.find(!agrees(method, _)) do
+      errors.report(s"'$shown' doesn't fit '${one.owner.definition.name}', which has '${Members.show(one)}'", span)
+    if method.parameters.exists(_.hasDefault) then errors.report(s"a default for '$shown' has to stand in '$owner', so that every call uses the same one", span)
+    else
+      for one <- inherited; (own, param) <- method.parameters.zip(one.signature.parameters) if param.hasDefault && own.inherited.isEmpty do
+        val typeArgs = one.owner.definition.typeParams.zip(one.owner.args) ++ one.signature.ownTypeParams.zip(method.ownTypeParams.map(Type.Param(_)))
+        own.inherited = Some(InheritedDefault(param, one.signature, typeArgs.toMap + (one.owner.definition.extender -> tpe)))
+
+  /** Checks that an extension has what the traits need that it adds to some types. */
+  private def checkAdded(source: ExtensionSource, added: Added): Unit =
+    val names = added.traits.flatMap(_.definition.methods.values.filter(!_.isPrivate).map(_.name)).distinct
+    val missing = names.flatMap { name =>
+      val inherited = Members.inherited(added.traits, name)
+      val finished = inherited.filter(_.signature.isFinished)
+      added.methods.get(name) match
+        case Some(method) =>
+          val span = source.functions.find(internalName(_) == name).fold(source.source.span)(_.span)
+          checkReplacing(method, inherited, added.target, span)
+          None
+        case None =>
+          for second <- finished.lift(1) do
+            errors.report(s"'${finished.head.owner.definition.name}' and '${second.owner.definition.name}' both define '${Bodies.shownName(name)}', so the extension needs its own", source.source.span)
+          Option.when(finished.isEmpty)(inherited.head)
+    }
+    if missing.nonEmpty then
+      errors.report(s"the extension of ${added.target.show} has to define ${missing.map(one => s"'${Members.show(one)}'").mkString(" and ")}", source.source.span)
+
   /** Whether a method can stand for one of a trait. */
   private def agrees(method: Signature, inherited: Members.Method, owner: Type.Data): Boolean =
     agrees(Members.Method(method, owner), inherited)
 
   private def agrees(method: Signature, inherited: Members.Method): Boolean =
-    val owner = method.owner.get.self
-    agrees(Members.Method(method, owner), inherited)
+    agrees(Members.Method(method, method.owner.fold(inherited.owner)(_.self)), inherited)
 
   private def agrees(first: Members.Method, second: Members.Method): Boolean =
     val (a, b) = (first.signature, second.signature)
@@ -877,22 +949,23 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       place: Place,
       typeNames: TypeNames,
       taken: Set[String],
-      receiverName: Option[String] = None
+      receiverName: Option[String] = None,
+      forTrait: Boolean = false
   ): Map[String, Signature] =
     var result = Map.empty[String, Signature]
     for function <- definitions do
-      val made = signature(function, place, typeNames, receiverName)
+      val made = signature(function, place, typeNames, receiverName, forTrait)
       if result.contains(made.name) || taken(made.name) then errors.report(s"'${function.name}' is defined twice", function.span)
       else result += made.name -> made
     result
 
   /** `receiverName` is set in an extension. */
-  private def signature(function: Definition.Function, place: Place, outerTypes: TypeNames, receiverName: Option[String]): Signature =
+  private def signature(function: Definition.Function, place: Place, outerTypes: TypeNames, receiverName: Option[String], forTrait: Boolean = false): Signature =
     val typeParams = openTypeParams(function.typeParams)
     val typeNames = outerTypes ++ namesOf(typeParams)
     require(function.typeParams, typeNames)
     val name = internalName(function)
-    if function.modifiers(Modifier.Override) && !place.isInstanceOf[Place.Method] then
+    if function.modifiers(Modifier.Override) && !place.isInstanceOf[Place.Method] && !forTrait then
       errors.report("there is nothing to override", function.span)
     for param <- function.params.getOrElse(Nil) if receiverName.contains(param.name) do
       errors.report(s"'${param.name}' is already the name of the extended value", param.span)

@@ -274,4 +274,37 @@ List(Version(1, 5), Version(2, 0))
 
 It has to be in the file that defines the type or the trait. So the type has the trait in the whole program, and nobody has to import that.
 
+The same works for types of the library, in the file that defines the trait. A requirement such as `[T: Show]` gives the trait only to types that fit it:
+
+```jez
+trait Show {
+  fn show: String
+  fn loud: String = show + "!"
+}
+
+extension (n: Int) extends Show { fn show: String = "number $n" }
+extension (s: String) extends Show { fn show: String = "text $s" }
+extension [T: Show](xs: List[T]) extends Show {
+  fn show: String = xs.map(_.show).join(", ")
+}
+
+fn main(): Unit = {
+  print(5.loud)
+  vl all: List[Show] = List(1, "a", List(2, 3))
+  for (one : all) print(one.show)
+}
+```
+
+```text title="Output"
+number 5!
+number 1
+text a
+number 2, number 3
+```
+
+- With `[T: Ordered](b: Box[T]) extends Ordered[Box[T]]`, boxes have an order if their values have one.
+- Only one extension can give a trait to a type. Two for `List[T]` and `List[Int]` are an error.
+- A file that uses such a method of a library's type has to know the trait, for example with `import text.Show`.
+- A type of the library can't get a trait of the library.
+
 Adding a trait to a type of the library, such as `String`, doesn't work yet. Neither does adding one only for some types, as in `extension [T: Ordered](b: Box[T]) extends Ordered[Box[T]]`.

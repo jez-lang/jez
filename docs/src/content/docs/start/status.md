@@ -10,7 +10,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Basics](/jez/language/basics/) | Numbers, also [small ones](/jez/language/basics/#small-numbers) such as `Byte` and `UInt`, `Bool`, `vl`, `mt`, values outside functions, blocks, `if`, tuples | |
 | [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, partly applied functions, functions inside functions, `xs: Int*`, `body: => T`, `main` with arguments or a `Result`, types inside functions | |
 | [Records and enums](/jez/language/records-and-enums/) | `copy`, also with paths, values in the body, annotations for names in files, `==`, methods, companions, shared fields of an enum, `match`, `Color.values` | |
-| [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super`, extensions, single objects | Adding a trait to a type of the library |
+| [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super`, extensions, also with traits for types of the library, single objects | |
 | [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out`, type aliases | Using a `Box[Circle]` as a `Box[Shape]` |
 | [Loops](/jez/language/loops/) | `for`, `while`, ranges, `yield` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, their methods, `Error` | |

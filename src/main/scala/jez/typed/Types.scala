@@ -182,6 +182,11 @@ final class DataType(
   /** The traits after `extends`. */
   var parents: List[Type.Data] = Nil
 
+  /** The extensions that add traits to some of its types, such as `Box[Int]`. For a
+    * trait, those that add it to types that aren't from the program.
+    */
+  var added: List[Added] = Nil
+
   /** What an object of a class holds. */
   var fields: List[ObjectField] = Nil
 
@@ -413,6 +418,15 @@ final class Parameter(val variable: Variable, writesDefault: Boolean, val kind: 
 
 /** The default of a trait's method. `typeArgs` says what its type parameters stand for in the method that replaces it. */
 final case class InheritedDefault(parameter: Parameter, function: Signature, typeArgs: Map[TypeParam, Type])
+
+/** An extension that adds `parents` to every type that fits `target`, if `params` stand for types with what they require. */
+final class Added(val params: List[TypeParam], val target: Type, val parents: List[Type.Data]):
+
+  /** The methods that the extension defines for the traits. */
+  var methods: Map[String, Signature] = Map.empty
+
+  /** The added traits, with those that they extend. */
+  def traits: List[Type.Data] = parents.flatMap(one => one :: Members.ancestors(one)).distinct
 
 /** An `extension`. `target` is the type that it adds methods to. */
 final class Extension(val typeParams: List[TypeParam], val target: Type)

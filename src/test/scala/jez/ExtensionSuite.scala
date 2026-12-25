@@ -246,9 +246,7 @@ class ExtensionSuite extends ProgramChecks:
     "test.jez:4:39: 'compare' doesn't fit 'Ordered', which has 'fn compare(other: P): Int'",
     "test.jez:6:26: 'Q' already extends 'Named'",
     "test.jez:8:34: 'R' already has 'name'",
-    "test.jez:9:1: adding a trait to String can't be compiled yet",
-    "test.jez:11:1: adding a trait to B[Int] can't be compiled yet",
-    "test.jez:12:1: a trait that depends on what 'T' extends can't be compiled yet"
+    "test.jez:12:41: B[Int] already gets the trait 'Named', and only one extension can say how"
   )
   testErrors("a trait far from its type", "import a.{P, Named}\nextension (p: P) extends Named { fn name: String = \"p\" }" + unit, "a/x.jez" -> "record P(n: Int)\ntrait Named { fn name: String }")(
     "test.jez:2:1: 'P' can only get the trait 'Named' in the file that defines one of them"
