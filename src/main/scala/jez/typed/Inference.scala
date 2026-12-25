@@ -31,6 +31,17 @@ private final class Inference(errors: Errors):
 
   private var isTrying = false
 
+  /** Keeps what a check finds out about types only if it succeeds. */
+  def attempt(check: => Boolean): Boolean =
+    val (before, wasTrying) = (solved, isTrying)
+    solved = Nil
+    isTrying = true
+    val result = check
+    isTrying = wasTrying
+    if !result then solved.foreach(_.solution = None)
+    solved = if result && isTrying then solved ::: before else before
+    result
+
   /** Finds something out about types without changing them. */
   def trying(check: => Boolean): Boolean =
     val (before, wasTrying) = (solved, isTrying)

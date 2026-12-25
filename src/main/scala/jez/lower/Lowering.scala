@@ -831,7 +831,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       actual(function.tpe) match
         case tpe: Type.Function => Core.Call(caller(tpe), expr(function) :: args.map(expr))
         case other              => throw IllegalArgumentException(s"$other is not a function")
-    case Expr.AsTrait(value, tpe) => asTrait(actual(value.tpe), dataOf(tpe), expr(value))
+    case Expr.AsGeneral(value, tpe) => asGeneral(actual(value.tpe), actual(tpe), expr(value))
 
     case Expr.MakeArray(element, elements)          => makeArray(element, elements)
     case Expr.FillArray(element, size, index, value) => fillArray(element, size, index, value)
@@ -2178,6 +2178,51 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         case found => found
       Core.Make(layout, index, List(value))
 
+  /** Turns a value into a more general type. */
+  private def asGeneral(from: Type, to: Type, value: Core): Core = (from, to) match
+    case _ if from == to                                  => value
+    case (_, data: Type.Data) if data.definition.isTrait => asTrait(from, data, value)
+    case (_: Type.Function, Type.Function(params, result)) =>
+      val function = Variable("function", from, mutable = false)
+      val Type.Function(ownParams, ownResult) = from: @unchecked
+      val inputs = params.map(Variable("input", _, mutable = false))
+      val args = inputs.zip(ownParams).map((input, tpe) => Expr.AsGeneral(Expr.Read(input), tpe))
+      Core.Let(nameFor(function), value, expr(Expr.Lambda(inputs, Expr.AsGeneral(Expr.CallValue(Expr.Read(function), args, ownResult), result))))
+    case (data: Type.Data, general: Type.Data) => Core.Call(copier(data, general), List(value))
+    case _ => throw Unsupported(s"${from.show} can't be used as ${to.show}")
+
+  /** The function that copies data for a more general type, such as a `Box[Circle]` for a `Box[Shape]`. */
+  private def copier(from: Type.Data, to: Type.Data): String =
+    val definition = from.definition
+    requestOnce(s"${keyOf(from)} as ${keyOf(to)}") {
+      val value = Core.Local("value")
+      val isArray = definition eq DataType.Array
+      val body =
+        if definition.isClass then throw Unsupported(s"${from.show} can't be used as ${to.show}, because an object can't be copied")
+        else if isArray || definition.isCollection && !(definition eq DataType.Lazy) then
+          def elementOf(data: Type.Data): Type = if isArray then data.args.head else Members.as(data, DataType.Collection).get.args.head
+          val items = Variable("items", Type.array(elementOf(from)), mutable = false)
+          val item = Variable("item", elementOf(from), mutable = false)
+          val general = library.function("_general")
+          val change = Expr.Lambda(List(item), Expr.AsGeneral(Expr.Read(item), elementOf(to)))
+          val args = general.parameters.zip(List(Expr.Read(items), change)).map(Argument(_, _))
+          val made = Expr.Call(general, List(elementOf(from), elementOf(to)), None, args, isExact = false)(Span(0, 0))
+          Core.Let(nameFor(items), if isArray then value else callMethod(from, "_toArray", value), fromArray(made, to))
+        else
+          perCase(from, value) { one =>
+            val fields = one.fieldTypes(from.args).zip(one.fieldTypes(to.args)).zipWithIndex.map { case ((own, general), index) =>
+              asGeneral(own, general, Core.Field(value, one.index, index))
+            }
+            val inBody = bodyTypes(from).zip(bodyTypes(to))
+            // A value in the body is worked out again only if it can't be copied.
+            if inBody.exists((own, general) => !Members.isSpecial(own, general) || Members.fixed(own, general).isDefined) then makeRecord(to, fields, Span(0, 0))
+            else
+              val values = inBody.zipWithIndex.map { case ((own, general), index) => asGeneral(own, general, Core.Field(value, 0, fields.length + index)) }
+              Core.Make(layoutOf(to), one.index, fields ++ values)
+          }
+      core.Function(s"${keyOf(from)} as ${keyOf(to)}", List(core.Param("value", coreType(from))), coreType(to), body)
+    }
+
   /** Calls a function. For a trait's method, this finds the one that the type of the receiver has. */
   private def callFunction(function: Signature, typeArgs: List[Type], args: List[Core]): Core =
     callFunction(function, typeArgs, args, Map.empty, isExact = false, Span(0, 0))
@@ -2210,6 +2255,17 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           val (found, ofOwner) = Members.implementation(typeArgs.head, owner, function.name)
             .getOrElse(throw Unsupported(s"${typeArgs.head.show} has no '${function.name}' of ${owner.name}"))
           direct(found, ofOwner ++ own)
+        /** The type can extend the trait with other arguments, as a `Source[Circle]` for a `Source[Shape]`. */
+        def adapted(result: => Core): Core =
+          val needed = typeArgs.slice(1, 1 + owner.typeParams.length)
+          val found = Members.as(typeArgs.head, owner).fold(needed)(_.args)
+          if needed == found then result
+          else
+            val inside = typeArgs.head :: found ++ own
+            val (outer, inner) = (function.typeParams.zip(typeArgs).toMap, function.typeParams.zip(inside).toMap)
+            val params = function.parameters.indices.filterNot(known.contains).map(function.parameters(_).variable.tpe)
+            val inputs = params.zip(args.tail).map((tpe, arg) => asGeneral(tpe.replace(outer), tpe.replace(inner), arg))
+            asGeneral(function.result.replace(inner), function.result.replace(outer), callFunction(function, inside, args.head :: inputs.toList, known, isExact, span))
         typeArgs.head match
          case receiver: Type.Data if receiver.definition.isTrait =>
           val name = s"${nameOf(function, typeArgs)} (any)"
@@ -2224,9 +2280,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
             core.Function(name, params, coreType(function.result.replace(types)), choosing(self, choices, name, params))
           }
           Core.Call(name, args ++ Option.when(passesPlace)(callPlace(span)))
-         case receiver: Type.Data if !receiver.definition.isLibrary =>
-          Members.fieldFor(receiver, function.name).fold(ofType)(field => at(args.head)(readField(receiver, field, _)))
-         case _ => ofType
+         // A field can't fill what only an extension of the program gives to a type of the library.
+         case receiver: Type.Data if !receiver.definition.isLibrary || Members.ancestors(receiver).exists(_.definition eq owner) =>
+          adapted(Members.fieldFor(receiver, function.name).fold(ofType)(field => at(args.head)(readField(receiver, field, _))))
+         case _ => adapted(ofType)
       case _ => direct(function, typeArgs)
 
   private def readField(data: Type.Data, name: String, place: Core): Core =
@@ -2254,15 +2311,14 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       val choices = behind(data).zipWithIndex.map { (found, index) =>
         val inside = Core.Field(value, index, 0)
         tpe match
-          case _ if !isA(found, tpe)                          => never
-          case needed: Type.Data if needed.definition.isTrait => asTrait(found, needed, inside)
-          case _                                              => inside
+          case _ if !isA(found, tpe) => never
+          case _                     => asGeneral(found, tpe, inside)
       }
       core.Function(name, params, coreType(tpe), choosing(value, choices, name, params))
     }
 
   private def isA(tpe: Type, general: Type): Boolean = general match
-    case data: Type.Data => Members.as(tpe, data.definition).contains(data)
+    case data: Type.Data => Members.isSpecial(tpe, data)
     case _               => tpe == general
 
   // Matching

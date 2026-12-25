@@ -314,7 +314,6 @@ class TyperSuite extends munit.FunSuite:
   testObjectError("«Named()", "'Named' is a type, not a value")
   testObjectError("«need(5)", "Int doesn't extend Loud, which 'T' requires")
   testObjectError("«User(1, 2, 3) == Other()", "'==' needs the same type on both sides, but has User and Other")
-  testObjectError("vl b = Box(User(1, 2, 3)); boxed(«b)", "using Box[User] as Box[Named] can't be compiled yet")
   testObjectError("vl n: Named = User(1, 2, 3); «n match { case u: User => 1 }", "this 'match' doesn't cover every value. Add a 'case _'")
   testObjectError("vl n: Named = User(1, 2, 3); n match { case o: «Other => 1; case _ => 2 }", "this pattern fits Other, but the value is Named")
   testObjectError("vl n: Named = User(1, 2, 3); n match { case u: User => 1; case «u: User => 1; case _ => 2 }", unreachable)

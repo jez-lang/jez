@@ -223,7 +223,7 @@ private final class Bodies(
   private[typed] def conform(typed: Expr, expected: Type, source: syntax.Expr): Expr =
     val tpe = typed.tpe.known
     if expected.known == Type.Unit && tpe != Type.Unit then dropped(notForgotten(typed, source.span))
-    else convert(typed, expected).getOrElse {
+    else convert(typed, expected).map(checkCopy(_, source.span)).getOrElse {
       val hint = source match
         case syntax.Expr.If(_, _, None)                         => ". An 'if' without 'else' has no value"
         case _ if (tpe.isNumeric || tpe.isExact) && (expected.isNumeric || expected.isExact) => s". Convert it with '.to${expected.show}'"
@@ -234,8 +234,7 @@ private final class Bodies(
             case _: Type.Open => "a collection"
             case found        => s"a collection of ${found.show}"
         case known => known.show
-      if isSpecial(tpe, expected) then notYet(s"using ${tpe.show} as ${expected.show}", source.span)
-      else invalid(s"expected $what, found ${tpe.show}$hint", source.span)
+      invalid(s"expected $what, found ${tpe.show}$hint", source.span)
     }
 
   /** Makes a value fit a type that it has or extends. */
@@ -256,25 +255,39 @@ private final class Bodies(
             Expr.Create(items, List(element), List(Argument(items.parameters.head, callMethod(value, "_toArray", Nil, Span(0, 0)))))
           }
         case (found, needed: Type.Data) if needed.definition.isTrait =>
-          Members.as(found, needed.definition).filter(inference.same(_, needed)).map(_ => Expr.AsTrait(value, needed))
+          Members.as(found, needed.definition).filter(special(_, needed)).map(_ => Expr.AsGeneral(value, needed))
+        case (found: Type.Data, needed: Type.Data) if special(found, needed) => Some(Expr.AsGeneral(value, needed))
         case _ => None
 
-  /** Whether `in` and `out` marks make one type a special case of another. */
-  private def isSpecial(tpe: Type, general: Type): Boolean = (tpe.known, general.known) match
-    case (Type.Function(params, result), Type.Function(others, otherResult)) =>
-      params.length == others.length && others.zip(params).forall(isSpecial(_, _)) && isSpecial(result, otherResult)
-    case (found, needed: Type.Data) =>
-      Members.as(found, needed.definition).exists { data =>
-        data.args.zip(needed.args).zip(needed.definition.typeParams).forall { case ((arg, other), param) =>
-          param.variance match
-            case Variance.Out   => isSpecial(arg, other)
-            case Variance.In    => isSpecial(other, arg)
-            case Variance.Exact => isSame(arg, other)
+  /** Reports a value that would have to be copied to fit, but can't be. */
+  private def checkCopy(value: Expr, span: Span): Expr =
+    value match
+      case Expr.AsGeneral(inner, general) =>
+        typer.whenKnown {
+          for found <- Members.fixed(inner.tpe, general) do
+            errors.report(s"${inner.tpe.show} can't be used as ${general.show}, because that takes a copy, and an object of ${found.definition.name} can't be copied", span)
         }
-      }
-    case (found, needed) => isSame(found, needed)
+      case _ => ()
+    value
 
-  private def isSame(first: Type, second: Type): Boolean = first.replace(Map.empty) == second.replace(Map.empty)
+  /** The same as `Members.isSpecial`, which also finds out about open types. */
+  private def special(tpe: Type, general: Type): Boolean = inference.attempt {
+    def fits(tpe: Type, general: Type): Boolean = inference.same(tpe, general) || ((tpe.known, general.known) match
+      case (Type.Function(params, result), Type.Function(others, otherResult)) =>
+        params.length == others.length && others.zip(params).forall(fits(_, _)) && fits(result, otherResult)
+      case (found, needed: Type.Data) =>
+        Members.as(found, needed.definition).exists { data =>
+          data.args.zip(needed.args).zip(needed.definition.typeParams).forall { case ((arg, other), param) =>
+            param.variance match
+              case Variance.Out   => fits(arg, other)
+              case Variance.In    => fits(other, arg)
+              case Variance.Exact => inference.same(arg, other)
+          }
+        }
+      case _ => false
+    )
+    fits(tpe, general)
+  }
 
   /** Reports a `Future` whose result nothing can wait for. */
   private def notForgotten(value: Expr, span: Span): Expr =
@@ -1900,7 +1913,7 @@ private final class Bodies(
     case known                                             => known.isOrdered || extendsOrdered(known)
 
   private def extendsOrdered(tpe: Type): Boolean =
-    Members.as(tpe, DataType.Ordered).exists(data => isSame(data.args.head, tpe))
+    Members.as(tpe, DataType.Ordered).exists(data => Members.isSpecial(tpe, data.args.head))
 
   private def create(
       dataCase: DataCase,

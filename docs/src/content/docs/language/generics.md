@@ -103,27 +103,37 @@ List(Version(1, 9), Version(2, 0))
 
 `out` marks a type parameter that only comes out of a type. A `Box[Circle]` can then be used as a `Box[Shape]`. `in` marks the opposite direction. Without a mark, only the exact type fits. The compiler checks the marks.
 
-```jez title="Doesn't run yet"
+```jez
 trait Shape { fn area: Double }
 record Circle(area: Double) extends Shape
 
 record Box[out T](value: T)
 
 fn show(box: Box[Shape]): Unit = print(box.value.area)
+fn total(shapes: List[Shape]): Double = shapes.map(_.area).sum
 
 fn main(): Unit = {
-  vl box: Box[Circle] = Box(Circle(3))
+  vl box = Box(Circle(3))
   show(box)
+  vl circles = List(Circle(1), Circle(2))
+  print(total(circles))
 }
 ```
 
-The marks themselves already work, and so does using a function as a more general one. Using a `Box[Circle]` as a `Box[Shape]` doesn't yet.
+```text title="Output"
+3.0
+3.0
+```
+
+A `List[Circle]` stores its values in another way than a `List[Shape]`. So jez makes a copy where the type changes, which takes time in proportion to the size. In a loop, change the type once before it, for example with `vl shapes: List[Shape] = circles`. Values behind a trait, such as a `Source[Circle]` as a `Source[Shape]`, need no copy of what is in them.
+
+An object of a class can't be copied, because the copy would be another object. So a `Room[Circle]` isn't a `Room[Shape]` if `Room` is a class, even with `out`. The same goes for a `Future`.
 
 These built-in types are marked:
 
 | Marked `out` | Only the exact type |
 | --- | --- |
-| `List`, `Vector`, optionals, `Result`, tuples, `Future`, the values of a `Map` | `Set`, the keys of a `Map`, `Array`, all `Mt` collections |
+| `List`, `Vector`, optionals, `Result`, tuples, the values of a `Map`, `Lazy`, `Stream` | `Set`, the keys of a `Map`, `Array`, all `Mt` collections |
 
 Function types use `in` for parameters and `out` for results.
 

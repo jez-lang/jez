@@ -683,7 +683,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
         val isForNumbers = Set(DataType.Number, DataType.Integer, DataType.Decimal)(written.definition)
         val isForJson = JsonCode.needs(written.definition).isDefined
         for problem <- numberProblem.orElse(JsonCode.message(written.definition, arg)) do errors.report(problem, span)
-        if !isBasic && !isForNumbers && !isForJson && !Members.as(arg, written.definition).exists(Inference(errors).same(_, needed)) then
+        if !isBasic && !isForNumbers && !isForJson && !Members.as(arg, written.definition).exists(found => Inference(errors).same(found, needed) || Members.isSpecial(found, needed)) then
           errors.report(s"${arg.show} doesn't extend ${needed.show}, which '${param.name}' requires", span)
     }
 

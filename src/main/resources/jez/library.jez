@@ -143,6 +143,9 @@ trait _Keyed[K]
 trait _Sorted[K]
 trait _Changeable
 
+// The elements as a more general type, for 'asGeneral' in 'Lowering.scala'.
+fn _general[A, B](items: Array[A], f: A => B): Array[B] = for (item : items) yield f(item)
+
 // Any kind of collection in a parameter, as an array.
 record _Items[out T](_array: Array[T])
 

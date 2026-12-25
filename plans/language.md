@@ -22,7 +22,7 @@ Each stage has tests, docs and a commit of its own.
 | 2, done | Objects and imports | `object Config { … }`, values in companions, `import shop.Color.Red`, `import shop.orders` and then `orders.Order` |
 | 3, done | Types | `vl` in a record body, enums with shared fields, `==` in a trait, `weak` fields with a trait |
 | 4, done | Traits for more types | Adding a trait to `String`, `Int`, `List[T]` and others, and only for some types: `extension [T: Ordered](b: Box[T]) extends Ordered[Box[T]]` |
-| 5 | `in` and `out` | `Box[Circle]` as `Box[Shape]`, also for the types of the library |
+| 5, done | `in` and `out` | `Box[Circle]` as `Box[Shape]`, also for the types of the library |
 | 6 | Loops, lambdas and patterns | `for … yield` over `T+` and `Result`, `((a, b), c) => …`, backticks, `case List(a, rest*)` |
 | 7 | Numbers | `ULong` with its own arithmetic. `Half` only stores, like `Byte`, and calculates as `Float`, with functions in `jez.math.vector` |
 
@@ -43,4 +43,5 @@ Each stage has tests, docs and a commit of its own.
 - **A trait for a type of the library** has to be added in the file that defines the trait, so two files can't disagree. Neither can two packages. Files that call its methods on such a type need the trait's name.
 - **Classes with `out`** can't be copied, because an object has an identity. `Room[Circle]` as `Room[Shape]` stays an error that says so.
 - **A copy for `out`** happens once where the value changes its type, never at each access.
+- **A trait with other arguments**, such as a `Source[Circle]` as a `Source[Shape]`, only changes what goes in and comes out of its methods.
 - **`Half`** has 16 bits after IEEE 754, with 5 for the exponent.

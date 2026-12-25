@@ -87,7 +87,10 @@ object Expr:
   final case class CallValue(function: Expr, args: List[Expr], tpe: Type) extends Expr
 
   /** Uses a value as the trait `tpe`, which its type extends. */
-  final case class AsTrait(value: Expr, tpe: Type) extends Expr
+  /** A value as a more general type, such as a trait that its type extends. For a
+    * `Box[Circle]` as a `Box[Shape]`, this makes a copy.
+    */
+  final case class AsGeneral(value: Expr, tpe: Type) extends Expr
 
   /** `Array(1, 2)`. */
   final case class MakeArray(element: Type, elements: List[Expr]) extends Expr:

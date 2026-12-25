@@ -1,6 +1,6 @@
 package jez.typed
 
-import jez.syntax.ParamKind
+import jez.syntax.{ParamKind, Variance}
 
 /** Finds the traits that a type extends, and what it gets from them. */
 object Members:
@@ -25,6 +25,38 @@ object Members:
   def as(tpe: Type, definition: DataType): Option[Type.Data] =
     dataOf(tpe).flatMap(data => (data :: ancestors(data)).find(_.definition eq definition))
       .orElse(definition.added.iterator.flatMap(traitsFrom(_, tpe)).find(_.definition eq definition))
+
+  /** Whether a value of one type fits the other because of traits, and of `in` and `out` marks. */
+  def isSpecial(tpe: Type, general: Type): Boolean = (tpe.known, general.known) match
+    case (Type.Function(params, result), Type.Function(others, otherResult)) =>
+      params.length == others.length && others.zip(params).forall(isSpecial(_, _)) && isSpecial(result, otherResult)
+    case (found, needed: Type.Data) =>
+      as(found, needed.definition).exists { data =>
+        data.args.zip(needed.args).zip(needed.definition.typeParams).forall { case ((arg, other), param) =>
+          param.variance match
+            case Variance.Out   => isSpecial(arg, other)
+            case Variance.In    => isSpecial(other, arg)
+            case Variance.Exact => isSame(arg, other)
+        }
+      }
+    case (found, needed) => found == needed
+
+  private def isSame(first: Type, second: Type): Boolean = first.replace(Map.empty) == second.replace(Map.empty)
+
+  /** A class whose objects would have to be copied to use a value as a more general type. */
+  def fixed(tpe: Type, general: Type): Option[Type.Data] =
+    val seen = scala.collection.mutable.Set.empty[(Type, Type)]
+    def visit(tpe: Type, general: Type): Option[Type.Data] = (tpe.replace(Map.empty), general.replace(Map.empty)) match
+      case (a, b) if a == b || !seen.add(a -> b) => None
+      case (_, data: Type.Data) if data.definition.isTrait => None
+      case (Type.Function(params, result), Type.Function(others, otherResult)) =>
+        others.zip(params).flatMap(visit(_, _)).headOption.orElse(visit(result, otherResult))
+      case (data @ Type.Data(definition, args), Type.Data(_, others)) =>
+        if definition.isClass then Some(data)
+        else if definition.isCollection && !(definition eq DataType.Lazy) || (definition eq DataType.Array) then args.zip(others).flatMap(visit(_, _)).headOption
+        else definition.cases.flatMap(one => one.fieldTypes(args).zip(one.fieldTypes(others))).flatMap(visit(_, _)).headOption
+      case _ => None
+    visit(tpe, general)
 
   /** What an extension's type parameters stand for in a type, if the extension adds its traits to that. */
   private def matched(added: Added, tpe: Type): Option[Map[TypeParam, Type]] =
