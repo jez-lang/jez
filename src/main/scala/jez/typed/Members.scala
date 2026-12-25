@@ -76,7 +76,7 @@ object Members:
       needed match
         case DataType.Ordered => known.isOrdered
         case DataType.Number  => known.isNumber
-        case DataType.Integer => known.isWhole
+        case DataType.Integer => known.isWhole && !known.isUnsigned
         case DataType.Decimal => known.isDecimal
         case other            => JsonCode.needs(other).isDefined && JsonCode.message(other, known).isEmpty
   )
@@ -133,8 +133,9 @@ object Members:
       candidates.find(_.signature.isFinished).orElse(candidates.headOption)
     }
 
-  /** The `==` that a type defines or gets from a trait. */
-  def equality(data: Type.Data): Option[Method] = if data.definition.isLibrary then None else method(data, "==")
+  /** The `==` that a type defines or gets from a trait. For a type of the library, only its own counts. */
+  def equality(data: Type.Data): Option[Method] =
+    method(data, "==").filter(found => !data.definition.isLibrary || (found.owner.definition eq data.definition))
 
   /** Whether a type has a case, a function or a value with this name that needs no value of the type. */
   def isStatic(data: DataType, name: String): Boolean =

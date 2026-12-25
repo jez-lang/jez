@@ -45,6 +45,13 @@ object Typer:
 
   /** The same for a program with several files. The first one has `main`. */
   def checkAll(files: List[ProgramFile]): Either[List[SourceError], Program] =
+    checked(files, _.main()).flatMap((main, imported, errors) => main.map(Program(_, imported)).toRight(errors))
+
+  /** Checks files that don't have to be a program. */
+  def checkFiles(files: List[ProgramFile]): Either[List[SourceError], Unit] = checked(files, _ => ()).map(_ => ())
+
+  /** `finish` gets the first file, once everything is known. */
+  private def checked[A](files: List[ProgramFile], finish: Typer => A): Either[List[SourceError], (A, List[List[String]], List[SourceError])] =
     val shared = Shared()
     val lifted = files.map { file =>
       val (tree, types) = Lifting.lift(file.tree)
@@ -52,9 +59,9 @@ object Typer:
     }
     val typers = lifted.zipWithIndex.map((file, index) => Typer(file, isMain = index == 0, shared, Some(Library.standard)))
     define(typers, shared)
-    val main = typers.head.main()
+    val found = finish(typers.head)
     val imported = files.flatMap(file => file.imports.map(_.path) ++ file.packages.values ++ file.fromTypes.map(_.path)).filter(_.headOption.contains("jez")).distinct
-    main.map(Program(_, imported)).filter(_ => shared.errors.count == 0).toRight(shared.errors.all)
+    if shared.errors.count == 0 then Right((found, imported, shared.errors.all)) else Left(shared.errors.all)
 
   /** Checks files of the library, which can use what is in `others`. The file
     * without a package fills in the definitions of `DataType`. The code of most
@@ -161,7 +168,7 @@ object Typer:
     var meaning: Option[(List[TypeParam], Type)] = None
 
   private val basicTypes =
-    (Type.wholes ++ List(Type.Float, Type.Double, Type.Bool, Type.Unit, Type.Char, Type.String)).map(t => t.name -> t).toMap + ("Bytes" -> Type.bytes)
+    (Type.wholes ++ List(Type.Half, Type.Float, Type.Double, Type.Bool, Type.Unit, Type.Char, Type.String)).map(t => t.name -> t).toMap + ("Bytes" -> Type.bytes)
 
   /** The type parameters that can be named at some place. */
   private[typed] type TypeNames = Map[String, TypeParam]
@@ -676,7 +683,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
         val numberProblem = written.definition match
           case _ if isRequired  => None
           case DataType.Number  => numbers(arg.isNumber, "a number")
-          case DataType.Integer => numbers(arg.isWhole, "a whole number")
+          case DataType.Integer => numbers(arg.isWhole && !arg.isUnsigned, if arg.isUnsigned then "an Int or a Long" else "a whole number")
           case DataType.Decimal =>
             numbers(arg.isDecimal, "a Double or a Float").map(_ + (if arg.isWhole then ". Convert it with '.toDouble'" else ""))
           case _ => None
@@ -1211,7 +1218,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     def problem(tpe: Type): Option[String] = tpe.known match
       case _: Type.Function => Some("functions can't be compared")
       case Type.Data(data, _) if data.isChangeable => Some(s"the content of ${tpe.show} can change")
-      case found: Type.Data if Members.equality(found).isDefined => Some(s"${tpe.show} has its own '=='")
+      case found: Type.Data if !found.definition.isLibrary && Members.equality(found).isDefined => Some(s"${tpe.show} has its own '=='")
       case Type.Data(data, args) if data.isLibrary => args.flatMap(problem).headOption
       case _ => None
     problem(tpe)

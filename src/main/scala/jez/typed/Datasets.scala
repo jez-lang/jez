@@ -783,9 +783,12 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     def read(name: String, more: Expr*) = helper(s"_csv_field_$name", Nil, reader :: place :: more.toList, span)
     tpe.known match
       case Type.String                                   => read("text")
-      case whole: Type.Whole                             => Expr.Convert(read("whole", Expr.WholeNumber(whole.signedBits, Type.Int)), whole)(span)
+      case whole: Type.Whole =>
+        val found = read("whole", Expr.WholeNumber(whole.signedBits, Type.Int))
+        if whole == Type.ULong then helper("_unsigned", Nil, List(found), span) else Expr.Convert(found, whole)(span)
       case Type.Double                                   => read("decimal")
       case Type.Float                                    => read("single")
+      case Type.Half                                     => Expr.Convert(read("single"), Type.Half)(span)
       case Type.Bool                                  => read("boolean")
       case Type.Char                                     => read("character")
       case Type.Data(DataType.Option, List(value)) =>
@@ -834,6 +837,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     def text(value: Expr, canMiss: Boolean = true) = helper("_csv_put_text", Nil, List(writer, value, Expr.Bool(canMiss)), span)
     value.tpe.known match
       case Type.String                                   => text(value, canMiss = isOptional)
+      case Type.ULong | Type.Half                        => text(JsonCode.textOf(value))
       case _: Type.Whole                                 => write("whole", Expr.Convert(value, Type.Long)(span))
       case Type.Double                                   => write("decimal", value)
       case Type.Float                                    => write("single", value)

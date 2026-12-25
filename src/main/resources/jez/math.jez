@@ -45,6 +45,7 @@ vl e = 2.718281828459045
 
 fn abs[T: _Number](x: T): T =
   if (_isDecimal[T]()) _llvm_fabs(x)
+  else if (!_isLess(x, _convert[T](0))) x
   else {
     vl whole = _convert[Long](x)
     vl result = if (whole < 0L) 0L - whole else whole

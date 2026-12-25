@@ -115,6 +115,8 @@ Err(the message was written with an unknown schema, whose fingerprint is -458164
 | --- | --- |
 | `Byte`, `SByte`, `Short`, `UShort`, `Int` | `int` |
 | `UInt` | `long` |
+| `Half` | `float` |
+| `ULong` | Not possible, because `long` ends earlier. Use `Long` or `Decimal` |
 | `Long`, `Float`, `Double`, `Bool`, `String`, `Bytes` | The same |
 | `Decimal` with `@decimal(10, 2)` | `bytes` with `decimal` |
 | `Date` | `int` with `date` |

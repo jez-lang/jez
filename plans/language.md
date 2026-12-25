@@ -24,7 +24,7 @@ Each stage has tests, docs and a commit of its own.
 | 4, done | Traits for more types | Adding a trait to `String`, `Int`, `List[T]` and others, and only for some types: `extension [T: Ordered](b: Box[T]) extends Ordered[Box[T]]` |
 | 5, done | `in` and `out` | `Box[Circle]` as `Box[Shape]`, also for the types of the library |
 | 6, done | Loops, lambdas and patterns | `for … yield` over `T+` and `Result`, `((a, b), c) => …`, backticks, `case List(a, rest*)` |
-| 7 | Numbers | `ULong` with its own arithmetic. `Half` only stores, like `Byte`, and calculates as `Float`, with functions in `jez.math.vector` |
+| 7, done | Numbers | `ULong` with its own arithmetic. `Half` only stores, like `Byte`, and calculates as `Float`, with functions in `jez.math.vector` |
 
 ## Rules worked out from the decisions
 
@@ -49,4 +49,7 @@ Each stage has tests, docs and a commit of its own.
 - **Patterns of collections** are for `List`, `Vector`, `MtVector` and `Array`. The rest of a list is a list, that of an array an array, and otherwise a vector. jez doesn't count sizes, so apart from lists such a `match` needs a case for everything else.
 - **Backticks** in a pattern are only a name, not a comparison as in Scala. A `.` isn't allowed in them.
 - **Values of a type parameter from a map or a string**: nothing says whether another map comes out, so this stays an error that names `toVector`.
-- **`Half`** has 16 bits after IEEE 754, with 5 for the exponent.
+- **`Half`** has 16 bits after IEEE 754, with 5 for the exponent. It prints with the fewest digits that give the same `Half`. Too large numbers become `Infinity`, as for `Float`.
+- **Whole arrays of `Half`** have `toHalves`, `toFloats`, `sumHalves` and `dotHalves`. The sums are `Float`, because they soon get larger than a `Half`.
+- **`ULong`** has no `-x`, no ranges, and no `gcd` or `lcm`. With an `Int` or `Long` it needs a conversion.
+- **Avro** has no numbers above the largest `Long`, so a `ULong` is an error there that suggests `Decimal`.

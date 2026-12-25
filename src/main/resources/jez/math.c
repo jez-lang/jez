@@ -74,3 +74,33 @@ DEFINE_SUM(jez_math_sum, (const Array *a), a->length, ONE_DOUBLE)
 DEFINE_SUM(jez_math_sumf, (const Array *a), a->length, ONE_FLOAT)
 DEFINE_SUM(jez_math_dot, (const Array *a, const Array *b), a->length, TWO_DOUBLES)
 DEFINE_SUM(jez_math_dotf, (const Array *a, const Array *b), a->length, TWO_FLOATS)
+
+// Arrays of 'Half'. The results are 'Float', because sums can get larger than a 'Half'.
+#if defined(__aarch64__)
+#define HALF_AT(array, i) (float)((const __fp16 *)((array) + 1))[i]
+#else
+#define HALF_AT(array, i) half_to_single(((const uint16_t *)((array) + 1))[i])
+#endif
+#define ONE_HALF(i) (double)HALF_AT(a, i)
+#define TWO_HALVES(i) (double)HALF_AT(a, i) * (double)HALF_AT(b, i)
+
+static DEFINE_SUM(half_sum, (const Array *a), a->length, ONE_HALF)
+static DEFINE_SUM(half_dot, (const Array *a, const Array *b), a->length, TWO_HALVES)
+float jez_math_half_sum(const Array *a) { return (float)half_sum(a); }
+float jez_math_half_dot(const Array *a, const Array *b) { return (float)half_dot(a, b); }
+
+void jez_math_from_halves(const Array *numbers, Array *results) {
+  float *restrict to = (float *)(results + 1);
+  for (int64_t i = 0; i < numbers->length; i++) to[i] = HALF_AT(numbers, i);
+}
+
+void jez_math_to_halves(const Array *numbers, Array *results) {
+  const float *from = (const float *)(numbers + 1);
+#if defined(__aarch64__)
+  __fp16 *restrict to = (__fp16 *)(results + 1);
+  for (int64_t i = 0; i < numbers->length; i++) to[i] = (__fp16)from[i];
+#else
+  uint16_t *restrict to = (uint16_t *)(results + 1);
+  for (int64_t i = 0; i < numbers->length; i++) to[i] = single_to_half(from[i]);
+#endif
+}

@@ -62,6 +62,7 @@ object Emitter:
       |!19 = !{!18, !18, i64 0}
       |!20 = !{!"branch_weights", i32 1, i32 2000}
       |""".stripMargin
+  private[llvm] val divisions = Set(BinaryOp.WrappingDiv, BinaryOp.Rem, BinaryOp.UnsignedDiv, BinaryOp.UnsignedRem)
   private[llvm] val lengthTag = "!tbaa !3"
   private[llvm] val fieldTag = "!tbaa !19"
   private[llvm] def elementTag(isReference: Boolean, element: Type): String =
@@ -126,16 +127,18 @@ object Emitter:
   /** LLVM's own functions, and those in `runtime.c`. */
   private val declarations: String =
     val checked =
-      for op <- List("sadd", "ssub", "smul"); size <- List("i32", "i64")
+      for op <- List("sadd", "ssub", "smul", "uadd", "usub", "umul"); size <- List("i32", "i64")
       yield s"declare {$size, i1} @llvm.$op.with.overflow.$size($size, $size)"
     val toWhole =
-      for to <- List("i32", "i64"); (from, name) <- List("float" -> "f32", "double" -> "f64")
-      yield s"declare $to @llvm.fptosi.sat.$to.$name($from)"
+      for op <- List("fptosi", "fptoui"); to <- List("i32", "i64"); (from, name) <- List("float" -> "f32", "double" -> "f64")
+      yield s"declare $to @llvm.$op.sat.$to.$name($from)"
     val runtime = List(
       "declare i32 @llvm.cttz.i32(i32, i1)",
       "declare void @jez_write_text(ptr, i64)",
       "declare void @jez_write_bool(i1 zeroext)",
       "declare void @jez_write_int64(i64)",
+      "declare void @jez_write_uint64(i64)",
+      "declare void @jez_write_float16(float)",
       "declare void @jez_write_identity(ptr)",
       "declare void @jez_write_float32(float)",
       "declare void @jez_write_float64(double)",
@@ -449,6 +452,7 @@ private final class Layouts(program: Program, threads: Threads):
     case Type.Int16   => "i16"
     case Type.Int32   => "i32"
     case Type.Int64   => "i64"
+    case Type.Float16 => "half"
     case Type.Float32 => "float"
     case Type.Float64 => "double"
     case Type.Array(_) | Type.Text | Type.Weak(_) => "ptr"
@@ -530,7 +534,7 @@ private final class Layouts(program: Program, threads: Threads):
   def sizeOf(tpe: Type): (Int, Int) = tpe match
     case Type.Unit                 => (0, 1)
     case Type.Bool | Type.Int8     => (1, 1)
-    case Type.Int16                => (2, 2)
+    case Type.Int16 | Type.Float16 => (2, 2)
     case Type.Int32 | Type.Float32 => (4, 4)
     case Type.Int64 | Type.Float64 => (8, 8)
     case Type.Array(_) | Type.Text | Type.Weak(_) => (8, 8)
@@ -776,6 +780,9 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         case CheckedOp.Add => "sadd"
         case CheckedOp.Sub => "ssub"
         case CheckedOp.Mul => "smul"
+        case CheckedOp.UnsignedAdd => "uadd"
+        case CheckedOp.UnsignedSub => "usub"
+        case CheckedOp.UnsignedMul => "umul"
       val id = freshId()
       line(s"%pair$id = call {$tpe, i1} @llvm.$name.with.overflow.$tpe(${leftValue.typed}, ${rightValue.typed})")
       line(s"%failed$id = extractvalue {$tpe, i1} %pair$id, 1")
@@ -952,11 +959,13 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       startBlock(s"given$id")
       unit
 
-    case Expr.Write(value) =>
+    case Expr.Write(value, isUnsigned) =>
       val written = expr(value, locals)
       written.tpe match
         case Type.Bool              => line(s"call void @jez_write_bool(i1 zeroext ${written.text})")
-        case whole if whole.isWhole => line(s"call void @jez_write_int64(${convert(written, Type.Int64).typed})")
+        case whole if whole.isWhole =>
+          line(s"call void @jez_write_${if isUnsigned then "uint64" else "int64"}(${convert(written, Type.Int64, isUnsigned).typed})")
+        case Type.Float16           => line(s"call void @jez_write_float16(${convert(written, Type.Float32).typed})")
         case Type.Float32           => line(s"call void @jez_write_float32(${written.typed})")
         case Type.Float64           => line(s"call void @jez_write_float64(${written.typed})")
         case other                  => throw IllegalArgumentException(s"$other can't be written")
@@ -1413,7 +1422,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         case Local.Fixed(value)    => isNumber(value.tpe)
         case Local.Mutable(_, tpe) => isNumber(tpe)
     case Expr.Binary(op, left, right) =>
-      operations > 0 && op != BinaryOp.WrappingDiv && op != BinaryOp.Rem && isCheap(left, locals, operations - 1) && isCheap(right, locals, operations - 1)
+      operations > 0 && !Emitter.divisions(op) && isCheap(left, locals, operations - 1) && isCheap(right, locals, operations - 1)
     case _ => false
 
   private def isNumber(tpe: Type): Boolean = tpe == Type.Bool || tpe.isWhole
@@ -1441,6 +1450,8 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         val isMinusOne = register(Type.Bool, s"icmp eq ${right.typed}, -1")
         val divisor = register(tpe, s"select ${isMinusOne.typed}, $size 1, ${right.typed}")
         result("srem", divisor.text)
+      case BinaryOp.UnsignedDiv           => result("udiv")
+      case BinaryOp.UnsignedRem           => result("urem")
       case BinaryOp.And                   => result("and")
       case BinaryOp.Or                    => result("or")
       case BinaryOp.Xor                   => result("xor")
@@ -1471,12 +1482,11 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     (from.tpe, to) match
       case (same, _) if same == to          => from
       case (whole, _) if whole.isWhole && to.isWhole => by(if layouts.sizeOf(whole)._1 < layouts.sizeOf(to)._1 then (if isUnsigned then "zext" else "sext") else "trunc")
-      case (Type.Float32, Type.Float64)     => by("fpext")
-      case (Type.Float64, Type.Float32)     => by("fptrunc")
+      case (decimal, _) if decimal.isDecimal && to.isDecimal => by(if layouts.sizeOf(decimal)._1 < layouts.sizeOf(to)._1 then "fpext" else "fptrunc")
       case (whole, _) if whole.isWhole      => by(if isUnsigned then "uitofp" else "sitofp")
       case (decimal, _) =>
         val source = if decimal == Type.Float32 then "f32" else "f64"
-        register(to, s"call ${typeName(to)} @llvm.fptosi.sat.${typeName(to)}.$source(${from.typed})")
+        register(to, s"call ${typeName(to)} @llvm.${if isUnsigned then "fptoui" else "fptosi"}.sat.${typeName(to)}.$source(${from.typed})")
 
   private def register(tpe: Type, instruction: String): Value =
     val name = s"%r${freshId()}"

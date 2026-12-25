@@ -37,7 +37,7 @@ private[jez] object AvroSchemas:
       case Type.String | Type.Char               => "\"string\""
       case Type.Bool                          => "\"boolean\""
       case whole: Type.Whole                     => if whole.calculatesAs == Type.Int then "\"int\"" else "\"long\""
-      case Type.Float                            => "\"float\""
+      case Type.Float | Type.Half                => "\"float\""
       case Type.Double                           => "\"double\""
       case tpe if tpe == Type.bytes              => "\"bytes\""
       case tpe if tpe.isExact =>
@@ -96,7 +96,7 @@ private[jez] object AvroSchemas:
 
   /** A default value that a schema can have too. Others only exist in the program. */
   private def literal(value: Expr): Option[String] = value match
-    case Expr.WholeNumber(number, tpe) if tpe.known.isWhole || tpe.known.onlyStores => Some(number.toString)
+    case Expr.WholeNumber(number, tpe) if tpe.known.holdsWhole => Some(number.toString)
     case Expr.DecimalNumber(number, _) if !number.isNaN && !number.isInfinite     => Some(number.toString)
     case Expr.Bool(value)                                                        => Some(value.toString)
     case Expr.Text(text)                                                         => Some(quoted(text))
@@ -136,6 +136,7 @@ private[jez] object AvroSchemas:
           val where = if path.startsWith("the field") then "Write '@decimal(38, 2)' before the field" else "Use a record whose field has '@decimal(38, 2)'"
           s"${it(path)} is a Decimal, and Avro has to know its digits. $where, with how many there are in all and behind the point"
         }
+      case Type.ULong => Some(s"${it(path)} is a ULong, and the numbers of Avro end at the largest Long. Use a Long, or a Decimal with '@decimal(20, 0)'")
       case data: Type.Data if isJson(data) => Some(s"${it(path)} is a Json, which can have any form. Use a type of your own")
       case Type.Data(DataType.Option, List(inner)) =>
         if isOptional then Some(s"${it(path)} is optional twice, and Avro only has one null") else look(inner, path, digits, isOptional = true)

@@ -778,6 +778,8 @@ int64_t jez_json_whole(Array *reader, int32_t bits) {
     return 0;
   }
   if (json_fits(number, bits)) return json_signed(number);
+  // 20 digits only fit without a sign, if the first one is 1. Those that don't fit started again at 0.
+  if (bits == -64 && number.count == 20 && !number.negative && *r->number_start == '1' && number.digits >= 10000000000000000000u) return (int64_t)number.digits;
   r->detail = bits;
   json_problem(r, JSON_BITS, r->last);
   return 0;

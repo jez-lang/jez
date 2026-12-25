@@ -29,9 +29,11 @@ final class JsonCode(keyOf: Type => String):
     case Type.String                                    => call("_json_put_text", value)
     case Type.Char                                      => call("_json_put_text", textOf(value))
     case Type.Bool                                   => call("_json_put_raw", Expr.If(value, Expr.Text("true"), Expr.Text("false")))
+    case Type.ULong                                     => call("_json_put_raw", textOf(value))
     case _: Type.Whole                                  => call("_json_put_whole", Expr.Convert(value, Type.Long)(nowhere))
     case Type.Double                                    => call("_writeDecimal", value, Expr.Text(place))
     case Type.Float                                     => call("_writeSingle", value, Expr.Text(place))
+    case Type.Half                                      => call("_writeHalf", value, Expr.Text(place))
     case Type.Data(DataType.Option, List(inner)) =>
       ifPresent(value, inner)(found => write(inner, found, nulls, place))(raw("null"))
     case tpe if tpe == Type.bytes                       => call("_writeBytes", value)
@@ -43,7 +45,7 @@ final class JsonCode(keyOf: Type => String):
 
   /** Writes the key of an object, with its quotes. */
   private def writeKey(tpe: Type, value: Expr, nulls: Expr): Expr =
-    if tpe.isWhole || tpe.onlyStores then call("_json_put_raw", Expr.Format(List(PrintPiece.Characters("\""), PrintPiece.Value(value), PrintPiece.Characters("\""))))
+    if tpe.holdsWhole then call("_json_put_raw", Expr.Format(List(PrintPiece.Characters("\""), PrintPiece.Value(value), PrintPiece.Characters("\""))))
     else write(tpe, value, nulls)
 
   private def writer(data: Type.Data): Signature = writers.getOrElseUpdate(keyOf(data), {
@@ -107,9 +109,14 @@ final class JsonCode(keyOf: Type => String):
   def make(tpe: Type, value: Expr): Expr = tpe.known match
     case Type.String                                   => call("_jsonText", value)
     case Type.Bool                                  => call("_jsonBool", value)
+    case Type.ULong                                    => call("_jsonUnsigned", value)
     case _: Type.Whole                                 => call("_jsonWhole", Expr.Convert(value, Type.Long)(nowhere))
     case data: Type.Data if isJson(data)               => call("_jsonItself", value)
     case other                                         => callOf("_throughText", List(other), value)
+
+  /** Turns a `Long` that is known to fit into another type. For `ULong`, it holds the bits. */
+  private def fromLong(value: Expr, whole: Type.Whole): Expr =
+    if whole == Type.ULong then call("_withoutSign", value) else Expr.Convert(value, whole)(nowhere)
 
   /** `None` if there is no short way, or if the value doesn't fit. */
   def take(tpe: Type, json: Expr): Expr = tpe.known match
@@ -117,7 +124,7 @@ final class JsonCode(keyOf: Type => String):
     case Type.Bool                                  => call("_takeBool", json)
     case Type.Double                                   => call("_takeDouble", json)
     case whole: Type.Whole =>
-      ifPresent(call("_takeWhole", json, number(whole.signedBits)), Type.Long)(found => some(Expr.Convert(found, whole)(nowhere)))(none(whole))
+      ifPresent(call("_takeWhole", json, number(whole.signedBits)), Type.Long)(found => some(fromLong(found, whole)))(none(whole))
     case data: Type.Data if isJson(data)               => some(json)
     case Type.Data(DataType.Option, List(inner)) if !isOption(inner) =>
       Expr.If(call("_isNull", json), some(none(inner)), ifPresent(take(inner, json), inner)(found => some(some(found)))(none(tpe)))
@@ -137,6 +144,7 @@ final class JsonCode(keyOf: Type => String):
     case whole: Type.Whole => call(s"_read${whole.name}", reader)
     case Type.Double  => call("_readDouble", reader)
     case Type.Float   => call("_readFloat", reader)
+    case Type.Half    => call("_readHalf", reader)
     case Type.Data(DataType.Option, List(inner)) =>
       val present = ifPresent(read(inner, reader), inner)(found => some(some(found)))(none(tpe))
       // With 'String++', only a missing field is None, and 'null' is Some(None).
@@ -164,7 +172,7 @@ final class JsonCode(keyOf: Type => String):
     case Type.String  => call("_readKeyText", reader)
     case Type.Char    => call("_readKeyCharacter", reader)
     case whole: Type.Whole =>
-      ifPresent(call("_readKeyWhole", reader, number(whole.signedBits)), Type.Long)(found => some(Expr.Convert(found, whole)(nowhere)))(none(whole))
+      ifPresent(call("_readKeyWhole", reader, number(whole.signedBits)), Type.Long)(found => some(fromLong(found, whole)))(none(whole))
     case data: Type.Data =>
       ifPresent(call("_readKeyText", reader), Type.String)(text => if hasOwnText(data) then parsed(data, text, reader) else callOwn(namer(data), reader, text))(none(data))
     case other => throw IllegalArgumentException(s"$other can't be a key in JSON")

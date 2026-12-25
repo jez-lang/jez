@@ -69,7 +69,7 @@ final case class Param(name: String, tpe: Type)
 final case class External(name: String, params: List[Type], result: Type, takes: Set[Int] = Set.empty, stops: Boolean = false, waits: Boolean = false)
 
 enum Type:
-  case Bool, Int8, Int16, Int32, Int64, Float32, Float64
+  case Bool, Int8, Int16, Int32, Int64, Float16, Float32, Float64
 
   /** The data that the program's layout with this name describes. */
   case Data(name: String)
@@ -91,7 +91,7 @@ enum Type:
   case Unit
 
   def isWhole: Boolean = this == Int8 || this == Int16 || this == Int32 || this == Int64
-  def isDecimal: Boolean = this == Float32 || this == Float64
+  def isDecimal: Boolean = this == Float16 || this == Float32 || this == Float64
   def isNumber: Boolean = isWhole || isDecimal
 
 enum Expr:
@@ -136,7 +136,8 @@ enum Expr:
     * bits. Decimal numbers lose their fraction when they become whole numbers,
     * and go to the closest whole number if they are out of range, or to 0 if
     * they are not a number. With `isUnsigned`, all bits of a whole number count
-    * for its value, so that it is never below 0.
+    * for its value, so that it is never below 0. If such a number is the
+    * result, everything below 0 becomes 0.
     */
   case Convert(value: Expr, to: Type, isUnsigned: Boolean = false)
 
@@ -273,8 +274,8 @@ enum Expr:
   /** Frees the memory with the name `room`, if there is any. It has `size` bytes. */
   case FreeRoom(room: String, size: Int)
 
-  /** Writes a number or a `Bool` to the standard output, as text. */
-  case Write(value: Expr)
+  /** Writes a number or a `Bool` to the standard output, as text. With `isUnsigned`, all bits of a whole number count for its value. */
+  case Write(value: Expr, isUnsigned: Boolean = false)
   case WriteText(text: String)
 
   /** Writes 8 hexadecimal digits that tell the boxed data at `place` apart from other data that exists at the time. */
@@ -341,7 +342,7 @@ enum Expr:
     case Drop(value)                          => Drop(change(value))
     case Open(data, caseIndex, names, body, room) => Open(data, caseIndex, names, change(body), room)
     case MakeIn(room, name, caseIndex, fields, isSame, unchanged) => MakeIn(room, name, caseIndex, fields.map(change), isSame, unchanged)
-    case Write(value)                         => Write(change(value))
+    case Write(value, isUnsigned)             => Write(change(value), isUnsigned)
     case WriteIdentity(place)                 => WriteIdentity(change(place))
     case Share(place)                         => Share(change(place))
     case StopAtIndex(message, index, size)    => StopAtIndex(message, change(index), change(size))
@@ -363,6 +364,10 @@ enum BinaryOp(val accepts: Type => Boolean, val isComparison: Boolean = false):
 
   /** Has the sign of the left operand. The right operand must not be 0. */
   case Rem extends BinaryOp(_.isWhole)
+
+  /** All bits of both operands count for their value. The right one must not be 0. */
+  case UnsignedDiv extends BinaryOp(_.isWhole)
+  case UnsignedRem extends BinaryOp(_.isWhole)
   case And extends BinaryOp(_.isWhole)
   case Or extends BinaryOp(_.isWhole)
   case Xor extends BinaryOp(_.isWhole)
@@ -393,4 +398,4 @@ enum BinaryOp(val accepts: Type => Boolean, val isComparison: Boolean = false):
   case DecimalGreaterOrEqual extends BinaryOp(_.isDecimal, isComparison = true)
 
 enum CheckedOp:
-  case Add, Sub, Mul
+  case Add, Sub, Mul, UnsignedAdd, UnsignedSub, UnsignedMul

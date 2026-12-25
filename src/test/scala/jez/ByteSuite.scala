@@ -63,7 +63,7 @@ class ByteSuite extends ProgramChecks:
     "65535 4294967295"
   )
 
-  private val types = List("Byte" -> (8, false), "SByte" -> (8, true), "Short" -> (16, true), "UShort" -> (16, false), "Int" -> (32, true), "UInt" -> (32, false), "Long" -> (64, true))
+  private val types = List("Byte" -> (8, false), "SByte" -> (8, true), "Short" -> (16, true), "UShort" -> (16, false), "Int" -> (32, true), "UInt" -> (32, false), "Long" -> (64, true), "ULong" -> (64, false))
   private def limits(name: String): (BigInt, BigInt) =
     val (bits, isSigned) = types.toMap.apply(name)
     if isSigned then (-(BigInt(1) << (bits - 1)), (BigInt(1) << (bits - 1)) - 1) else (BigInt(0), (BigInt(1) << bits) - 1)

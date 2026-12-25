@@ -2825,6 +2825,11 @@ record Decimal(_high: Long, _low: Long, _scale: Int) extends Ordered[Decimal] {
     if (!whole._isSmall) _stop("${this} doesn't fit in a Long")
     whole._low
   }
+  fn toULong: ULong = {
+    vl whole = round(0, Rounding.Down)
+    if (whole._high != 0L) _stop("${this} doesn't fit in a ULong")
+    _unsigned(whole._low)
+  }
   fn toInt: Int = {
     vl whole = round(0, Rounding.Down)
     vl result = _convert[Int](whole._low)
@@ -2849,6 +2854,9 @@ record Decimal(_high: Long, _low: Long, _scale: Int) extends Ordered[Decimal] {
 record _DecimalError(message: String) extends Error
 
 fn _exactOf(value: Long): Decimal = Decimal(value >> 63, value, 0)
+fn _exactOfUnsigned(value: ULong): Decimal = Decimal(0L, _convert[Long](value), 0)
+// The number with the same bits.
+fn _unsigned(value: Long): ULong = _convert[ULong](value)
 fn _exactFrom(text: String): Decimal = {
   vl problem = _decimal_read(text)
   if (problem != 0) _stop(if (problem == 1) "$text can't be a Decimal" else "$text needs more than the 38 digits of a Decimal")
@@ -2902,6 +2910,7 @@ record _Text(_text: String) {
   fn reversed: String = _slice(None, None, Some(-1))
   fn toInt: Int+ = if (_text_is_whole(_text, 32)) Some(_text_to_whole(_text).toInt) else None
   fn toLong: Long+ = if (_text_is_whole(_text, 64)) Some(_text_to_whole(_text)) else None
+  fn toULong: ULong+ = if (_text_is_whole(_text, -64)) Some(_unsigned(_text_to_whole(_text))) else None
   fn toDouble: Double+ = if (_text_is_decimal(_text)) Some(_text_to_decimal(_text)) else None
   fn toDecimal: Decimal+ = if (_decimal_read(_text) == 0) Some(_exactResult()) else None
 

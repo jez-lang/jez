@@ -107,18 +107,20 @@ void jez_write_text(const char *text, int64_t length) { put(text, (size_t)length
 
 void jez_write_bool(bool value) { put_text(value ? "true" : "false"); }
 
-void jez_write_int64(int64_t value) {
+static void put_whole(uint64_t rest, bool is_negative) {
   char buffer[20];
   char *start = buffer + sizeof buffer;
-  // Negating as unsigned also works for the smallest number.
-  uint64_t rest = value < 0 ? -(uint64_t)value : (uint64_t)value;
   do {
     *--start = (char)('0' + rest % 10);
     rest /= 10;
   } while (rest != 0);
-  if (value < 0) *--start = '-';
+  if (is_negative) *--start = '-';
   put(start, (size_t)(buffer + sizeof buffer - start));
 }
+
+// Negating as unsigned also works for the smallest number.
+void jez_write_int64(int64_t value) { put_whole(value < 0 ? -(uint64_t)value : (uint64_t)value, value < 0); }
+void jez_write_uint64(int64_t value) { put_whole((uint64_t)value, false); }
 
 // Writes a hash of an object's address. Objects start at a multiple of 16, and
 // each step can be undone, so two objects within 64 GB never get the same hash.
@@ -141,6 +143,79 @@ void jez_write_float32(float value) {
   char text[26];
   int length = single_to_text(value, text);
   put(text, (size_t)length);
+}
+
+// Numbers with 16 bits. The processor converts them, except in the first x86-64 processors.
+static inline uint32_t bits_of_single(float value) {
+  uint32_t bits;
+  memcpy(&bits, &value, sizeof bits);
+  return bits;
+}
+
+static inline float single_of_bits(uint32_t bits) {
+  float value;
+  memcpy(&value, &bits, sizeof value);
+  return value;
+}
+
+static inline float half_to_single(uint16_t half) {
+  // The factor corrects the exponent, also for numbers that have none of their own.
+  uint32_t bits = bits_of_single(single_of_bits((half & 0x7fffu) << 13) * 0x1p112f);
+  uint32_t special = (half & 0x7c00u) == 0x7c00u ? 0x7f800000u : 0;
+  return single_of_bits(bits | special | (half & 0x8000u) << 16);
+}
+
+// Gives the closest number, and the even one of two that are equally close.
+static inline uint16_t single_to_half(float value) {
+  uint32_t bits = bits_of_single(value), size = bits & 0x7fffffffu;
+  uint32_t normal = size - (112u << 23), rounded = (normal + 0xfffu + (normal >> 13 & 1)) >> 13;
+  uint32_t tiny = bits_of_single(single_of_bits(size) + 0.5f) - 0x3f000000u;
+  uint32_t special = size > 0x7f800000u ? 0x7e00u : 0x7c00u;
+  uint32_t result = size >= 0x47800000u ? special : size < 0x38800000u ? tiny : rounded;
+  return (uint16_t)(result | (bits >> 16 & 0x8000u));
+}
+
+#if defined(__x86_64__)
+// Clang calls these for the first x86-64 processors. Older systems don't have them.
+__attribute__((weak)) float __extendhfsf2(_Float16 value) {
+  uint16_t bits;
+  memcpy(&bits, &value, sizeof bits);
+  return half_to_single(bits);
+}
+
+__attribute__((weak)) _Float16 __truncsfhf2(float value) {
+  uint16_t bits = single_to_half(value);
+  _Float16 result;
+  memcpy(&result, &bits, sizeof result);
+  return result;
+}
+
+__attribute__((weak)) _Float16 __truncdfhf2(double value) {
+  // Rounding twice is only right if the last bit tells that something was cut off.
+  float single = (float)value;
+  if ((double)single != value && value == value && value - value == 0) {
+    uint32_t bits = bits_of_single(single);
+    if (fabs((double)single) > fabs(value)) bits--;
+    single = single_of_bits(bits | 1);
+  }
+  return __truncsfhf2(single);
+}
+#endif
+
+// Writes the fewest digits that give the same number with 16 bits.
+void jez_write_float16(float value) {
+  uint16_t half = single_to_half(value);
+  if (value - value == 0) {
+    for (int digits = 0; digits < 5; digits++) {
+      char text[24];
+      snprintf(text, sizeof text, "%.*e", digits, (double)value);
+      float shorter = strtof(text, NULL);
+      if (single_to_half(shorter) != half) continue;
+      value = shorter;
+      break;
+    }
+  }
+  jez_write_float32(value);
 }
 
 // Only one thread can stop the program. Others that try it wait until it has ended.
@@ -933,7 +1008,7 @@ static bool is_digit(char c) { return c >= '0' && c <= '9'; }
 // The largest distance from 0 that fits in this many bits. A number of bits
 // below 0 stands for a type without a sign, such as -8 for Byte.
 static inline uint64_t largest_whole(int32_t bits, bool is_negative) {
-  if (bits < 0) return is_negative ? 0 : (UINT64_C(1) << -bits) - 1;
+  if (bits < 0) return is_negative ? 0 : UINT64_MAX >> (64 + bits);
   return (UINT64_C(1) << (bits - 1)) - !is_negative;
 }
 
@@ -958,9 +1033,10 @@ bool jez_text_is_whole(const Text *text, int32_t bits) {
   return read_whole(text->bytes, text->length, bits, &result);
 }
 
+// Numbers that only fit in 64 bits without a sign give these bits.
 int64_t jez_text_to_whole(const Text *text) {
   int64_t result = 0;
-  read_whole(text->bytes, text->length, 64, &result);
+  if (!read_whole(text->bytes, text->length, 64, &result)) read_whole(text->bytes, text->length, -64, &result);
   return result;
 }
 

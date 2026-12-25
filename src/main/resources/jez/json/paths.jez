@@ -513,6 +513,7 @@ fn _throughText[T](value: T): Json = {
 fn _jsonOf[T](value: T): Json = _makeJson[T](value)
 fn _jsonBool(value: Bool): Json = Json.Bool(value)
 fn _jsonWhole(value: Long): Json = Json.Whole(value)
+fn _jsonUnsigned(value: ULong): Json = if (value <= 9223372036854775807L.toULong) Json.Whole(value.toLong) else Json.Number("$value")
 fn _jsonText(value: String): Json = Json.Text(value)
 fn _jsonItself(value: Json): Json = if (value._isMissing) Json.Null else value
 fn _takeText(json: Json): String+ = json match {
@@ -524,6 +525,8 @@ fn _takeBool(json: Json): Bool+ = json match {
   case _ => None
 }
 fn _takeWhole(json: Json, bits: Int): Long+ = json match {
+  case Whole(value) if bits == -64 => if (value >= 0) Some(value) else None
+  case Number(digits) if bits == -64 && _text_is_whole(digits, bits) => Some(_text_to_whole(digits))
   case Whole(value) if bits == 64 || (if (bits < 0) value >= 0 && value < (1L << -bits) else value >= -(1L << (bits - 1)) && value < (1L << (bits - 1))) => Some(value)
   case _ => None
 }

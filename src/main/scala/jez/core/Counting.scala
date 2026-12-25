@@ -228,7 +228,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
       case Expr.MatchingBytes(place, index, byte) => all(Type.Int32, place, index, byte)
       case Expr.Call(name, args)            => all(ownership.result(name), args*)
       case Expr.CaseOf(place)               => all(Type.Int32, place)
-      case Expr.Write(value)                => all(Type.Unit, value)
+      case Expr.Write(value, _)             => all(Type.Unit, value)
       case Expr.WriteText(_) | Expr.Stop(_) => all(Type.Unit)
       case Expr.Make(name, _, fields) =>
         created += name
@@ -512,7 +512,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
     case Expr.Convert(value, to, isUnsigned)    => Expr.Convert(count(value, after), to, isUnsigned)
     case Expr.TrailingZeros(value)              => Expr.TrailingZeros(count(value, after))
     case Expr.Bits(value)                       => Expr.Bits(count(value, after))
-    case Expr.Write(value)                      => Expr.Write(count(value, after))
+    case Expr.Write(value, isUnsigned)          => Expr.Write(count(value, after), isUnsigned)
     case Expr.Call(name, args)                  => call(name, args, after, isLast)
     case Expr.Make(name, caseIndex, fields)     => Expr.Make(name, caseIndex, sequence(fields, after))
     case Expr.Return(_, _)                      => stillReturns

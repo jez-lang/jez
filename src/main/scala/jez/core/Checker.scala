@@ -307,7 +307,7 @@ object Checker:
       case Expr.MakeIn(_, layout, caseIndex, fields, _, _) => typeOf(Expr.Make(layout, caseIndex, fields), locals)
       case Expr.FreeRoom(_, _)                             => Some(Type.Unit)
 
-      case Expr.Write(value) =>
+      case Expr.Write(value, _) =>
         for tpe <- typeOf(value, locals) do
           tpe match
             case Type.Unit | Type.Data(_) | Type.Array(_) | Type.Text | Type.Weak(_) => problems += s"$tpe can't be written"

@@ -12,17 +12,25 @@ sealed abstract class Type:
     case other           => other
 
   /** Whether calculations have whole numbers of this type as their results. */
-  final def isWhole: Boolean = known == Type.Int || known == Type.Long
+  final def isWhole: Boolean = known == Type.Int || known == Type.Long || known == Type.ULong
 
-  /** Whether this type only stores whole numbers, such as `Byte`. Calculations turn them into `Int` or `Long`. */
+  /** Whether this type only stores numbers, such as `Byte`. Calculations turn them into `Int`, `Long` or `Float`. */
   final def onlyStores: Boolean = known match
     case whole: Type.Whole => whole.calculatesAs != whole
+    case Type.Half         => true
     case _                 => false
 
   /** The type that calculations turn values of this type into. */
   final def calculated: Type = known match
     case whole: Type.Whole => whole.calculatesAs
+    case Type.Half         => Type.Float
     case other             => other
+
+  /** Whether all values are whole numbers. */
+  final def holdsWhole: Boolean = known.isInstanceOf[Type.Whole]
+
+  /** Whether values can be numbers with a fraction, also if this type only stores them. */
+  final def holdsDecimal: Boolean = isDecimal || known == Type.Half
 
   /** Whether this is a type of whole numbers that has none below 0. */
   final def isUnsigned: Boolean = known match
@@ -72,11 +80,11 @@ sealed abstract class Type:
 object Type:
   sealed abstract class Basic(val name: String) extends Type
 
-  /** A type of whole numbers. Those that are not `Int` or `Long` only store numbers, and calculations turn them into one of these two. */
+  /** A type of whole numbers. Those that are not `Int`, `Long` or `ULong` only store numbers, and calculations turn them into `Int` or `Long`. */
   sealed abstract class Whole(name: String, val bits: Int, val isSigned: Boolean) extends Basic(name):
     def lowest: BigInt = if isSigned then -(BigInt(1) << (bits - 1)) else BigInt(0)
     def highest: BigInt = (BigInt(1) << (if isSigned then bits - 1 else bits)) - 1
-    final def calculatesAs: Whole = if highest <= (BigInt(1) << 31) - 1 then Int else Long
+    final def calculatesAs: Whole = if bits == 64 then this else if highest <= (BigInt(1) << 31) - 1 then Int else Long
 
     /** The bits, as a number below 0 for a type without a sign. Functions of the library that read numbers get them like this. */
     def signedBits: Int = if isSigned then bits else -bits
@@ -88,10 +96,13 @@ object Type:
   case object Int extends Whole("Int", 32, isSigned = true)
   case object UInt extends Whole("UInt", 32, isSigned = false)
   case object Long extends Whole("Long", 64, isSigned = true)
+  case object ULong extends Whole("ULong", 64, isSigned = false)
 
   /** All types of whole numbers. */
-  val wholes: List[Whole] = List(Byte, SByte, Short, UShort, Int, UInt, Long)
+  val wholes: List[Whole] = List(Byte, SByte, Short, UShort, Int, UInt, Long, ULong)
 
+  /** Decimal numbers with 16 bits, which are only stored. */
+  case object Half extends Basic("Half")
   case object Float extends Basic("Float")
   case object Double extends Basic("Double")
   case object Bool extends Basic("Bool")

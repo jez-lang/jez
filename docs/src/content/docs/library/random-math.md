@@ -137,6 +137,8 @@ Array(1.0, 2.7182818284590455, 7.38905609893065)
 | --- | --- |
 | `sqrt`, `exp`, `log`, `sin`, `cos`, `tanh` | A new array |
 | `sum(xs)`, `dot(xs, ys)` | One number |
+| `toHalves(xs)`, `toFloats(xs)` | An `Array[Half]` from an `Array[Float]`, and back |
+| `sumHalves(xs)`, `dotHalves(xs, ys)` | A `Float` from arrays of `Half` |
 
 They take an `Array` of `Double` or `Float`. The names are the same as in `jez.math`, so give them others if you need both:
 

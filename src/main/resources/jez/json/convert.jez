@@ -126,6 +126,11 @@ fn _writeSingle(value: Float, place: String): Unit = {
   _json_put_single(value)
 }
 
+fn _writeHalf(value: Half, place: String): Unit = {
+  if (!(value - value == 0.0f) && _json_is_exact()) _stopAtDecimal("$value", place)
+  if (value - value == 0.0f) _json_put_raw("$value") else _json_put_single(value.toFloat)
+}
+
 fn _stopAtDecimal(value: String, place: String): Unit =
   _stop(if (place.isEmpty) "$value can't be written in JSON" else "$place is $value, which can't be written in JSON")
 
@@ -194,6 +199,14 @@ fn _readLong(reader: Array[Byte]): Long+ = {
   if (_json_failed(reader)) None else Some(value)
 }
 
+fn _withoutSign(value: Long): ULong = _unsigned(value)
+
+// The result has the bits of the number.
+fn _readULong(reader: Array[Byte]): ULong+ = {
+  vl value = _json_whole(reader, -64)
+  if (_json_failed(reader)) None else Some(_unsigned(value))
+}
+
 fn _readDouble(reader: Array[Byte]): Double+ = {
   vl value = _json_decimal(reader)
   if (_json_failed(reader)) None else Some(value)
@@ -202,6 +215,14 @@ fn _readDouble(reader: Array[Byte]): Double+ = {
 fn _readFloat(reader: Array[Byte]): Float+ = {
   vl value = _json_single(reader)
   if (_json_failed(reader)) None else Some(value)
+}
+
+fn _readHalf(reader: Array[Byte]): Half+ = {
+  vl value = _json_single(reader)
+  vl result = value.toHalf
+  if (!_json_failed(reader) && value - value == 0.0f && result - result != 0.0f)
+    _json_fail(reader, "$value doesn't fit in a Half, which ends at 65504")
+  if (_json_failed(reader)) None else Some(result)
 }
 
 fn _readExact(reader: Array[Byte]): Decimal+ = {

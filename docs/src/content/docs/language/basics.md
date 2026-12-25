@@ -111,7 +111,7 @@ good
 
 ## Numbers
 
-`Int` has 32 bits and `Long` has 64. `Float` and `Double` are for decimals. For amounts of money and other exact numbers, there is [`Decimal`](/jez/library/decimal/). Types that need less memory, such as `Byte`, are described [below](#small-numbers).
+`Int` has 32 bits and `Long` has 64. `ULong` also has 64, but no numbers below 0. `Float` and `Double` are for decimals. For amounts of money and other exact numbers, there is [`Decimal`](/jez/library/decimal/). Types that need less memory, such as `Byte`, are described [below](#small-numbers).
 
 | Written | Type |
 | --- | --- |
@@ -136,7 +136,7 @@ print(count / 2)
 1
 ```
 
-The conversions are `toInt`, `toLong`, `toFloat`, `toDouble`, and those to the [small types](#small-numbers), such as `toByte`.
+The conversions are `toInt`, `toLong`, `toULong`, `toFloat`, `toDouble`, and those to the [small types](#small-numbers), such as `toByte`.
 
 A whole number that gets too big stops the program in a development build and wraps around in a release build. Dividing a whole number by zero always stops it:
 
@@ -162,9 +162,29 @@ print(1e10)
 1.0E10
 ```
 
+### Numbers without a sign
+
+`ULong` goes from 0 to 18,446,744,073,709,551,615. It is for hashes, bits and numbers that other systems give out. It calculates as itself, and a result below 0 stops a development build:
+
+```jez
+vl largest: ULong = 0xFFFFFFFFFFFFFFFF
+vl half = largest / 2
+print(largest)
+print(half + 1)
+print(half < largest)
+```
+
+```text title="Output"
+18446744073709551615
+9223372036854775808
+true
+```
+
+There is no `-x` for it, and a range such as `0 until n` needs an `Int` or a `Long`. For counting, `Long` is the better choice.
+
 ### Small numbers
 
-Some types only store whole numbers. They save memory in arrays, collections and records, and fit what files and networks contain:
+Some types only store numbers. They save memory in arrays, collections and records, and fit what files and networks contain:
 
 | Type | Values | Calculates as |
 | --- | --- | --- |
@@ -173,8 +193,9 @@ Some types only store whole numbers. They save memory in arrays, collections and
 | `Short` | -32,768 to 32,767 | `Int` |
 | `UShort` | 0 to 65,535 | `Int` |
 | `UInt` | 0 to 4,294,967,295 | `Long` |
+| `Half` | decimals up to 65,504, with 3 to 4 digits | `Float` |
 
-Calculations with them give an `Int` or a `Long`, so `a - b` can go below 0:
+Calculations with them give the type in the last column, so `a - b` can go below 0:
 
 ```jez
 vl level: Byte = 200
@@ -207,6 +228,21 @@ print(color >> 24)
 255
 -1
 255
+```
+
+`Half` has 16 bits after the standard IEEE 754. It is common in models for machine learning, where a list of a million numbers matters more than their digits. A conversion of a larger number gives `Infinity`, as for `Float`. [`jez.math.vector`](/jez/library/random-math/) converts whole arrays at once.
+
+```jez
+vl weight: Half = 0.1
+print(weight)
+print(weight * 3)
+print(1000.5.toHalf)
+```
+
+```text title="Output"
+0.1
+0.29992676
+1000.5
 ```
 
 A single variable isn't faster in a small type. Use `Int` unless there are many values.

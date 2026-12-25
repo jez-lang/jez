@@ -335,7 +335,7 @@ object Routes:
   /** What a text has to be for a type that JSON writes without quotes. */
   private def expected(tpe: Type): String =
     if tpe == Type.Bool then "true or false"
-    else if tpe.isWhole || tpe.onlyStores then "a whole number"
+    else if tpe.holdsWhole then "a whole number"
     else if tpe.isNumeric || tpe.isExact then "a number"
     else ""
 

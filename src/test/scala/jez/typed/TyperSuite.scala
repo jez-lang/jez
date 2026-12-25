@@ -114,7 +114,7 @@ class TyperSuite extends munit.FunSuite:
 
   // Written numbers
   testBodyError("vl x = «3000000000", "this number doesn't fit in Int. Write an 'L' after it to make it a Long")
-  testBodyError("vl x = «9223372036854775808L", "this number doesn't fit in Long")
+  testBodyError("vl x = «9223372036854775808L", "this number doesn't fit in Long. It fits in ULong")
   testBodyError("vl x = «0x1FFFFFFFF", "this number doesn't fit in Int. Write an 'L' after it to make it a Long")
   testBodyError("vl x = «1e999", "this number is too large for Double")
   testBodyError("vl x: Float = «1e-60", "this number is too close to 0 for Float")

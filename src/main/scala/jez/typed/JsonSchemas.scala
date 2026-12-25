@@ -46,7 +46,7 @@ private[jez] object JsonSchemas:
       case Type.Bool => """{"type":"boolean"}"""
       case Type.Long                               => """{"type":"integer"}"""
       case whole: Type.Whole                       => s"""{"type":"integer","minimum":${whole.lowest},"maximum":${whole.highest}}"""
-      case Type.Double | Type.Float | Type.exact   => """{"type":"number"}"""
+      case Type.Double | Type.Float | Type.Half | Type.exact => """{"type":"number"}"""
       case Type.Data(DataType.Option, List(inner)) => orNull(schema(inner))
       case tpe if tpe == Type.bytes                => """{"type":"string","contentEncoding":"base64"}"""
       case data: Type.Data if isJson(data)         => "{}"
