@@ -27,5 +27,5 @@ final class Compiler(clang: Clang = Clang(), checkMemory: Boolean = false, optio
         val threads = if program.taskRunner.isDefined && this.threads.isOne then Threads.Several else this.threads
         val all = threads.options ++ Option.when(checkMemory)("-DJEZ_CHECK_MEMORY") ++ options
         val counted = Counting.insert(Exits.remove(Cancelling.insert(Loops.simplify(Inlining.inline(program)))))
-        clang.link(Emitter.emit(counted, checkMemory, threads, findsRaces = options.contains("-fsanitize=thread")), executable, all, MathCode.of(program) ++ ZoneCode.of(program))
+        clang.link(Emitter.emit(counted, checkMemory, threads, sanitizer = options.collectFirst { case s"-fsanitize=$name" => name }), executable, all, MathCode.of(program) ++ ZoneCode.of(program))
       case problems => Left(problems.mkString("\n"))

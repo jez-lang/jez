@@ -171,6 +171,14 @@ static void out_of_memory(void) { jez_stop("out of memory", 13); }
 // in a program that is compiled with JEZ_CHECK_MEMORY. Such a program never
 // reuses memory, overwrites what it frees, and reports what it did not free.
 // It stops at 4 GB, so that a mistake doesn't take all the memory of the computer.
+// With clang's AddressSanitizer, it does give memory back, because that finds
+// everything that reads it later. On Linux, it would also report it as lost.
+
+#if defined __has_feature
+#if __has_feature(address_sanitizer)
+#define JEZ_FINDS_LATE_READS
+#endif
+#endif
 
 #ifdef JEZ_CHECK_MEMORY
 static _Atomic int64_t live_objects = 0;
@@ -196,6 +204,8 @@ void *jez_allocate(int64_t size) {
 void jez_release(void *data) {
 #ifdef JEZ_CHECK_MEMORY
   live_objects--;
+#endif
+#if defined JEZ_CHECK_MEMORY && !defined JEZ_FINDS_LATE_READS
   memset(data, 0xDD, 16);  // no object is smaller
 #else
   free(data);

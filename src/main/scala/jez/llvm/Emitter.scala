@@ -12,9 +12,9 @@ import jez.core.*
 object Emitter:
 
   /** With `checkMemory`, all memory goes through functions in `runtime.c` that find mistakes.
-    * With `findsRaces`, clang's ThreadSanitizer looks at all functions.
+    * A `sanitizer` of clang, such as `thread` or `address`, looks at all functions.
     */
-  def emit(counted: Program, checkMemory: Boolean = false, threads: Threads = Threads.One, findsRaces: Boolean = false): String =
+  def emit(counted: Program, checkMemory: Boolean = false, threads: Threads = Threads.One, sanitizer: Option[String] = None): String =
     val texts = Texts(threads)
     val layouts = Layouts(counted, threads)
     val program = Reuse.insert(counted, layouts.roomFor)
@@ -30,8 +30,9 @@ object Emitter:
       s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})${if external.stops then " cold noreturn" else ""}\n"
     }
     val all = (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, emitter, threads), texts.definitions, externals.mkString, declarations, metadata)).mkString("\n")
-    if !findsRaces then all
-    else all.linesIterator.map(line => if line.startsWith("define ") then s"${line.stripSuffix(" {")} sanitize_thread {" else line).mkString("\n")
+    sanitizer.fold(all) { name =>
+      all.linesIterator.map(line => if line.startsWith("define ") then s"${line.stripSuffix(" {")} sanitize_$name {" else line).mkString("\n")
+    }
 
   /** Tells LLVM that writing an element of an array never changes the length
     * of one or a field of data on the heap, so that loops don't have to read
