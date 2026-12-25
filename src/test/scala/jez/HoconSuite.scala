@@ -94,10 +94,10 @@ class HoconSuite extends WorkerChecks:
   test("types") {
     val setup =
       """record Server(host: String, port: Int = 80, tags: Vector[String] = Vector())
-        |record All(wait: Duration, keep: Period, size: Long, list: Vector[Int], text: String, on: Boolean, number: Double, server: Server, none: Int+)
+        |record All(wait: Duration, keep: Period, size: Long, list: Vector[Int], text: String, on: Bool, number: Double, server: Server, none: Int+)
         |record Wait(wait: Duration)
         |record Size(size: Int)
-        |record Flag(on: Boolean)
+        |record Flag(on: Bool)
         |""".stripMargin
     def wait(value: String) = s"Hocon.read[Wait](${text(s"wait = $value")})?.wait"
     def size(value: String) = s"Hocon.read[Size](${text(s"size = $value")}).map(_.size).mapErr(_.message)"

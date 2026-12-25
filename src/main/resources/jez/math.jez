@@ -166,11 +166,11 @@ fn lerp[T: _Decimal](start: T, end: T, part: T): T = {
 }
 
 // '_less' is the order for sorting, which puts what is not a number last.
-private fn _isLess[T](a: T, b: T): Boolean =
+private fn _isLess[T](a: T, b: T): Bool =
   if (_isDecimal[T]()) _convert[Double](a) < _convert[Double](b) else _less(a, b)
 
 // Whole numbers that are too big stop only development builds.
-private fn _fitted[T](number: Long, fits: Boolean): T = {
+private fn _fitted[T](number: Long, fits: Bool): T = {
   vl result = _convert[T](number)
   if (!fits || _convert[Long](result) != number) _tooBig[T]()
   result
@@ -178,7 +178,7 @@ private fn _fitted[T](number: Long, fits: Boolean): T = {
 
 private fn _math_gcd(a: Long, b: Long): Long = _native
 private fn _math_lcm(a: Long, b: Long): Long = _native
-private fn _math_lcm_fits(a: Long, b: Long): Boolean = _native
+private fn _math_lcm_fits(a: Long, b: Long): Bool = _native
 private fn _llvm_fabs[T](x: T): T = _native
 private fn _llvm_sqrt[T](x: T): T = _native
 private fn _llvm_floor[T](x: T): T = _native

@@ -82,7 +82,7 @@ class PrefixMapSuite extends ProgramChecks:
       val parts = steps.grouped(100).toList
       val source =
         s"""import jez.collections.PrefixMap
-           |${parts.zipWithIndex.map((some, i) => s"fn part$i: Vector[(Boolean, String, Int, String, String)] = Vector(${some.mkString(", ")})").mkString("\n")}
+           |${parts.zipWithIndex.map((some, i) => s"fn part$i: Vector[(Bool, String, Int, String, String)] = Vector(${some.mkString(", ")})").mkString("\n")}
            |fn main(): Unit = {
            |  mt now = PrefixMap[Int]()
            |  vl versions = MtVector[(PrefixMap[Int], String, String)]()

@@ -90,7 +90,7 @@ class RangeMapSuite extends ProgramChecks:
       val parts = steps.grouped(100).toList
       val source =
         s"""import jez.collections.{Span, RangeMap}
-           |${parts.zipWithIndex.map((some, i) => s"fn part$i: Vector[(Boolean, Int, Int, Int, Int, String)] = Vector(${some.mkString(", ")})").mkString("\n")}
+           |${parts.zipWithIndex.map((some, i) => s"fn part$i: Vector[(Bool, Int, Int, Int, Int, String)] = Vector(${some.mkString(", ")})").mkString("\n")}
            |fn main(): Unit = {
            |  vl now = Array.fill(2, RangeMap[Int, String]())
            |  vl versions = MtVector[RangeMap[Int, String]]()

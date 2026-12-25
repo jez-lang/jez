@@ -8,7 +8,7 @@ jez is a programming language with syntax close to Scala's, compiled to native c
 ```jez
 trait Shape {
   fn area: Double
-  fn isLarge: Boolean = area > 50
+  fn isLarge: Bool = area > 50
 }
 
 record Circle(r: Double) extends Shape {

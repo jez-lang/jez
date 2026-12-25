@@ -374,7 +374,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Type.Long                        => core.Type.Int64
     case Type.Float                       => core.Type.Float32
     case Type.Double                      => core.Type.Float64
-    case Type.Boolean                     => core.Type.Bool
+    case Type.Bool                     => core.Type.Bool
     case Type.Unit                        => core.Type.Unit
     case Type.Char                        => core.Type.Int32
     case Type.String                      => core.Type.Text
@@ -1855,7 +1855,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Type.Long =>
         // The product alone would leave out what only differs in the first bits.
         once(value)(value => mixed(Core.Binary(BinaryOp.Xor, value, Core.Binary(BinaryOp.UnsignedShiftRight, value, Core.IntConst(32)))))
-      case Type.Boolean         => Core.If(value, constant(1), constant(0))
+      case Type.Bool         => Core.If(value, constant(1), constant(0))
       case Type.Unit            => Core.Then(value, constant(0))
       case Type.String          => Core.Call(Runtime.hashText, List(value))
       case Type.Double          => Core.Call(Runtime.hashDecimal, List(value))

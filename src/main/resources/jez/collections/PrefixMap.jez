@@ -5,7 +5,7 @@
 record PrefixMap[V](_map: SortedMap[String, V] = SortedMap(_emptyTree[String, V]())) extends _Collection[(String, V)], _Sorted[String] {
   fn size: Int = _map.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = _map.isEmpty
+  fn isEmpty: Bool = _map.isEmpty
   fn _fresh: Array[(String, V)] = _map._fresh
   fn _write(name: String): Unit = _map._write(name)
 
@@ -14,7 +14,7 @@ record PrefixMap[V](_map: SortedMap[String, V] = SortedMap(_emptyTree[String, V]
     case None        => _fail("there is no key '$key'")
   }
   fn get(key: String): V+ = _map.get(key)
-  fn contains(key: String): Boolean = _map.contains(key)
+  fn contains(key: String): Bool = _map.contains(key)
   fn keys: SortedSet[String] = _map.keys
   fn values: Vector[V] = _map.values
   fn toSortedMap: SortedMap[String, V] = _map
@@ -68,8 +68,8 @@ record PrefixMap[V](_map: SortedMap[String, V] = SortedMap(_emptyTree[String, V]
   fn removed(key: String): PrefixMap[V] = PrefixMap(_map.removed(key))
   fn +(other: _Items[(String, V)]): PrefixMap[V] = PrefixMap(_map + other._array)
 
-  fn filter(f: ((String, V)) => Boolean): PrefixMap[V] = PrefixMap(_map.filter(f))
-  fn partition(f: ((String, V)) => Boolean): (PrefixMap[V], PrefixMap[V]) = {
+  fn filter(f: ((String, V)) => Bool): PrefixMap[V] = PrefixMap(_map.filter(f))
+  fn partition(f: ((String, V)) => Bool): (PrefixMap[V], PrefixMap[V]) = {
     vl (fitting, others) = _map.partition(f)
     (PrefixMap(fitting), PrefixMap(others))
   }

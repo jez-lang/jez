@@ -16,7 +16,7 @@ trait _Integer
 trait _Decimal
 
 // Whether a decimal is not a number.
-fn _isNaN[T](x: T): Boolean = {
+fn _isNaN[T](x: T): Bool = {
   vl value = _convert[Double](x)
   value != value
 }
@@ -35,12 +35,12 @@ enum Option[out T] {
   case Some(value: T)
   case None
 
-  fn isEmpty: Boolean = this match {
+  fn isEmpty: Bool = this match {
     case Some(_) => false
     case None    => true
   }
 
-  fn nonEmpty: Boolean = !isEmpty
+  fn nonEmpty: Bool = !isEmpty
 
   // The compiler evaluates the argument of these two, and of 'getOrElse' on
   // 'Result', only if there is no value. That is 'lazily' in 'Bodies.scala'.
@@ -64,7 +64,7 @@ enum Option[out T] {
     case None        => None
   }
 
-  fn filter(f: T => Boolean): T+ = this match {
+  fn filter(f: T => Bool): T+ = this match {
     case Some(value) => if (f(value)) this else None
     case None        => None
   }
@@ -74,17 +74,17 @@ enum Option[out T] {
     case None        => ()
   }
 
-  fn exists(f: T => Boolean): Boolean = this match {
+  fn exists(f: T => Bool): Bool = this match {
     case Some(value) => f(value)
     case None        => false
   }
 
-  fn forall(f: T => Boolean): Boolean = this match {
+  fn forall(f: T => Bool): Bool = this match {
     case Some(value) => f(value)
     case None        => true
   }
 
-  fn contains(value: T): Boolean = this match {
+  fn contains(value: T): Bool = this match {
     case Some(found) => found == value
     case None        => false
   }
@@ -98,12 +98,12 @@ enum Result[out T, out E] {
   case Ok(value: T)
   case Err(error: E)
 
-  fn isOk: Boolean = this match {
+  fn isOk: Bool = this match {
     case Ok(_)  => true
     case Err(_) => false
   }
 
-  fn isErr: Boolean = !isOk
+  fn isErr: Bool = !isOk
 
   fn getOrElse(other: T): T = this match {
     case Ok(value) => value
@@ -174,13 +174,13 @@ trait _Collection[out T] {
     result
   }
 
-  fn isEmpty: Boolean = {
+  fn isEmpty: Bool = {
     mt result = true
     for (_ : this if _while(result)) result = false
     result
   }
 
-  fn nonEmpty: Boolean = !isEmpty
+  fn nonEmpty: Bool = !isEmpty
 
   fn foreach(f: T => Unit): Unit = for (x : this) f(x)
 
@@ -201,19 +201,19 @@ trait _Collection[out T] {
     result
   }
 
-  fn exists(f: T => Boolean): Boolean = {
+  fn exists(f: T => Bool): Bool = {
     mt result = false
     for (x : this if _while(!result)) result = f(x)
     result
   }
 
-  fn forall(f: T => Boolean): Boolean = {
+  fn forall(f: T => Bool): Bool = {
     mt result = true
     for (x : this if _while(result)) result = f(x)
     result
   }
 
-  fn find(f: T => Boolean): T+ = {
+  fn find(f: T => Bool): T+ = {
     mt result: T+ = None
     mt goesOn = true
     for (x : this if _while(goesOn)) {
@@ -225,13 +225,13 @@ trait _Collection[out T] {
     result
   }
 
-  fn count(f: T => Boolean): Int = {
+  fn count(f: T => Bool): Int = {
     mt result = 0
     for (x : this) if (f(x)) result += 1
     result
   }
 
-  fn contains(value: T): Boolean = {
+  fn contains(value: T): Bool = {
     mt result = false
     for (x : this if _while(!result)) result = x == value
     result
@@ -302,7 +302,7 @@ trait _Collection[out T] {
     result
   }
 
-  fn takeWhile(f: T => Boolean): _Same[T] = {
+  fn takeWhile(f: T => Bool): _Same[T] = {
     mt result = _room[T](0)
     mt goesOn = true
     for (x : this if _while(goesOn)) {
@@ -312,7 +312,7 @@ trait _Collection[out T] {
     _from(result)
   }
 
-  fn dropWhile(f: T => Boolean): _Same[T] = {
+  fn dropWhile(f: T => Bool): _Same[T] = {
     mt result = _room[T](0)
     mt drops = true
     for (x : this) {
@@ -333,9 +333,9 @@ trait _Collection[out T] {
     _from(result)
   }
 
-  fn filter(f: T => Boolean): _Same[T] = for (x : this if f(x)) yield x
+  fn filter(f: T => Bool): _Same[T] = for (x : this if f(x)) yield x
 
-  fn partition(f: T => Boolean): (_Same[T], _Same[T]) = {
+  fn partition(f: T => Bool): (_Same[T], _Same[T]) = {
     mt fitting = _room[T](0)
     mt others = _room[T](0)
     for (x : this) if (f(x)) _push(fitting, x) else _push(others, x)
@@ -377,7 +377,7 @@ trait _Collection[out T] {
   // only asks whether an element comes before an earlier one, so the opposite
   // answer reverses everything, also elements that are equal.
 
-  fn _sortedAs(reverse: Boolean): _Same[T] =
+  fn _sortedAs(reverse: Bool): _Same[T] =
     if (reverse) {
       vl items = _fresh
       if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), true, false)
@@ -386,7 +386,7 @@ trait _Collection[out T] {
     }
     else sorted
 
-  fn _sortedReversed(reverse: Boolean = false): _Same[T] = {
+  fn _sortedReversed(reverse: Bool = false): _Same[T] = {
     vl items = _fresh
     if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), !reverse, true)
     else if (reverse) _sort(items, (a, b) => !_less(b, a))
@@ -394,7 +394,7 @@ trait _Collection[out T] {
     _from(items)
   }
 
-  fn _sortedBy[K](key: T => K, reverse: Boolean = false): _Same[T] = {
+  fn _sortedBy[K](key: T => K, reverse: Bool = false): _Same[T] = {
     vl pairs = _withKeys(key)
     if (_hasRank[K]()) _sortNumbers(pairs, pair => _rank(pair[0]), reverse, false)
     else if (reverse) _sort(pairs, (a, b) => _less(b[0], a[0]))
@@ -402,7 +402,7 @@ trait _Collection[out T] {
     _from(_withoutKeys(pairs))
   }
 
-  fn _sortedByReversed[K](key: T => K, reverse: Boolean = false): _Same[T] = {
+  fn _sortedByReversed[K](key: T => K, reverse: Bool = false): _Same[T] = {
     vl pairs = _withKeys(key)
     if (_hasRank[K]()) _sortNumbers(pairs, pair => _rank(pair[0]), !reverse, true)
     else if (reverse) _sort(pairs, (a, b) => !_less(b[0], a[0]))
@@ -417,7 +417,7 @@ trait _Collection[out T] {
   }
 
   fn distinct: _Same[T] = {
-    vl seen = _newTable[T, Boolean](0)
+    vl seen = _newTable[T, Bool](0)
     for (x : this) if (seen._find(x) < 0) seen._put(x, true)
     _from(seen._keys)
   }
@@ -444,7 +444,7 @@ trait _Collection[out T] {
   fn maxOption: T+ = _first((a, b) => !_less(a, b))
 
   // The element that comes before all others.
-  fn _first(isBefore: (T, T) => Boolean): T+ =
+  fn _first(isBefore: (T, T) => Bool): T+ =
     if (isEmpty) None
     else {
       mt result = head
@@ -517,7 +517,7 @@ trait _Collection[out T] {
     _from(_resultsOf(_withThreads(items.size, () => _Part(_room[B](0)), (into, start, end) => for (i : start until end) _push(into._items, f(_get(items, i))))))
   }
 
-  fn _parallelFilter(f: T => Boolean): _Same[T] = {
+  fn _parallelFilter(f: T => Bool): _Same[T] = {
     vl items = _toArray
     _from(_resultsOf(_withThreads(items.size, () => _Part(_room[T](0)), (into, start, end) => for (i : start until end) if (f(_get(items, i))) _push(into._items, _get(items, i)))))
   }
@@ -535,7 +535,7 @@ trait _Collection[out T] {
     vl parts = _withThreads(items.size, () => _Part(_room[Int](0)), (into, start, end) => for (i : start until end) f(_get(items, i)))
   }
 
-  fn _parallelCount(f: T => Boolean): Int = {
+  fn _parallelCount(f: T => Bool): Int = {
     vl items = _toArray
     vl parts = _withThreads(items.size, () => _Part(_room[Int](0)), (into, start, end) => {
       mt found = 0
@@ -654,7 +654,7 @@ record Array[T]() extends _Collection[T], _Changeable {
   fn _expected: Int = size
   fn _toArray: Array[T] = this
   fn _fresh: Array[T] = _copy(this)
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn headOption: T+ = if (size == 0) None else Some(_get(this, 0))
   fn last: T = if (size == 0) _fail("'last' needs at least one element") else _get(this, size - 1)
   fn take(count: Int): Array[T] = _part(this, 0, count)
@@ -679,7 +679,7 @@ fn _part[T](items: Array[T], start: Int, end: Int): Array[T] = {
 
 // Sorts an array. Elements of which none comes before the other keep their order.
 // 'isBefore' always gets the later element first.
-fn _sort[T](items: Array[T], isBefore: (T, T) => Boolean): Unit = {
+fn _sort[T](items: Array[T], isBefore: (T, T) => Bool): Unit = {
   vl size = items.size
   mt start = 0
   while (start < size) {
@@ -734,7 +734,7 @@ fn _reverse[T](items: Array[T]): Unit = {
 // two elements, but spreads them over 256 places by 8 bits of their numbers,
 // from the lowest bits to the highest. Equal numbers keep their order, or get
 // the opposite one if 'turnsEqual'.
-fn _sortNumbers[T](items: Array[T], rank: T => Long, isDescending: Boolean, turnsEqual: Boolean): Unit = {
+fn _sortNumbers[T](items: Array[T], rank: T => Long, isDescending: Bool, turnsEqual: Bool): Unit = {
   vl size = items.size
   if (size > 1) {
     if (turnsEqual) _reverse(items)
@@ -806,7 +806,7 @@ fn _move[T](from: Array[T], to: Array[T], start: Int, end: Int, target: Int): Un
   for (i : 0 until end - start) _put(to, target + i, _take(from, start + i))
 
 // Merges two sorted runs. Equal elements from the left one come first.
-fn _merge[T](from: Array[T], to: Array[T], start: Int, middle: Int, rightStart: Int, end: Int, targetStart: Int, isBefore: (T, T) => Boolean): Unit = {
+fn _merge[T](from: Array[T], to: Array[T], start: Int, middle: Int, rightStart: Int, end: Int, targetStart: Int, isBefore: (T, T) => Bool): Unit = {
   mt left = start
   mt right = rightStart
   mt target = targetStart
@@ -826,7 +826,7 @@ fn _merge[T](from: Array[T], to: Array[T], start: Int, middle: Int, rightStart: 
 }
 
 // Merges each two neighboring runs of 'width' sorted elements.
-fn _mergeRuns[T](from: Array[T], to: Array[T], width: Int, isBefore: (T, T) => Boolean): Unit = {
+fn _mergeRuns[T](from: Array[T], to: Array[T], width: Int, isBefore: (T, T) => Bool): Unit = {
   vl size = from.size
   mt start = 0
   while (start < size) {
@@ -845,7 +845,7 @@ fn _mergeRuns[T](from: Array[T], to: Array[T], width: Int, isBefore: (T, T) => B
 record Range(_start: Int, _last: Int, _step: Int) extends _Collection[Int] {
   fn size: Int = if (isEmpty) 0 else (_last - _start) / _step + 1
   fn _expected: Int = size
-  fn isEmpty: Boolean = if (_step > 0) _start > _last else _start < _last
+  fn isEmpty: Bool = if (_step > 0) _start > _last else _start < _last
   fn [](index: Int): Int = _start + _position(index, size) * _step
 }
 
@@ -855,7 +855,7 @@ enum List[out T] extends _Collection[T] {
   case _Cons(_head: T, _tail: List[T])
   case Nil
 
-  fn isEmpty: Boolean = this match {
+  fn isEmpty: Bool = this match {
     case _Cons(_, _) => false
     case Nil         => true
   }
@@ -875,7 +875,7 @@ enum List[out T] extends _Collection[T] {
     case Nil            => this
   }
 
-  fn dropWhile(f: T => Boolean): List[T] = this match {
+  fn dropWhile(f: T => Bool): List[T] = this match {
     case _Cons(first, rest) => if (f(first)) rest.dropWhile(f) else this
     case Nil                => this
   }
@@ -914,7 +914,7 @@ fn _listInFront[T](items: Array[T], rest: List[T]): List[T] = {
   result
 }
 
-fn _sameLists[T](first: List[T], second: List[T]): Boolean = first match {
+fn _sameLists[T](first: List[T], second: List[T]): Bool = first match {
   case _Cons(a, others) =>
     second match {
       case _Cons(b, rest) => if (a == b) _sameLists(others, rest) else false
@@ -930,7 +930,7 @@ record Vector[out T](_items: Array[T]) extends _Collection[T] {
   fn _expected: Int = _items.size
   fn _toArray: Array[T] = _items
   fn _fresh: Array[T] = _copy(_items)
-  fn isEmpty: Boolean = _items.size == 0
+  fn isEmpty: Bool = _items.size == 0
   fn headOption: T+ = _items.headOption
   fn last: T = _items.last
   fn take(count: Int): Vector[T] = Vector(_part(_items, 0, count))
@@ -966,7 +966,7 @@ class MtVector[T](mt _items: Array[T]) extends _Collection[T], _Changeable {
   fn _expected: Int = _items.size
   fn _toArray: Array[T] = _items
   fn _fresh: Array[T] = _copy(_items)
-  fn isEmpty: Boolean = _items.size == 0
+  fn isEmpty: Bool = _items.size == 0
   fn headOption: T+ = _items.headOption
   fn last: T = _items.last
 
@@ -1022,7 +1022,7 @@ class _Node[T](mt _value: T, mt _next: _Node[T]+)
 class MtList[T](mt _start: _Node[T]+, mt _end: _Node[T]+, mt _size: Int) extends _Collection[T], _Changeable {
   fn size: Int = _size
   fn _expected: Int = _size
-  fn isEmpty: Boolean = _size == 0
+  fn isEmpty: Bool = _size == 0
   fn last: T = _end match {
     case Some(node) => node._value
     case None       => _fail("'last' needs at least one element")
@@ -1114,17 +1114,17 @@ fn _mtListOf[T](items: Array[T]): MtList[T] = {
 // ever split, once it is time to take an element out of it and it is large. That
 // is the idea of quicksort, but it sorts no more than it has to.
 class MtPriorityQueue[T](
-  _isBefore: (T, T) => Boolean,
+  _isBefore: (T, T) => Bool,
   mt _buckets: Array[_Bucket[T]],
   mt _size: Int,
   // Whether the first element of the last bucket comes before all others. In the
   // other buckets, the first one always comes before the rest of the bucket.
-  mt _knowsHead: Boolean,
+  mt _knowsHead: Bool,
   mt _random: Long
 ) extends _Collection[T], _Changeable, _Unordered {
   fn size: Int = _size
   fn _expected: Int = _size
-  fn isEmpty: Boolean = _size == 0
+  fn isEmpty: Bool = _size == 0
 
   fn _toArray: Array[T] = _fresh
   fn _fresh: Array[T] = {
@@ -1213,7 +1213,7 @@ class MtPriorityQueue[T](
   }
 
   // The position of the middle one of three random elements.
-  fn _middleOf(items: Array[T], isBefore: (T, T) => Boolean): Int = {
+  fn _middleOf(items: Array[T], isBefore: (T, T) => Bool): Int = {
     vl a = _randomIn(items)
     vl b = _randomIn(items)
     vl c = _randomIn(items)
@@ -1275,7 +1275,7 @@ class MtPriorityQueue[T](
 // In a sorted bucket, the first element comes before all others, and the others
 // are in the opposite order. So when the last one moves to the start in place of
 // the first, the bucket is still sorted. A bucket with only equal elements is too.
-class _Bucket[T](mt _items: Array[T], mt _isSorted: Boolean)
+class _Bucket[T](mt _items: Array[T], mt _isSorted: Bool)
 
 fn _firstBucket[T](): Array[_Bucket[T]] = {
   mt buckets = _room[_Bucket[T]](1)
@@ -1283,11 +1283,11 @@ fn _firstBucket[T](): Array[_Bucket[T]] = {
   buckets
 }
 
-fn _queueOf[T](reverse: Boolean = false): MtPriorityQueue[T] =
+fn _queueOf[T](reverse: Bool = false): MtPriorityQueue[T] =
   if (reverse) MtPriorityQueue((a, b) => _less(b, a), _firstBucket[T](), 0, true, 1L)
   else MtPriorityQueue((a, b) => _less(a, b), _firstBucket[T](), 0, true, 1L)
 
-fn _queueBy[T, K](key: T => K, reverse: Boolean = false): MtPriorityQueue[T] =
+fn _queueBy[T, K](key: T => K, reverse: Bool = false): MtPriorityQueue[T] =
   if (reverse) MtPriorityQueue((a, b) => _less(key(b), key(a)), _firstBucket[T](), 0, true, 1L)
   else MtPriorityQueue((a, b) => _less(key(a), key(b)), _firstBucket[T](), 0, true, 1L)
 
@@ -1300,7 +1300,7 @@ fn _swap[T](items: Array[T], first: Int, second: Int): Unit =
 
 // Moves the element at an index to its place among those from 1 up to there,
 // which are in the opposite order.
-fn _insert[T](items: Array[T], index: Int, isBefore: (T, T) => Boolean): Unit = {
+fn _insert[T](items: Array[T], index: Int, isBefore: (T, T) => Bool): Unit = {
   mt to = index
   while (to > 1 && isBefore(_get(items, to - 1), _get(items, index))) to -= 1
   if (to < index) {
@@ -1317,7 +1317,7 @@ fn _insert[T](items: Array[T], index: Int, isBefore: (T, T) => Boolean): Unit = 
 // Moves all elements that come before the first one to the start of 'lower', and
 // returns how many. It writes each element to both arrays and then moves on in
 // only one of them, because the processor can't guess the way of a branch here.
-fn _divide[T](items: Array[T], lower: Array[T], isBefore: (T, T) => Boolean): Int = {
+fn _divide[T](items: Array[T], lower: Array[T], isBefore: (T, T) => Bool): Int = {
   mt count = 0
   mt kept = 1
   for (i : 1 until items.size) {
@@ -1538,7 +1538,7 @@ fn _valueIn[K, V](table: _Table[K, V], key: K): V+ = {
   if (index < 0) None else Some(_get(table._values, index))
 }
 
-fn _sameTables[K, V](first: _Table[K, V], second: _Table[K, V]): Boolean = {
+fn _sameTables[K, V](first: _Table[K, V], second: _Table[K, V]): Bool = {
   mt result = first._keys.size == second._keys.size
   mt index = 0
   while (result && index < first._keys.size) {
@@ -1589,10 +1589,10 @@ fn _mtSetOf[T](items: Array[T]): MtSet[T] = MtSet(_keysOf(items))
 record Map[K, out V](_table: _Table[K, V]) extends _Collection[(K, V)], _Keyed[K], _Unordered {
   fn size: Int = _table._keys.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn [](key: K): V = _valueOf(_table, key)
   fn get(key: K): V+ = _valueIn(_table, key)
-  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn contains(key: K): Bool = _table._find(key) >= 0
   fn keys: Set[K] = _keySet(_table)
   fn values: Vector[V] = Vector(_copy(_table._values))
   fn _hash: Int = _hashOf(_table)
@@ -1614,11 +1614,11 @@ record Map[K, out V](_table: _Table[K, V]) extends _Collection[(K, V)], _Keyed[K
 record MtMap[K, V](_table: _Table[K, V]) extends _Collection[(K, V)], _Keyed[K], _Changeable, _Unordered {
   fn size: Int = _table._keys.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn [](key: K): V = _valueOf(_table, key)
   fn []=(key: K, value: V): Unit = _table._put(key, value)
   fn get(key: K): V+ = _valueIn(_table, key)
-  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn contains(key: K): Bool = _table._find(key) >= 0
   fn keys: Set[K] = _keySet(_table)
   fn values: Vector[V] = Vector(_copy(_table._values))
   fn _write(name: String): Unit = _writeEntries(_table, name)
@@ -1656,8 +1656,8 @@ record Set[T](_table: _Table[T, Unit]) extends _Collection[T], _Keyed[T], _Unord
   fn _expected: Int = size
   fn _toArray: Array[T] = _table._keys
   fn _fresh: Array[T] = _copy(_table._keys)
-  fn isEmpty: Boolean = size == 0
-  fn contains(value: T): Boolean = _table._find(value) >= 0
+  fn isEmpty: Bool = size == 0
+  fn contains(value: T): Bool = _table._find(value) >= 0
   fn toSet: Set[T] = this
   fn _hash: Int = {
     mt result = size
@@ -1687,7 +1687,7 @@ record Set[T](_table: _Table[T, Unit]) extends _Collection[T], _Keyed[T], _Unord
     Set(table)
   }
 
-  fn isSubsetOf(other: _Items[T]): Boolean = _commonKeys(_table, other._array)._keys.size == size
+  fn isSubsetOf(other: _Items[T]): Bool = _commonKeys(_table, other._array)._keys.size == size
 
   fn +(other: _Items[T]): Set[T] = {
     vl table = _ownedTable(_table)
@@ -1701,8 +1701,8 @@ record MtSet[T](_table: _Table[T, Unit]) extends _Collection[T], _Keyed[T], _Cha
   fn _expected: Int = size
   fn _toArray: Array[T] = _table._keys
   fn _fresh: Array[T] = _copy(_table._keys)
-  fn isEmpty: Boolean = size == 0
-  fn contains(value: T): Boolean = _table._find(value) >= 0
+  fn isEmpty: Bool = size == 0
+  fn contains(value: T): Bool = _table._find(value) >= 0
   fn add(value: T): Unit = _table._put(value, ())
   fn remove(value: T): Unit = _table._remove(value)
   fn clear(): Unit = _empty(_table)
@@ -1729,7 +1729,7 @@ record MtSet[T](_table: _Table[T, Unit]) extends _Collection[T], _Keyed[T], _Cha
     MtSet(table)
   }
 
-  fn isSubsetOf(other: _Items[T]): Boolean = _commonKeys(_table, other._array)._keys.size == size
+  fn isSubsetOf(other: _Items[T]): Bool = _commonKeys(_table, other._array)._keys.size == size
 }
 
 // Sorted maps and sets
@@ -1745,7 +1745,7 @@ fn _smallestNode: Int = 31
 //
 // The methods that change a tree are only for one that nothing else refers to.
 class _Tree[K, V](mt _keys: Array[K], mt _values: Array[V], mt _children: Array[_Tree[K, V]], mt _size: Int) {
-  fn _isLeaf: Boolean = _children.size == 0
+  fn _isLeaf: Bool = _children.size == 0
 
   fn _copied: _Tree[K, V] = {
     vl children = if (_isLeaf) _room[_Tree[K, V]](0) else _roomyCopy(_children)
@@ -1764,7 +1764,7 @@ class _Tree[K, V](mt _keys: Array[K], mt _values: Array[V], mt _children: Array[
   }
 
   // Whether the key is where '_seek' found its place.
-  fn _isAt(position: Int, key: K): Boolean = position < _keys.size && !_less(key, _get(_keys, position))
+  fn _isAt(position: Int, key: K): Bool = position < _keys.size && !_less(key, _get(_keys, position))
 
   fn _find(key: K): V+ = {
     vl position = _seek(key)
@@ -1821,7 +1821,7 @@ class _Tree[K, V](mt _keys: Array[K], mt _values: Array[V], mt _children: Array[
   }
 
   // Returns whether the key is new. This tree must have room for another key.
-  fn _store(key: K, value: V): Boolean = {
+  fn _store(key: K, value: V): Bool = {
     mt position = _seek(key)
     if (!_isLeaf && !_isAt(position, key) && _get(_children, position)._keys.size == _largestNode) {
       _splitChild(position)
@@ -1894,7 +1894,7 @@ class _Tree[K, V](mt _keys: Array[K], mt _values: Array[V], mt _children: Array[
     ()
   }
 
-  fn _canLose(position: Int): Boolean = _get(_children, position)._keys.size > _smallestNode
+  fn _canLose(position: Int): Bool = _get(_children, position)._keys.size > _smallestNode
 
   fn _replace(position: Int, entry: (K, V)): Unit = {
     _set(_keys, position, entry[0])
@@ -2162,14 +2162,14 @@ fn _sortedSetOf[T](items: Array[T]): SortedSet[T] = {
 record SortedMap[K, out V](_tree: _Tree[K, V]) extends _Collection[(K, V)], _Sorted[K] {
   fn size: Int = _tree._size
   fn _expected: Int = _tree._size
-  fn isEmpty: Boolean = _tree._size == 0
+  fn isEmpty: Bool = _tree._size == 0
   fn _fresh: Array[(K, V)] = _entriesOf(_tree, 0, size, (key, value) => (key, value))
   fn [](key: K): V = _tree._find(key) match {
     case Some(value) => value
     case None        => _fail("there is no key '$key'")
   }
   fn get(key: K): V+ = _tree._find(key)
-  fn contains(key: K): Boolean = _tree._find(key).nonEmpty
+  fn contains(key: K): Bool = _tree._find(key).nonEmpty
   fn keys: SortedSet[K] = {
     vl keys = _entriesOf(_tree, 0, size, (key, _) => key)
     SortedSet(_treeOf(keys, Array.fill(keys.size, ())))
@@ -2215,20 +2215,20 @@ record SortedMap[K, out V](_tree: _Tree[K, V]) extends _Collection[(K, V)], _Sor
   fn take(count: Int): SortedMap[K, V] = SortedMap(_partOfTree(_tree, 0, count))
   fn drop(count: Int): SortedMap[K, V] = SortedMap(_partOfTree(_tree, count, size))
   fn tail: SortedMap[K, V] = if (isEmpty) _fail("'tail' needs at least one element") else drop(1)
-  fn takeWhile(f: ((K, V)) => Boolean): SortedMap[K, V] = take(_countWhile(f))
-  fn dropWhile(f: ((K, V)) => Boolean): SortedMap[K, V] = drop(_countWhile(f))
-  fn _countWhile(f: ((K, V)) => Boolean): Int = {
+  fn takeWhile(f: ((K, V)) => Bool): SortedMap[K, V] = take(_countWhile(f))
+  fn dropWhile(f: ((K, V)) => Bool): SortedMap[K, V] = drop(_countWhile(f))
+  fn _countWhile(f: ((K, V)) => Bool): Int = {
     mt result = 0
     while (result < size && f(_tree._entry(result))) result += 1
     result
   }
 
-  fn filter(f: ((K, V)) => Boolean): SortedMap[K, V] = {
+  fn filter(f: ((K, V)) => Bool): SortedMap[K, V] = {
     vl pairs = for (pair : _fresh if f(pair)) yield pair
     _sortedMapOf(pairs)
   }
 
-  fn partition(f: ((K, V)) => Boolean): (SortedMap[K, V], SortedMap[K, V]) = {
+  fn partition(f: ((K, V)) => Bool): (SortedMap[K, V], SortedMap[K, V]) = {
     mt fitting = _room[(K, V)](0)
     mt others = _room[(K, V)](0)
     for (pair : this) if (f(pair)) _push(fitting, pair) else _push(others, pair)
@@ -2253,9 +2253,9 @@ record SortedMap[K, out V](_tree: _Tree[K, V]) extends _Collection[(K, V)], _Sor
 record SortedSet[T](_tree: _Tree[T, Unit]) extends _Collection[T], _Sorted[T] {
   fn size: Int = _tree._size
   fn _expected: Int = _tree._size
-  fn isEmpty: Boolean = _tree._size == 0
+  fn isEmpty: Bool = _tree._size == 0
   fn _fresh: Array[T] = _entriesOf(_tree, 0, size, (value, _) => value)
-  fn contains(value: T): Boolean = _tree._find(value).nonEmpty
+  fn contains(value: T): Bool = _tree._find(value).nonEmpty
   fn toSortedSet: SortedSet[T] = this
 
   fn append(value: T): SortedSet[T] = {
@@ -2291,7 +2291,7 @@ record SortedSet[T](_tree: _Tree[T, Unit]) extends _Collection[T], _Sorted[T] {
     SortedSet(tree)
   }
 
-  fn isSubsetOf(other: _Items[T]): Boolean = intersect(other).size == size
+  fn isSubsetOf(other: _Items[T]): Bool = intersect(other).size == size
 
   // By value
 
@@ -2313,20 +2313,20 @@ record SortedSet[T](_tree: _Tree[T, Unit]) extends _Collection[T], _Sorted[T] {
   fn take(count: Int): SortedSet[T] = SortedSet(_partOfTree(_tree, 0, count))
   fn drop(count: Int): SortedSet[T] = SortedSet(_partOfTree(_tree, count, size))
   fn tail: SortedSet[T] = if (isEmpty) _fail("'tail' needs at least one element") else drop(1)
-  fn takeWhile(f: T => Boolean): SortedSet[T] = take(_countWhile(f))
-  fn dropWhile(f: T => Boolean): SortedSet[T] = drop(_countWhile(f))
-  fn _countWhile(f: T => Boolean): Int = {
+  fn takeWhile(f: T => Bool): SortedSet[T] = take(_countWhile(f))
+  fn dropWhile(f: T => Bool): SortedSet[T] = drop(_countWhile(f))
+  fn _countWhile(f: T => Bool): Int = {
     mt result = 0
     while (result < size && f(_tree._entry(result)[0])) result += 1
     result
   }
 
-  fn filter(f: T => Boolean): SortedSet[T] = {
+  fn filter(f: T => Bool): SortedSet[T] = {
     vl fitting = for (x : _fresh if f(x)) yield x
     _sortedSetOf(fitting)
   }
 
-  fn partition(f: T => Boolean): (SortedSet[T], SortedSet[T]) = {
+  fn partition(f: T => Bool): (SortedSet[T], SortedSet[T]) = {
     mt fitting = _room[T](0)
     mt others = _room[T](0)
     for (x : this) if (f(x)) _push(fitting, x) else _push(others, x)
@@ -2361,7 +2361,7 @@ enum Rounding {
 // A number of up to 38 digits, of which '_scale' stand behind the point. '_high' and '_low' are the digits as a whole
 // number of 128 bits. What a program writes as 'Decimal("0.10")' becomes such a record when it is compiled.
 record Decimal(_high: Long, _low: Long, _scale: Int) extends Ordered[Decimal] {
-  fn _isSmall: Boolean = _high == _low >> 63
+  fn _isSmall: Bool = _high == _low >> 63
 
   fn +(other: Decimal): Decimal = {
     vl sum = _low + other._low
@@ -2422,7 +2422,7 @@ record Decimal(_high: Long, _low: Long, _scale: Int) extends Ordered[Decimal] {
   fn compare(other: Decimal): Int =
     if (_scale == other._scale && _isSmall && other._isSmall) { if (_low < other._low) -1 else if (_low > other._low) 1 else 0 }
     else _decimal_compare(_high, _low, _scale, other._high, other._low, other._scale)
-  fn ==(other: Decimal): Boolean = compare(other) == 0
+  fn ==(other: Decimal): Bool = compare(other) == 0
   fn _hash: Int = {
     vl short = trimmed
     (_hash(short._low) * 31 + _hash(short._high)) * 31 + short._scale
@@ -2441,10 +2441,10 @@ record Decimal(_high: Long, _low: Long, _scale: Int) extends Ordered[Decimal] {
   fn abs: Decimal = if (_high < 0L) -this else this
   // -1, 0 or 1.
   fn sign: Int = if (_high < 0L) -1 else if (isZero) 0 else 1
-  fn isZero: Boolean = _high == 0L && _low == 0L
-  fn isNegative: Boolean = _high < 0L
+  fn isZero: Bool = _high == 0L && _low == 0L
+  fn isNegative: Bool = _high < 0L
   // Whether there is nothing but zeros behind the point.
-  fn isWhole: Boolean = trimmed._scale == 0
+  fn isWhole: Bool = trimmed._scale == 0
 
   // These drop the fraction.
   fn toLong: Long = {
@@ -2482,7 +2482,7 @@ fn _exactFrom(text: String): Decimal = {
   _exactResult()
 }
 fn _exactResult(): Decimal = Decimal(_decimal_high(), _decimal_low(), _decimal_scale())
-fn _exactChecked(isRight: Boolean): Decimal = {
+fn _exactChecked(isRight: Bool): Decimal = {
   if (!isRight) _stop("the result has more than the 38 digits of a Decimal")
   _exactResult()
 }
@@ -2490,13 +2490,13 @@ fn _exactChecked(isRight: Boolean): Decimal = {
 fn _decimal_high(): Long = _native
 fn _decimal_low(): Long = _native
 fn _decimal_scale(): Int = _native
-fn _decimal_add(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Boolean = _native
-fn _decimal_multiply(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Boolean = _native
-fn _decimal_divide(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Boolean = _native
-fn _decimal_divide_to(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int, to: Int, rounding: Int): Boolean = _native
+fn _decimal_add(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Bool = _native
+fn _decimal_multiply(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Bool = _native
+fn _decimal_divide(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Bool = _native
+fn _decimal_divide_to(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int, to: Int, rounding: Int): Bool = _native
 fn _decimal_rest(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Unit = _native
 fn _decimal_compare(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Int = _native
-fn _decimal_round(high: Long, low: Long, scale: Int, to: Int, rounding: Int): Boolean = _native
+fn _decimal_round(high: Long, low: Long, scale: Int, to: Int, rounding: Int): Bool = _native
 fn _decimal_trim(high: Long, low: Long, scale: Int): Unit = _native
 fn _decimal_text(high: Long, low: Long, scale: Int): String = _native
 fn _decimal_read(text: String): Int = _native
@@ -2504,8 +2504,8 @@ fn _decimal_read(text: String): Int = _native
 // Methods of basic types
 
 record _Text(_text: String) {
-  fn isEmpty: Boolean = _text.size == 0
-  fn nonEmpty: Boolean = _text.size > 0
+  fn isEmpty: Bool = _text.size == 0
+  fn nonEmpty: Bool = _text.size > 0
   fn toUpperCase: String = _text_upper(_text)
   fn toLowerCase: String = _text_lower(_text)
   fn trim: String = _text_trim(_text)
@@ -2514,9 +2514,9 @@ record _Text(_text: String) {
     _bytes_from_text(_text, result)
     Vector(result)
   }
-  fn contains(part: String): Boolean = _text_find(_text, part, 0) >= 0
-  fn startsWith(part: String): Boolean = _text_starts(_text, part)
-  fn endsWith(part: String): Boolean = _text_ends(_text, part)
+  fn contains(part: String): Bool = _text_find(_text, part, 0) >= 0
+  fn startsWith(part: String): Bool = _text_starts(_text, part)
+  fn endsWith(part: String): Bool = _text_ends(_text, part)
 
   fn indexOf(part: String): Int+ = {
     vl position = _text_find(_text, part, 0)
@@ -2533,7 +2533,7 @@ record _Text(_text: String) {
   fn toDecimal: Decimal+ = if (_decimal_read(_text) == 0) Some(_exactResult()) else None
 
   fn map[B](f: Char => B): _SameText[B] = for (c : _text) yield f(c)
-  fn filter(f: Char => Boolean): String = for (c : _text if f(c)) yield c
+  fn filter(f: Char => Bool): String = for (c : _text if f(c)) yield c
 
   fn split(separator: String): Vector[String] = {
     mt parts = _room[String](0)
@@ -2585,9 +2585,9 @@ fn _textOf(characters: Array[Char]): String = {
 }
 
 record _Character(_character: Char) {
-  fn isDigit: Boolean = _character_is_digit(_character)
-  fn isLetter: Boolean = _character_is_letter(_character)
-  fn isWhitespace: Boolean = _character_is_space(_character)
+  fn isDigit: Bool = _character_is_digit(_character)
+  fn isLetter: Bool = _character_is_letter(_character)
+  fn isWhitespace: Bool = _character_is_space(_character)
   fn toUpper: Char = _character_upper(_character)
   fn toLower: Char = _character_lower(_character)
 }
@@ -2607,7 +2607,7 @@ record _Bytes(_bytes: Vector[Byte]) {
   fn toText: Result[String, Error] =
     if (_bytes_are_text(_bytes._toArray)) Ok(_bytes_text(_bytes._toArray)) else Err(_BytesError("these bytes are not text in UTF-8"))
   fn toHex: String = _bytes_hex(_bytes._toArray)
-  fn toBase64(forUrl: Boolean = false): String = _bytes_base64(_bytes._toArray, forUrl)
+  fn toBase64(forUrl: Bool = false): String = _bytes_base64(_bytes._toArray, forUrl)
 
   object {
     fn fromHex(text: String): Result[Bytes, Error] = {
@@ -2639,11 +2639,11 @@ fn _fullBytes(size: Int): Array[Byte] = {
 // Written in C, in 'bytes.c'.
 
 fn _bytes_from_text(text: String, to: Array[Byte]): Unit = _native
-fn _bytes_are_text(from: Array[Byte]): Boolean = _native
+fn _bytes_are_text(from: Array[Byte]): Bool = _native
 fn _bytes_text(from: Array[Byte]): String = _native
 fn _bytes_hex(from: Array[Byte]): String = _native
-fn _bytes_from_hex(text: String, to: Array[Byte]): Boolean = _native
-fn _bytes_base64(from: Array[Byte], isForUrl: Boolean): String = _native
+fn _bytes_from_hex(text: String, to: Array[Byte]): Bool = _native
+fn _bytes_base64(from: Array[Byte], isForUrl: Bool): String = _native
 fn _bytes_from_base64(text: String, to: Array[Byte]): Int = _native
 
 // Written in C, in 'runtime.c'. Positions in strings are in bytes.
@@ -2652,20 +2652,20 @@ fn _text_upper(text: String): String = _native
 fn _text_lower(text: String): String = _native
 fn _text_trim(text: String): String = _native
 fn _text_find(text: String, part: String, start: Int): Int = _native
-fn _text_starts(text: String, part: String): Boolean = _native
-fn _text_ends(text: String, part: String): Boolean = _native
+fn _text_starts(text: String, part: String): Bool = _native
+fn _text_ends(text: String, part: String): Bool = _native
 fn _text_characters(text: String, end: Int): Int = _native
 fn _text_bytes(text: String): Int = _native
 fn _text_cut(text: String, start: Int, end: Int): String = _native
 fn _text_part(text: String, start: Int, end: Int): String = _native // in characters
 fn _text_replace(text: String, old: String, by: String): String = _native
-fn _text_is_whole(text: String, bits: Int): Boolean = _native
+fn _text_is_whole(text: String, bits: Int): Bool = _native
 fn _text_to_whole(text: String): Long = _native
-fn _text_is_decimal(text: String): Boolean = _native
+fn _text_is_decimal(text: String): Bool = _native
 fn _text_to_decimal(text: String): Double = _native
-fn _character_is_digit(character: Char): Boolean = _native
-fn _character_is_letter(character: Char): Boolean = _native
-fn _character_is_space(character: Char): Boolean = _native
+fn _character_is_digit(character: Char): Bool = _native
+fn _character_is_letter(character: Char): Bool = _native
+fn _character_is_space(character: Char): Bool = _native
 fn _character_upper(character: Char): Char = _native
 fn _character_lower(character: Char): Char = _native
 
@@ -2682,8 +2682,8 @@ record _Columns[T]()
 // Up to 1024 rows, which go through a chain together. They are the ones from
 // '_start' on in '_columns', or in what '_rows' chooses from them if it isn't empty.
 // '_isShared' tells that all batches of the chain have the same columns.
-record _Batch[T](_columns: _Columns[T], _rows: Array[Int], _start: Int, _size: Int, _isShared: Boolean) {
-  fn _isDense: Boolean = _rows.size == 0
+record _Batch[T](_columns: _Columns[T], _rows: Array[Int], _start: Int, _size: Int, _isShared: Bool) {
+  fn _isDense: Bool = _rows.size == 0
   fn _at(index: Int): Int = if (_isDense) _start + index else _get(_rows, _start + index)
 }
 
@@ -2693,8 +2693,8 @@ record _Batch[T](_columns: _Columns[T], _rows: Array[Int], _start: Int, _size: I
 // same time, and nobody can notice it. The compiler finds that out for each step:
 // '_isSafe(f)' says whether a function has no effects and uses nothing that can
 // change, and '_canShare[T]()' whether several threads can use the values.
-class _Source[T](vl _blocks: Int, vl _isSafe: Boolean, vl _run: (Int, _Batch[T] => Boolean) => Boolean) {
-  fn _each(next: _Batch[T] => Boolean): Unit = {
+class _Source[T](vl _blocks: Int, vl _isSafe: Bool, vl _run: (Int, _Batch[T] => Bool) => Bool) {
+  fn _each(next: _Batch[T] => Bool): Unit = {
     vl run = _run
     mt block = 0
     mt goesOn = true
@@ -2707,11 +2707,11 @@ class _Source[T](vl _blocks: Int, vl _isSafe: Boolean, vl _run: (Int, _Batch[T] 
 
 // A chain of steps that runs only when something needs the rows.
 class Dataset[T](vl _source: () => _Source[T]) extends _Collection[T] {
-  fn _filter(f: (_Columns[T], Int) => Boolean): Dataset[T] = _step(_source, _isSafe(f), (batch, next) => _pass(_chosen(batch, f), next))
+  fn _filter(f: (_Columns[T], Int) => Bool): Dataset[T] = _step(_source, _isSafe(f), (batch, next) => _pass(_chosen(batch, f), next))
 
   fn _map[B](f: (_Columns[T], Int) => B): Dataset[B] = _step(_source, _isSafe(f) && _canShare[B](), (batch, next) => next(_mapped(batch, f)))
 
-  fn _sortedWith[K](key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Dataset[T] = {
+  fn _sortedWith[K](key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool): Dataset[T] = {
     vl source = _source
     Dataset(() => {
       vl from = source()
@@ -2722,7 +2722,7 @@ class Dataset[T](vl _source: () => _Source[T]) extends _Collection[T] {
   }
 
   // The first rows of '_sortedWith', without keeping and sorting the others.
-  fn _topWith[K](count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Dataset[T] = {
+  fn _topWith[K](count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool): Dataset[T] = {
     vl source = _source
     Dataset(() => {
       vl from = source()
@@ -2771,7 +2771,7 @@ class Dataset[T](vl _source: () => _Source[T]) extends _Collection[T] {
     result
   }
 
-  fn isEmpty: Boolean = headOption match {
+  fn isEmpty: Bool = headOption match {
     case Some(_) => false
     case None    => true
   }
@@ -2802,8 +2802,8 @@ class Dataset[T](vl _source: () => _Source[T]) extends _Collection[T] {
 // Rows that don't have to fit in memory. They come in chunks, which are ordinary
 // datasets. '_run' gives them to a function, for as long as that returns true, and
 // returns an empty text or what went wrong. Each run reads the files again.
-class ChunkedDataset[T](vl _run: (Dataset[T] => Boolean) => String) {
-  fn _filter(f: (_Columns[T], Int) => Boolean): ChunkedDataset[T] = {
+class ChunkedDataset[T](vl _run: (Dataset[T] => Bool) => String) {
+  fn _filter(f: (_Columns[T], Int) => Bool): ChunkedDataset[T] = {
     vl run = _run
     ChunkedDataset(next => run(chunk => next(chunk._filter(f))))
   }
@@ -2815,7 +2815,7 @@ class ChunkedDataset[T](vl _run: (Dataset[T] => Boolean) => String) {
 
   fn _groupedBy[K](key: (_Columns[T], Int) => K): _ChunkedGroups[K, T] = _ChunkedGroups(_run, _isSafe(key) && _canShare[K](), batch => _keysIn(batch, key))
 
-  fn _topWith[K](count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Result[Dataset[T], Error] = {
+  fn _topWith[K](count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool): Result[Dataset[T], Error] = {
     vl isSafe = _isSafe(key) && _isSafe(isBefore) && _canShare[K]()
     vl best = _GatheredParts[T](_room[_Gathered[T]](2))
     vl run = _run
@@ -2895,7 +2895,7 @@ fn _asChunk[T](rows: Dataset[T]): ChunkedDataset[T] = ChunkedDataset(next => {
 record _Windows[W](_values: W)
 
 // A dataset that does one more thing with each batch.
-fn _step[T, B](source: () => _Source[T], isSafe: Boolean, step: (_Batch[T], _Batch[B] => Boolean) => Boolean): Dataset[B] =
+fn _step[T, B](source: () => _Source[T], isSafe: Bool, step: (_Batch[T], _Batch[B] => Bool) => Bool): Dataset[B] =
   Dataset(() => {
     vl from = source()
     vl run = from._run
@@ -2915,10 +2915,10 @@ fn _perPart[T, A](source: _Source[T], make: () => A, add: (A, _Batch[T]) => Unit
 
 class _Count(mt _value: Int)
 
-fn _pass[T](batch: _Batch[T], next: _Batch[T] => Boolean): Boolean = if (batch._size == 0) true else next(batch)
+fn _pass[T](batch: _Batch[T], next: _Batch[T] => Bool): Bool = if (batch._size == 0) true else next(batch)
 
 // The rows of a batch that 'f' accepts.
-fn _chosen[T](batch: _Batch[T], f: (_Columns[T], Int) => Boolean): _Batch[T] = {
+fn _chosen[T](batch: _Batch[T], f: (_Columns[T], Int) => Bool): _Batch[T] = {
   vl columns = batch._columns
   vl start = batch._start
   vl size = batch._size
@@ -2981,7 +2981,7 @@ fn _scan[T](columns: _Columns[T], size: Int): _Source[T] = {
   })
 }
 
-fn _scanRows[T](columns: _Columns[T], rows: Array[Int], isSafe: Boolean): _Source[T] = {
+fn _scanRows[T](columns: _Columns[T], rows: Array[Int], isSafe: Bool): _Source[T] = {
   vl size = rows.size
   _Source(_blocksFor(size), isSafe, (block, next) => {
     vl start = block * 1024
@@ -3084,7 +3084,7 @@ fn _compact[T](chosen: _Chosen[T]): _Chosen[T] = {
   }
 }
 
-fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean, isSafe: Boolean): Array[Int] = {
+fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool, isSafe: Bool): Array[Int] = {
   vl columns = all._columns
   vl rows = all._rows
   vl size = rows.size
@@ -3108,7 +3108,7 @@ fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K
 }
 
 // The first 'count' rows in an order. Each thread keeps those of its parts.
-fn _topOf[T, K](source: _Source[T], count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean, isSafe: Boolean): _Gathered[T] =
+fn _topOf[T, K](source: _Source[T], count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool, isSafe: Bool): _Gathered[T] =
   if (count <= 0) _Gathered(_columns[T](0), 0, 0)
   else {
     vl parts = _perPart(
@@ -3123,8 +3123,8 @@ fn _topOf[T, K](source: _Source[T], count: Int, key: (_Columns[T], Int) => K, is
 
 // The first 'count' rows of a part, and some that came later. If '_isFull', the
 // first ones are in order, and only what comes before the last of them matters.
-class _Best[T](mt _rows: _Gathered[T], mt _isFull: Boolean) {
-  fn _add[K](batch: _Batch[T], count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Unit = {
+class _Best[T](mt _rows: _Gathered[T], mt _isFull: Bool) {
+  fn _add[K](batch: _Batch[T], count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool): Unit = {
     if (_isFull) {
       vl last = key(_rows._columns, count - 1)
       _rows._add(_chosen(batch, (columns, row) => isBefore(key(columns, row), last)))
@@ -3133,7 +3133,7 @@ class _Best[T](mt _rows: _Gathered[T], mt _isFull: Boolean) {
     if (_rows._size.toLong >= count.toLong * 2L + 1024L) _cut(count, key, isBefore, false)
   }
 
-  fn _cut[K](count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean, isSafe: Boolean): Unit = {
+  fn _cut[K](count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool, isSafe: Bool): Unit = {
     vl size = _rows._size
     vl order = _sortedRows(_Chosen(_rows._columns, Array.tabulate(size) { i => i }), key, isBefore, isSafe)
     vl left = if (size < count) size else count
@@ -3147,7 +3147,7 @@ class _Best[T](mt _rows: _Gathered[T], mt _isFull: Boolean) {
 
 // Does the same as '_sort'. Each thread sorts a part. Then all of them merge the
 // parts, where each one makes a piece of the result.
-fn _sortWithThreads[T](items: Array[T], isBefore: (T, T) => Boolean, threads: Int): Unit = {
+fn _sortWithThreads[T](items: Array[T], isBefore: (T, T) => Bool, threads: Int): Unit = {
   vl size = items.size
   mt runs = 1
   while (runs < threads) runs *= 2
@@ -3172,7 +3172,7 @@ fn _sortWithThreads[T](items: Array[T], isBefore: (T, T) => Boolean, threads: In
   _resize(other, 0)
 }
 
-fn _sortPart[T](items: Array[T], start: Int, end: Int, isBefore: (T, T) => Boolean): Unit = if (start < end) {
+fn _sortPart[T](items: Array[T], start: Int, end: Int, isBefore: (T, T) => Bool): Unit = if (start < end) {
   vl part = _room[T](end - start)
   _resize(part, end - start)
   _move(items, part, start, end, 0)
@@ -3182,7 +3182,7 @@ fn _sortPart[T](items: Array[T], start: Int, end: Int, isBefore: (T, T) => Boole
 }
 
 // Does the same as '_mergeRuns'.
-fn _mergeWithThreads[T](from: Array[T], to: Array[T], width: Int, isBefore: (T, T) => Boolean, threads: Int): Unit = {
+fn _mergeWithThreads[T](from: Array[T], to: Array[T], width: Int, isBefore: (T, T) => Bool, threads: Int): Unit = {
   vl size = from.size
   vl pairs = if (width > size / 2) 1 else (size - 1) / (width * 2) + 1
   vl pieces = (threads * 2 - 1) / pairs + 1
@@ -3201,7 +3201,7 @@ fn _mergeWithThreads[T](from: Array[T], to: Array[T], width: Int, isBefore: (T, 
 }
 
 // How many of the first 'count' elements after a merge come from the left run.
-fn _leftOnes[T](items: Array[T], start: Int, middle: Int, end: Int, count: Int, isBefore: (T, T) => Boolean): Int = {
+fn _leftOnes[T](items: Array[T], start: Int, middle: Int, end: Int, count: Int, isBefore: (T, T) => Bool): Int = {
   mt low = if (count > end - middle) count - (end - middle) else 0
   mt high = if (count < middle - start) count else middle - start
   while (low < high) {
@@ -3237,13 +3237,13 @@ record _FileStart(_from: Int, _lines: Long, _width: Int, _places: Array[Int], _p
 // 'split' fills an array with the ends of slices, and 'read' takes some slices apart.
 fn _readFiles[T](
   path: String,
-  inChunks: Boolean,
-  isTest: Boolean,
-  isSafe: Boolean,
-  split: (Array[Byte], Int, Boolean, Array[Int]) => Int,
+  inChunks: Bool,
+  isTest: Bool,
+  isSafe: Bool,
+  split: (Array[Byte], Int, Bool, Array[Int]) => Int,
   start: (String, _FileGroup) => _FileStart,
   read: (_FileGroup, Int, Int, _FileStart, _FilePart[T]) => Unit,
-  next: Array[_Gathered[T]] => Boolean
+  next: Array[_Gathered[T]] => Bool
 ): String = {
   vl found = Array.fill(3, 0L)
   vl count = _file_match(path, found)
@@ -3267,13 +3267,13 @@ fn _readFiles[T](
 // One thread at a time reads a group from the file, while the others go through the last one.
 fn _readFile[T](
   path: String,
-  inChunks: Boolean,
-  isTest: Boolean,
-  isSafe: Boolean,
-  split: (Array[Byte], Int, Boolean, Array[Int]) => Int,
+  inChunks: Bool,
+  isTest: Bool,
+  isSafe: Bool,
+  split: (Array[Byte], Int, Bool, Array[Int]) => Int,
   start: (String, _FileGroup) => _FileStart,
   read: (_FileGroup, Int, Int, _FileStart, _FilePart[T]) => Unit,
-  next: Array[_Gathered[T]] => Boolean,
+  next: Array[_Gathered[T]] => Bool,
   isWanted: _Count
 ): String = {
   vl state = Array.fill(5, 0L)
@@ -3344,7 +3344,7 @@ fn _readFile[T](
 }
 
 // Reads the next group. It starts with what is left of the one before.
-fn _fileGroup(path: String, state: Array[Long], before: _FileGroup, isFirst: Boolean, split: (Array[Byte], Int, Boolean, Array[Int]) => Int): _FileGroup = {
+fn _fileGroup(path: String, state: Array[Long], before: _FileGroup, isFirst: Bool, split: (Array[Byte], Int, Bool, Array[Int]) => Int): _FileGroup = {
   mt bytes = before._bytes
   mt start = before._rest
   mt from = 0
@@ -3379,7 +3379,7 @@ fn _fileGroup(path: String, state: Array[Long], before: _FileGroup, isFirst: Boo
 
 class _GatheredParts[T](mt _items: Array[_Gathered[T]]) {
   // Always returns true, to get all of them.
-  fn _addAll(parts: Array[_Gathered[T]]): Boolean = {
+  fn _addAll(parts: Array[_Gathered[T]]): Bool = {
     for (part : parts) _push(_items, part)
     true
   }
@@ -3398,12 +3398,12 @@ class _GatheredParts[T](mt _items: Array[_Gathered[T]]) {
   }
 }
 
-fn _allRows[T](read: (Array[_Gathered[T]] => Boolean) => String): Result[Dataset[T], Error] = {
+fn _allRows[T](read: (Array[_Gathered[T]] => Bool) => String): Result[Dataset[T], Error] = {
   vl all = _GatheredParts[T](_room[_Gathered[T]](8))
   all._result(read(parts => all._addAll(parts)))
 }
 
-fn _inChunks[T](test: String, read: (Array[_Gathered[T]] => Boolean) => String): Result[ChunkedDataset[T], Error] =
+fn _inChunks[T](test: String, read: (Array[_Gathered[T]] => Bool) => String): Result[ChunkedDataset[T], Error] =
   if (test.nonEmpty) Err(_FileError(test))
   else Ok(ChunkedDataset(next => read(parts => next(Dataset(() => _scanParts(parts))))))
 
@@ -3436,9 +3436,9 @@ fn _csvDelimiterProblem(delimiter: String): String =
 fn _readCsv[T](
   path: String,
   delimiter: String = ",",
-  header: Boolean = true,
+  header: Bool = true,
   nullValue: String = "",
-  ignoreInvalidRows: Boolean = false,
+  ignoreInvalidRows: Bool = false,
   names: Array[String],
   aliases: Array[Array[String]],
   types: Array[String],
@@ -3451,9 +3451,9 @@ fn _readCsv[T](
 fn _readCsvInChunks[T](
   path: String,
   delimiter: String = ",",
-  header: Boolean = true,
+  header: Bool = true,
   nullValue: String = "",
-  ignoreInvalidRows: Boolean = false,
+  ignoreInvalidRows: Bool = false,
   names: Array[String],
   aliases: Array[Array[String]],
   types: Array[String],
@@ -3469,17 +3469,17 @@ fn _readCsvInChunks[T](
 fn _csvRows[T](
   path: String,
   delimiter: String,
-  header: Boolean,
+  header: Bool,
   nullValue: String,
-  ignoreInvalidRows: Boolean,
+  ignoreInvalidRows: Bool,
   names: Array[String],
   aliases: Array[Array[String]],
   types: Array[String],
   add: (Array[Byte], Array[Int], _Gathered[T]) => Unit,
-  inChunks: Boolean,
-  isTest: Boolean,
-  isSafe: Boolean,
-  next: Array[_Gathered[T]] => Boolean
+  inChunks: Bool,
+  isTest: Bool,
+  isSafe: Bool,
+  next: Array[_Gathered[T]] => Bool
 ): String = {
   vl wrong = _csvDelimiterProblem(delimiter)
   if (wrong.nonEmpty) wrong
@@ -3541,7 +3541,7 @@ fn _readSlices[T](
   end: Int,
   delimiter: String,
   nullValue: String,
-  ignoreInvalidRows: Boolean,
+  ignoreInvalidRows: Bool,
   width: Int,
   places: Array[Int],
   names: Array[String],
@@ -3587,7 +3587,7 @@ fn _writeRows[T](
   path: String,
   rows: ChunkedDataset[T],
   first: String,
-  isSafe: Boolean,
+  isSafe: Bool,
   text: _Batch[T] => String,
   pack: (Array[String] => String)+ = None
 ): Result[Unit, Error] = {
@@ -3656,11 +3656,11 @@ fn _writeWaiting(path: String, texts: _Part[String], problem: _Part[String]): Un
 fn _writeCsv[T](
   path: String,
   delimiter: String = ",",
-  header: Boolean = true,
+  header: Bool = true,
   nullValue: String = "",
   rows: ChunkedDataset[T],
   names: Array[String],
-  isAlone: Boolean,
+  isAlone: Bool,
   write: (Array[Byte], _Columns[T], Int) => Unit
 ): Result[Unit, Error] = {
   vl wrong =
@@ -3702,39 +3702,39 @@ fn _csv_size(fields: Int): Int = _native
 fn _csv_open(reader: Array[Byte], bytes: Array[Byte], start: Int, end: Int, delimiter: String, nullValue: String, fields: Int): Unit = _native
 fn _csv_keep(bytes: Array[Byte], delimiter: String, nullValue: String): Unit = _native
 fn _csv_start(bytes: Array[Byte]): Int = _native
-fn _csv_split(bytes: Array[Byte], start: Int, isLast: Boolean, delimiter: String, size: Int, ends: Array[Int]): Int = _native
+fn _csv_split(bytes: Array[Byte], start: Int, isLast: Bool, delimiter: String, size: Int, ends: Array[Int]): Int = _native
 fn _csv_next(reader: Array[Byte]): Int = _native
 fn _csv_line(reader: Array[Byte]): Long = _native
 fn _csv_next_line(reader: Array[Byte]): Long = _native
 fn _csv_position(reader: Array[Byte], bytes: Array[Byte]): Int = _native
 fn _csv_field_failed(reader: Array[Byte]): Int = _native
 fn _csv_field_fail(reader: Array[Byte], field: Int): Unit = _native
-fn _csv_field_is_null(reader: Array[Byte], field: Int): Boolean = _native
+fn _csv_field_is_null(reader: Array[Byte], field: Int): Bool = _native
 fn _csv_field_text(reader: Array[Byte], field: Int): String = _native
 fn _csv_field_whole(reader: Array[Byte], field: Int, bits: Int): Long = _native
 fn _csv_field_decimal(reader: Array[Byte], field: Int): Double = _native
 fn _csv_field_single(reader: Array[Byte], field: Int): Float = _native
-fn _csv_field_boolean(reader: Array[Byte], field: Int): Boolean = _native
+fn _csv_field_boolean(reader: Array[Byte], field: Int): Bool = _native
 fn _csv_field_character(reader: Array[Byte], field: Int): Char = _native
 fn _csv_writer_size(): Int = _native
 fn _csv_put_start(writer: Array[Byte], delimiter: String, nullValue: String): Unit = _native
 fn _csv_put_done(): String = _native
-fn _csv_put_text(writer: Array[Byte], value: String, canMiss: Boolean): Unit = _native
+fn _csv_put_text(writer: Array[Byte], value: String, canMiss: Bool): Unit = _native
 fn _csv_put_whole(writer: Array[Byte], value: Long): Unit = _native
 fn _csv_put_decimal(writer: Array[Byte], value: Double): Unit = _native
 fn _csv_put_single(writer: Array[Byte], value: Float): Unit = _native
-fn _csv_put_boolean(writer: Array[Byte], value: Boolean): Unit = _native
+fn _csv_put_boolean(writer: Array[Byte], value: Bool): Unit = _native
 fn _csv_put_null(writer: Array[Byte]): Unit = _native
 fn _csv_put_row(writer: Array[Byte]): Unit = _native
-fn _starts_with_zero(text: String): Boolean = _native
-fn _file_open(path: String, inParts: Boolean, state: Array[Long]): String = _native
+fn _starts_with_zero(text: String): Bool = _native
+fn _file_open(path: String, inParts: Bool, state: Array[Long]): String = _native
 fn _file_match(path: String, state: Array[Long]): Int = _native
 fn _file_matched(state: Array[Long], index: Int): String = _native
 fn _file_match_end(state: Array[Long]): Unit = _native
 fn _file_part(path: String, state: Array[Long], from: Array[Byte], start: Int, kept: Int, to: Array[Byte]): String = _native
 fn _file_bytes(to: Array[Byte]): Unit = _native
 fn _file_draft(path: String, state: Array[Long]): String = _native
-fn _file_finish(draft: String, isRight: Boolean): String = _native
+fn _file_finish(draft: String, isRight: Bool): String = _native
 fn _file_write_texts(path: String, texts: Array[String]): String = _native
 
 fn _datasetOf[T](items: Array[T]): Dataset[T] = {
@@ -3746,7 +3746,7 @@ fn _datasetOf[T](items: Array[T]): Dataset[T] = {
 }
 
 // The result of 'groupBy'. '_keys' gives the key of each row in a batch.
-class _Grouped[K, T](_source: () => _Source[T], _isSafe: Boolean, _keys: _Batch[T] => Array[K]) {
+class _Grouped[K, T](_source: () => _Source[T], _isSafe: Bool, _keys: _Batch[T] => Array[K]) {
   fn toMap: Map[K, Vector[T]] = {
     vl groups = _newTable[K, MtVector[T]](0)
     vl keys = _keys
@@ -3786,7 +3786,7 @@ class _Grouped[K, T](_source: () => _Source[T], _isSafe: Boolean, _keys: _Batch[
 
 fn _groups[K, T, A, R](
   source: _Source[T],
-  isSafe: Boolean,
+  isSafe: Bool,
   keys: _Batch[T] => Array[K],
   first: (_Columns[T], Int) => A,
   update: (A, _Columns[T], Int) => A,
@@ -3956,7 +3956,7 @@ fn _groupsWithThreads[K, T, A, R](
 
 // The groups of a 'ChunkedDataset'. Each of them belongs to one part, as in
 // '_groupsWithThreads', and stays there from chunk to chunk.
-class _ChunkedGroups[K, T](_run: (Dataset[T] => Boolean) => String, _isSafe: Boolean, _keys: _Batch[T] => Array[K]) {
+class _ChunkedGroups[K, T](_run: (Dataset[T] => Bool) => String, _isSafe: Bool, _keys: _Batch[T] => Array[K]) {
   fn _aggregate[A, R](first: (_Columns[T], Int) => A, update: (A, _Columns[T], Int) => A, finish: (K, A) => R): Result[Dataset[R], Error] = {
     vl keys = _keys
     vl threads = if (_isSafe && _isSafe(first) && _isSafe(update)) _parallel_threads() else 1
@@ -4028,18 +4028,18 @@ fn _firstOf[K, A](groups: _KeptGroups[K, A], place: Int): Long =
 fn _withoutKey[K, R](keyed: Dataset[(K, R)]): Dataset[R] =
   _step(keyed._source, true, (batch, next) => next(_Batch(_secondColumns(batch._columns), batch._rows, batch._start, batch._size, batch._isShared)))
 
-fn _distinctOf[T](value: T): _Table[T, Boolean] = {
-  vl result = _newTable[T, Boolean](0)
+fn _distinctOf[T](value: T): _Table[T, Bool] = {
+  vl result = _newTable[T, Bool](0)
   result._put(value, true)
   result
 }
 
-fn _distinctWith[T](found: _Table[T, Boolean], value: T): _Table[T, Boolean] = {
+fn _distinctWith[T](found: _Table[T, Bool], value: T): _Table[T, Bool] = {
   if (found._find(value) < 0) found._put(value, true)
   found
 }
 
-fn _distinctCount[T](found: _Table[T, Boolean]): Int = found._keys.size
+fn _distinctCount[T](found: _Table[T, Bool]): Int = found._keys.size
 
 // Joins
 
@@ -4097,7 +4097,7 @@ fn _joined[T, U, K](
   right: Dataset[U],
   leftKey: (_Columns[T], Int) => K,
   rightKey: (_Columns[U], Int) => K,
-  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+  fits: (_Columns[T], Int, _Columns[U], Int) => Bool
 ): Dataset[(T, U)] = {
   vl source = left._source
   vl isSafe = _isSafe(leftKey) && _isSafe(fits) && _canShare[U]() && _canShare[K]()
@@ -4112,7 +4112,7 @@ fn _joinedInChunks[T, U, K](
   right: Dataset[U],
   leftKey: (_Columns[T], Int) => K,
   rightKey: (_Columns[U], Int) => K,
-  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+  fits: (_Columns[T], Int, _Columns[U], Int) => Bool
 ): ChunkedDataset[(T, U)] = {
   vl run = left._run
   vl isSafe = _isSafe(leftKey) && _isSafe(fits) && _canShare[U]() && _canShare[K]()
@@ -4125,9 +4125,9 @@ fn _joinedInChunks[T, U, K](
 fn _joining[T, U, K](
   from: _Source[T],
   right: _Right[U, K],
-  isSafe: Boolean,
+  isSafe: Bool,
   leftKey: (_Columns[T], Int) => K,
-  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+  fits: (_Columns[T], Int, _Columns[U], Int) => Bool
 ): _Source[(T, U)] = {
   vl others = right._rows
   vl lookup = right._lookup
@@ -4164,7 +4164,7 @@ fn _leftJoined[T, U, K](
   right: Dataset[U],
   leftKey: (_Columns[T], Int) => K,
   rightKey: (_Columns[U], Int) => K,
-  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+  fits: (_Columns[T], Int, _Columns[U], Int) => Bool
 ): Dataset[(T, U+)] = {
   vl source = left._source
   vl isSafe = _isSafe(leftKey) && _isSafe(fits) && _canShare[U]() && _canShare[K]()
@@ -4179,7 +4179,7 @@ fn _leftJoinedInChunks[T, U, K](
   right: Dataset[U],
   leftKey: (_Columns[T], Int) => K,
   rightKey: (_Columns[U], Int) => K,
-  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+  fits: (_Columns[T], Int, _Columns[U], Int) => Bool
 ): ChunkedDataset[(T, U+)] = {
   vl run = left._run
   vl isSafe = _isSafe(leftKey) && _isSafe(fits) && _canShare[U]() && _canShare[K]()
@@ -4192,9 +4192,9 @@ fn _leftJoinedInChunks[T, U, K](
 fn _leftJoining[T, U, K](
   from: _Source[T],
   right: _Right[U, K],
-  isSafe: Boolean,
+  isSafe: Bool,
   leftKey: (_Columns[T], Int) => K,
-  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+  fits: (_Columns[T], Int, _Columns[U], Int) => Bool
 ): _Source[(T, U+)] = {
   vl others = right._rows
   vl lookup = right._lookup
@@ -4243,16 +4243,16 @@ fn _leftJoining[T, U, K](
 // The order in which a window goes through all rows. '_starts' tells where a
 // partition starts, and '_changes' where a row differs from the one before it in
 // what the window is ordered by.
-class _Window(vl _rows: Array[Int], vl _starts: Array[Boolean], vl _changes: Array[Boolean])
+class _Window(vl _rows: Array[Int], vl _starts: Array[Bool], vl _changes: Array[Bool])
 
 fn _window[T, P, O](
   columns: _Columns[T],
   size: Int,
   partition: (_Columns[T], Int) => P,
   order: (_Columns[T], Int) => O,
-  isBefore: (O, O) => Boolean
+  isBefore: (O, O) => Bool
 ): _Window = {
-  vl groups = _newTable[P, Boolean](0)
+  vl groups = _newTable[P, Bool](0)
   mt found = _room[(Int, O, Int)](size)
   for (i : 0 until size) {
     vl key = partition(columns, i)
@@ -4292,7 +4292,7 @@ fn _ranks(window: _Window): Array[Int] = {
 }
 
 // The value in the row before each one ('lag'), or in the row after it ('lead').
-fn _neighbors[T, V](columns: _Columns[T], window: _Window, value: (_Columns[T], Int) => V, isLead: Boolean): Array[V+] = {
+fn _neighbors[T, V](columns: _Columns[T], window: _Window, value: (_Columns[T], Int) => V, isLead: Bool): Array[V+] = {
   vl rows = window._rows
   vl size = rows.size
   mt none: V+ = None
@@ -4350,7 +4350,7 @@ fn _windowAggregate[T, A, R](
 // Shows a question and reads a line, which is 'None' when the input has ended.
 fn input(question: String = ""): String+ = if (_input_read(question)) Some(_input_text()) else None
 
-fn _input_read(question: String): Boolean = _native
+fn _input_read(question: String): Bool = _native
 fn _input_text(): String = _native
 
 fn _arguments: Array[String] = {
@@ -4467,7 +4467,7 @@ class Shared[T](vl _lock: Array[Long], vl _value: T) {
 }
 
 fn _lock_make(lock: Array[Long]): Unit = _native
-fn _lock_take(lock: Array[Long]): Boolean = _native
+fn _lock_take(lock: Array[Long]): Bool = _native
 fn _lock_give(lock: Array[Long]): Unit = _native
 
 // Takes values from some 'Future's to others, in their order. 'futures.c' knows
@@ -4536,9 +4536,9 @@ class _Values[T](mt _items: Array[T+]) {
 }
 
 fn _channel_make(state: Array[Long], size: Int): Unit = _native
-fn _channel_wait(state: Array[Long], sends: Boolean): Boolean = _native
-fn _channel_begin(state: Array[Long], sends: Boolean): Int = _native
-fn _channel_end(state: Array[Long], sends: Boolean): Unit = _native
+fn _channel_wait(state: Array[Long], sends: Bool): Bool = _native
+fn _channel_begin(state: Array[Long], sends: Bool): Int = _native
+fn _channel_end(state: Array[Long], sends: Bool): Unit = _native
 fn _channel_close(state: Array[Long]): Unit = _native
 
 // Parallel collections
@@ -4556,7 +4556,7 @@ class _Part[R](mt _items: Array[R])
 // 'isSafe', it does everything.
 // 'canWait' says whether 'work' can, so that something can end it in the middle.
 // There are no results if it waits for something that never comes.
-fn _inParallel[A](size: Int, isSafe: Boolean, least: Long, canWait: Boolean, make: () => A, work: (A, Int, Int) => Unit): Array[A] = {
+fn _inParallel[A](size: Int, isSafe: Bool, least: Long, canWait: Bool, make: () => A, work: (A, Int, Int) => Unit): Array[A] = {
   vl first = make()
   vl threads = if (isSafe && size > 1) _parallel_threads() else 1
   mt next = 0
@@ -4655,4 +4655,4 @@ fn _parallel_next(counts: Array[Long]): Int = _native
 fn _parallel_end(counts: Array[Long]): Int = _native
 fn _parallel_start(task: _Task, state: Array[Long]): Unit = _native
 fn _parallel_check(): Unit = _native
-fn _parallel_wait(state: Array[Long], canWait: Boolean): Int = _native
+fn _parallel_wait(state: Array[Long], canWait: Bool): Int = _native

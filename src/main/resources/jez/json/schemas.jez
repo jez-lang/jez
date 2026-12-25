@@ -10,7 +10,7 @@ enum _Rule {
   case Only(value: Json)
   case MultipleOf(number: Json)
   // 'side' is -1 for a maximum and 1 for a minimum.
-  case Limit(side: Int, number: Json, isExclusive: Boolean)
+  case Limit(side: Int, number: Json, isExclusive: Bool)
   // What is counted: characters 0, elements 1, keys 2.
   case Size(kind: Int, least: Int, most: Int)
   case Fits(pattern: _Pattern, text: String)
@@ -37,15 +37,15 @@ enum _Rule {
 }
 
 // '_looksBack' says whether a rule needs to know what the others have looked at.
-record _Rules(_rules: Vector[_Rule], _scope: Int, _looksBack: Boolean)
+record _Rules(_rules: Vector[_Rule], _scope: Int, _looksBack: Bool)
 
 record JsonSchema(_nodes: Vector[_Rules], _anchors: Vector[Map[String, Int]], _root: Int, _json: Json) {
   object {
-    fn parse(text: String, formats: Boolean = false, schemas: Map[String, Json] = _noKeys[Json]()): Result[JsonSchema, JsonError] =
+    fn parse(text: String, formats: Bool = false, schemas: Map[String, Json] = _noKeys[Json]()): Result[JsonSchema, JsonError] =
       Json.parse(text).flatMap(json => JsonSchema.from(json, formats, schemas))
 
     // 'schemas' has those that '$ref' can find by their address. Nothing is loaded from elsewhere.
-    fn from(json: Json, formats: Boolean = false, schemas: Map[String, Json] = _noKeys[Json]()): Result[JsonSchema, JsonError] = {
+    fn from(json: Json, formats: Bool = false, schemas: Map[String, Json] = _noKeys[Json]()): Result[JsonSchema, JsonError] = {
       vl builder = _SchemaBuilder(schemas, formats)
       vl root = builder.build(json)
       if (builder.reason.nonEmpty) Err(JsonError(builder.reason, builder.place, 0, 0))
@@ -56,12 +56,12 @@ record JsonSchema(_nodes: Vector[_Rules], _anchors: Vector[Map[String, Int]], _r
   // Everything that doesn't fit, with the path to it. There is nothing in it if the value is right.
   fn validate(json: Json): Vector[JsonError] = {
     vl check = _SchemaCheck(_nodes._toArray, _anchors._toArray, true)
-    check.run(_root, json, _room[Boolean](0))
+    check.run(_root, json, _room[Bool](0))
     Vector(check.errors)
   }
 
   // The same question without the reasons, which is faster.
-  fn isValid(json: Json): Boolean = _SchemaCheck(_nodes._toArray, _anchors._toArray, false).run(_root, json, _room[Boolean](0))
+  fn isValid(json: Json): Bool = _SchemaCheck(_nodes._toArray, _anchors._toArray, false).run(_root, json, _room[Bool](0))
 
   fn toJsonValue: Json = _json
   fn toString: String = _textFrom(_json)
@@ -81,22 +81,22 @@ fn _typeBit(json: Json): Int = json match {
 
 // Goes through a value. 'marks' has a place for each element or key of the value, and
 // says which of them a rule has looked at. It is empty if nobody asks.
-class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], collects: Boolean) {
+class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], collects: Bool) {
   mt errors: Array[JsonError] = _room[JsonError](0)
   private mt trail: Array[_Step] = _room[_Step](8)
   // The schemas with an address of their own that led here.
   private mt scopes: Array[Int] = _room[Int](4)
   // Whether a value differs from the only one allowed, such as the name of a case.
-  private mt hasOther: Boolean = false
+  private mt hasOther: Bool = false
   // How many nodes led here since the last step into the value.
   private mt depth: Int = 0
 
-  fn fail(reason: String): Boolean = {
+  fn fail(reason: String): Bool = {
     if (collects) _push(errors, JsonError(reason, _textOf(trail, trail.size), 0, 0))
     false
   }
 
-  fn run(node: Int, json: Json, marks: Array[Boolean]): Boolean = {
+  fn run(node: Int, json: Json, marks: Array[Bool]): Bool = {
     vl rules = _get(nodes, node)
     if (depth > 500) fail("the schema refers to itself without end")
     else {
@@ -118,11 +118,11 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
   }
 
   // A value inside this one.
-  fn inside(step: _Step, node: Int, json: Json): Boolean = {
+  fn inside(step: _Step, node: Int, json: Json): Bool = {
     vl before = depth
     depth = 0
     _push(trail, step)
-    vl isRight = run(node, json, _room[Boolean](0))
+    vl isRight = run(node, json, _room[Bool](0))
     leave()
     depth = before
     isRight
@@ -134,7 +134,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
   }
 
   // Whether a node fits, without errors. What it has looked at only counts if it does.
-  fn fits(node: Int, json: Json, marks: Array[Boolean]): Boolean = {
+  fn fits(node: Int, json: Json, marks: Array[Bool]): Bool = {
     vl before = errors
     errors = _room[JsonError](0)
     vl own = if (marks.size > 0) Array.fill(marks.size, false) else marks
@@ -144,7 +144,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
     isRight
   }
 
-  fn follows(rule: _Rule, json: Json, marks: Array[Boolean]): Boolean = rule match {
+  fn follows(rule: _Rule, json: Json, marks: Array[Bool]): Bool = rule match {
     case Never => fail("nothing is allowed here")
     case Types(mask, expected) => if ((_typeBit(json) & mask) != 0) true else fail("expected $expected, found ${_kindOf(json)}")
     case Among(values) => if (values.exists(value => _isSame(value, json))) true else fail("expected ${_listed(values)}, found ${_short(json)}")
@@ -196,7 +196,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
         for (i : 0 until items.size) {
           vl before = depth
           depth = 0
-          if (fits(node, _get(items._toArray, i), _room[Boolean](0))) {
+          if (fits(node, _get(items._toArray, i), _room[Bool](0))) {
             found += 1
             if (marks.size > 0) _set(marks, i, true)
           }
@@ -344,7 +344,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
     }
   }
 
-  fn missing(name: String, reason: String): Boolean = {
+  fn missing(name: String, reason: String): Bool = {
     _push(trail, _Step.Key(name))
     fail(reason)
     leave()
@@ -352,7 +352,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
   }
 
   // A key or an element that has no rule of its own.
-  fn other(step: _Step, node: Int, json: Json): Boolean = _get(nodes, node)._rules.headOption match {
+  fn other(step: _Step, node: Int, json: Json): Bool = _get(nodes, node)._rules.headOption match {
     case Some(Never) => {
       _push(trail, step)
       fail(step match {
@@ -366,7 +366,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
   }
 
   // If only one of the forms has the right type, or the right name of a case, its errors say more.
-  fn noneOf(several: Vector[Int], json: Json): Boolean = {
+  fn noneOf(several: Vector[Int], json: Json): Bool = {
     if (collects) {
       vl before = errors
       vl hadOther = hasOther
@@ -378,7 +378,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
       for (node : several) {
         errors = _room[JsonError](0)
         hasOther = false
-        run(node, json, _room[Boolean](0))
+        run(node, json, _room[Bool](0))
         if (errors.size > 0 && _get(errors, 0).path != place) {
           possible = errors
           possibleCount += 1
@@ -398,15 +398,15 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
   }
 }
 
-fn _marksFor(json: Json): Array[Boolean] = Array.fill(json match {
+fn _marksFor(json: Json): Array[Bool] = Array.fill(json match {
   case List(items) => items.size
   case Object(fields) => fields.size
   case _ => 0
 }, false)
 
-fn _marksLike(marks: Array[Boolean]): Array[Boolean] = Array.fill(marks.size, false)
+fn _marksLike(marks: Array[Bool]): Array[Bool] = Array.fill(marks.size, false)
 
-fn _addMarks(from: Array[Boolean], to: Array[Boolean]): Unit =
+fn _addMarks(from: Array[Bool], to: Array[Bool]): Unit =
   if (to.size > 0) for (i : 0 until from.size) if (_get(from, i)) _set(to, i, true)
 
 // A value for a message.
@@ -443,7 +443,7 @@ record _Work2(_scope: Int, _pointer: String, _json: Json, _node: Int)
 // The groups of keywords, for schemas that choose them.
 fn _allKeywords(): Int = 7
 
-class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Boolean) {
+class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
   mt nodes: Array[_Rules] = _room[_Rules](16)
   mt reason: String = ""
   mt place: String = ""

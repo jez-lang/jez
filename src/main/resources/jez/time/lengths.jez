@@ -65,8 +65,8 @@ record Duration(_seconds: Long, _nanos: Int) extends Ordered[Duration],
   fn ratio(other: Duration): Double = _decimal / other._decimal
   fn _decimal: Double = _seconds.toDouble + _nanos.toDouble / 1000000000.0
 
-  fn isZero: Boolean = _seconds == 0L && _nanos == 0
-  fn isNegative: Boolean = _seconds < 0L
+  fn isZero: Bool = _seconds == 0L && _nanos == 0
+  fn isNegative: Bool = _seconds < 0L
 
   // How many whole units fit into this.
   fn toDays: Long = _wholeSeconds / 86400L
@@ -223,7 +223,7 @@ record Period(_months: Int, _days: Int) extends _Length, _FromDateTime[DateTime]
   fn months: Int = _months % 12
   fn days: Int = _days
   fn totalMonths: Int = _months
-  fn isZero: Boolean = _months == 0 && _days == 0
+  fn isZero: Bool = _months == 0 && _days == 0
 
   fn +(other: Period): Period = _period(_months.toLong + other._months.toLong, _days.toLong + other._days.toLong)
   fn -(other: Period): Period = _period(_months.toLong - other._months.toLong, _days.toLong - other._days.toLong)
@@ -277,7 +277,7 @@ record Period(_months: Int, _days: Int) extends _Length, _FromDateTime[DateTime]
   }
 }
 
-private fn _isInt(number: Long): Boolean = number >= -2147483648L && number <= 2147483647L
+private fn _isInt(number: Long): Bool = number >= -2147483648L && number <= 2147483647L
 
 private fn _period(months: Long, days: Long): Period = {
   if (!_isInt(months) || !_isInt(days)) _stop("this is too long for a Period")

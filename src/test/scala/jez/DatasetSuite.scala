@@ -200,7 +200,7 @@ class DatasetSuite extends ProgramChecks:
     "many rows",
     """
     record Place(city: String, zone: Int)
-    record Row(id: Int, group: Int, name: String, place: Place, a: Double, b: Long, c: Boolean, d: Char, e: Int+)
+    record Row(id: Int, group: Int, name: String, place: Place, a: Double, b: Long, c: Bool, d: Char, e: Int+)
     fn row(i: Int): Row = Row(i, i * 7919 % 13, "n${i % 50}", Place("c${i % 7}", i % 3), i.toDouble / 2, i.toLong, i % 2 == 0, 'x', if (i % 4 == 0) None else Some(i))
     fn main(): Unit = {
       vl rows = (0 until 5000).map(row(_))

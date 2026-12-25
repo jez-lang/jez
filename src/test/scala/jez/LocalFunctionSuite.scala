@@ -6,8 +6,8 @@ class LocalFunctionSuite extends ProgramChecks:
   testProgram(
     "functions inside functions",
     """fn count(from: Int): Int = {
-      |  fn even(n: Int): Boolean = if (n == 0) true else odd(n - 1)
-      |  fn odd(n: Int): Boolean = if (n == 0) false else even(n - 1)
+      |  fn even(n: Int): Bool = if (n == 0) true else odd(n - 1)
+      |  fn odd(n: Int): Bool = if (n == 0) false else even(n - 1)
       |  if (even(from)) 1 else 2
       |}
       |fn adder(n: Int): Int => Int = { fn add(x: Int): Int = x + n; add }
@@ -171,7 +171,7 @@ class LocalFunctionSuite extends ProgramChecks:
 
   testProgram(
     "a parameter with '=>'",
-    """fn unless(condition: Boolean, body: => Unit): Unit = if (condition) () else body
+    """fn unless(condition: Bool, body: => Unit): Unit = if (condition) () else body
       |fn or[T](value: T+, other: => T): T = value match { case Some(x) => x; case None => other }
       |fn twice(x: => Int): Int = x + x
       |fn passed(x: => Int): Int = { fn use(): Int = twice(x); use() }

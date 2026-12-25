@@ -97,10 +97,10 @@ class SortedSuite extends ProgramChecks:
     def errors(body: String) = run(s"fn main(): Unit = {\n$body\n}", BuildMode.Development)
     val broken = List(
       "print(SortedSet(Vector(1)))" -> "Vector[Int] can't be what a SortedSet is sorted by, because it doesn't extend Ordered[Vector[Int]]",
-      "vl m: SortedMap[Boolean, Int] = SortedMap()" -> "Boolean can't be what a SortedMap is sorted by, because it doesn't extend Ordered[Boolean]",
-      "print(List(true).toSortedSet)" -> "'toSortedSet' doesn't work here, because Boolean doesn't extend Ordered[Boolean]",
+      "vl m: SortedMap[Bool, Int] = SortedMap()" -> "Bool can't be what a SortedMap is sorted by, because it doesn't extend Ordered[Bool]",
+      "print(List(true).toSortedSet)" -> "'toSortedSet' doesn't work here, because Bool doesn't extend Ordered[Bool]",
       "print(List(1).toSortedMap)" -> "'toSortedMap' doesn't work here, because Int is not a pair",
-      "print(List(true -> 1).toSortedMap)" -> "Boolean can't be what a SortedMap is sorted by, because it doesn't extend Ordered[Boolean]",
+      "print(List(true -> 1).toSortedMap)" -> "Bool can't be what a SortedMap is sorted by, because it doesn't extend Ordered[Bool]",
       "print(SortedSet(1, 2)[0:1])" -> "'[:]' doesn't work on SortedSet[Int]"
     )
     for (code, message) <- broken do

@@ -22,7 +22,7 @@ class FunctionSuite extends ProgramChecks:
         |    case Link(head, tail) => tail.fold(f(start, head), f)
         |    case End              => start
         |  }
-        |  fn filter(keep: T => Boolean): Chain[T] = this match {
+        |  fn filter(keep: T => Bool): Chain[T] = this match {
         |    case Link(head, tail) if keep(head) => Link(head, tail.filter(keep))
         |    case Link(_, tail)                  => tail.filter(keep)
         |    case End                            => End
@@ -42,7 +42,7 @@ class FunctionSuite extends ProgramChecks:
       |fn double(x: Int): Int = x * 2
       |fn adder(n: Int): Int => Int = x => x + n
       |fn ten: () => Int = () => 10
-      |fn choose(up: Boolean): Int => Int = if (up) _ + 1 else { x => x - 1 }
+      |fn choose(up: Bool): Int => Int = if (up) _ + 1 else { x => x - 1 }
       |fn compose[A, B, C](f: A => B, g: B => C): A => C = x => g(f(x))
       |record Handler(run: Int => Int, name: Int)
       |fn main(): Unit = {

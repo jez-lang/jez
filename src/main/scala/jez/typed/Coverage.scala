@@ -37,7 +37,7 @@ object Coverage:
   /** The tests that together cover every value of the type, or `Nil` if there are too many. */
   private def allTests(tpe: Type): List[Test] = tpe.known match
     case Type.Data(definition, _) if definition.isRecord || definition.isEnum => definition.cases.map(Test.Has(_))
-    case Type.Boolean             => List(true, false).map(value => Test.Equals(Expr.Bool(value)))
+    case Type.Bool             => List(true, false).map(value => Test.Equals(Expr.Bool(value)))
     case _                        => Nil
 
   private def fieldTypes(test: Test, tpe: Type): List[Type] = (test, tpe.known) match

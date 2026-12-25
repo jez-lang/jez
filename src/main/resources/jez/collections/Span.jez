@@ -2,11 +2,11 @@
 
 // Everything from 'start' on that comes before 'end'.
 record Span[T](start: T, end: T) extends _Sorted[T] {
-  fn isEmpty: Boolean = !_less(start, end)
-  fn contains(x: T): Boolean = !_less(x, start) && _less(x, end)
+  fn isEmpty: Bool = !_less(start, end)
+  fn contains(x: T): Bool = !_less(x, start) && _less(x, end)
 
   // Whether something is in both. An empty span overlaps nothing.
-  fn overlaps(other: Span[T]): Boolean =
+  fn overlaps(other: Span[T]): Bool =
     _less(start, other.end) && _less(other.start, end) && !isEmpty && !other.isEmpty
 }
 

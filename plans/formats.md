@@ -15,7 +15,7 @@ Defaults chosen here, easy to change before the stage that they belong to:
 
 | Question | Default |
 | --- | --- |
-| Which types convert | Numbers, `Boolean`, `Char`, `String`, optionals, tuples, records, enums, collections, the types of `jez.time`, `Json`. Classes, functions, `Future`, `Shared` and `Channel` are an error of the compiler that names the field on the way. |
+| Which types convert | Numbers, `Bool`, `Char`, `String`, optionals, tuples, records, enums, collections, the types of `jez.time`, `Json`. Classes, functions, `Future`, `Shared` and `Channel` are an error of the compiler that names the field on the way. |
 | `None` | The field is left out. `nulls = true` writes `null`. |
 | Missing or `null` against an optional field | `None`. With `String++`, missing is `None` and `null` is `Some(None)`, which `PATCH` requests need. |
 | Missing field with a default value | The default value |
@@ -192,7 +192,7 @@ Not looked at yet: finding a key in a large object, which needs a table of hashe
 
 All of them use the same description of a record, so `toYaml`, `toHocon` and `as[T]` work like in JSON.
 
-- **YAML 1.2:** `Yaml.read[Config](text)`, `value.toYaml`, anchors, several documents. `no` and `on` are text, not `Boolean`. Limits stop anchors that grow without end. `YamlDocument` changes a file and keeps its comments and layout, with the same paths as `Json`.
+- **YAML 1.2:** `Yaml.read[Config](text)`, `value.toYaml`, anchors, several documents. `no` and `on` are text, not `Bool`. Limits stop anchors that grow without end. `YamlDocument` changes a file and keeps its comments and layout, with the same paths as `Json`.
 - **HOCON:** `Hocon.load[Settings]("app.conf")` with includes, `${a.b}`, `${?ENV}`, `+=`, lengths such as `10s`, and sizes such as `5MB`. Includes from URLs wait for HTTP. `HoconDocument` keeps comments, as in YAML.
 - **Avro:** schemas from records, `Dataset.readAvro` and `writeAvro`, also in chunks. Files written with an older schema are read by the rules of the specification. The codecs `null`, `deflate`, `snappy` and `zstandard` (reading) come first, `bzip2` and `xz` only if a file needs them. Single messages with a fingerprint, too. The registry and remote calls need HTTP, so they come after it.
 
@@ -229,7 +229,7 @@ HTTP only needs stages 1 to 3, and gains from 6. It could start after stage 3 if
 - The scanner is `json.c`. `JsonCode.scala` makes a function that writes and one that reads for each record, enum and tuple, like those for `print`. The parts for simple types and collections are in `json/convert.jez`. YAML and the others can use the same description of a type.
 - What a type parameter requires (`_Written`, `_Readable`) is checked by looking at the type, so the message names the field that has no form in JSON. Inside a generic function, the check happens for each type that it is called with.
 - Reading makes an optional for each field, so no field ever has a value that isn't valid. One text has all names of a record. The code of a name is its place and its length, which makes the usual case, the next field, one comparison of 8 bytes at a time.
-- `as` and `toJsonValue` go through a text, except for `Json`, `String`, `Boolean`, whole numbers and `Double`. That is simple and right, but twice the work for records.
+- `as` and `toJsonValue` go through a text, except for `Json`, `String`, `Bool`, whole numbers and `Double`. That is simple and right, but twice the work for records.
 - `Json` prints as JSON. `toJson` and `as[User]` work without parentheses, by a rule in `Bodies.scala` for these library functions.
 - The linker now leaves out the C functions that a program doesn't use. A small program went from 163 KB to 53 KB.
 - JSONTestSuite (version 1ef36fa, 318 files): all 188 invalid files are refused, and 93 of the 95 valid ones are read. The other two have a key twice, which is an error on purpose, and `lastWins = true` reads them. Of the 35 files where a reader may choose, numbers beyond a `Double` are kept, and broken UTF-8, half surrogates, a byte order mark and 500 levels are refused.

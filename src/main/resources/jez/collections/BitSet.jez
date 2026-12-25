@@ -5,7 +5,7 @@
 record BitSet(_words: Array[Long] = _room[Long](0), _count: Int = 0) extends _Collection[Int], _Sorted[Int] {
   fn size: Int = _count
   fn _expected: Int = _count
-  fn isEmpty: Boolean = _count == 0
+  fn isEmpty: Bool = _count == 0
   fn _fresh: Array[Int] = {
     mt result = _room[Int](_count)
     for (i : 0 until _words.size) {
@@ -18,9 +18,9 @@ record BitSet(_words: Array[Long] = _room[Long](0), _count: Int = 0) extends _Co
     result
   }
 
-  fn ==(other: BitSet): Boolean = _count == other._count && _words == other._words
+  fn ==(other: BitSet): Bool = _count == other._count && _words == other._words
 
-  fn contains(number: Int): Boolean =
+  fn contains(number: Int): Bool =
     number >= 0 && number / 64 < _words.size && (_get(_words, number / 64) & _bitOf(number)) != 0L
 
   fn headOption: Int+ = {
@@ -83,19 +83,19 @@ record BitSet(_words: Array[Long] = _room[Long](0), _count: Int = 0) extends _Co
     _bitSetOf(_withoutZeros(words))
   }
 
-  fn isSubsetOf(other: BitSet): Boolean = {
+  fn isSubsetOf(other: BitSet): Bool = {
     mt result = _words.size <= other._words.size
     for (i : 0 until _words.size if _while(result)) result = (_get(_words, i) & ~_get(other._words, i)) == 0L
     result
   }
 
-  fn filter(f: Int => Boolean): BitSet = {
+  fn filter(f: Int => Bool): BitSet = {
     mt result = BitSet()
     for (number : this) if (f(number)) result = result.append(number)
     result
   }
 
-  fn partition(f: Int => Boolean): (BitSet, BitSet) = {
+  fn partition(f: Int => Bool): (BitSet, BitSet) = {
     vl fitting = filter(f)
     (fitting, diff(fitting))
   }

@@ -7,7 +7,7 @@ enum _Step {
   case Key(name: String)
   case Item(index: Int)
   case Each
-  case Where(test: Json => Boolean)
+  case Where(test: Json => Bool)
   // Gets the positions of all elements, and gives those of the slice.
   case Part(choose: Vector[Int] => Vector[Int])
 }
@@ -19,7 +19,7 @@ record JsonPath(_steps: Array[_Step]) {
 fn _stepKey(name: String): _Step = _Step.Key(name)
 fn _stepItem(index: Int): _Step = _Step.Item(index)
 fn _stepEach(): _Step = _Step.Each
-fn _stepWhere[T](test: T => Boolean): _Step = _Step.Where(json => _fromJson[T](json, false) match {
+fn _stepWhere[T](test: T => Bool): _Step = _Step.Where(json => _fromJson[T](json, false) match {
   case Ok(value) => test(value)
   case Err(_)    => false
 })
@@ -100,7 +100,7 @@ fn _reached(root: Json, found: Json, path: () => JsonPath): Json = found match {
 // The several places that 'each', 'where' and a slice stand for.
 record JsonPlaces(_root: Json, _path: JsonPath) {
   fn each: JsonPlaces = _continued(this, JsonPath(_only(_Step.Each)))
-  fn where[T: _Readable](test: T => Boolean): JsonPlaces = _continued(this, JsonPath(_only(_stepWhere[T](test))))
+  fn where[T: _Readable](test: T => Bool): JsonPlaces = _continued(this, JsonPath(_only(_stepWhere[T](test))))
 
   // The values that are there.
   fn toVector: Vector[Json] = {
@@ -112,7 +112,7 @@ record JsonPlaces(_root: Json, _path: JsonPath) {
   }
 
   // All values as another type, or the first one that is missing or doesn't fit.
-  fn as[T: _Readable](strict: Boolean = false): Result[Vector[T], JsonError] = {
+  fn as[T: _Readable](strict: Bool = false): Result[Vector[T], JsonError] = {
     vl walk = _Walk(_path._steps, -1)
     walk.go(_root, 0)
     mt result = _room[T](walk.found.size)
@@ -179,7 +179,7 @@ class _Walk(steps: Array[_Step], wanted: Int) {
       }
     }
 
-  fn several(json: Json, at: Int, test: Json => Boolean): Unit = json match {
+  fn several(json: Json, at: Int, test: Json => Bool): Unit = json match {
     case List(items) => for (i : 0 until items.size) {
       vl item = _get(items._toArray, i)
       if (test(item)) into(_Step.Item(i), item, at)
@@ -202,7 +202,7 @@ class _Walk(steps: Array[_Step], wanted: Int) {
 
 // The way to each single place that a path stands for in this 'Json', in order. Places that are missing are only
 // among them if 'withMissing' is true.
-fn _trails(json: Json, path: JsonPath, withMissing: Boolean): Array[Array[_Step]] = {
+fn _trails(json: Json, path: JsonPath, withMissing: Bool): Array[Array[_Step]] = {
   mt ways = _only(_room[_Step](4))
   for (step : path._steps) {
     mt longer = _room[Array[_Step]](ways.size)
@@ -238,7 +238,7 @@ fn _trails(json: Json, path: JsonPath, withMissing: Boolean): Array[Array[_Step]
   })
 }
 
-fn _partsOf(json: Json, test: Json => Boolean): Array[_Step] = {
+fn _partsOf(json: Json, test: Json => Bool): Array[_Step] = {
   mt parts = _room[_Step](4)
   json match {
     case List(items) => for (i : 0 until items.size) if (test(_get(items._toArray, i))) _push(parts, _Step.Item(i))
@@ -267,7 +267,7 @@ fn _allNamed(json: Json, name: String, found: MtVector[Json]): Unit = json match
 
 enum _Work {
   // 'creates' says whether objects on the way are made if they are missing.
-  case Put(make: Json => Json, creates: Boolean)
+  case Put(make: Json => Json, creates: Bool)
   case Drop
   case Insert(value: Json)
 }
@@ -305,9 +305,9 @@ fn _changed(json: Json, steps: Array[_Step], at: Int, work: _Work): Json =
     }
   }
 
-fn _isLast(steps: Array[_Step], at: Int): Boolean = at == steps.size - 1
+fn _isLast(steps: Array[_Step], at: Int): Bool = at == steps.size - 1
 
-fn _isInsert(work: _Work): Boolean = work match {
+fn _isInsert(work: _Work): Bool = work match {
   case Insert(_) => true
   case _         => false
 }
@@ -377,7 +377,7 @@ fn _changedItem(json: Json, steps: Array[_Step], at: Int, work: _Work, index: In
   }
 }
 
-fn _changedAll(json: Json, steps: Array[_Step], at: Int, work: _Work, test: Json => Boolean): Json = json match {
+fn _changedAll(json: Json, steps: Array[_Step], at: Int, work: _Work, test: Json => Bool): Json = json match {
   case List(items) => Json.List(Vector(_changedItems(_owned(items._toArray), steps, at, work, (_, item) => test(item))))
   case Object(fields) => {
     vl drops = _drops(steps, at, work)
@@ -399,12 +399,12 @@ fn _changedAll(json: Json, steps: Array[_Step], at: Int, work: _Work, test: Json
   case _ => json
 }
 
-fn _drops(steps: Array[_Step], at: Int, work: _Work): Boolean = work match {
+fn _drops(steps: Array[_Step], at: Int, work: _Work): Bool = work match {
   case Drop => _isLast(steps, at)
   case _    => false
 }
 
-fn _changedItems(items: Array[Json], steps: Array[_Step], at: Int, work: _Work, test: (Int, Json) => Boolean): Array[Json] = {
+fn _changedItems(items: Array[Json], steps: Array[_Step], at: Int, work: _Work, test: (Int, Json) => Bool): Array[Json] = {
   vl drops = _drops(steps, at, work)
   mt kept = 0
   for (i : 0 until items.size) {
@@ -477,7 +477,7 @@ fn _json_join(path: String, key: String): String = _native
 // Between a 'Json' and other types. '_takeJson', '_makeJson' and '_absentJson' are code
 // that the compiler makes for each type. What has no short way goes through a text.
 
-fn _asAt[T](json: Json, strict: Boolean, place: () => String): Result[T, JsonError] = json match {
+fn _asAt[T](json: Json, strict: Bool, place: () => String): Result[T, JsonError] = json match {
   case Missing(path) => _absentJson[T]() match {
     case Some(value) => Ok(value)
     case None        => Err(JsonError("this is missing", path, 0, 0))
@@ -485,7 +485,7 @@ fn _asAt[T](json: Json, strict: Boolean, place: () => String): Result[T, JsonErr
   case _ => _fromJson[T](json, strict).mapErr(error => JsonError(error.reason, _joined(place(), error.path), 0, 0))
 }
 
-fn _fromJson[T](json: Json, strict: Boolean): Result[T, JsonError] = _takeJson[T](json) match {
+fn _fromJson[T](json: Json, strict: Bool): Result[T, JsonError] = _takeJson[T](json) match {
   case Some(value) => Ok(value)
   case None        => _readAll[T](_ownTextFrom(json), strict, true, JsonLimits(depth = 2147483647), special = true).mapErr(error => JsonError(error.reason, error.path, 0, 0))
 }
@@ -511,7 +511,7 @@ fn _throughText[T](value: T): Json = {
 }
 
 fn _jsonOf[T](value: T): Json = _makeJson[T](value)
-fn _jsonBoolean(value: Boolean): Json = Json.Bool(value)
+fn _jsonBool(value: Bool): Json = Json.Bool(value)
 fn _jsonWhole(value: Long): Json = Json.Whole(value)
 fn _jsonText(value: String): Json = Json.Text(value)
 fn _jsonItself(value: Json): Json = if (value._isMissing) Json.Null else value
@@ -519,7 +519,7 @@ fn _takeText(json: Json): String+ = json match {
   case Text(value) => Some(value)
   case _ => None
 }
-fn _takeBoolean(json: Json): Boolean+ = json match {
+fn _takeBool(json: Json): Bool+ = json match {
   case Bool(value) => Some(value)
   case _ => None
 }
@@ -532,7 +532,7 @@ fn _takeDouble(json: Json): Double+ = json match {
   case Whole(value)   => Some(value.toDouble)
   case _              => None
 }
-fn _isNull(json: Json): Boolean = json match {
+fn _isNull(json: Json): Bool = json match {
   case Null => true
   case _ => false
 }

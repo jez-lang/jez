@@ -3,7 +3,7 @@
 import jez.math.precise.log
 
 // Each seed gives its own numbers, always in the same order and the same on every system.
-class Random(seed: Long, _isFromSystem: Boolean = false) {
+class Random(seed: Long, _isFromSystem: Bool = false) {
   // 124 random numbers, and what the next ones are made from.
   private vl _numbers = Array.fill(128, 0L)
   private mt _used = 124
@@ -40,7 +40,7 @@ class Random(seed: Long, _isFromSystem: Boolean = false) {
   }
 
   // True with this chance, from 0 to 1.
-  fn boolean(chance: Double = 0.5): Boolean = {
+  fn bool(chance: Double = 0.5): Bool = {
     if (!(chance >= 0.0 && chance <= 1.0)) _stop("a chance must be from 0 to 1, not $chance")
     _part < chance
   }
@@ -111,7 +111,7 @@ class Random(seed: Long, _isFromSystem: Boolean = false) {
     fn int(range: Range): Int = _shared.int(range)
     fn long(): Long = _shared.long()
     fn double(low: Double = 0.0, high: Double = 1.0): Double = _shared.double(low, high)
-    fn boolean(chance: Double = 0.5): Boolean = _shared.boolean(chance)
+    fn bool(chance: Double = 0.5): Bool = _shared.bool(chance)
     fn normal(mean: Double = 0.0, deviation: Double = 1.0): Double = _shared.normal(mean, deviation)
     fn pick[T](values: _Items[T]): T = _shared.pick(values)
     fn shuffled[T](values: _Items[T]): Vector[T] = _shared.shuffled(values)

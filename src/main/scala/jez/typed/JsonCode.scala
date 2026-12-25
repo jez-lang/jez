@@ -27,7 +27,7 @@ final class JsonCode(keyOf: Type => String):
   private def write(tpe: Type, value: Expr, nulls: Expr, place: String): Expr = tpe.known match
     case Type.String                                    => call("_json_put_text", value)
     case Type.Char                                      => call("_json_put_text", textOf(value))
-    case Type.Boolean                                   => call("_json_put_raw", Expr.If(value, Expr.Text("true"), Expr.Text("false")))
+    case Type.Bool                                   => call("_json_put_raw", Expr.If(value, Expr.Text("true"), Expr.Text("false")))
     case Type.Byte | Type.Short | Type.Int | Type.Long => call("_json_put_whole", Expr.Convert(value, Type.Long)(nowhere))
     case Type.Double                                    => call("_writeDecimal", value, Expr.Text(place))
     case Type.Float                                     => call("_writeSingle", value, Expr.Text(place))
@@ -47,7 +47,7 @@ final class JsonCode(keyOf: Type => String):
 
   private def writer(data: Type.Data): Signature = writers.getOrElseUpdate(keyOf(data), {
     val value = Variable("value", data, mutable = false)
-    val nulls = Variable("nulls", Type.Boolean, mutable = false)
+    val nulls = Variable("nulls", Type.Bool, mutable = false)
     function(s"${keyOf(data)} to JSON", List(value, nulls), Type.Unit)(writerOf(data, Expr.Read(value), Expr.Read(nulls)))
   })
 
@@ -105,7 +105,7 @@ final class JsonCode(keyOf: Type => String):
 
   def make(tpe: Type, value: Expr): Expr = tpe.known match
     case Type.String                                   => call("_jsonText", value)
-    case Type.Boolean                                  => call("_jsonBoolean", value)
+    case Type.Bool                                  => call("_jsonBool", value)
     case Type.Byte | Type.Short | Type.Int | Type.Long => call("_jsonWhole", Expr.Convert(value, Type.Long)(nowhere))
     case data: Type.Data if isJson(data)               => call("_jsonItself", value)
     case other                                         => callOf("_throughText", List(other), value)
@@ -113,7 +113,7 @@ final class JsonCode(keyOf: Type => String):
   /** `None` if there is no short way, or if the value doesn't fit. */
   def take(tpe: Type, json: Expr): Expr = tpe.known match
     case Type.String                                   => call("_takeText", json)
-    case Type.Boolean                                  => call("_takeBoolean", json)
+    case Type.Bool                                  => call("_takeBool", json)
     case Type.Double                                   => call("_takeDouble", json)
     case Type.Byte | Type.Short | Type.Int | Type.Long =>
       ifPresent(call("_takeWhole", json, number(tpe.known.bits)), Type.Long)(found => some(Expr.Convert(found, tpe.known)(nowhere)))(none(tpe.known))
@@ -132,7 +132,7 @@ final class JsonCode(keyOf: Type => String):
   def read(tpe: Type, reader: Expr): Expr = tpe.known match
     case Type.String  => call("_readText", reader)
     case Type.Char    => call("_readCharacter", reader)
-    case Type.Boolean => call("_readBoolean", reader)
+    case Type.Bool => call("_readBool", reader)
     case Type.Byte    => call("_readByte", reader)
     case Type.Short   => call("_readShort", reader)
     case Type.Int     => call("_readInt", reader)

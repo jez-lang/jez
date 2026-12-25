@@ -3,23 +3,23 @@
 // A priority queue whose elements have keys. The heap holds the positions of the
 // entries in the table, and '_places' holds the place of each entry in the heap.
 // So moving something in the heap doesn't look up its key.
-class MtKeyedQueue[K, P](reverse: Boolean = false) extends _Collection[(K, P)], _Keyed[K], _Sorted[P], _Changeable, _Unordered {
+class MtKeyedQueue[K, P](reverse: Bool = false) extends _Collection[(K, P)], _Keyed[K], _Sorted[P], _Changeable, _Unordered {
   private vl _table = _newTable[K, P](0)
   private mt _heap = _room[Int](0)
   private mt _places = _room[Int](0)
 
   fn size: Int = _table._keys.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn _fresh: Array[(K, P)] = Array.tabulate(size) { i => (_get(_table._keys, i), _get(_table._values, i)) }
   fn _write(name: String): Unit = _writeEntries(_table, name)
   // Whether it is the same queue, as for objects of other classes.
-  fn ==(other: MtKeyedQueue[K, P]): Boolean = _table == other._table
+  fn ==(other: MtKeyedQueue[K, P]): Bool = _table == other._table
   fn _hash: Int = _hash(_table)
 
   fn [](key: K): P = _valueOf(_table, key)
   fn get(key: K): P+ = _valueIn(_table, key)
-  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn contains(key: K): Bool = _table._find(key) >= 0
 
   fn []=(key: K, priority: P): Unit = {
     vl index = _table._find(key)
@@ -135,4 +135,4 @@ class MtKeyedQueue[K, P](reverse: Boolean = false) extends _Collection[(K, P)], 
   }
 }
 
-private fn _keyedQueueBefore[P](a: P, b: P, reverse: Boolean): Boolean = if (reverse) _less(b, a) else _less(a, b)
+private fn _keyedQueueBefore[P](a: P, b: P, reverse: Bool): Bool = if (reverse) _less(b, a) else _less(a, b)

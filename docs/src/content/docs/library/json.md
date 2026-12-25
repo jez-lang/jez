@@ -62,7 +62,7 @@ fn main(): Unit = {
 
 | Type | In JSON |
 | --- | --- |
-| Numbers, `Boolean` | A number, `true` or `false` |
+| Numbers, `Bool` | A number, `true` or `false` |
 | `String`, `Char` | A text |
 | `Bytes` | A text in Base64 |
 | [`Decimal`](/jez/library/decimal/) | A number with all of its digits: `0.10` |
@@ -186,7 +186,7 @@ Err([0][0]: nested more than 2 deep (line 1, column 3))
 | Case | What it holds |
 | --- | --- |
 | `Null` | `null` |
-| `Bool(value)` | A `Boolean` |
+| `Bool(value)` | A `Bool` |
 | `Whole(value)` | A whole number that fits in a `Long` |
 | `Decimal(value)` | A `Double` |
 | `Number(digits)` | A number that neither of them can hold exactly, as a `String` |

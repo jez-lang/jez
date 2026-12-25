@@ -11,7 +11,7 @@ class CsvSuite extends WorkerChecks:
     """import jez.io.File
       |import jez.time.*
       |enum Kind { case Tea, Pot }
-      |record Row(id: Int, name: String, price: Double, day: Date, at: DateTime, moment: Instant+, kind: Kind, isNew: Boolean, note: String+)
+      |record Row(id: Int, name: String, price: Double, day: Date, at: DateTime, moment: Instant+, kind: Kind, isNew: Bool, note: String+)
       |fn show[T](result: Result[Dataset[T], Error]): Unit = result match {
       |  case Ok(rows)   => print(rows.size)
       |  case Err(error) => print(error.message.replace("FOLDER/", ""))

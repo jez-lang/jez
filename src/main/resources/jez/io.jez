@@ -41,9 +41,9 @@ private record FileError(message: String) extends Error
 
 // Reads a file and keeps it for '_file_text' or '_file_bytes'. This and the
 // functions that write return an empty string, or what went wrong.
-private fn _file_read(path: String, isText: Boolean): String = _native
+private fn _file_read(path: String, isText: Bool): String = _native
 private fn _file_size(): Int = _native
 private fn _file_bytes(to: Array[Byte]): Unit = _native
 private fn _file_text(): String = _native
-private fn _file_write(path: String, text: String, adds: Boolean): String = _native
-private fn _file_write_bytes(path: String, bytes: Array[Byte], adds: Boolean): String = _native
+private fn _file_write(path: String, text: String, adds: Bool): String = _native
+private fn _file_write_bytes(path: String, bytes: Array[Byte], adds: Bool): String = _native

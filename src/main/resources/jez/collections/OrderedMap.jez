@@ -9,7 +9,7 @@ record OrderedMap[K, V](
 ) extends _Collection[(K, V)], _Keyed[K] {
   fn size: Int = _table._keys.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn _fresh: Array[(K, V)] = {
     mt result = _room[(K, V)](size)
     for (slot : _slots) slot match {
@@ -31,7 +31,7 @@ record OrderedMap[K, V](
     else _get(_slots, _get(_table._values, index)).map(_[1])
   }
 
-  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn contains(key: K): Bool = _table._find(key) >= 0
   fn keys: OrderedSet[K] = OrderedSet.from(_fresh.map(_[0]))
   fn values: Vector[V] = Vector(for (pair : _fresh) yield pair[1])
   fn toMap: Map[K, V] = _mapOf(_fresh)
@@ -94,13 +94,13 @@ record OrderedMap[K, V](
     result
   }
 
-  fn filter(f: ((K, V)) => Boolean): OrderedMap[K, V] = {
+  fn filter(f: ((K, V)) => Bool): OrderedMap[K, V] = {
     mt result = OrderedMap[K, V]()
     for (pair : this) if (f(pair)) result = result.append(pair)
     result
   }
 
-  fn partition(f: ((K, V)) => Boolean): (OrderedMap[K, V], OrderedMap[K, V]) = {
+  fn partition(f: ((K, V)) => Bool): (OrderedMap[K, V], OrderedMap[K, V]) = {
     mt fitting = OrderedMap[K, V]()
     mt others = OrderedMap[K, V]()
     for (pair : this) if (f(pair)) fitting = fitting.append(pair) else others = others.append(pair)

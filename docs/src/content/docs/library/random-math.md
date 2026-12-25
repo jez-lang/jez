@@ -188,7 +188,7 @@ Both have the same functions:
 | `int(1 to 6)` | One number of a range |
 | `long()` | Any `Long` |
 | `double()`, `double(5, 10)` | A `Double` from 0 or the first number, and less than 1 or the second one |
-| `boolean()`, `boolean(0.9)` | `true` with a chance of one half, or with the given one |
+| `bool()`, `bool(0.9)` | `true` with a chance of one half, or with the given one |
 | `normal()`, `normal(100, 15)` | A normally distributed `Double`. Without arguments, the mean is 0 and the standard deviation is 1. |
 | `pick(xs)` | One element of a collection |
 | `shuffled(xs)` | A `Vector` with all elements in a random order |

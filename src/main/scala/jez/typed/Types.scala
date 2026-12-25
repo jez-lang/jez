@@ -71,7 +71,7 @@ object Type:
   case object Long extends Basic("Long")
   case object Float extends Basic("Float")
   case object Double extends Basic("Double")
-  case object Boolean extends Basic("Boolean")
+  case object Bool extends Basic("Bool")
   case object Unit extends Basic("Unit")
   case object Char extends Basic("Char")
   case object String extends Basic("String")

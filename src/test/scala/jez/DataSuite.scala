@@ -11,7 +11,7 @@ class DataSuite extends ProgramChecks:
       |  fn -(other: Point): Point = this + -other
       |  fn -(): Point = Point(-x, -y)
       |  fn *(by: Double): Point = copy(x = x * by, y = this.y * by)
-      |  fn <(other: Point): Boolean = norm < other.norm
+      |  fn <(other: Point): Bool = norm < other.norm
       |  fn [](i: Int): Double = if (i == 0) x else y
       |  fn norm: Double = this dot this
       |  infix fn dot(other: Point): Double = x * other.x + y * other.y
@@ -103,7 +103,7 @@ class DataSuite extends ProgramChecks:
 
   testProgram(
     "a type can define its own ==, which also counts inside other data",
-    """record Name(id: Int, note: Int) { fn ==(other: Name): Boolean = id == other.id }
+    """record Name(id: Int, note: Int) { fn ==(other: Name): Bool = id == other.id }
       |record Box(name: Name)
       |fn main(): Unit = {
       |  print(Name(1, 2) == Name(1, 3))
@@ -119,7 +119,7 @@ class DataSuite extends ProgramChecks:
       |enum Shape {
       |  case Circle(r: Double)
       |  case Rect(w: Double, h: Double)
-      |  case Mixed(a: Int, b: Double, c: Boolean, d: Color)
+      |  case Mixed(a: Int, b: Double, c: Bool, d: Color)
       |  case Empty
       |}
       |fn area(s: Shape): Double = s match {
@@ -234,7 +234,7 @@ class DataSuite extends ProgramChecks:
     "every way to use data frees it",
     generic + tree +
       """record Big(a: Tree, b: Tree, c: Opt[Tree], d: Pair[Long, Long], e: Pair[Long, Long], f: Double, g: Double)
-        |fn drop(t: Tree, use: Boolean): Int = if (use) t.sum else 0
+        |fn drop(t: Tree, use: Bool): Int = if (use) t.sum else 0
         |fn one(): Tree = Tree.Leaf.add(1)
         |fn loop(t: Tree, n: Int): Tree = if (n == 0) t else loop(t.add(n), n - 1)
         |fn pick(big: Big, n: Int): Tree = n match {
@@ -281,8 +281,8 @@ class DataSuite extends ProgramChecks:
     generic + tree +
       """fn grow(t: Tree, n: Int): Tree = if (n == 0) t else grow(if (n % 1000 == 0) t.add(n % 7) else t, n - 1)
         |fn read(t: Tree, n: Int): Int = if (n == 0) t.sum else read(Tree.Node(Tree.Leaf, n, Tree.Leaf), n - 1)
-        |fn even(t: Tree, n: Int): Boolean = if (n == 0) t == Tree.Leaf else odd(Tree.Node(Tree.Leaf, n, Tree.Leaf), n - 1)
-        |fn odd(t: Tree, n: Int): Boolean = if (n == 0) t == Tree.Leaf else even(Tree.Leaf, n - 1)
+        |fn even(t: Tree, n: Int): Bool = if (n == 0) t == Tree.Leaf else odd(Tree.Node(Tree.Leaf, n, Tree.Leaf), n - 1)
+        |fn odd(t: Tree, n: Int): Bool = if (n == 0) t == Tree.Leaf else even(Tree.Leaf, n - 1)
         |fn main(): Unit = {
         |  print(grow(Tree.Leaf, 1000000).sum)
         |  print(read(Tree.Leaf, 1000000))
@@ -367,7 +367,7 @@ class DataSuite extends ProgramChecks:
       |record Circle(r: Int)
       |enum Shape { case Circle(shape: Circle); case Many(first: Shape, second: Opt[Shape] = None); case Empty }
       |fn find(n: Int): Opt[Int] = if (n > 0) Some(n) else None
-      |fn same[T](a: T, b: T): Boolean = a == b
+      |fn same[T](a: T, b: T): Bool = a == b
       |fn radius(s: Shape): Int = s match {
       |  case Circle(Circle(r))               => r
       |  case Many(first, Some(Circle(c)))    => radius(first) + c.r

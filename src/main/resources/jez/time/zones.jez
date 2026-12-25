@@ -62,7 +62,7 @@ private fn _instant(seconds: Long, nanos: Long): Instant = {
 record Zone(name: String, _file: Int, _offset: Int) {
   // How far clocks are ahead of UTC.
   fn offset(at: Instant): Duration = Duration(_offsetAt(at._seconds).toLong, 0)
-  fn isSummerTime(at: Instant): Boolean = _file >= 0 && _zone_is_summer(_file, at._seconds)
+  fn isSummerTime(at: Instant): Bool = _file >= 0 && _zone_is_summer(_file, at._seconds)
 
   // When clocks are turned next, if that is known.
   fn nextChange(after: Instant): Instant+ =
@@ -188,7 +188,7 @@ private fn _momentsOf(local: Long, zone: Zone): _Moments =
   }
 
 // Of two moments, 'preferred' chooses the one with this offset.
-fn _zonedAt(at: DateTime, zone: Zone, preferred: Int, later: Boolean): Zoned = {
+fn _zonedAt(at: DateTime, zone: Zone, preferred: Int, later: Bool): Zoned = {
   vl found = _momentsOf(at._local, zone)
   vl isLast = later || found.count > 1 && at._local - found.last == preferred.toLong
   _instant(if (isLast) found.last else found.first, at.time.nanosecond.toLong).in(zone)
@@ -221,5 +221,5 @@ private fn _zone_system(): String = _native
 private fn _zone_start(zone: Int, seconds: Long): Long = _native
 private fn _zone_end(zone: Int, seconds: Long): Long = _native
 private fn _zone_offset(zone: Int, seconds: Long): Int = _native
-private fn _zone_is_summer(zone: Int, seconds: Long): Boolean = _native
+private fn _zone_is_summer(zone: Int, seconds: Long): Bool = _native
 private fn _zone_letters(zone: Int, seconds: Long): String = _native

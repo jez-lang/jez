@@ -459,7 +459,7 @@ class ParserSuite extends munit.FunSuite:
   testError("class A extends B«(»1)", "only traits can be extended, and they take no arguments")
   testError("class A {\n object {}\n «object» {}\n}", "a type can have only one companion 'object'")
   testError("«object» {}", "an 'object' needs a name here, because it is not inside a type")
-  testError("record A(x: Int) {\n fn «!=»(a: A): Boolean = true\n}", "'!=' can't be defined, because it follows from '=='")
+  testError("record A(x: Int) {\n fn «!=»(a: A): Bool = true\n}", "'!=' can't be defined, because it follows from '=='")
   testError("record A(x: Int) {\n fn «::»(a: A): A = a\n}", "'::' can't be defined")
   testError("«case» class A(x: Int)", "jez has no 'case class'. Use 'record'")
   testError("«val» x = 1", "jez has no 'val'. Use 'vl'")

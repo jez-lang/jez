@@ -2,7 +2,7 @@
 
 enum Json {
   case Null
-  case Bool(value: Boolean)
+  case Bool(value: Bool)
   case Whole(value: Long)
   case Decimal(value: Double)
   case Number(digits: String)
@@ -13,7 +13,7 @@ enum Json {
   case Missing(path: String)
 
   object {
-    fn parse(text: String, lastWins: Boolean = false, limits: JsonLimits = JsonLimits()): Result[Json, JsonError] = {
+    fn parse(text: String, lastWins: Bool = false, limits: JsonLimits = JsonLimits()): Result[Json, JsonError] = {
       _tooLong(text, limits) match {
         case Some(error) => Err(error)
         case None => {
@@ -31,8 +31,8 @@ enum Json {
     // Reads a value of any type that has a form in JSON. An unknown field is a mistake if 'strict' is true.
     fn read[T: _Readable](
       text: String,
-      strict: Boolean = false,
-      lastWins: Boolean = false,
+      strict: Bool = false,
+      lastWins: Bool = false,
       limits: JsonLimits = JsonLimits()
     ): Result[T, JsonError] = _readAll[T](text, strict, lastWins, limits)
 
@@ -41,11 +41,11 @@ enum Json {
   }
 
   // The same as 'Json.read' for a value that has been parsed already.
-  fn as[T: _Readable](strict: Boolean = false): Result[T, JsonError] = _asAt[T](this, strict, () => "")
+  fn as[T: _Readable](strict: Bool = false): Result[T, JsonError] = _asAt[T](this, strict, () => "")
 
   // All elements of a list, or all values of an object, and those that a function wants.
   fn each: JsonPlaces = JsonPlaces(this, JsonPath(_only(_Step.Each)))
-  fn where[T: _Readable](test: T => Boolean): JsonPlaces = JsonPlaces(this, JsonPath(_only(_stepWhere[T](test))))
+  fn where[T: _Readable](test: T => Bool): JsonPlaces = JsonPlaces(this, JsonPath(_only(_stepWhere[T](test))))
 
   // The values of all keys with this name, at any depth.
   fn find(name: String): Vector[Json] = {
@@ -95,7 +95,7 @@ enum Json {
     _json_done()
   }
 
-  fn _isMissing: Boolean = this match {
+  fn _isMissing: Bool = this match {
     case Missing(_) => true
     case _          => false
   }
@@ -214,16 +214,16 @@ private fn _readObject(r: Array[Byte], seen: Array[String]): Json = {
 }
 
 fn _json_size(): Int = _native
-fn _json_open(r: Array[Byte], text: String, depth: Int, strict: Boolean, lastWins: Boolean): Unit = _native
+fn _json_open(r: Array[Byte], text: String, depth: Int, strict: Bool, lastWins: Bool): Unit = _native
 fn _json_peek(r: Array[Byte]): Int = _native
-fn _json_begin(r: Array[Byte], opening: Int): Boolean = _native
-fn _json_item(r: Array[Byte]): Boolean = _native
+fn _json_begin(r: Array[Byte], opening: Int): Bool = _native
+fn _json_item(r: Array[Byte]): Bool = _native
 fn _json_field(r: Array[Byte], names: String, expected: Int): Int = _native
-fn _json_has_key(r: Array[Byte]): Boolean = _native
+fn _json_has_key(r: Array[Byte]): Bool = _native
 fn _json_key(r: Array[Byte]): String = _native
 fn _json_shared_key(r: Array[Byte], seen: Array[String]): String = _native
-fn _json_null(r: Array[Byte]): Boolean = _native
-fn _json_boolean(r: Array[Byte]): Boolean = _native
+fn _json_null(r: Array[Byte]): Bool = _native
+fn _json_boolean(r: Array[Byte]): Bool = _native
 fn _json_text(r: Array[Byte]): String = _native
 fn _json_whole(r: Array[Byte], bits: Int): Long = _native
 fn _json_decimal(r: Array[Byte]): Double = _native
@@ -235,8 +235,8 @@ fn _json_last_decimal(r: Array[Byte]): Double = _native
 fn _json_last_digits(r: Array[Byte]): String = _native
 fn _json_skip(r: Array[Byte]): Unit = _native
 fn _json_fail(r: Array[Byte], reason: String): Unit = _native
-fn _json_finish(r: Array[Byte]): Boolean = _native
-fn _json_failed(r: Array[Byte]): Boolean = _native
+fn _json_finish(r: Array[Byte]): Bool = _native
+fn _json_failed(r: Array[Byte]): Bool = _native
 fn _json_reason(r: Array[Byte]): String = _native
 fn _json_path(r: Array[Byte]): String = _native
 fn _json_line(r: Array[Byte]): Int = _native
@@ -249,15 +249,15 @@ fn _json_put_single(value: Float): Unit = _native
 fn _json_pretty(text: String): String = _native
 
 fn _json_key_hash(r: Array[Byte]): Int = _native
-fn _json_put_member(key: String, comma: Boolean): Unit = _native
+fn _json_put_member(key: String, comma: Bool): Unit = _native
 fn _json_start(): Unit = _native
 fn _json_start_special(): Unit = _native
-fn _json_is_exact(): Boolean = _native
+fn _json_is_exact(): Bool = _native
 fn _json_allow_special(r: Array[Byte]): Unit = _native
 fn _json_place(r: Array[Byte]): Int = _native
 fn _json_allow_lenient(r: Array[Byte]): Unit = _native
-fn _json_is_lenient(r: Array[Byte]): Boolean = _native
-fn _json_length(text: String, isPeriod: Boolean): String = _native
+fn _json_is_lenient(r: Array[Byte]): Bool = _native
+fn _json_length(text: String, isPeriod: Bool): String = _native
 fn _json_done(): String = _native
 fn _json_item_capacity(items: Array[Json]): Int = _native
 fn _json_field_capacity(fields: Array[(String, Json)]): Int = _native

@@ -31,7 +31,7 @@ The last expression of the body is the result. There is no early `return`.
 ## Defaults and named arguments
 
 ```jez
-fn connect(host: String, port: Int = 80, secure: Boolean = false): Unit =
+fn connect(host: String, port: Int = 80, secure: Bool = false): Unit =
   print("$host:$port, secure: $secure")
 
 fn main(): Unit = {
@@ -219,7 +219,7 @@ The last field of a record can have a `*` too. `*` after an argument also works 
 An argument for a parameter with `=>` is evaluated only when the function uses it, and again each time:
 
 ```jez
-fn unless(condition: Boolean, body: => Unit): Unit = if (condition) () else body
+fn unless(condition: Bool, body: => Unit): Unit = if (condition) () else body
 
 fn main(): Unit = {
   unless(true, print("never"))

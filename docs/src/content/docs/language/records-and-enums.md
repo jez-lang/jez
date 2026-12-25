@@ -56,7 +56,7 @@ record Vec(x: Int, y: Int) {
   fn +(other: Vec): Vec = Vec(x + other.x, y + other.y)
   fn -(): Vec = Vec(-x, -y)
   fn [](i: Int): Int = if (i == 0) x else y
-  fn isZero: Boolean = x == 0 && y == 0
+  fn isZero: Bool = x == 0 && y == 0
 }
 
 fn main(): Unit = {
@@ -212,7 +212,7 @@ record User(@name("mail") email: String, mail: String)
 
 ## Match
 
-A pattern can be a number, a string, a character, a `Boolean`, or a record or enum case taken apart. `|` joins patterns, `if` adds a condition and `_` fits everything.
+A pattern can be a number, a string, a character, a `Bool`, or a record or enum case taken apart. `|` joins patterns, `if` adds a condition and `_` fits everything.
 
 ```jez
 fn describe(n: Int): String = n match {
@@ -237,7 +237,7 @@ A missing case is an error:
 ```jez
 enum Light { case Red, Yellow, Green }
 
-fn canGo(light: Light): Boolean = light match {
+fn canGo(light: Light): Bool = light match {
   case Red   => false
   case Green => true
 }
@@ -246,9 +246,9 @@ fn main(): Unit = print(canGo(Green))
 ```
 
 ```text title="Compiler error"
-test.jez:3:35: this 'match' has no case for Light.Yellow
-fn canGo(light: Light): Boolean = light match {
-                                  ^
+test.jez:3:32: this 'match' has no case for Light.Yellow
+fn canGo(light: Light): Bool = light match {
+                               ^
 ```
 
 A case that can never be reached is an error too.

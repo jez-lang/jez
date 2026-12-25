@@ -70,7 +70,7 @@ fn main(): Unit = {
     "trait Greeter {\n  fn name(): String\n  fn greet(): String = \"Hi ${name()}\"\n}",
     "class Robot extends Greeter {\n  override fn greet(): String = \"Beep\"\n}",
     "type UserId = Int",
-    "record Version(n: Int) { fn <(other: Version): Boolean = n < other.n }",
+    "record Version(n: Int) { fn <(other: Version): Bool = n < other.n }",
     "record Box[out T](value: T)",
     "trait Printer[in T] { fn show(value: T): String }",
     "fn parsePort(text: String): Result[Int, ParseError] = Ok(80)",

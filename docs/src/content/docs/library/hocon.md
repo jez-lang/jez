@@ -104,7 +104,7 @@ HOCON makes no strict difference between a text and a number, so a field takes w
 | --- | --- |
 | `String` | Also numbers and `true`, as they were written. `version = 1.10` stays `1.10`. |
 | Numbers | Also in quotes, such as a port from a variable of the system |
-| `Boolean` | `true`, `yes`, `on`, `false`, `no`, `off` |
+| `Bool` | `true`, `yes`, `on`, `false`, `no`, `off` |
 | Whole numbers | Also sizes in bytes: `10 B`, `5 kB` and `5 MB` with steps of 1000, `5 KiB`, `5 MiB`, `5k` and `5M` with steps of 1024 |
 | `Duration` | `500 ms`, `10s`, `5 minutes`, `1.5 hours`, `2d`, also `ns` and `us`. A number without a unit is in milliseconds. |
 | `Period` | `3 days`, `2w`, `6 months`, `1y`. A number without a unit is in days. |

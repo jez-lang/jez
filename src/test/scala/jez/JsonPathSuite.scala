@@ -45,7 +45,7 @@ class JsonPathSuite extends ProgramChecks:
       |  print(json.orders[1:3].id)
       |  print(json["a b"].each.each)
       |  show(json.user.name.each.as[Int])
-      |  show(json["a b"].each[0].as[Boolean])
+      |  show(json["a b"].each[0].as[Bool])
       |  print(json.find("id"))
       |  vl user = json.user
       |  show(user.nick.as[String])
@@ -182,7 +182,7 @@ class JsonPathSuite extends ProgramChecks:
       finally Files.deleteIfExists(executable): Unit
     assertEquals(errors.linesIterator.filter(_.startsWith("test.jez")).toList, List(
       "test.jez:5:3: 'json' can't be changed. Only an 'mt' can",
-      "test.jez:6:14: the index of a Json is a String or an Int, not Boolean",
+      "test.jez:6:14: the index of a Json is a String or an Int, not Bool",
       "test.jez:7:9: Json has no method 'foo'",
       "test.jez:8:18: a path has only keys, '[...]', 'each' and 'where', as in '_.user.tags[0]'",
       "test.jez:9:18: a path has only keys, '[...]', 'each' and 'where', as in '_.user.tags[0]'",

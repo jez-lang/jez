@@ -29,7 +29,7 @@ class ImportSuite extends ProgramChecks:
 
   private val order = "shop/orders/Order.jez" ->
     """record Order(id: Int, total: Double) {
-      |  fn isLarge: Boolean = total > limit()
+      |  fn isLarge: Bool = total > limit()
       |}
       |private fn limit(): Double = 100.0
       |enum State { case Open, Closed }
@@ -72,8 +72,8 @@ class ImportSuite extends ProgramChecks:
     "a/y.jez" -> "private record P(n: Int)\nprivate fn g(p: P): Int = p.n + 1"
   )("2")
 
-  testFiles("files can refer to each other in a circle", "fn isEven(n: Int): Boolean = if (n == 0) true else isOdd(n - 1)\nfn main(): Unit = print(isEven(7))")(
-    "x.jez" -> "fn isOdd(n: Int): Boolean = if (n == 0) false else isEven(n - 1)"
+  testFiles("files can refer to each other in a circle", "fn isEven(n: Int): Bool = if (n == 0) true else isOdd(n - 1)\nfn main(): Unit = print(isEven(7))")(
+    "x.jez" -> "fn isOdd(n: Int): Bool = if (n == 0) false else isEven(n - 1)"
   )("false")
 
   testFiles("types can refer to each other in a circle", "import a.Node\nimport b.Edge\nfn main(): Unit = print(Node(1, List(Edge(Node(2, List())))))")(

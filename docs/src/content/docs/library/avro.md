@@ -114,7 +114,7 @@ Err(the message was written with an unknown schema, whose fingerprint is -458164
 | jez | Avro |
 | --- | --- |
 | `Byte`, `Short`, `Int` | `int` |
-| `Long`, `Float`, `Double`, `Boolean`, `String`, `Bytes` | The same |
+| `Long`, `Float`, `Double`, `Bool`, `String`, `Bytes` | The same |
 | `Decimal` with `@decimal(10, 2)` | `bytes` with `decimal` |
 | `Date` | `int` with `date` |
 | `Time` | `long` with `time-micros` |

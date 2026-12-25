@@ -65,7 +65,7 @@ class JsonExpertSuite extends WorkerChecks:
 
   test("schemas") {
     val setup =
-      """fn check(schema: String, json: String, formats: Boolean = false): String = JsonSchema.parse(schema, formats = formats) match {
+      """fn check(schema: String, json: String, formats: Bool = false): String = JsonSchema.parse(schema, formats = formats) match {
         |  case Err(error) => "wrong schema: ${error.message}"
         |  case Ok(made) => Json.parse(json) match {
         |    case Err(error) => error.message
@@ -252,7 +252,7 @@ class JsonExpertSuite extends WorkerChecks:
         |  reader.next()?
         |  reader.skip()?
         |  print(reader.next()?)
-        |  print(reader.read[Boolean]()?)
+        |  print(reader.read[Bool]()?)
         |  print(JsonReader.file("nothing.json").mapErr(_.message))
         |  print(JsonWriter.file("no/thing.json").mapErr(_.message))
         |  Ok(())
@@ -292,7 +292,7 @@ class JsonExpertSuite extends WorkerChecks:
         |  writer.end()
         |  writer.text
         |}
-        |fn sent(fails: Boolean): String = {
+        |fn sent(fails: Bool): String = {
         |  vl parts = Parts()
         |  vl writer = JsonWriter.to(text => {
         |    parts.all += text

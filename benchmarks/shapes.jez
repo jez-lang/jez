@@ -2,7 +2,7 @@
 trait Shape {
   fn area: Double
   fn move(by: Double): Unit
-  fn isLarge: Boolean = area > 50
+  fn isLarge: Bool = area > 50
 }
 
 class Circle(mt x: Double, vl r: Double) extends Shape {
@@ -18,7 +18,7 @@ class Square(mt x: Double, vl side: Double) extends Shape {
 class Rect(mt x: Double, mt w: Double, vl h: Double) extends Shape {
   fn area: Double = w * h
   fn move(by: Double): Unit = { x += by; w += by }
-  override fn isLarge: Boolean = w > 10
+  override fn isLarge: Bool = w > 10
 }
 
 class Dot(mt moves: Int) extends Shape {

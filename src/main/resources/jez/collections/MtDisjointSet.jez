@@ -9,10 +9,10 @@ class MtDisjointSet[T]() extends _Collection[T], _Keyed[T], _Changeable {
 
   fn size: Int = _table._keys.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn _toArray: Array[T] = _table._keys
   fn _fresh: Array[T] = _copy(_table._keys)
-  fn contains(value: T): Boolean = _table._find(value) >= 0
+  fn contains(value: T): Bool = _table._find(value) >= 0
   fn groupCount: Int = _groupCount
 
   private fn _disjointIndex(value: T): Int = {
@@ -43,7 +43,7 @@ class MtDisjointSet[T]() extends _Collection[T], _Keyed[T], _Changeable {
 
   fn add(value: T): Unit = { _disjointIndex(value); () }
 
-  fn union(a: T, b: T): Boolean = {
+  fn union(a: T, b: T): Bool = {
     vl first = _disjointRoot(_disjointIndex(a))
     vl second = _disjointRoot(_disjointIndex(b))
     if (first == second) false
@@ -58,7 +58,7 @@ class MtDisjointSet[T]() extends _Collection[T], _Keyed[T], _Changeable {
     }
   }
 
-  fn connected(a: T, b: T): Boolean = {
+  fn connected(a: T, b: T): Bool = {
     if (a == b) true
     else {
       vl first = _table._find(a)

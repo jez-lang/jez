@@ -137,7 +137,7 @@ class CollectionSuite extends ProgramChecks:
   testProgram(
     "keep a priority queue in order",
     """record Item(name: String, level: Int)
-      |fn different(range: Int, reverse: Boolean, steps: Int, growing: Int): Int = {
+      |fn different(range: Int, reverse: Bool, steps: Int, growing: Int): Int = {
       |  vl queue = MtPriorityQueue[Item](_.level, reverse = reverse)
       |  vl plain = MtPriorityQueue[Int](reverse = reverse)
       |  mt sorted = Vector[Int]()

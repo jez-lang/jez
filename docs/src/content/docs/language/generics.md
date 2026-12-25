@@ -12,7 +12,7 @@ record Pair[A, B](first: A, second: B) {
   fn swapped: Pair[B, A] = Pair(second, first)
 }
 
-fn choose[T](first: Boolean, a: T, b: T): T = if (first) a else b
+fn choose[T](first: Bool, a: T, b: T): T = if (first) a else b
 
 fn main(): Unit = {
   print(Pair(1, "one").swapped)

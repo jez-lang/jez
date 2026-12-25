@@ -5,7 +5,7 @@
 record RangeMap[T, V](_tree: _Tree[T, (T, V)] = _emptyTree[T, (T, V)]()) extends _Collection[(Span[T], V)], _Sorted[T] {
   fn size: Int = _tree._size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn _fresh: Array[(Span[T], V)] = _entriesOf(_tree, 0, size, (start, rest) => (Span(start, rest[0]), rest[1]))
 
   fn headOption: (Span[T], V)+ = _entryOrNone(_tree, 0).map((start, rest) => (Span(start, rest[0]), rest[1]))
@@ -31,7 +31,7 @@ record RangeMap[T, V](_tree: _Tree[T, (T, V)] = _emptyTree[T, (T, V)]()) extends
     case None                    => None
   }
 
-  fn contains(x: T): Boolean = spanAt(x).nonEmpty
+  fn contains(x: T): Bool = spanAt(x).nonEmpty
 
   // Where there are values.
   fn keys: RangeSet[T] = RangeSet.from(_fresh.map(_[0]))
@@ -56,12 +56,12 @@ record RangeMap[T, V](_tree: _Tree[T, (T, V)] = _emptyTree[T, (T, V)]()) extends
     RangeMap(tree)
   }
 
-  fn filter(f: ((Span[T], V)) => Boolean): RangeMap[T, V] = {
+  fn filter(f: ((Span[T], V)) => Bool): RangeMap[T, V] = {
     vl pairs = for (pair : _fresh if f(pair)) yield pair
     RangeMap.from(pairs)
   }
 
-  fn partition(f: ((Span[T], V)) => Boolean): (RangeMap[T, V], RangeMap[T, V]) = {
+  fn partition(f: ((Span[T], V)) => Bool): (RangeMap[T, V], RangeMap[T, V]) = {
     mt fitting = RangeMap[T, V]()
     mt others = RangeMap[T, V]()
     for (pair : this) if (f(pair)) fitting = fitting.append(pair) else others = others.append(pair)

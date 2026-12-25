@@ -219,10 +219,10 @@ fn _avroRows[T](
   path: String,
   schema: String,
   add: (Array[Byte], _Gathered[T]) => Unit,
-  inChunks: Boolean,
-  isTest: Boolean,
-  isSafe: Boolean,
-  next: Array[_Gathered[T]] => Boolean
+  inChunks: Bool,
+  isTest: Bool,
+  isSafe: Bool,
+  next: Array[_Gathered[T]] => Bool
 ): String = _readFiles(
   path,
   inChunks,
@@ -314,7 +314,7 @@ fn _avro_can_read(reader: String, writer: String): String = _native
 fn _avro_decode(bytes: Array[Byte], from: Int, writer: String, reader: String, numbers: Array[Long]): String = _native
 fn _avro_encode(json: String, schema: String, numbers: Array[Long]): String = _native
 fn _avro_start(bytes: Array[Byte], numbers: Array[Int]): String = _native
-fn _avro_split(bytes: Array[Byte], from: Int, isLast: Boolean, size: Int, ends: Array[Int]): Int = _native
+fn _avro_split(bytes: Array[Byte], from: Int, isLast: Bool, size: Int, ends: Array[Int]): Int = _native
 fn _avro_open_block(bytes: Array[Byte], from: Int, to: Int, start: Array[Int], numbers: Array[Long]): String = _native
 fn _avro_rows(numbers: Array[Long], writer: String, reader: String): String = _native
 fn _avro_close_block(numbers: Array[Long]): Unit = _native

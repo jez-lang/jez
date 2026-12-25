@@ -15,25 +15,25 @@ enum Yaml {
 
   object {
     // The one document of a text. An empty text is 'null'.
-    fn parse(text: String, strict: Boolean = false, lastWins: Boolean = false, limits: YamlLimits = YamlLimits()): Result[Json, JsonError] =
+    fn parse(text: String, strict: Bool = false, lastWins: Bool = false, limits: YamlLimits = YamlLimits()): Result[Json, JsonError] =
       _single[Json](text, strict, limits, open => _parsed(open, 0, lastWins))
 
     // Reads a value of any type that has a form in JSON. An unknown field or tag is a mistake if 'strict' is true.
     fn read[T: _Readable](
       text: String,
-      strict: Boolean = false,
-      lastWins: Boolean = false,
+      strict: Bool = false,
+      lastWins: Bool = false,
       limits: YamlLimits = YamlLimits()
     ): Result[T, JsonError] = _single[T](text, strict, limits, open => _readFrom[T](open, 0, strict, lastWins))
 
     // All documents of a text, which '---' separates.
-    fn parseAll(text: String, strict: Boolean = false, lastWins: Boolean = false, limits: YamlLimits = YamlLimits()): Result[Vector[Json], JsonError] =
+    fn parseAll(text: String, strict: Bool = false, lastWins: Bool = false, limits: YamlLimits = YamlLimits()): Result[Vector[Json], JsonError] =
       _several[Json](text, strict, limits, (open, i) => _parsed(open, i, lastWins))
 
     fn readAll[T: _Readable](
       text: String,
-      strict: Boolean = false,
-      lastWins: Boolean = false,
+      strict: Bool = false,
+      lastWins: Bool = false,
       limits: YamlLimits = YamlLimits()
     ): Result[Vector[T], JsonError] = _several[T](text, strict, limits, (open, i) => _readFrom[T](open, i, strict, lastWins))
   }
@@ -41,7 +41,7 @@ enum Yaml {
 
 extension[T: _Written] (value: T) {
   // The value as YAML. A field that is 'None' is left out, or written as 'null' with 'nulls = true'.
-  fn toYaml(nulls: Boolean = false): String = {
+  fn toYaml(nulls: Bool = false): String = {
     _json_start_special()
     _writeJson[T](value, nulls)
     _yaml_from_json(_json_done())
@@ -52,7 +52,7 @@ extension[T: _Written] (value: T) {
 
 // A text whose documents are JSON in the memory of C, until 'close'. The numbers are its address, a line, a column, and
 // how many documents there are.
-class _Open(text: String, limits: YamlLimits, strict: Boolean) {
+class _Open(text: String, limits: YamlLimits, strict: Bool) {
   vl numbers: Array[Long] = Array.fill(4, 0L)
   vl depth: Int = limits.depth
   vl problem: JsonError+ = {
@@ -76,7 +76,7 @@ class _Open(text: String, limits: YamlLimits, strict: Boolean) {
   }
 }
 
-fn _single[T](text: String, strict: Boolean, limits: YamlLimits, read: _Open => Result[T, JsonError]): Result[T, JsonError] = {
+fn _single[T](text: String, strict: Bool, limits: YamlLimits, read: _Open => Result[T, JsonError]): Result[T, JsonError] = {
   vl open = _Open(text, limits, strict)
   vl result = open.problem match {
     case Some(error) => Err(error)
@@ -88,7 +88,7 @@ fn _single[T](text: String, strict: Boolean, limits: YamlLimits, read: _Open => 
   result
 }
 
-fn _several[T](text: String, strict: Boolean, limits: YamlLimits, read: (_Open, Int) => Result[T, JsonError]): Result[Vector[T], JsonError] = {
+fn _several[T](text: String, strict: Bool, limits: YamlLimits, read: (_Open, Int) => Result[T, JsonError]): Result[Vector[T], JsonError] = {
   vl open = _Open(text, limits, strict)
   vl result = open.problem match {
     case Some(error) => Err(error)
@@ -113,7 +113,7 @@ fn _several[T](text: String, strict: Boolean, limits: YamlLimits, read: (_Open, 
   result
 }
 
-fn _parsed(open: _Open, document: Int, lastWins: Boolean): Result[Json, JsonError] =
+fn _parsed(open: _Open, document: Int, lastWins: Bool): Result[Json, JsonError] =
   if (open.count == 0) Ok(Json.Null)
   else {
     vl json = open.json(document)
@@ -126,7 +126,7 @@ fn _parsed(open: _Open, document: Int, lastWins: Boolean): Result[Json, JsonErro
     result
   }
 
-fn _readFrom[T](open: _Open, document: Int, strict: Boolean, lastWins: Boolean): Result[T, JsonError] = {
+fn _readFrom[T](open: _Open, document: Int, strict: Bool, lastWins: Bool): Result[T, JsonError] = {
   vl isEmpty = open.count == 0
   vl json = if (isEmpty) "null" else open.json(document)
   vl reader = _fullBytes(_json_size())
@@ -153,7 +153,7 @@ record YamlDocument(_text: String, json: Json) {
 
   fn toString: String = _text
   fn _write(name: String): Unit = printch(_text)
-  fn as[T: _Readable](strict: Boolean = false): Result[T, JsonError] = json.as[T](strict)
+  fn as[T: _Readable](strict: Bool = false): Result[T, JsonError] = json.as[T](strict)
 
   // The same functions as in 'Json'.
   fn set[T: _Written](path: JsonPath, value: T): YamlDocument = {
@@ -215,7 +215,7 @@ record YamlDocument(_text: String, json: Json) {
   }
 }
 
-fn _putEach(document: YamlDocument, path: JsonPath, creates: Boolean, make: Json => Json): YamlDocument = {
+fn _putEach(document: YamlDocument, path: JsonPath, creates: Bool, make: Json => Json): YamlDocument = {
   vl places = _trails(document.json, path, creates)
   mt changed = document
   mt i = places.size - 1
@@ -236,7 +236,7 @@ fn _reach(json: Json, steps: Array[_Step]): Json = {
   place
 }
 
-fn _putAt(document: YamlDocument, steps: Array[_Step], creates: Boolean, make: Json => Json, path: JsonPath): YamlDocument = {
+fn _putAt(document: YamlDocument, steps: Array[_Step], creates: Bool, make: Json => Json, path: JsonPath): YamlDocument = {
   vl found = _reach(document.json, steps)
   vl made = make(found)
   if (!found._isMissing && _ownTextFrom(found) == _ownTextFrom(made)) document
@@ -254,7 +254,7 @@ fn _putAt(document: YamlDocument, steps: Array[_Step], creates: Boolean, make: J
   }
 }
 
-fn _hasParts(json: Json): Boolean = json match {
+fn _hasParts(json: Json): Bool = json match {
   case List(_) | Object(_) => true
   case _                   => false
 }
@@ -308,12 +308,12 @@ fn _checked(document: YamlDocument, path: JsonPath): YamlDocument = {
 }
 
 // A number can have another form in YAML.
-fn _sameNumbers(found: Json, wanted: Json): Boolean = Yaml.parse(wanted.toYaml(nulls = true), limits = YamlLimits(depth = 10000)) match {
+fn _sameNumbers(found: Json, wanted: Json): Bool = Yaml.parse(wanted.toYaml(nulls = true), limits = YamlLimits(depth = 10000)) match {
   case Ok(again) => _ownTextFrom(found) == _ownTextFrom(again)
   case Err(_)    => false
 }
 
-fn _yaml_open(text: String, depth: Int, aliasBytes: Long, strict: Boolean, numbers: Array[Long]): String = _native
+fn _yaml_open(text: String, depth: Int, aliasBytes: Long, strict: Bool, numbers: Array[Long]): String = _native
 fn _yaml_json(numbers: Array[Long], document: Int): String = _native
 fn _yaml_place(text: String, numbers: Array[Long], document: Int, at: Int): Unit = _native
 fn _yaml_close(numbers: Array[Long]): Unit = _native

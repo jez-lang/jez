@@ -1,4 +1,4 @@
-// Finds primes in an array of Booleans, and sorts numbers in an array.
+// Finds primes in an array of Bools, and sorts numbers in an array.
 fn primes(n: Int): Int = {
   vl isComposite = Array.fill(n + 1, false)
   mt count = 0

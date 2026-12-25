@@ -212,11 +212,11 @@ class GraphSuite extends ProgramChecks:
     val parts = graphs.grouped(25).toList
     val source =
       s"""import jez.graph.{Graph, Cycle, Path}
-         |${parts.zipWithIndex.map((some, i) => s"fn part$i: Vector[(Boolean, Vector[(Int, Int)])] = Vector(${some.mkString(", ")})").mkString("\n")}
+         |${parts.zipWithIndex.map((some, i) => s"fn part$i: Vector[(Bool, Vector[(Int, Int)])] = Vector(${some.mkString(", ")})").mkString("\n")}
          |fn cost(a: Int, b: Int): Int = (a + b) * 7 % 10
          |fn lengthOf(path: Vector[Int]): Int = path.size - 1
-         |fn isPath(g: Graph[Int], path: Vector[Int]): Boolean = (1 until path.size).forall(i => g.hasEdge(path[i - 1], path[i]))
-         |fn check(isDirected: Boolean, edges: Vector[(Int, Int)]): Unit = {
+         |fn isPath(g: Graph[Int], path: Vector[Int]): Bool = (1 until path.size).forall(i => g.hasEdge(path[i - 1], path[i]))
+         |fn check(isDirected: Bool, edges: Vector[(Int, Int)]): Unit = {
          |  vl g = if (isDirected) Graph.directed(edges) else Graph.undirected(edges)
          |  vl start = g.vertices.head
          |  vl end = g.vertices.last

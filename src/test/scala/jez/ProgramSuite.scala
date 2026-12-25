@@ -111,7 +111,7 @@ class ProgramSuite extends ProgramChecks:
 
   testProgram(
     "&& and || skip the right side when the left one decides",
-    """fn yes(x: Int): Boolean = { print(x); true }
+    """fn yes(x: Int): Bool = { print(x); true }
       |fn main(): Unit = {
       |  print(false && yes(1))
       |  print(true || yes(2))

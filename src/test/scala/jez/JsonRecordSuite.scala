@@ -58,10 +58,10 @@ class JsonRecordSuite extends ProgramChecks:
       |import jez.collections.*
       |enum Level { case Low, High }
       |record All(
-      |  a: Byte, b: Short, c: Int, d: Long, e: Float, f: Double, g: Boolean, h: Char, i: String,
+      |  a: Byte, b: Short, c: Int, d: Long, e: Float, f: Double, g: Bool, h: Char, i: String,
       |  j: Array[Int], k: MtVector[Int], l: MtList[Int], m: Set[Int], n: MtSet[Int], o: SortedSet[Int],
       |  p: MtMap[Int, String], q: SortedMap[Char, Int], r: OrderedMap[Level, Int], s: OrderedSet[String],
-      |  t: Date, u: Time, v: Duration, w: Period, x: Instant, y: Zoned, z: Bytes, aa: Json, ab: (Int, String, Boolean+),
+      |  t: Date, u: Time, v: Duration, w: Period, x: Instant, y: Zoned, z: Bytes, aa: Json, ab: (Int, String, Bool+),
       |  ac: Map[Date, Vector[Level]], ad: Int++, ae: MtDeque[Int]
       |)
       |record Box[T](value: T)
@@ -239,7 +239,7 @@ class JsonRecordSuite extends ProgramChecks:
       |  case Empty
       |}
       |enum Color { case Red, Green }
-      |record Item(id: Long, small: Byte, size: Float, name: String+, letter: Char, shape: Shape, color: Color, counts: Map[Int, Double], day: Date, more: Vector[(Int, Boolean+)], next: Vector[Item])
+      |record Item(id: Long, small: Byte, size: Float, name: String+, letter: Char, shape: Shape, color: Color, counts: Map[Int, Double], day: Date, more: Vector[(Int, Bool+)], next: Vector[Item])
       |
       |fn text(r: Random): String = {
       |  mt result = ""
@@ -247,13 +247,13 @@ class JsonRecordSuite extends ProgramChecks:
       |  result
       |}
       |fn shape(r: Random, depth: Int): Shape =
-      |  if (depth > 0 && r.boolean()) Shape.Group(text(r), (0 until r.int(0 until 4)).toVector.map(_ => shape(r, depth - 1)))
-      |  else if (r.boolean()) Shape.Circle(r.normal() * r.pick(Vector(1e-200, 1.0, 1e25)))
+      |  if (depth > 0 && r.bool()) Shape.Group(text(r), (0 until r.int(0 until 4)).toVector.map(_ => shape(r, depth - 1)))
+      |  else if (r.bool()) Shape.Circle(r.normal() * r.pick(Vector(1e-200, 1.0, 1e25)))
       |  else Shape.Empty
       |fn item(r: Random, depth: Int): Item = Item(
-      |  r.long(), r.int(-128 to 127).toByte, r.normal().toFloat, if (r.boolean()) Some(text(r)) else None, r.pick(Vector('a', '"', '🐢')), shape(r, 3),
+      |  r.long(), r.int(-128 to 127).toByte, r.normal().toFloat, if (r.bool()) Some(text(r)) else None, r.pick(Vector('a', '"', '🐢')), shape(r, 3),
       |  r.pick(Vector(Color.Red, Color.Green)), (0 until r.int(0 until 5)).toVector.map(_ => (r.int(-1000 to 1000), r.double())).toMap,
-      |  Date(r.int(1 to 9999), r.int(1 to 12), r.int(1 to 28)), (0 until r.int(0 until 3)).toVector.map(i => (i, if (r.boolean()) Some(r.boolean()) else None)),
+      |  Date(r.int(1 to 9999), r.int(1 to 12), r.int(1 to 28)), (0 until r.int(0 until 3)).toVector.map(i => (i, if (r.bool()) Some(r.bool()) else None)),
       |  if (depth == 0) Vector() else (0 until r.int(0 until 3)).toVector.map(_ => item(r, depth - 1))
       |)
       |fn main(): Unit = {

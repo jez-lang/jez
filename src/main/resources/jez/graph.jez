@@ -10,14 +10,14 @@ import jez.collections.{MtDisjointSet, MtKeyedQueue}
 record Graph[V](_data: _GraphData[V]) extends _Collection[V], _Keyed[V] {
   fn size: Int = _data._size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn _toArray: Array[V] = _data._places._keys
   fn _fresh: Array[V] = _copy(_data._places._keys)
-  fn contains(vertex: V): Boolean = _data._places._find(vertex) >= 0
-  fn isDirected: Boolean = _data._isDirected
+  fn contains(vertex: V): Bool = _data._places._find(vertex) >= 0
+  fn isDirected: Bool = _data._isDirected
 
   // The order doesn't count.
-  fn ==(other: Graph[V]): Boolean =
+  fn ==(other: Graph[V]): Bool =
     isDirected == other.isDirected && size == other.size && _data._edges._keys.size == other._data._edges._keys.size &&
       forall(vertex => other.contains(vertex)) && edges.forall((from, to) => other.hasEdge(from, to))
   fn _hash: Int = {
@@ -48,7 +48,7 @@ record Graph[V](_data: _GraphData[V]) extends _Collection[V], _Keyed[V] {
 
   fn vertices: Vector[V] = Vector(_fresh)
   fn edges: Vector[(V, V)] = Vector(for (edge : _data._edges._keys) yield (_data._vertex(_fromOf(edge)), _data._vertex(_toOf(edge))))
-  fn hasEdge(from: V, to: V): Boolean = {
+  fn hasEdge(from: V, to: V): Bool = {
     vl first = _data._places._find(from)
     vl second = _data._places._find(to)
     first >= 0 && second >= 0 && _data._isConnected(first, second)
@@ -95,18 +95,18 @@ record Graph[V](_data: _GraphData[V]) extends _Collection[V], _Keyed[V] {
     _with(stays)
   }
 
-  fn filter(f: V => Boolean): Graph[V] = {
+  fn filter(f: V => Bool): Graph[V] = {
     vl stays = for (vertex : _fresh) yield f(vertex)
     _with(stays)
   }
 
-  fn partition(f: V => Boolean): (Graph[V], Graph[V]) = {
+  fn partition(f: V => Bool): (Graph[V], Graph[V]) = {
     vl stays = for (vertex : _fresh) yield f(vertex)
     vl others = for (one : stays) yield !one
     (_with(stays), _with(others))
   }
 
-  fn _with(stays: Array[Boolean]): Graph[V] = {
+  fn _with(stays: Array[Bool]): Graph[V] = {
     vl data = _emptyGraph[V](isDirected)
     vl places = Array.fill(size, -1)
     for (i : 0 until size) if (_get(stays, i)) _set(places, i, data._place(_data._vertex(i)))
@@ -320,7 +320,7 @@ record Path[V, C](vertices: Vector[V], cost: C)
 //
 // The methods that change it are only for one that nothing else refers to.
 private class _GraphData[V](
-  vl _isDirected: Boolean,
+  vl _isDirected: Bool,
   vl _places: _Table[V, Unit],
   vl _edges: _Table[Long, Unit],
   mt _next: Array[Array[Int]],
@@ -337,7 +337,7 @@ private class _GraphData[V](
     else size
   }
 
-  fn _isConnected(from: Int, to: Int): Boolean =
+  fn _isConnected(from: Int, to: Int): Bool =
     _edges._find(_edgeOf(from, to)) >= 0 || (!_isDirected && _edges._find(_edgeOf(to, from)) >= 0)
 
   fn _copied: _GraphData[V] = _GraphData(_isDirected, _places._copied, _edges._copied, _roomyCopy(_next), _roomyCopy(_previous))
@@ -374,12 +374,12 @@ private fn _edgeOf(from: Int, to: Int): Long = (from.toLong << 32) | to.toLong
 private fn _fromOf(edge: Long): Int = (edge >>> 32).toInt
 private fn _toOf(edge: Long): Int = (edge & 2147483647L).toInt
 
-private fn _emptyGraph[V](isDirected: Boolean): _GraphData[V] =
+private fn _emptyGraph[V](isDirected: Bool): _GraphData[V] =
   _GraphData(isDirected, _newTable[V, Unit](0), _newTable[Long, Unit](0), _room[Array[Int]](0), _room[Array[Int]](0))
 
 private fn _ownedGraph[V](data: _GraphData[V]): _GraphData[V] = if (_isOnly(data)) data else data._copied
 
-private fn _graphOf[V](edges: Array[(V, V)], isDirected: Boolean): _GraphData[V] = {
+private fn _graphOf[V](edges: Array[(V, V)], isDirected: Bool): _GraphData[V] = {
   vl data = _emptyGraph[V](isDirected)
   for ((from, to) : edges) data._connect(data._place(from), data._place(to))
   data

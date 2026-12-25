@@ -10,7 +10,7 @@ record IntervalIndex[K, T](
 ) extends _Collection[(K, Span[T])], _Keyed[K], _Sorted[T] {
   fn size: Int = _table._keys.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn _fresh: Array[(K, Span[T])] = {
     vl result = MtVector(_room[(K, Span[T])](size))
     _collectSpans(_top, _ => true, _ => true, result)
@@ -18,7 +18,7 @@ record IntervalIndex[K, T](
   }
 
   // The order of equal starts doesn't count.
-  fn ==(other: IntervalIndex[K, T]): Boolean = size == other.size && forall((key, span) => other.get(key) == Some(span))
+  fn ==(other: IntervalIndex[K, T]): Bool = size == other.size && forall((key, span) => other.get(key) == Some(span))
   fn _hash: Int = {
     mt result = size
     for (pair : this) result += _hash(pair)
@@ -27,7 +27,7 @@ record IntervalIndex[K, T](
 
   fn [](key: K): Span[T] = _valueOf(_table, key)[0]
   fn get(key: K): Span[T]+ = _valueIn(_table, key).map(_[0])
-  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn contains(key: K): Bool = _table._find(key) >= 0
   fn keys: Set[K] = _keySet(_table)
 
   // The keys whose spans contain something, with these spans.
@@ -73,12 +73,12 @@ record IntervalIndex[K, T](
     result
   }
 
-  fn filter(f: ((K, Span[T])) => Boolean): IntervalIndex[K, T] = {
+  fn filter(f: ((K, Span[T])) => Bool): IntervalIndex[K, T] = {
     vl pairs = for (pair : _fresh if f(pair)) yield pair
     IntervalIndex.from(pairs)
   }
 
-  fn partition(f: ((K, Span[T])) => Boolean): (IntervalIndex[K, T], IntervalIndex[K, T]) = {
+  fn partition(f: ((K, Span[T])) => Bool): (IntervalIndex[K, T], IntervalIndex[K, T]) = {
     mt fitting = IntervalIndex[K, T]()
     mt others = IntervalIndex[K, T]()
     for (pair : this) if (f(pair)) fitting = fitting.append(pair) else others = others.append(pair)
@@ -113,7 +113,7 @@ private class _SpanNode[K, T](vl _key: K, vl _span: Span[T], vl _number: Long, v
 
   fn _with(left: _SpanNode[K, T]+, right: _SpanNode[K, T]+): _SpanNode[K, T] = _SpanNode(_key, _span, _number, left, right)
 
-  fn _isBefore(start: T, number: Long): Boolean =
+  fn _isBefore(start: T, number: Long): Bool =
     _less(_span.start, start) || (!_less(start, _span.start) && _number < number)
 }
 
@@ -180,7 +180,7 @@ private fn _joinedSpans[K, T](first: _SpanNode[K, T]+, second: _SpanNode[K, T]+)
 
 // Collects the spans whose ends and starts fit, in order. If an end fits, so do
 // all later ones, and if a start fits, so do all earlier ones.
-private fn _collectSpans[K, T](tree: _SpanNode[K, T]+, endFits: T => Boolean, startFits: T => Boolean, result: MtVector[(K, Span[T])]): Unit =
+private fn _collectSpans[K, T](tree: _SpanNode[K, T]+, endFits: T => Bool, startFits: T => Bool, result: MtVector[(K, Span[T])]): Unit =
   tree match {
     case None => ()
     case Some(top) =>

@@ -75,7 +75,7 @@ class JsonSuite extends ProgramChecks:
   testProgram(
     "random values survive compact and pretty round trips",
     s"""import jez.json.*
-       |fn check(text: String): Result[Boolean, JsonError] = {
+       |fn check(text: String): Result[Bool, JsonError] = {
        |  vl value = Json.parse(text)?
        |  vl compact = Json.parse(value.toJson())?
        |  vl pretty = Json.parse(value.toJson(pretty = true))?

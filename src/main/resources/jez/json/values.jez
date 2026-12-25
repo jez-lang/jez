@@ -1,6 +1,6 @@
 // The package 'jez.json': comparing values, whatever form their numbers and the order of their keys have.
 
-fn _isNumber(json: Json): Boolean = json match {
+fn _isNumber(json: Json): Bool = json match {
   case Whole(_) | Decimal(_) | Number(_) => true
   case _ => false
 }
@@ -19,19 +19,19 @@ fn _compareNumbers(a: Json, b: Json): Int = (a, b) match {
   case _ => _json_compare(_numberText(a), _numberText(b))
 }
 
-fn _isWholeNumber(json: Json): Boolean = json match {
+fn _isWholeNumber(json: Json): Bool = json match {
   case Whole(_) => true
   case Decimal(_) | Number(_) => _json_is_whole(_numberText(json))
   case _ => false
 }
 
-fn _isMultiple(number: Json, of: Json): Boolean = (number, of) match {
+fn _isMultiple(number: Json, of: Json): Bool = (number, of) match {
   case (Json.Whole(x), Json.Whole(y)) if y != 0L && y != -1L => x % y == 0L
   case _ => _json_is_multiple(_numberText(number), _numberText(of))
 }
 
 // '1' and '1.0' are the same, and so are objects with the same keys in another order.
-fn _isSame(a: Json, b: Json): Boolean = (a, b) match {
+fn _isSame(a: Json, b: Json): Bool = (a, b) match {
   case (Json.Text(x), Json.Text(y)) => x == y
   case (Json.List(x), Json.List(y)) => {
     mt i = 0
@@ -157,7 +157,7 @@ fn _writeCanonical(json: Json): Unit = json match {
 }
 
 fn _json_compare(a: String, b: String): Int = _native
-fn _json_is_whole(number: String): Boolean = _native
-fn _json_is_multiple(number: String, of: String): Boolean = _native
+fn _json_is_whole(number: String): Bool = _native
+fn _json_is_multiple(number: String, of: String): Bool = _native
 fn _json_put_script_number(value: Double): Unit = _native
 fn _json_key_order(a: String, b: String): Int = _native

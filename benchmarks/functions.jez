@@ -13,7 +13,7 @@ enum Chain[T] {
     case End              => result.reversed(End)
   }
 
-  fn filtered(keep: T => Boolean, result: Chain[T]): Chain[T] = this match {
+  fn filtered(keep: T => Bool, result: Chain[T]): Chain[T] = this match {
     case Link(head, tail) => tail.filtered(keep, if (keep(head)) Link(head, result) else result)
     case End              => result.reversed(End)
   }

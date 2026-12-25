@@ -18,7 +18,7 @@ enum Hocon {
     // the files has this name.
     fn load[T: _Readable](
       path: String,
-      strict: Boolean = false,
+      strict: Bool = false,
       variables: Map[String, String] = _noKeys[String](),
       limits: HoconLimits = HoconLimits()
     ): Result[T, JsonError] = _opened("", path, 1 + 2 + 4, variables, limits, open => _readFrom[T](open, strict))
@@ -26,9 +26,9 @@ enum Hocon {
     // Reads a text. It can only include files from 'folder', and only see variables of the system with 'environment'.
     fn read[T: _Readable](
       text: String,
-      strict: Boolean = false,
+      strict: Bool = false,
       folder: String+ = None,
-      environment: Boolean = false,
+      environment: Bool = false,
       variables: Map[String, String] = _noKeys[String](),
       limits: HoconLimits = HoconLimits()
     ): Result[T, JsonError] = _opened(text, _fileIn(folder), _flagsOf(folder, environment), variables, limits, open => _readFrom[T](open, strict))
@@ -36,7 +36,7 @@ enum Hocon {
     fn parse(
       text: String,
       folder: String+ = None,
-      environment: Boolean = false,
+      environment: Bool = false,
       variables: Map[String, String] = _noKeys[String](),
       limits: HoconLimits = HoconLimits()
     ): Result[Json, JsonError] = _opened(text, _fileIn(folder), _flagsOf(folder, environment), variables, limits, open => _parsed(open))
@@ -45,7 +45,7 @@ enum Hocon {
 
 extension[T: _Written] (value: T) {
   // The value as HOCON. It has to be an object or a list.
-  fn toHocon(nulls: Boolean = false): String = {
+  fn toHocon(nulls: Bool = false): String = {
     _json_start()
     _writeJson[T](value, nulls)
     vl json = _json_done()
@@ -54,7 +54,7 @@ extension[T: _Written] (value: T) {
   }
 }
 
-fn _flagsOf(folder: String+, environment: Boolean): Int = (if (folder.isEmpty) 0 else 1) + (if (environment) 2 else 0)
+fn _flagsOf(folder: String+, environment: Bool): Int = (if (folder.isEmpty) 0 else 1) + (if (environment) 2 else 0)
 
 // A name in this folder, which files are searched next to.
 fn _fileIn(folder: String+): String = folder match {
@@ -99,7 +99,7 @@ fn _parsed(open: _Open): Result[Json, JsonError] = {
   result
 }
 
-fn _readFrom[T](open: _Open, strict: Boolean): Result[T, JsonError] = {
+fn _readFrom[T](open: _Open, strict: Bool): Result[T, JsonError] = {
   vl json = _hocon_json(open.numbers)
   vl reader = _fullBytes(_json_size())
   _json_open(reader, json, open.depth, strict, false)
@@ -127,7 +127,7 @@ record HoconDocument(_text: String) {
   fn _write(name: String): Unit = printch(_text)
 
   // Whether the text itself sets this place.
-  fn has(path: JsonPath): Boolean = _edited(this, path, 2, Json.Null)[1]
+  fn has(path: JsonPath): Bool = _edited(this, path, 2, Json.Null)[1]
 
   // Puts a value there, instead of all others for this place.
   fn set[T: _Written](path: JsonPath, value: T): HoconDocument = {
@@ -143,7 +143,7 @@ record HoconDocument(_text: String) {
     } else HoconDocument(_edited(this, path, 1, Json.Null)[0])
 }
 
-fn _edited(document: HoconDocument, path: JsonPath, work: Int, value: Json): (String, Boolean) = {
+fn _edited(document: HoconDocument, path: JsonPath, work: Int, value: Json): (String, Bool) = {
   vl names = path._steps.map(step => step match {
     case Key(name) => name
     case _         => ""
@@ -162,7 +162,7 @@ fn _edited(document: HoconDocument, path: JsonPath, work: Int, value: Json): (St
 }
 
 // Stops if something else in the text decides about this place. What the text can't tell doesn't count.
-fn _checked(document: HoconDocument, path: JsonPath, isRight: Json => Boolean): HoconDocument = {
+fn _checked(document: HoconDocument, path: JsonPath, isRight: Json => Bool): HoconDocument = {
   _opened(document._text, "", 8, _noKeys[String](), HoconLimits(depth = 10000, referenceBytes = 2147483647), open => _parsed(open)) match {
     case Ok(json) => {
       mt place = json

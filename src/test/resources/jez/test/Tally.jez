@@ -6,9 +6,9 @@ record Tally[T](_counts: Map[T, Int] = _noCounts[T]()) extends _Collection[(T, I
   fn _toArray: Array[(T, Int)] = _counts._toArray
   fn _hash: Int = _counts._hash
   fn size: Int = _counts.size
-  fn ==(other: Tally[T]): Boolean = _counts == other._counts
+  fn ==(other: Tally[T]): Bool = _counts == other._counts
   fn [](value: T): Int = _counts.get(value).getOrElse(0)
-  fn filter(f: ((T, Int)) => Boolean): Tally[T] = Tally(_counts.filter(f))
+  fn filter(f: ((T, Int)) => Bool): Tally[T] = Tally(_counts.filter(f))
 
   fn add(value: T, times: Int = 1): Tally[T] = {
     _checkTimes(times)

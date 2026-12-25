@@ -16,7 +16,7 @@ class ObjectSuite extends ProgramChecks:
       |    count
       |  }
       |  fn used: Int = calls
-      |  fn same(other: Counter): Boolean = other.calls == this.calls
+      |  fn same(other: Counter): Bool = other.calls == this.calls
       |  object { fn from(n: Int): Counter = Counter(n, 10) }
       |}
       |class Empty
@@ -82,7 +82,7 @@ class ObjectSuite extends ProgramChecks:
       |class Pair(mt a: Int, mt b: Int) {
       |  fn [](i: Int): Int = if (i == 0) a else b
       |  fn []=(i: Int, value: Int): Unit = if (i == 0) a = value else b = value
-      |  fn ==(other: Pair): Boolean = a == other.a && b == other.b
+      |  fn ==(other: Pair): Bool = a == other.a && b == other.b
       |}
       |class Node(vl id: Int, mt next: Chain[Node] = End)
       |fn index(): Int = { print("index"); 1 }
@@ -114,7 +114,7 @@ class ObjectSuite extends ProgramChecks:
       |  fn area(): Double
       |  fn scaled(by: Double = 2): Double = area() * by
       |  fn describe(): Unit = print("$id: ${scaled()} ${this.big}")
-      |  fn big: Boolean = area() > 10
+      |  fn big: Bool = area() > 10
       |  private fn secret(): Int = 7 + id
       |  fn reveal(other: Shape): Int = secret() + other.secret()
       |}
@@ -122,7 +122,7 @@ class ObjectSuite extends ProgramChecks:
       |class Square(mt side: Double) extends Shape {
       |  fn area(): Double = side * side
       |  fn id: Int = 2
-      |  override fn big: Boolean = side > 1
+      |  override fn big: Bool = side > 1
       |}
       |enum Fixed extends Shape {
       |  case Small, Large
@@ -190,8 +190,8 @@ class ObjectSuite extends ProgramChecks:
 
   testProgram(
     "generic traits and requirements",
-    """trait Same[in T] { fn same(other: T): Boolean; fn differs(other: T): Boolean = !same(other) }
-      |record Id(n: Int) extends Same[Id] { fn same(other: Id): Boolean = n == other.n }
+    """trait Same[in T] { fn same(other: T): Bool; fn differs(other: T): Bool = !same(other) }
+      |record Id(n: Int) extends Same[Id] { fn same(other: Id): Bool = n == other.n }
       |trait Source[out T] {
       |  fn next(): T
       |  fn map[U](f: T => U): Source[U] = Mapped(this, f)
@@ -199,7 +199,7 @@ class ObjectSuite extends ProgramChecks:
       |}
       |class Mapped[T, U](from: Source[T], f: T => U) extends Source[U] { fn next(): U = f(from.next()) }
       |class Numbers extends Source[Int] { private mt n = 0; fn next(): Int = { n += 1; n } }
-      |class Holder[T: Same](vl value: T) { fn has(x: T): Boolean = value.same(x) }
+      |class Holder[T: Same](vl value: T) { fn has(x: T): Bool = value.same(x) }
       |fn count[T: Same](a: T, b: T, c: T): Int = (if (a.same(b)) 1 else 0) + (if (a differs2 c) 0 else 1)
       |fn skipTwo[S: Source[Int]](s: S): Int = s.skip(2)
       |fn main(): Unit = {
@@ -303,7 +303,7 @@ class ObjectSuite extends ProgramChecks:
       |  fn each(f: Int => Unit): Unit = { left match { case Some(t) => t.each(f); case None => () }; f(key); right match { case Some(t) => t.each(f); case None => () } }
       |  fn cut(): Opt[Tree] = { vl l = left; left = None; l match { case Some(t) => { t.key += 1; l }; case None => right } }
       |}
-      |fn cond(b: Boolean, f: () => Thing, g: () => Thing): Thing = if (b) f() else g()
+      |fn cond(b: Bool, f: () => Thing, g: () => Thing): Thing = if (b) f() else g()
       |fn rec(o: Owner, n: Int): Int = if (n == 0) o.thing.n else { o.thing = Rec(n, chain(2)); rec(o, n - 1) }
       |fn main(): Unit = {
       |  vl o = Owner(Leaf(1), End)
@@ -348,7 +348,7 @@ class ObjectSuite extends ProgramChecks:
   testProgram(
     "less common forms",
     """enum Opt[T] { case Some(value: T); case None }
-      |trait Show[in T] { fn show(x: T): Int; infix fn plus(o: Int): Int = o + 1; fn <(o: Int): Boolean = o > 3; fn [](i: Int): Int = i }
+      |trait Show[in T] { fn show(x: T): Int; infix fn plus(o: Int): Int = o + 1; fn <(o: Int): Bool = o > 3; fn [](i: Int): Int = i }
       |class Ints(k: Int) extends Show[Int] { fn show(x: Int): Int = x * k }
       |record Two[A, B](a: Show[A], b: Show[B], x: A, y: B) extends Show[Int] { fn show(z: Int): Int = a.show(x) + b.show(y) + z }
       |trait Unused[T] { fn make(): T }
@@ -386,7 +386,7 @@ class ObjectSuite extends ProgramChecks:
       |  print(opt(opt(Opt.Some(3), x => Some(x + 1)), Opt.Some[Int](_)))
       |  vl make = g.make
       |  print(make() + make())
-      |  vl swapped = (a: Int, b: Boolean) => Two(Ints(1), Ints(1), a, 0)
+      |  vl swapped = (a: Int, b: Bool) => Two(Ints(1), Ints(1), a, 0)
       |  print(swapped(1, true).x)
       |  mt n = 0
       |  while ({ n += 1; vl t = () => n; t() < 5 }) ()
@@ -401,7 +401,7 @@ class ObjectSuite extends ProgramChecks:
   test("comparing or printing functions in generic code is reported") {
     def error(body: String): Either[String, Unit] =
       val folder = java.nio.file.Files.createTempDirectory("jez-test")
-      val source = s"fn same[T](a: T, b: T): Boolean = a == b\nfn show[T](a: T): Unit = print(a)\nfn f(x: Int): Int = x\nfn main(): Unit = { $body }"
+      val source = s"fn same[T](a: T, b: T): Bool = a == b\nfn show[T](a: T): Unit = print(a)\nfn f(x: Int): Int = x\nfn main(): Unit = { $body }"
       try Compiler().compile("test.jez", source, BuildMode.Release, folder.resolve("program"))
       finally java.nio.file.Files.delete(folder)
     assertEquals(error("print(same(f, f))"), Left("test.jez: 'same[Int => Int]' compares functions, which is not possible"))

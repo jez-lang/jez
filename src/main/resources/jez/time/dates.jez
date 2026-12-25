@@ -16,7 +16,7 @@ enum Weekday extends Ordered[Weekday] {
     case Weekday.Saturday  => 6
     case Weekday.Sunday    => 7
   }
-  fn isWeekend: Boolean = number > 5
+  fn isWeekend: Bool = number > 5
   fn compare(other: Weekday): Int = number - other.number
 }
 
@@ -68,7 +68,7 @@ record Date(year: Int, month: Int, day: Int) extends Ordered[Date] {
 
   fn weekday: Weekday = _weekday(_floorMod(_days.toLong + 3L, 7L).toInt + 1)
   fn dayOfYear: Int = _days - _daysOf(year, 1, 1) + 1
-  fn isLeapYear: Boolean = _isLeap(year)
+  fn isLeapYear: Bool = _isLeap(year)
   fn daysInMonth: Int = _monthSize(year, month)
 
   // Weeks start on Monday. The first one of a year has its first Thursday, so
@@ -120,7 +120,7 @@ record Date(year: Int, month: Int, day: Int) extends Ordered[Date] {
   }
 }
 
-private fn _isLeap(year: Int): Boolean = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+private fn _isLeap(year: Int): Bool = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 
 private fn _monthSize(year: Int, month: Int): Int =
   if (month == 2) (if (_isLeap(year)) 29 else 28)
@@ -267,7 +267,7 @@ record DateTime(date: Date, time: Time) extends Ordered[DateTime], _FromDateTime
   // The moment at which clocks in the zone show this. When they are turned
   // back, that happens twice. When they are turned forward, some times don't
   // exist, and move forward too.
-  fn in(zone: Zone, later: Boolean = false): Zoned = _zonedAt(this, zone, -1, later)
+  fn in(zone: Zone, later: Bool = false): Zoned = _zonedAt(this, zone, -1, later)
 
   // An error if there isn't exactly one such moment.
   fn inExactly(zone: Zone): Result[Zoned, Error] = _zonedExactly(this, zone)

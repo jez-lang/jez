@@ -75,7 +75,7 @@ enum _Selector {
   case Filter(test: _Test)
 }
 
-record _Segment(_isDeep: Boolean, _selectors: Vector[_Selector])
+record _Segment(_isDeep: Bool, _selectors: Vector[_Selector])
 
 enum _Test {
   case Or(tests: Vector[_Test])
@@ -84,7 +84,7 @@ enum _Test {
   case Exists(nodes: _Nodes)
   // -2: '<', -1: '<=', 0: '==', 1: '>=', 2: '>', 3: '!='
   case Compare(operator: Int, left: _Term, right: _Term)
-  case Matches(text: _Term, pattern: _Term, isWhole: Boolean, known: _Pattern+)
+  case Matches(text: _Term, pattern: _Term, isWhole: Bool, known: _Pattern+)
 }
 
 enum _Term {
@@ -95,8 +95,8 @@ enum _Term {
 }
 
 // A query that starts at the root or at the current value.
-record _Nodes(_isFromRoot: Boolean, _segments: Vector[_Segment], _hasSpaces: Boolean) {
-  fn _isSingle: Boolean = !_hasSpaces && _segments.forall(segment => !segment._isDeep && segment._selectors.size == 1 && (segment._selectors[0] match {
+record _Nodes(_isFromRoot: Bool, _segments: Vector[_Segment], _hasSpaces: Bool) {
+  fn _isSingle: Bool = !_hasSpaces && _segments.forall(segment => !segment._isDeep && segment._selectors.size == 1 && (segment._selectors[0] match {
     case Name(_) | At(_) => true
     case _ => false
   }))
@@ -226,7 +226,7 @@ fn _bound(index: Long, size: Long, step: Long): Long = {
   if (position < least) least else if (position > most) most else position
 }
 
-fn _holds(test: _Test, root: Json, current: Json): Boolean = test match {
+fn _holds(test: _Test, root: Json, current: Json): Bool = test match {
   case Or(tests) => tests.exists(one => _holds(one, root, current))
   case And(tests) => tests.forall(one => _holds(one, root, current))
   case Not(one) => !_holds(one, root, current)
@@ -283,7 +283,7 @@ fn _termOf(term: _Term, root: Json, current: Json): Json = term match {
   }
 }
 
-fn _compares(operator: Int, left: Json, right: Json): Boolean = {
+fn _compares(operator: Int, left: Json, right: Json): Bool = {
   vl isEqual = if (left._isMissing || right._isMissing) left._isMissing && right._isMissing else _isSame(left, right)
   if (operator == 0) isEqual
   else if (operator == 3) !isEqual
@@ -304,9 +304,9 @@ class _QueryReader(characters: Array[Char]) {
   mt problem: String = ""
   mt place: Int = 0
   // The standard has no spaces inside the '[]' of a query for a single value.
-  mt hasSpaces: Boolean = false
+  mt hasSpaces: Bool = false
 
-  fn isDone: Boolean = at >= characters.size
+  fn isDone: Bool = at >= characters.size
   fn codeAt(position: Int): Int = if (position < characters.size) _get(characters, position).toInt else -1
   fn code: Int = codeAt(at)
 
@@ -320,7 +320,7 @@ class _QueryReader(characters: Array[Char]) {
 
   fn skipSpaces(): Unit = while (code == 32 || code == 9 || code == 10 || code == 13) at += 1
 
-  fn take(c: Int): Boolean = {
+  fn take(c: Int): Bool = {
     vl isHere = code == c
     if (isHere) at += 1
     isHere
@@ -359,8 +359,8 @@ class _QueryReader(characters: Array[Char]) {
     Vector(result)
   }
 
-  fn isNameStart(c: Int): Boolean = c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || c >= 128
-  fn isDigit(c: Int): Boolean = c >= 48 && c <= 57
+  fn isNameStart(c: Int): Bool = c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || c >= 128
+  fn isDigit(c: Int): Bool = c >= 48 && c <= 57
 
   // What comes after a dot.
   fn dotted(): _Selector =
@@ -596,7 +596,7 @@ class _QueryReader(characters: Array[Char]) {
       }
     }
 
-  fn isFunctionAt(position: Int): Boolean = codeAt(position) >= 97 && codeAt(position) <= 122
+  fn isFunctionAt(position: Int): Bool = codeAt(position) >= 97 && codeAt(position) <= 122
 
   fn checkSingle(term: _Term, start: Int): Unit = term match {
     case Found(nodes) if !isFunctionAt(start) && !nodes._isSingle => {

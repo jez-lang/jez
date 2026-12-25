@@ -5,14 +5,14 @@
 record Counter[T](_table: _Table[T, Int] = _newTable[T, Int](0)) extends _Collection[(T, Int)], _Keyed[T], _Unordered {
   fn size: Int = _table._keys.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn _fresh: Array[(T, Int)] = Array.tabulate(size) { i => (_get(_table._keys, i), _get(_table._values, i)) }
   fn _hash: Int = _hashOf(_table)
   fn _write(name: String): Unit = _writeEntries(_table, name)
-  fn ==(other: Counter[T]): Boolean = _sameTables(_table, other._table)
+  fn ==(other: Counter[T]): Bool = _sameTables(_table, other._table)
 
   fn [](value: T): Int = _countIn(_table, value)
-  fn contains(value: T): Boolean = _table._find(value) >= 0
+  fn contains(value: T): Bool = _table._find(value) >= 0
   fn keys: Set[T] = _keySet(_table)
   fn toMap: Map[T, Int] = Map(_table)
 
@@ -64,13 +64,13 @@ record Counter[T](_table: _Table[T, Int] = _newTable[T, Int](0)) extends _Collec
     Counter(table)
   }
 
-  fn filter(f: ((T, Int)) => Boolean): Counter[T] = {
+  fn filter(f: ((T, Int)) => Bool): Counter[T] = {
     vl table = _newTable[T, Int](0)
     for (pair : this) if (f(pair)) table._put(pair[0], pair[1])
     Counter(table)
   }
 
-  fn partition(f: ((T, Int)) => Boolean): (Counter[T], Counter[T]) = {
+  fn partition(f: ((T, Int)) => Bool): (Counter[T], Counter[T]) = {
     vl fitting = _newTable[T, Int](0)
     vl others = _newTable[T, Int](0)
     for (pair : this) if (f(pair)) fitting._put(pair[0], pair[1]) else others._put(pair[0], pair[1])

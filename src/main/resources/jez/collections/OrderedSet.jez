@@ -1,12 +1,12 @@
 // A part of the package 'jez.collections'.
 
 // A set whose elements stay in the order in which they were added.
-record OrderedSet[T](_map: OrderedMap[T, Boolean] = OrderedMap[T, Boolean]()) extends _Collection[T], _Keyed[T] {
+record OrderedSet[T](_map: OrderedMap[T, Bool] = OrderedMap[T, Bool]()) extends _Collection[T], _Keyed[T] {
   fn size: Int = _map.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = _map.isEmpty
+  fn isEmpty: Bool = _map.isEmpty
   fn _fresh: Array[T] = for (pair : _map._fresh) yield pair[0]
-  fn contains(value: T): Boolean = _map.contains(value)
+  fn contains(value: T): Bool = _map.contains(value)
   fn toSet: Set[T] = _setOf(_fresh)
 
   fn headOption: T+ = _map.headOption.map(_[0])
@@ -32,14 +32,14 @@ record OrderedSet[T](_map: OrderedMap[T, Boolean] = OrderedMap[T, Boolean]()) ex
     result
   }
 
-  fn isSubsetOf(other: _Items[T]): Boolean = {
+  fn isSubsetOf(other: _Items[T]): Bool = {
     vl set = _setOf(other._array)
     forall(value => set.contains(value))
   }
 
-  fn filter(f: T => Boolean): OrderedSet[T] = OrderedSet(_map.filter(pair => f(pair[0])))
+  fn filter(f: T => Bool): OrderedSet[T] = OrderedSet(_map.filter(pair => f(pair[0])))
 
-  fn partition(f: T => Boolean): (OrderedSet[T], OrderedSet[T]) = {
+  fn partition(f: T => Bool): (OrderedSet[T], OrderedSet[T]) = {
     vl (fitting, others) = _map.partition(pair => f(pair[0]))
     (OrderedSet(fitting), OrderedSet(others))
   }

@@ -320,7 +320,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       OnRow(whole, if code.body == Expr.Invalid then Expr.Invalid else Expr.Block(List(Statement.Define(code.row, part)), code.body))
 
   private def filter(data: Expr, condition: syntax.Expr, names: Names, prefix: List[Int], span: Span, scope: Scope): Expr =
-    val code = onPart(condition, elementOf(data), names, prefix, Some(Type.Boolean), scope)
+    val code = onPart(condition, elementOf(data), names, prefix, Some(Type.Bool), scope)
     if code.body == Expr.Invalid then Expr.Invalid else method(data, "_filter", Nil, List(function(code)), span)
 
   private def toMap(data: Expr, span: Span): Expr =
@@ -352,7 +352,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     Option.when(!keys.exists(_._1.body == Expr.Invalid)) {
       val code = together(keys.map(_._1), element)
       val List(left, right) = List("left", "right").map(Variable(_, code.body.tpe, mutable = false))
-      def less(first: Expr, second: Expr) = Expr.Builtin(Operation.Less, List(first, second), Type.Boolean)
+      def less(first: Expr, second: Expr) = Expr.Builtin(Operation.Less, List(first, second), Type.Bool)
       val tests = keys.zipWithIndex.map { case ((_, goesDown), index) =>
         val (a, b) = (part(Expr.Read(left), index, keys.length), part(Expr.Read(right), index, keys.length))
         if goesDown then (b, a) else (a, b)
@@ -370,7 +370,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
   private def sorted(data: Expr, args: List[syntax.Argument], names: Names, prefix: List[Int], span: Span, scope: Scope): Expr =
     val (reversing, keys) = args.partition(_.name.contains("reverse"))
     val element = elementOf(data)
-    val reverse = reversing.headOption.map(arg => bodies.check(arg.value, Type.Boolean, scope))
+    val reverse = reversing.headOption.map(arg => bodies.check(arg.value, Type.Bool, scope))
     val order =
       if keys.nonEmpty then ordered(keys, element, names, prefix, "sorted", scope)
       else
@@ -382,7 +382,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         reverse match
           case None => sort(isBefore)
           case Some(value) =>
-            val flag = Variable("reverse", Type.Boolean, mutable = false)
+            val flag = Variable("reverse", Type.Bool, mutable = false)
             val List(a, b) = isBefore.params.map(param => Variable(param.name, param.tpe, mutable = false))
             def test(first: Variable, second: Variable) =
               Bodies.renamed(Bodies.renamed(isBefore.body, isBefore.params.head, first), isBefore.params.last, second)
@@ -464,7 +464,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
   /** All rows as one group, for `agg` without `groupBy`. */
   private def oneGroup(data: Expr, span: Span): Expr =
     val key = OnRow(Variable("row", elementOf(data), mutable = false), Expr.Bool(true))
-    val result = method(data, "_groupedBy", List(Type.Boolean), List(function(key)), span)
+    val result = method(data, "_groupedBy", List(Type.Bool), List(function(key)), span)
     groups.put(result, (namesOf(data, elementOf(data)), Nil))
     result
 
@@ -545,7 +545,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
           val choice = Expr.If(isBefore(Expr.Read(value), before), Expr.Read(value), before)
           code.copy(body = Expr.Block(List(Statement.Define(value, code.body)), choice))
         }
-        def less(first: Expr, second: Expr) = Expr.Builtin(Operation.Less, List(first, second), Type.Boolean)
+        def less(first: Expr, second: Expr) = Expr.Builtin(Operation.Less, List(first, second), Type.Bool)
         def wrong(reason: String) = bodies.invalid(s"'$name' doesn't work here, because ${tpe.show} $reason", span)
         if code.body == Expr.Invalid || tpe == Type.Unknown then Expr.Invalid
         else if tpe == Type.Unit then bodies.invalid("this has no value", args.head.span)
@@ -577,9 +577,9 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     case Type.Data(DataType.Option, List(value)) => !JsonCode.isOption(value) && hasColumn(value)
     case data: Type.Data                         => JsonCode.hasOwnText(data) || JsonCode.hasOnlyNames(data.definition)
     case Type.Unknown                            => true
-    case simple                                  => simple.isNumber || simple.isSmall || simple == Type.Boolean || simple == Type.Char || simple == Type.String
+    case simple                                  => simple.isNumber || simple.isSmall || simple == Type.Bool || simple == Type.Char || simple == Type.String
 
-  private val columnTypes = "numbers, Decimal, Boolean, Char, String, types of jez.time, enums without fields and optional ones of these"
+  private val columnTypes = "numbers, Decimal, Bool, Char, String, types of jez.time, enums without fields and optional ones of these"
 
   /** The options in a call of `readCsv` or `writeCsv`. A `File` can stand for its path. */
   private def fileOptions(function: Signature, name: String, last: String, written: List[syntax.Argument], span: Span, scope: Scope): List[Argument] =
@@ -739,7 +739,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       case Nil => helper("_addCsvRow", List(element), List(Expr.Read(rows), Expr.Create(record, args, values.reverse)), span)
       case (field, _, variable, _, false) :: others  => complete(others, Argument(field, Expr.Read(variable)) :: values)
       case (field, tpe, variable, _, true) :: others => JsonCode.ifPresent(Expr.Read(variable), tpe)(found => complete(others, Argument(field, found) :: values))(Expr.UnitValue)
-    val isRight = Expr.Builtin(Operation.Less, List(helper("_csv_field_failed", Nil, List(Expr.Read(reader)), span), Expr.WholeNumber(0, Type.Int)), Type.Boolean)
+    val isRight = Expr.Builtin(Operation.Less, List(helper("_csv_field_failed", Nil, List(Expr.Read(reader)), span), Expr.WholeNumber(0, Type.Int)), Type.Bool)
     val body = Expr.Block(fields.map((_, _, variable, value, _) => Statement.Define(variable, value)), Expr.If(isRight, complete(fields, Nil), Expr.UnitValue))
     Expr.Lambda(List(reader, places, rows), body)
 
@@ -760,7 +760,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       case Type.Long                                     => read("whole", Expr.WholeNumber(64, Type.Int))
       case Type.Double                                   => read("decimal")
       case Type.Float                                    => read("single")
-      case Type.Boolean                                  => read("boolean")
+      case Type.Bool                                  => read("boolean")
       case Type.Char                                     => read("character")
       case Type.Data(DataType.Option, List(value)) =>
         val found = readField(value, reader, place, span)
@@ -811,7 +811,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       case Type.Byte | Type.Short | Type.Int | Type.Long => write("whole", Expr.Convert(value, Type.Long)(span))
       case Type.Double                                   => write("decimal", value)
       case Type.Float                                    => write("single", value)
-      case Type.Boolean                                  => write("boolean", value)
+      case Type.Bool                                  => write("boolean", value)
       case Type.Data(DataType.Option, List(inner)) =>
         JsonCode.ifPresent(value, inner)(writeField(_, writer, isOptional = true, span))(helper("_csv_put_null", Nil, List(writer), span))
       case Type.Data(definition, _) if JsonCode.hasOnlyNames(definition) =>
@@ -920,9 +920,9 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       case Type.Unknown => Expr.Invalid
       case Type.Data(DataType.Dataset, List(second)) =>
         val first = elementOf(data)
-        bodies.infer(condition, Some(Type.Function(List(first, second), Type.Boolean)), scope.copy(rows = None)) match
+        bodies.infer(condition, Some(Type.Function(List(first, second), Type.Bool)), scope.copy(rows = None)) match
           case Expr.Lambda(List(a, b), body) =>
-            val all = conditions(bodies.conform(body, Type.Boolean, condition))
+            val all = conditions(bodies.conform(body, Type.Bool, condition))
             val (keys, others) = all.partitionMap(key(_, a, b))
             val key1 = together(keys.map((left, _) => OnRow(a, left)), first)
             val key2 = together(keys.map((_, right) => OnRow(b, right)), second)

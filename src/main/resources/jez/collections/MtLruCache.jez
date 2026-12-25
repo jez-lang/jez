@@ -12,7 +12,7 @@ class MtLruCache[K, V](vl capacity: Int) extends _Collection[(K, V)], _Keyed[K],
 
   fn size: Int = _table._keys.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn _fresh: Array[(K, V)] = {
     mt result = _room[(K, V)](size)
     mt index = _oldest
@@ -47,7 +47,7 @@ class MtLruCache[K, V](vl capacity: Int) extends _Collection[(K, V)], _Keyed[K],
     if (index < 0) None else Some(_usedValue(index))
   }
 
-  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn contains(key: K): Bool = _table._find(key) >= 0
 
   fn getOrAdd(key: K, make: () => V): V = {
     vl index = _table._find(key)

@@ -50,7 +50,7 @@ class ThreadSuite extends munit.FunSuite:
       |vl names = Set("x", "y", "z")
       |vl greet = (name: String) => "Hello, $name! ${words[0]}"
       |
-      |fn check(isRight: Boolean, what: String): Unit = if (!isRight) print("wrong: $what")
+      |fn check(isRight: Bool, what: String): Unit = if (!isRight) print("wrong: $what")
       |
       |fn main(): Unit = {
       |  mt trees = Vector[Tree+]()

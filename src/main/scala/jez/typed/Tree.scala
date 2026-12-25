@@ -24,7 +24,7 @@ object Expr:
   /** Reads a value that is defined outside of functions. */
   final case class ReadValue(value: FileValue, tpe: Type) extends Expr
   final case class Bool(value: Boolean) extends Expr:
-    def tpe = Type.Boolean
+    def tpe = Type.Bool
   final case class Character(codePoint: Int) extends Expr:
     def tpe = Type.Char
   final case class Text(value: String) extends Expr:
@@ -142,7 +142,7 @@ object Expr:
 
   /** `!`. */
   final case class Not(operand: Expr) extends Expr:
-    def tpe = Type.Boolean
+    def tpe = Type.Bool
 
   /** An operator on two numbers of the same type, except that the right side of a shift can have any whole type. */
   final case class Arithmetic(op: ArithmeticOp, left: Expr, right: Expr)(val span: Span) extends Expr:
@@ -150,13 +150,13 @@ object Expr:
 
   /** An operator on two values of the same type. Types that aren't ordered have only `==` and `!=`. */
   final case class Compare(op: CompareOp, left: Expr, right: Expr) extends Expr:
-    def tpe = Type.Boolean
+    def tpe = Type.Bool
 
   /** `&&` and `||` evaluate the right side only if the left one doesn't decide. */
   final case class Both(left: Expr, right: Expr) extends Expr:
-    def tpe = Type.Boolean
+    def tpe = Type.Bool
   final case class Either(left: Expr, right: Expr) extends Expr:
-    def tpe = Type.Boolean
+    def tpe = Type.Bool
 
   /** `number.toLong` and the like. */
   final case class Convert(value: Expr, tpe: Type)(val span: Span) extends Expr
@@ -199,7 +199,7 @@ enum Pattern:
   case Bind(variable: Variable, pattern: Pattern)
   case Fits(dataCase: DataCase, fields: List[Pattern])
 
-  /** A written number, `Boolean`, character or string. */
+  /** A written number, `Bool`, character or string. */
   case Is(value: Expr)
 
   /** What is behind the trait `outer` has the type `tpe` and fits `pattern`. */

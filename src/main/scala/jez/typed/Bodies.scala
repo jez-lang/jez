@@ -200,7 +200,7 @@ private final class Bodies(
       case _: (syntax.Expr.Lambda | syntax.Expr.ShortLambda) if JsonCode.isOwn(expected, "JsonPath") => jsonPath(expr, scope)
       case syntax.Expr.If(condition, thenBranch, Some(elseBranch)) if !isOpen =>
         Expr.If(
-          check(condition, Type.Boolean, scope),
+          check(condition, Type.Bool, scope),
           check(thenBranch, expected, scope),
           check(elseBranch, expected, scope)
         )
@@ -298,10 +298,10 @@ private final class Bodies(
     case syntax.Expr.Block(statements)     => block(statements, scope)(infer(_, hint, _), Type.Unit, expr.span)
 
     case syntax.Expr.If(condition, thenBranch, None) =>
-      Expr.If(check(condition, Type.Boolean, scope), check(thenBranch, Type.Unit, scope), Expr.UnitValue)
+      Expr.If(check(condition, Type.Bool, scope), check(thenBranch, Type.Unit, scope), Expr.UnitValue)
 
     case syntax.Expr.If(condition, thenBranch, Some(elseBranch)) =>
-      val test = check(condition, Type.Boolean, scope)
+      val test = check(condition, Type.Bool, scope)
       sameType(together(List(thenBranch -> scope, elseBranch -> scope), hint), "the branches of this 'if'", expr.span) match
         case List(thenValue, elseValue) => Expr.If(test, thenValue, elseValue)
         case _                          => Expr.Invalid
@@ -310,7 +310,7 @@ private final class Bodies(
       matching(value, cases, expr.span, scope)(bodies => sameType(together(bodies, hint), "the cases of this 'match'", expr.span))
 
     case syntax.Expr.While(condition, body) =>
-      Expr.While(check(condition, Type.Boolean, scope), check(body, Type.Unit, scope))
+      Expr.While(check(condition, Type.Bool, scope), check(body, Type.Unit, scope))
 
     case syntax.Expr.Lambda(params, body) =>
       lambda(params.map(p => (p.name, p.tpe.map(typer.typeOf(_, scope.typeNames)), p.span)), hint, expr.span, scope) { (_, needed, inner) =>
@@ -1382,15 +1382,15 @@ private final class Bodies(
         Some(made(Operation.PairColumns, Type.Data(DataType.Columns, List(Type.tuple(List(rowOf(all(0)), rowOf(all(2)))))), all*))
       case "_matches" => Some(made(Operation.Matches, Type.Int, value(0), checked(1, Type.Int), checked(2, Type.Int)))
       case "_zeros"  => Some(made(Operation.Zeros, Type.Int, checked(0, Type.Int)))
-      case "_isOnly" => Some(made(Operation.IsOnly, Type.Boolean, value(0)))
-      case "_isSafe" => Some(made(Operation.IsSafe, Type.Boolean, value(0)))
-      case "_canShare" => Some(made(Operation.CanShare(typeArgs.get.head), Type.Boolean))
+      case "_isOnly" => Some(made(Operation.IsOnly, Type.Bool, value(0)))
+      case "_isSafe" => Some(made(Operation.IsSafe, Type.Bool, value(0)))
+      case "_canShare" => Some(made(Operation.CanShare(typeArgs.get.head), Type.Bool))
       case "_share"  => Some(made(Operation.Share, Type.Unit, value(0)))
-      case "_less"   => Some(made(Operation.Less, Type.Boolean, value(0), value(1)))
+      case "_less"   => Some(made(Operation.Less, Type.Bool, value(0), value(1)))
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
-      case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Boolean))
-      case "_isDecimal" => Some(made(Operation.IsDecimal(typeArgs.get.head), Type.Boolean))
-      case "_isFloat"   => Some(made(Operation.IsFloat(typeArgs.get.head), Type.Boolean))
+      case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Bool))
+      case "_isDecimal" => Some(made(Operation.IsDecimal(typeArgs.get.head), Type.Bool))
+      case "_isFloat"   => Some(made(Operation.IsFloat(typeArgs.get.head), Type.Bool))
       case "_tooBig"    => Some(made(Operation.TooBig(typeArgs.get.head), Type.Unit))
       case "_convert"   => Some(Expr.Convert(value(0), typeArgs.get.head)(call.span))
       case "_rank"   => Some(made(Operation.Rank, Type.Long, value(0)))
@@ -1398,7 +1398,7 @@ private final class Bodies(
       case "_zero"   => Some(made(Operation.Zero, typeArgs.get.head))
       case "_stop"   => Some(made(Operation.Stop, Type.Unit, checked(0, Type.String)))
       case "_stopAt" => Some(made(Operation.StopAt, Type.Unit, checked(0, Type.Int), checked(1, Type.Int)))
-      case "_writeJson"   => Some(made(Operation.WriteJson(typeArgs.get.head), Type.Unit, value(0), checked(1, Type.Boolean)))
+      case "_writeJson"   => Some(made(Operation.WriteJson(typeArgs.get.head), Type.Unit, value(0), checked(1, Type.Bool)))
       case "_readJson"    => Some(made(Operation.ReadJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_makeJson"    => Some(made(Operation.MakeJson(typeArgs.get.head), types("Json").self, value(0)))
       case "_takeJson"    => Some(made(Operation.TakeJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
@@ -1489,7 +1489,7 @@ private final class Bodies(
           case syntax.Expr.Call(syntax.Expr.Name("_while"), List(condition)) if typer.isLibrary => Left(condition.value)
           case filter                                                                          => Right(filter)
         }
-        val filters = otherFilters.map(check(_, Type.Boolean, inner))
+        val filters = otherFilters.map(check(_, Type.Bool, inner))
         val rest = loops(others, None, inner)(body)
         val filtered = filters.foldRight(rest)((filter, body) => Expr.If(filter, body, Expr.UnitValue))
         val (variable, complete) = pattern match
@@ -1500,7 +1500,7 @@ private final class Bodies(
             (variable, Expr.Block(List(Statement.TakeApart(pattern, Expr.Read(variable))), filtered))
         if isUnknown(values) || element.get.known == Type.Unknown then Expr.Invalid
         else
-          val goesOn = ends.headOption.map(check(_, Type.Boolean, scope))
+          val goesOn = ends.headOption.map(check(_, Type.Bool, scope))
           values.tpe.known match
             case Type.Data(DataType.Channel, _) =>
               val (setup, channel) = named(values)
@@ -1985,7 +1985,7 @@ private final class Bodies(
 
   private def prefix(prefix: syntax.Expr.Prefix, hint: Option[Type], scope: Scope): Expr =
     val operator = prefix.operator
-    if operator == "!" then Expr.Not(check(prefix.operand, Type.Boolean, scope))
+    if operator == "!" then Expr.Not(check(prefix.operand, Type.Bool, scope))
     else
       val operand = widened(infer(prefix.operand, hint, scope))
       if isUnknown(operand) then operand
@@ -2017,8 +2017,8 @@ private final class Bodies(
 
   private def infix(infix: syntax.Expr.Infix, hint: Option[Type], scope: Scope): Expr =
     val syntax.Expr.Infix(left, symbol, right) = infix
-    if symbol == "&&" then Expr.Both(check(left, Type.Boolean, scope), check(right, Type.Boolean, scope))
-    else if symbol == "||" then Expr.Either(check(left, Type.Boolean, scope), check(right, Type.Boolean, scope))
+    if symbol == "&&" then Expr.Both(check(left, Type.Bool, scope), check(right, Type.Bool, scope))
+    else if symbol == "||" then Expr.Either(check(left, Type.Bool, scope), check(right, Type.Bool, scope))
     else if arithmetic.contains(symbol) then
       val op = arithmetic(symbol)
       if op.isShift then arithmeticOn(op, infix, widened(infer(left, hint, scope)), widened(infer(right, None, scope)))
@@ -2179,7 +2179,7 @@ private final class Bodies(
       pattern match
         case Pattern.Fits(_, List(Pattern.Bind(variable, _))) => datasets.keepNames(matched, Expr.Read(variable)): Unit
         case _                                                => ()
-      (pattern, one.condition.map(check(_, Type.Boolean, inner)), one.body -> inner)
+      (pattern, one.condition.map(check(_, Type.Bool, inner)), one.body -> inner)
     }
     if errors.count == errorsBefore && !isUnknown(matched) then checkCoverage(typedCases.map(c => (c._1, c._2.isDefined)), cases, matched.tpe, span)
     val bodies = typeBodies(typedCases.map(_._3))

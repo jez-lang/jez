@@ -10,7 +10,7 @@ trait _Readable
 
 extension[T: _Written] (value: T) {
   // The value as JSON. A field that is 'None' is left out, or written as 'null' with 'nulls = true'.
-  fn toJson(pretty: Boolean = false, nulls: Boolean = false): String = {
+  fn toJson(pretty: Bool = false, nulls: Bool = false): String = {
     _json_start()
     _writeJson[T](value, nulls)
     vl text = _json_done()
@@ -21,7 +21,7 @@ extension[T: _Written] (value: T) {
 }
 
 // Reads a value that is the whole text.
-fn _readAll[T](text: String, strict: Boolean, lastWins: Boolean, limits: JsonLimits, special: Boolean = false): Result[T, JsonError] =
+fn _readAll[T](text: String, strict: Bool, lastWins: Bool, limits: JsonLimits, special: Bool = false): Result[T, JsonError] =
   _tooLong(text, limits) match {
     case Some(error) => Err(error)
     case None => {
@@ -65,7 +65,7 @@ fn _readText(reader: Array[Byte]): String+ = {
 }
 
 // A 'Duration' or a 'Period' in HOCON can be written as '10s' or '2 weeks'.
-fn _lengthText(reader: Array[Byte], text: String, isPeriod: Boolean): String = if (_json_is_lenient(reader)) _json_length(text, isPeriod) else text
+fn _lengthText(reader: Array[Byte], text: String, isPeriod: Bool): String = if (_json_is_lenient(reader)) _json_length(text, isPeriod) else text
 
 fn _readCharacter(reader: Array[Byte]): Char+ = _character(reader, _json_text(reader))
 fn _readKeyCharacter(reader: Array[Byte]): Char+ = _character(reader, _json_key(reader))
@@ -78,7 +78,7 @@ fn _character(reader: Array[Byte], text: String): Char+ =
     None
   }
 
-fn _readBoolean(reader: Array[Byte]): Boolean+ = {
+fn _readBool(reader: Array[Byte]): Bool+ = {
   vl value = _json_boolean(reader)
   if (_json_failed(reader)) None else Some(value)
 }
@@ -188,7 +188,7 @@ fn _readMap[K, V](reader: Array[Byte]): Map[K, V]+ = {
 fn _entriesOf[K, V](map: Map[K, V]): Array[(K, V)] = map._fresh
 
 // Whether a tuple of 'size' values has another one.
-fn _hasItem(reader: Array[Byte], size: Int): Boolean =
+fn _hasItem(reader: Array[Byte], size: Int): Bool =
   if (_json_item(reader)) true
   else {
     _json_fail(reader, "expected a list with $size values, but it has fewer")

@@ -35,7 +35,7 @@ private[jez] object AvroSchemas:
 
     def schema(tpe: Type, digits: Digits): String = tpe.known match
       case Type.String | Type.Char               => "\"string\""
-      case Type.Boolean                          => "\"boolean\""
+      case Type.Bool                          => "\"boolean\""
       case Type.Byte | Type.Short | Type.Int     => "\"int\""
       case Type.Long                             => "\"long\""
       case Type.Float                            => "\"float\""

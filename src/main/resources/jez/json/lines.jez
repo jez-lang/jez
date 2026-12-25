@@ -1,11 +1,11 @@
 // Files with a value in JSON on each line.
 
-fn _readJsonl[T](path: String, strict: Boolean = false, ignoreInvalidRows: Boolean = false, add: (Array[Byte], _Gathered[T]) => Unit): Result[Dataset[T], Error] = {
+fn _readJsonl[T](path: String, strict: Bool = false, ignoreInvalidRows: Bool = false, add: (Array[Byte], _Gathered[T]) => Unit): Result[Dataset[T], Error] = {
   vl isSafe = _canShare[T]() && _isSafe(add)
   _allRows(next => _jsonRows(path, strict, ignoreInvalidRows, add, false, false, isSafe, next))
 }
 
-fn _readJsonlInChunks[T](path: String, strict: Boolean = false, ignoreInvalidRows: Boolean = false, add: (Array[Byte], _Gathered[T]) => Unit): Result[ChunkedDataset[T], Error] = {
+fn _readJsonlInChunks[T](path: String, strict: Bool = false, ignoreInvalidRows: Bool = false, add: (Array[Byte], _Gathered[T]) => Unit): Result[ChunkedDataset[T], Error] = {
   vl isSafe = _canShare[T]() && _isSafe(add)
   _inChunks(
     _jsonRows(path, strict, ignoreInvalidRows, add, true, true, isSafe, _ => false),
@@ -15,13 +15,13 @@ fn _readJsonlInChunks[T](path: String, strict: Boolean = false, ignoreInvalidRow
 
 fn _jsonRows[T](
   path: String,
-  strict: Boolean,
-  ignoreInvalidRows: Boolean,
+  strict: Bool,
+  ignoreInvalidRows: Bool,
   add: (Array[Byte], _Gathered[T]) => Unit,
-  inChunks: Boolean,
-  isTest: Boolean,
-  isSafe: Boolean,
-  next: Array[_Gathered[T]] => Boolean
+  inChunks: Bool,
+  isTest: Bool,
+  isSafe: Bool,
+  next: Array[_Gathered[T]] => Bool
 ): String = _readFiles(
   path,
   inChunks,
@@ -38,8 +38,8 @@ fn _readLines[T](
   group: _FileGroup,
   start: Int,
   end: Int,
-  strict: Boolean,
-  ignoreInvalidRows: Boolean,
+  strict: Bool,
+  ignoreInvalidRows: Bool,
   add: (Array[Byte], _Gathered[T]) => Unit,
   into: _FilePart[T]
 ): Unit = {
@@ -94,8 +94,8 @@ fn _writeJsonl[T](path: String, rows: ChunkedDataset[T], write: (_Columns[T], In
     _json_done()
   })
 
-fn _json_split(bytes: Array[Byte], from: Int, isLast: Boolean, size: Int, ends: Array[Int]): Int = _native
-fn _json_are_texts(bytes: Array[Byte], from: Int, to: Int): Boolean = _native
-fn _json_open_line(reader: Array[Byte], bytes: Array[Byte], from: Int, to: Int, depth: Int, strict: Boolean): Int = _native
-fn _json_is_blank(reader: Array[Byte]): Boolean = _native
+fn _json_split(bytes: Array[Byte], from: Int, isLast: Bool, size: Int, ends: Array[Int]): Int = _native
+fn _json_are_texts(bytes: Array[Byte], from: Int, to: Int): Bool = _native
+fn _json_open_line(reader: Array[Byte], bytes: Array[Byte], from: Int, to: Int, depth: Int, strict: Bool): Int = _native
+fn _json_is_blank(reader: Array[Byte]): Bool = _native
 fn _json_keep_bytes(bytes: Array[Byte]): Unit = _native

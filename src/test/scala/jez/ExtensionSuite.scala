@@ -35,7 +35,7 @@ class ExtensionSuite extends ProgramChecks:
       |}
       |extension (n: Int) { fn squared: Int = n * n; infix fn plus(other: Int): Int = n + other }
       |extension (x: Double) { fn half: Double = x / 2 }
-      |extension (b: Boolean) { fn toInt: Int = if (b) 1 else 0 }
+      |extension (b: Bool) { fn toInt: Int = if (b) 1 else 0 }
       |extension (c: Char) { fn twice: String = "$c$c" }
       |fn main(): Unit = {
       |  print("hey".shout())
@@ -114,7 +114,7 @@ class ExtensionSuite extends ProgramChecks:
       |  fn +(o: V): V = V(v.x + o.x, v.y + o.y)
       |  fn *(n: Int): V = V(v.x * n, v.y * n)
       |  fn -(): V = v * (0 - 1)
-      |  fn <(o: V): Boolean = v.x < o.x
+      |  fn <(o: V): Bool = v.x < o.x
       |  fn [](i: Int): Int = if (i == 0) v.x else v.y
       |}
       |extension (s: String) { fn *(n: Int): String = { mt r = ""; for (i : 0 until n) r += s; r } }
@@ -199,7 +199,7 @@ class ExtensionSuite extends ProgramChecks:
   testErrors("a private import", "import text.mark\nfn main(): Unit = ()", text)("test.jez:1:13: 'mark' is private in the package 'text'")
   testErrors("a private one of the package", "import text.*\nfn main(): Unit = print(\"a\".mark(\"\"))", text)("test.jez:2:25: String has no member 'mark'")
   testErrors("a private one of the library", "import jez.test.more.secret\nfn main(): Unit = ()")("test.jez:1:22: 'secret' is private in the package 'jez.test.more'")
-  testErrors("members that exist", "extension (s: String) { fn size: Int = 1; fn trim: String = s; fn +(o: String): String = s; fn ==(o: String): Boolean = true }\nextension (n: Int) { fn toDouble: Double = 1.0; fn *(m: Int): Int = 1 }\nrecord P(x: Int)\nextension (p: P) { fn x: Int = 1; fn copy: P = p }" + unit)(
+  testErrors("members that exist", "extension (s: String) { fn size: Int = 1; fn trim: String = s; fn +(o: String): String = s; fn ==(o: String): Bool = true }\nextension (n: Int) { fn toDouble: Double = 1.0; fn *(m: Int): Int = 1 }\nrecord P(x: Int)\nextension (p: P) { fn x: Int = 1; fn copy: P = p }" + unit)(
     "test.jez:1:25: String already has 'size', which an extension can't replace",
     "test.jez:1:43: String already has 'trim', which an extension can't replace",
     "test.jez:1:64: String already has '+', which an extension can't replace",

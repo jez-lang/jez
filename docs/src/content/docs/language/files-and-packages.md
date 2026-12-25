@@ -9,7 +9,7 @@ The folder of a file decides its package, so there is no `package` line. Folders
 
 ```jez title="shop/orders/Order.jez"
 record Order(id: Int, total: Double) {
-  fn isLarge: Boolean = total > limit()
+  fn isLarge: Bool = total > limit()
 }
 
 fn sample(): Order = Order(1, 250.0)

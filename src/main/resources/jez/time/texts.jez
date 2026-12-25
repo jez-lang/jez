@@ -17,16 +17,16 @@ fn _dateText(date: Date): String =
   if (date.year >= 0 && date.year <= 9999) _text_of_date(date.year, date.month, date.day)
   else "${_yearText(date.year)}-${_padded(date.month.toLong, 2)}-${_padded(date.day.toLong, 2)}"
 
-fn _timeText(time: Time, hasSeconds: Boolean): String = {
+fn _timeText(time: Time, hasSeconds: Bool): String = {
   vl text = _text_of_time(time.hour, time.minute, time.second, hasSeconds || time.second != 0 || time.nanosecond != 0)
   if (time.nanosecond == 0) text else "$text${_fraction(time.nanosecond)}"
 }
 
-fn _dateTimeText(at: DateTime, hasSeconds: Boolean): String = "${_dateText(at.date)}T${_timeText(at.time, hasSeconds)}"
+fn _dateTimeText(at: DateTime, hasSeconds: Bool): String = "${_dateText(at.date)}T${_timeText(at.time, hasSeconds)}"
 
 fn _offsetText(offset: Int): String = _offsetWith(offset, ":", true)
 
-private fn _offsetWith(offset: Int, separator: String, hasMinutes: Boolean): String = {
+private fn _offsetWith(offset: Int, separator: String, hasMinutes: Bool): String = {
   vl size = if (offset < 0) 0 - offset else offset
   mt result = "${if (offset < 0) "-" else "+"}${_padded((size / 3600).toLong, 2)}"
   if (hasMinutes || size % 3600 != 0) result += "$separator${_padded((size / 60 % 60).toLong, 2)}"
@@ -38,12 +38,12 @@ private fn _offsetWith(offset: Int, separator: String, hasMinutes: Boolean): Str
 
 // The usual texts, without a list of their characters. These give 'None' for all others, also for wrong ones.
 
-fn _isoDate(text: String, isWhole: Boolean): Date+ = {
+fn _isoDate(text: String, isWhole: Bool): Date+ = {
   vl found = _text_iso_date(text, isWhole)
   if (found < 0) None else Some(Date(found / 10000, found / 100 % 100, found % 100))
 }
 
-fn _isoTime(text: String, start: Int, hasZ: Boolean): Time+ = {
+fn _isoTime(text: String, start: Int, hasZ: Bool): Time+ = {
   vl found = _text_iso_time(text, start, hasZ)
   if (found < 0L) None
   else {
@@ -52,15 +52,15 @@ fn _isoTime(text: String, start: Int, hasZ: Boolean): Time+ = {
   }
 }
 
-fn _isoDateTime(text: String, hasZ: Boolean): DateTime+ = _isoDate(text, false) match {
+fn _isoDateTime(text: String, hasZ: Bool): DateTime+ = _isoDate(text, false) match {
   case Some(date) => _isoTime(text, 11, hasZ).map(time => DateTime(date, time))
   case None       => None
 }
 
 fn _text_of_date(year: Int, month: Int, day: Int): String = _native
-fn _text_of_time(hour: Int, minute: Int, second: Int, hasSeconds: Boolean): String = _native
-fn _text_iso_date(text: String, isWhole: Boolean): Int = _native
-fn _text_iso_time(text: String, start: Int, hasZ: Boolean): Long = _native
+fn _text_of_time(hour: Int, minute: Int, second: Int, hasSeconds: Bool): String = _native
+fn _text_iso_date(text: String, isWhole: Bool): Int = _native
+fn _text_iso_time(text: String, start: Int, hasZ: Bool): Long = _native
 
 // Goes through a text. After the first thing that is wrong, 'isRight' is false and the results mean nothing.
 class _Reader(text: String) {
@@ -68,10 +68,10 @@ class _Reader(text: String) {
   private mt at = 0
   mt isRight = true
 
-  fn isDone: Boolean = at >= characters.size
-  fn isNext(c: Char): Boolean = at < characters.size && _get(characters, at) == c
-  fn isDigitNext: Boolean = at < characters.size && _get(characters, at) >= '0' && _get(characters, at) <= '9'
-  fn take(c: Char): Boolean = {
+  fn isDone: Bool = at >= characters.size
+  fn isNext(c: Char): Bool = at < characters.size && _get(characters, at) == c
+  fn isDigitNext: Bool = at < characters.size && _get(characters, at) >= '0' && _get(characters, at) <= '9'
+  fn take(c: Char): Bool = {
     vl isHere = isNext(c)
     if (isHere) at += 1
     isHere
@@ -79,7 +79,7 @@ class _Reader(text: String) {
   fn need(c: Char): Unit = if (!take(c)) isRight = false
 
   // Takes a sign, and returns whether it is a minus.
-  fn sign(): Boolean = if (take('-')) true else {
+  fn sign(): Bool = if (take('-')) true else {
     take('+')
     false
   }
@@ -156,7 +156,7 @@ class _Reader(text: String) {
     at += longest
     found
   }
-  private fn startsWith(name: String): Boolean = {
+  private fn startsWith(name: String): Bool = {
     mt place = at
     mt isSame = true
     for (c : name) {
@@ -167,7 +167,7 @@ class _Reader(text: String) {
   }
 }
 
-private fn _isInZone(c: Char): Boolean = c.isLetter || c.isDigit || c == '_' || c == '/' || c == '+' || c == '-' || c == ':'
+private fn _isInZone(c: Char): Bool = c.isLetter || c.isDigit || c == '_' || c == '/' || c == '+' || c == '-' || c == ':'
 
 // What was read from a text.
 class _Found(text: String) {
@@ -214,9 +214,9 @@ class _Found(text: String) {
   }
 }
 
-private fn _hasDate(kind: String): Boolean = kind != "Time"
-private fn _hasTime(kind: String): Boolean = kind != "Date"
-private fn _hasZone(kind: String): Boolean = kind == "Zoned" || kind == "Instant"
+private fn _hasDate(kind: String): Bool = kind != "Time"
+private fn _hasTime(kind: String): Bool = kind != "Date"
+private fn _hasZone(kind: String): Bool = kind == "Zoned" || kind == "Instant"
 
 private fn _example(kind: String): String =
   if (kind == "Date") "a date like 2026-12-24"
@@ -317,14 +317,14 @@ private fn _piecesOf(pattern: String): Vector[_Piece] = {
 }
 
 // What is wrong with a pattern, or an empty text. 'Patterns.scala' finds the same in written patterns.
-private fn _patternProblem(pattern: String, kind: String, reads: Boolean): String = {
+private fn _patternProblem(pattern: String, kind: String, reads: Bool): String = {
   vl pieces = _piecesOf(pattern)
   mt problem = ""
   for (piece : pieces) if (problem.isEmpty) problem = _pieceProblem(piece, kind, reads)
   _missingProblem(pieces, kind, reads, problem)
 }
 
-private fn _missingProblem(pieces: Vector[_Piece], kind: String, reads: Boolean, problem: String): String = {
+private fn _missingProblem(pieces: Vector[_Piece], kind: String, reads: Bool, problem: String): String = {
   vl has = (letters: String) => pieces.exists(piece => piece.letter != ' ' && letters.contains("${piece.letter}"))
   if (problem.nonEmpty || !reads) problem
   else if (_hasDate(kind) && !has("y")) "a $kind can't be read without a year"
@@ -337,7 +337,7 @@ private fn _missingProblem(pieces: Vector[_Piece], kind: String, reads: Boolean,
   else ""
 }
 
-private fn _pieceProblem(piece: _Piece, kind: String, reads: Boolean): String = {
+private fn _pieceProblem(piece: _Piece, kind: String, reads: Bool): String = {
   vl letter = piece.letter
   mt written = ""
   for (i : 0 until piece.size) written += "$letter"

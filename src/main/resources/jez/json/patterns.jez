@@ -2,12 +2,12 @@
 // Schemas and queries use them. 'tools.c' follows the instructions that are made here.
 
 record _Pattern(_code: Vector[Int]) {
-  fn _isIn(text: String): Boolean = _json_matches(_code._toArray, text, false)
-  fn _fits(text: String): Boolean = _json_matches(_code._toArray, text, true)
+  fn _isIn(text: String): Bool = _json_matches(_code._toArray, text, false)
+  fn _fits(text: String): Bool = _json_matches(_code._toArray, text, true)
 }
 
 // For the rules of JavaScript, '.' stands for no line break of Unicode. For JSONPath, it only leaves out two.
-fn _patternOf(text: String, isScript: Boolean): Result[_Pattern, String] = {
+fn _patternOf(text: String, isScript: Bool): Result[_Pattern, String] = {
   vl reader = _PatternReader(_charactersOf(text), isScript)
   vl code = reader.choice(0)
   if (reader.problem.isEmpty && !reader.isDone) reader.fail("there is a ')' without a '('")
@@ -15,7 +15,7 @@ fn _patternOf(text: String, isScript: Boolean): Result[_Pattern, String] = {
   if (reader.problem.nonEmpty) Err(reader.problem) else Ok(_Pattern(Vector(code._items)))
 }
 
-fn _isPattern(text: String): Boolean = _patternOf(text, true).isOk
+fn _isPattern(text: String): Bool = _patternOf(text, true).isOk
 
 // The instructions are numbers, see 'tools.c'.
 fn _codeOf(first: Int, second: Int): MtVector[Int] = {
@@ -32,15 +32,15 @@ fn _splitTo(one: Int, other: Int): MtVector[Int] = {
   code
 }
 
-class _PatternReader(characters: Array[Char], isScript: Boolean) {
+class _PatternReader(characters: Array[Char], isScript: Bool) {
   mt at: Int = 0
   mt problem: String = ""
 
-  fn isDone: Boolean = at >= characters.size
-  fn isNext(c: Char): Boolean = at < characters.size && _get(characters, at) == c
-  fn isNextAt(position: Int, c: Char): Boolean = position < characters.size && _get(characters, position) == c
+  fn isDone: Bool = at >= characters.size
+  fn isNext(c: Char): Bool = at < characters.size && _get(characters, at) == c
+  fn isNextAt(position: Int, c: Char): Bool = position < characters.size && _get(characters, position) == c
 
-  fn take(c: Char): Boolean = {
+  fn take(c: Char): Bool = {
     vl isHere = isNext(c)
     if (isHere) at += 1
     isHere
@@ -181,7 +181,7 @@ class _PatternReader(characters: Array[Char], isScript: Boolean) {
     code
   }
 
-  fn setOf(pairs: MtVector[Int], isNot: Boolean): MtVector[Int] = {
+  fn setOf(pairs: MtVector[Int], isNot: Bool): MtVector[Int] = {
     vl code = _codeOf(5, if (isNot) 1 else 0)
     code.add(pairs.size / 2)
     _addCode(code, pairs)
@@ -219,7 +219,7 @@ class _PatternReader(characters: Array[Char], isScript: Boolean) {
   }
 
   // What comes after a '\': a character, or -1 for a kind of them, which is added.
-  fn escape(pairs: MtVector[Int], isInSet: Boolean): Int = {
+  fn escape(pairs: MtVector[Int], isInSet: Bool): Int = {
     vl c = any()
     if (c == 100) {
       addRange(pairs, 48, 57)
@@ -382,4 +382,4 @@ fn _categoriesOf(name: String): Int = name match {
   case _ => 0
 }
 
-fn _json_matches(program: Array[Int], text: String, isWhole: Boolean): Boolean = _native
+fn _json_matches(program: Array[Int], text: String, isWhole: Bool): Bool = _native

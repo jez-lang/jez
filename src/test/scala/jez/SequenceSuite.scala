@@ -213,7 +213,7 @@ class SequenceSuite extends ProgramChecks:
       |  case "żółw" | "" => 2
       |  case _ => 3
       |}
-      |fn isVowel(c: Char): Boolean = c match {
+      |fn isVowel(c: Char): Bool = c match {
       |  case 'a' | 'e' | 'i' | 'o' | 'u' => true
       |  case _ => false
       |}
@@ -287,7 +287,7 @@ class SequenceSuite extends ProgramChecks:
     "leave out arguments",
     """record Point(x: Int, y: Int) { fn plus(a: Int, b: Int): Int = x + y + a + b }
       |fn add(a: Int, b: Int): Int = a + b
-      |fn pick[T](a: T, b: T, first: Boolean): T = if (first) a else b
+      |fn pick[T](a: T, b: T, first: Bool): T = if (first) a else b
       |fn twice(f: Int => Int, x: Int): Int = f(f(x))
       |fn main(): Unit = {
       |  vl addFive = add(5, _)

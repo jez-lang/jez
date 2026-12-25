@@ -45,7 +45,7 @@ class RandomSuite extends ProgramChecks:
   testBody(
     "what a seed gives",
     """vl r = Random(42)
-      |print("${r.long()} ${r.int(1 to 6)} ${r.int(10 to 0 by -5)} ${r.double()} ${r.double(5, 6)} ${r.boolean()} ${r.normal()}")
+      |print("${r.long()} ${r.int(1 to 6)} ${r.int(10 to 0 by -5)} ${r.double()} ${r.double(5, 6)} ${r.bool()} ${r.normal()}")
       |print(r.shuffled(1 to 10))
       |print(r.sample(List("a", "b", "c"), 2))
       |print(r.pick(Vector(1.5, 2.5)))""".stripMargin
@@ -63,7 +63,7 @@ class RandomSuite extends ProgramChecks:
       |print("${r.int(5 to 5)} ${r.int(2147483647 to 2147483647)} ${r.int(3 until 4)}")
       |print((0 until 200).map(i => r.int(1 to 10 by 3)).toSet.toVector.sorted)
       |print((0 until 200).map(i => r.int(10 to 1 by -4)).toSet.toVector.sorted)
-      |print((0 until 100).forall(i => !r.boolean(0.0) && r.boolean(1.0)))
+      |print((0 until 100).forall(i => !r.bool(0.0) && r.bool(1.0)))
       |print((0 until 1000).map(i => r.double(-2, 3)).forall(x => x >= -2.0 && x < 3.0))
       |vl next = 1.0000000000000002
       |print((0 until 100).forall(i => r.double(1.0, next) == 1.0))
@@ -90,7 +90,7 @@ class RandomSuite extends ProgramChecks:
       |}
       |print(isEven((0 until total).toVector.map(i => r.int(1 to 6).toString), 6))
       |print(isEven((0 until total).toVector.map(i => r.double(0, 10).toLong.toString), 10))
-      |print(isEven((0 until total).toVector.map(i => r.boolean().toString), 2))
+      |print(isEven((0 until total).toVector.map(i => r.bool().toString), 2))
       |print(isEven((0 until total).toVector.map(i => r.pick(List(1, 2, 3)).toString), 3))
       |print(isEven((0 until total).toVector.map(i => r.shuffled(1 to 4).toString), 24))
       |print(isEven((0 until total).toVector.map(i => r.sample(1 to 5, 2).toString), 20))
@@ -106,7 +106,7 @@ class RandomSuite extends ProgramChecks:
   )("true", "true", "true", "true", "true", "true", "true", "true true", "true", "true true")
 
   test("the shared generator starts differently each time") {
-    val source = program("print(\"${Random.long()} ${Random.int(1 to 6) < 7} ${Random.double() < 1.0} ${Random.normal(1, 0)} ${Random.shuffled(List(1, 1))} ${Random.sample(List(2), 1)} ${Random.pick(List(3))} ${Random.boolean(1)}\")")
+    val source = program("print(\"${Random.long()} ${Random.int(1 to 6) < 7} ${Random.double() < 1.0} ${Random.normal(1, 0)} ${Random.shuffled(List(1, 1))} ${Random.sample(List(2), 1)} ${Random.pick(List(3))} ${Random.bool(1)}\")")
     val results = BuildMode.values.toList.map(run(source, _))
     for result <- results do
       assertEquals((result.status, result.errors), (0, ""))
@@ -118,7 +118,7 @@ class RandomSuite extends ProgramChecks:
     val programs = List(
       "int(1 to 0)" -> "'int' needs a range with at least one number",
       "double(1, 1)" -> "'double' needs a range, but got 1.0 to 1.0",
-      "boolean(1.5)" -> "a chance must be from 0 to 1, not 1.5",
+      "bool(1.5)" -> "a chance must be from 0 to 1, not 1.5",
       "normal(0, -1)" -> "a deviation must be at least 0, not -1.0",
       "pick(List[Int]())" -> "'pick' needs at least one element",
       "sample(1 to 3, 4)" -> "can't take a sample of 4 from 3",

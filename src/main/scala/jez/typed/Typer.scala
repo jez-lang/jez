@@ -135,7 +135,7 @@ object Typer:
     var meaning: Option[(List[TypeParam], Type)] = None
 
   private val basicTypes =
-    List(Type.Byte, Type.Short, Type.Int, Type.Long, Type.Float, Type.Double, Type.Boolean, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap + ("Bytes" -> Type.bytes)
+    List(Type.Byte, Type.Short, Type.Int, Type.Long, Type.Float, Type.Double, Type.Bool, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap + ("Bytes" -> Type.bytes)
 
   /** The type parameters that can be named at some place. */
   private[typed] type TypeNames = Map[String, TypeParam]
@@ -713,8 +713,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       if method.name == "==" then errors.notYet("'==' in a trait", method.span)
     if method.name == "==" && !data.isTrait then
       for signature <- data.methods.get("==") do
-        val fits = signature.ownTypeParams.isEmpty && signature.result == Type.Boolean && signature.parameters.map(_.variable.tpe) == List(data.self)
-        if !fits then errors.report(s"'==' must take one ${data.self.show} and return Boolean", method.span)
+        val fits = signature.ownTypeParams.isEmpty && signature.result == Type.Bool && signature.parameters.map(_.variable.tpe) == List(data.self)
+        if !fits then errors.report(s"'==' must take one ${data.self.show} and return Bool", method.span)
       for param <- method.params.getOrElse(Nil); default <- param.default do
         errors.report("the parameter of '==' can't have a default", default.span)
 
@@ -935,7 +935,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
           if args.nonEmpty then errors.report(s"'$name' takes no type arguments", tpe.span)
           basic
         case None =>
-          undefined(path.head, s"there is no type '$name'", tpe.span)
+          val help = if name == "Boolean" then ", but 'Bool' for true and false" else ""
+          undefined(path.head, s"there is no type '$name'$help", tpe.span)
           Type.Unknown
     case syntax.Type.Tuple(elements) if elements.length > DataType.largestTuple =>
       errors.report(s"a tuple can't have more than ${DataType.largestTuple} values", tpe.span)

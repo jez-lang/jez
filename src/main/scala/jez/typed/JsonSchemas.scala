@@ -26,7 +26,7 @@ private[jez] object JsonSchemas:
     def schema(tpe: Type, isRoot: Boolean = false): String = tpe.known match
       case Type.String  => """{"type":"string"}"""
       case Type.Char    => """{"type":"string","minLength":1,"maxLength":1}"""
-      case Type.Boolean => """{"type":"boolean"}"""
+      case Type.Bool => """{"type":"boolean"}"""
       case whole @ (Type.Byte | Type.Short | Type.Int) =>
         val limit = 1L << (whole.bits - 1)
         s"""{"type":"integer","minimum":${-limit},"maximum":${limit - 1}}"""

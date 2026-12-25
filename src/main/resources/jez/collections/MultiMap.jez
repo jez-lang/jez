@@ -5,7 +5,7 @@
 record MultiMap[K, V](_table: _Table[K, Vector[V]] = _newTable[K, Vector[V]](0), _size: Int = 0) extends _Collection[(K, V)], _Keyed[K], _Unordered {
   fn size: Int = _size
   fn _expected: Int = _size
-  fn isEmpty: Boolean = _size == 0
+  fn isEmpty: Bool = _size == 0
   fn _fresh: Array[(K, V)] = {
     vl keys = _table._keys
     mt result = _room[(K, V)](_size)
@@ -14,14 +14,14 @@ record MultiMap[K, V](_table: _Table[K, Vector[V]] = _newTable[K, Vector[V]](0),
   }
   fn _hash: Int = _hashOf(_table)
   fn _write(name: String): Unit = _writeEntries(_table, name)
-  fn ==(other: MultiMap[K, V]): Boolean = _size == other._size && _sameTables(_table, other._table)
+  fn ==(other: MultiMap[K, V]): Bool = _size == other._size && _sameTables(_table, other._table)
 
   fn [](key: K): Vector[V] = {
     vl index = _table._find(key)
     if (index < 0) Vector(_room[V](0)) else _get(_table._values, index)
   }
 
-  fn contains(key: K): Boolean = _table._find(key) >= 0
+  fn contains(key: K): Bool = _table._find(key) >= 0
   fn keys: Set[K] = _keySet(_table)
   fn toMap: Map[K, Vector[V]] = Map(_table)
 
@@ -62,7 +62,7 @@ record MultiMap[K, V](_table: _Table[K, Vector[V]] = _newTable[K, Vector[V]](0),
     MultiMap(table, size)
   }
 
-  fn filter(f: ((K, V)) => Boolean): MultiMap[K, V] = {
+  fn filter(f: ((K, V)) => Bool): MultiMap[K, V] = {
     vl table = _newTable[K, Vector[V]](0)
     mt size = 0
     for (pair : this) if (f(pair)) {
@@ -72,7 +72,7 @@ record MultiMap[K, V](_table: _Table[K, Vector[V]] = _newTable[K, Vector[V]](0),
     MultiMap(table, size)
   }
 
-  fn partition(f: ((K, V)) => Boolean): (MultiMap[K, V], MultiMap[K, V]) = {
+  fn partition(f: ((K, V)) => Bool): (MultiMap[K, V], MultiMap[K, V]) = {
     vl fitting = _newTable[K, Vector[V]](0)
     vl others = _newTable[K, Vector[V]](0)
     mt size = 0

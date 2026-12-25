@@ -4,17 +4,17 @@
 record BiMap[K, V](_forward: _Table[K, V] = _newTable[K, V](0), _backward: _Table[V, K] = _newTable[V, K](0)) extends _Collection[(K, V)], _Keyed[K], _Keyed[V], _Unordered {
   fn size: Int = _forward._keys.size
   fn _expected: Int = size
-  fn isEmpty: Boolean = size == 0
+  fn isEmpty: Bool = size == 0
   fn _fresh: Array[(K, V)] = Array.tabulate(size) { i => (_get(_forward._keys, i), _get(_forward._values, i)) }
   fn _hash: Int = _hashOf(_forward)
   fn _write(name: String): Unit = _writeEntries(_forward, name)
-  fn ==(other: BiMap[K, V]): Boolean = _sameTables(_forward, other._forward)
+  fn ==(other: BiMap[K, V]): Bool = _sameTables(_forward, other._forward)
 
   fn [](key: K): V = _valueOf(_forward, key)
   fn get(key: K): V+ = _valueIn(_forward, key)
   fn keyOf(value: V): K+ = _valueIn(_backward, value)
-  fn contains(key: K): Boolean = _forward._find(key) >= 0
-  fn containsValue(value: V): Boolean = _backward._find(value) >= 0
+  fn contains(key: K): Bool = _forward._find(key) >= 0
+  fn containsValue(value: V): Bool = _backward._find(value) >= 0
   fn inverse: BiMap[V, K] = BiMap(_backward, _forward)
   fn keys: Set[K] = _keySet(_forward)
   fn values: Set[V] = _keySet(_backward)
@@ -48,7 +48,7 @@ record BiMap[K, V](_forward: _Table[K, V] = _newTable[K, V](0), _backward: _Tabl
     }
   }
 
-  fn filter(f: ((K, V)) => Boolean): BiMap[K, V] = {
+  fn filter(f: ((K, V)) => Bool): BiMap[K, V] = {
     vl forward = _newTable[K, V](0)
     vl backward = _newTable[V, K](0)
     for (pair : this) if (f(pair)) {
@@ -58,7 +58,7 @@ record BiMap[K, V](_forward: _Table[K, V] = _newTable[K, V](0), _backward: _Tabl
     BiMap(forward, backward)
   }
 
-  fn partition(f: ((K, V)) => Boolean): (BiMap[K, V], BiMap[K, V]) = {
+  fn partition(f: ((K, V)) => Bool): (BiMap[K, V], BiMap[K, V]) = {
     vl fitting = _newTable[K, V](0)
     vl fittingBack = _newTable[V, K](0)
     vl others = _newTable[K, V](0)
@@ -86,7 +86,7 @@ record BiMap[K, V](_forward: _Table[K, V] = _newTable[K, V](0), _backward: _Tabl
   }
 }
 
-private fn _biMapNeedsUpdate[K, V](backward: _Table[V, K], key: K, value: V): Boolean = {
+private fn _biMapNeedsUpdate[K, V](backward: _Table[V, K], key: K, value: V): Bool = {
   vl owner = backward._find(value)
   if (owner >= 0 && _get(backward._values, owner) != key)
     _stop("the value $value already belongs to the key ${_get(backward._values, owner)}")

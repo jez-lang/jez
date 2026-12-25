@@ -85,7 +85,7 @@ What a value without quotes means:
 | In the text | Meaning |
 | --- | --- |
 | `null`, `~` or nothing | `null`, which is `None` for an optional field |
-| `true`, `false`, also `True` and `TRUE` | `Boolean` |
+| `true`, `false`, also `True` and `TRUE` | `Bool` |
 | `12`, `-3`, `0x1F`, `0o17` | A whole number |
 | `1.5`, `.5`, `1e3`, `.inf`, `-.inf`, `.nan` | A decimal number |
 | Anything else, also `no`, `on`, `yes`, `12:30` and `2026-03-05` | A text. Fields of the types in [`jez.time`](/jez/library/time/) read dates from it. |
