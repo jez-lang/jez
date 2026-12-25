@@ -383,17 +383,22 @@ private[jez] object JsonCode:
 
   /** What a type parameter requires if values of the type are turned into JSON or read from it. */
   def needs(requirement: DataType): Option[Boolean] =
-    if !requirement.isLibrary || requirement.origin != path.mkString(".") then None
+    if isForAvro(requirement) then Some(requirement.name == "_AvroReadable")
+    else if !requirement.isLibrary || requirement.origin != path.mkString(".") then None
     else if requirement.name == "_Written" then Some(false)
     else Option.when(requirement.name == "_Readable")(true)
 
+  private def isForAvro(requirement: DataType): Boolean =
+    requirement.isLibrary && requirement.origin == AvroSchemas.path.mkString(".") && Set("_AvroWritten", "_AvroReadable")(requirement.name)
+
   /** The message for a type that can't be what `requirement` says, if there is a problem. */
   def message(requirement: DataType, tpe: Type): Option[String] =
-    for reads <- needs(requirement); reason <- problem(tpe, reads) yield
+    if isForAvro(requirement) then AvroSchemas.message(tpe, needs(requirement).get)
+    else for reads <- needs(requirement); reason <- problem(tpe, reads) yield
       s"${tpe.show} can't be ${if reads then "read from" else "turned into"} JSON, because $reason"
 
   /** Says why a type has no form in JSON, or can't be read from it. Types that aren't known yet have no problem. */
-  private def problem(tpe: Type, reads: Boolean): Option[String] =
+  private[typed] def problem(tpe: Type, reads: Boolean, format: String = "JSON", place: String = ""): Option[String] =
     val seen = mutable.Set.empty[Type]
 
     def within(what: String, path: String): String = if path.isEmpty then what else s"$what of $path"
@@ -419,12 +424,12 @@ private[jez] object JsonCode:
           val canRead = !definition.isImported || definition.companion.get("from").exists(_.parameters.length == 1)
           val isUnfit = Set("Dataset", "ChunkedDataset", "MtPriorityQueue", "Range", "BiMap", "Counter")(definition.name) || !canRead
           if definition.isTrait then at(path, tpe, "is a trait")
-          else if reads && definition.isLibrary && isUnfit then at(path, tpe, "isn't made from JSON directly. Read a Vector or a Map first")
+          else if reads && definition.isLibrary && isUnfit then at(path, tpe, s"isn't made from $format directly. Read a Vector or a Map first")
           else entryOf(data) match
             case Some((keyType, value)) => key(keyType, path).orElse(look(value, within("a value", path)))
             case None                   => look(elementOf(data), within("an element", path))
         else if definition.isTuple then data.args.map(look(_, within("a value", path))).collectFirst { case Some(found) => found }
-        else if definition.isLibrary && !hasOnlyNames(definition) && !(definition eq DataType.Result) then at(path, tpe, "has no form in JSON")
+        else if definition.isLibrary && !hasOnlyNames(definition) && !(definition eq DataType.Result) then at(path, tpe, s"has no form in $format")
         else if definition.isRecord || definition.isEnum then
           val problems =
             for one <- definition.cases.iterator; (field, tpe) <- one.parameters.zip(one.fieldTypes(data.args)) if !field.naming.isSkipped yield
@@ -433,7 +438,7 @@ private[jez] object JsonCode:
         else at(path, tpe, if definition.isTrait then "is a trait. Use an enum for several kinds of data" else "is a class. Use a record for data")
       case _ => None
 
-    look(tpe, "")
+    look(tpe, place)
 
   private[typed] def article(tpe: Type): String =
     val name = tpe.show

@@ -52,6 +52,7 @@ export default defineConfig({
             'library/json',
             'library/yaml',
             'library/hocon',
+            'library/avro',
             'library/concurrency',
             'library/time',
             'library/random-math',

@@ -211,7 +211,7 @@ Each stage is usable on its own and ends with all tests in both modes, documenta
 | 6 (done) | Expert methods: schemas, Pointer, JSONPath, patches, `JsonReader`, `JsonWriter` | The official test suites of JSON Schema and JSONPath pass |
 | 7 (done) | `jez.yaml` | The YAML test suite passes, apart from what the documentation names |
 | 8 (done) | `jez.hocon` | The examples of the specification pass, compared with Lightbend's library |
-| 9 | `jez.avro` with data files | Files go back and forth with the Java library, also with changed schemas |
+| 9 (done) | `jez.avro` with data files | Files go back and forth with the Java library, also with changed schemas |
 | after HTTP | Avro's registry and remote calls, HOCON's includes from URLs | |
 
 HTTP only needs stages 1 to 3, and gains from 6. It could start after stage 3 if it is more urgent than the rest.
@@ -337,6 +337,19 @@ On an M4 Pro, for 4 million rows in 213 MB. The last row is the same file 98 tim
 - Only the digits behind the point are ever rounded. If those before it don't fit, the program stops, also in a release build.
 - Compared by hand on macOS with Java's `BigDecimal`: 193,415 random calculations, roundings and conversions, none different. 300 of the 6,585 that have no result were tried, and all stopped. 60,000 texts were read like a model in Python reads them.
 - Speed (M-series Mac), for each number in a sum: 2 ns to add, 16 ns to multiply and round, 19 ns to multiply with 23 digits, 140 ns to divide without an end.
+
+## Built in stage 9
+
+- Decided on 2026-12-25: a `Decimal` needs `@decimal(precision, scale)`, `Instant` has microseconds, and files are compressed with deflate by default.
+- `Dataset.readAvro`, `writeAvro`, `Avro`, `AvroSchema`, `AvroCodec`, `value.toAvro` and `value.toAvroMessage`. The sources are `avro/avro.jez`, `schema.c`, `read.c` (Avro to JSON, with the schemas of the writer and the reader), `write.c` (JSON to Avro), `codecs.c` (snappy and zstandard), `avro.c` (files), `deflate.c` (also for HTTP later) and `AvroSchemas.scala` (schemas from types).
+- As in YAML, values go through JSON in memory, so everything that `jez.json` can do works here without more code.
+- Schemas have `tag`, `case` and `tuple` as extra properties, which other programs ignore.
+- `writeAvro` with `schema` takes a schema at run time. In a union that fits more than once, whole numbers rather go to `long`, others to `double` before `float`, and texts rather to an `enum` or a time, then to `string`, then to `bytes`.
+- Compared by hand on macOS with Java's library 1.12.2. 8,000 random schemas with a value each: every value was read the same, and so were canonical forms and fingerprints. Of 24,000 values that were written again, 23,749 had the same bytes, 235 came back the same, and 16 got another type of number in a union.
+- 7,915 of these values were read with a changed schema, too. 55 differ: 33 because Java refuses small lists by a rule about their size, 10 because `decimal` isn't read as a text here, 11 because bytes that are no UTF-8 don't become a text, and 1 because a time of day doesn't become a point in time.
+- Files with 1,000,000 rows went both ways with each codec, zstandard only from Java. 24,000 damaged files and 20,160 damaged values and schemas gave no memory errors.
+- Speed (M-series Mac): 1,000,000 rows of 9 fields (49 MB, or 161 MB as JSONL) are written in 0.28 s and read in 0.06 to 0.11 s.
+- Not built: bzip2 and xz, and sorting by a schema's `order`.
 
 ## Open
 

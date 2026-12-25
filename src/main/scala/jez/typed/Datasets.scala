@@ -40,7 +40,7 @@ private object Datasets:
   /** Code that uses a row. */
   final case class OnRow(row: Variable, body: Expr)
 
-  val operations: Set[String] = Set("filter", "where", "map", "groupBy", "sorted", "join", "leftJoin", "collect", "take", "top", "agg", "toMap", "writeCsv", "writeJsonl")
+  val operations: Set[String] = Set("filter", "where", "map", "groupBy", "sorted", "join", "leftJoin", "collect", "take", "top", "agg", "toMap", "writeCsv", "writeJsonl", "writeAvro")
 
   /** The operations that go through the rows once. */
   val chunkedOperations: Set[String] = operations - "sorted" - "toMap"
@@ -238,7 +238,8 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     val missing = needsAll(data.tpe, name)
     if missing.isDefined then return bodies.invalid(missing.get, span)
     if name == "writeCsv" then return writeCsv(data, written, span, scope)
-    if name == "writeJsonl" then return writeJsonl(data, written, span, scope)
+    if name == "writeJsonl" then return writeObjects(data, name, JsonCode.path, written, span, scope)
+    if name == "writeAvro" then return writeObjects(data, name, AvroSchemas.path, written, span, scope)
     val named = Set("reverse")
     for arg <- written do
       if arg.spread then errors.report("only a parameter with '*' takes an argument with '*'", arg.span)
@@ -615,32 +616,40 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     val fromHint = hint.map(_.known).collect { case Type.Data(DataType.Result, List(data, _)) => data.known }.collect {
       case Type.Data(DataType.Dataset | DataType.ChunkedDataset, List(element)) if !element.known.isInstanceOf[Type.Open] => List(element)
     }
-    val example = if name == "readCsv" then "Dataset.readCsv[Person](\"people.csv\")" else "Dataset.readJsonl[Event](\"events.jsonl\")"
+    val example = Map("readCsv" -> "Dataset.readCsv[Person](\"people.csv\")", "readJsonl" -> "Dataset.readJsonl[Event](\"events.jsonl\")", "readAvro" -> "Dataset.readAvro[Event](\"events.avro\")")(name)
     typeArgs.orElse(fromHint) match
       case Some(List(element)) if element.known == Type.Unknown => Expr.Invalid
-      case Some(List(element)) => if name == "readCsv" then readCsv(element, others, inChunks, call, scope) else readJsonl(element, others, inChunks, call, scope)
+      case Some(List(element)) => if name == "readCsv" then readCsv(element, others, inChunks, call, scope) else readObjects(element, name, others, inChunks, call, scope)
       case Some(several)       => bodies.invalid(s"'$name' takes 1 type argument, not ${several.length}", call.span)
       case None                => bodies.invalid(s"'$name' needs the type of the rows, as in '$example'", call.span)
 
-  private def readJsonl(element: Type, args: List[syntax.Argument], inChunks: Boolean, call: syntax.Expr.Call, scope: Scope): Expr =
-    val function = Library.standard.function(JsonCode.path, if inChunks then "_readJsonlInChunks" else "_readJsonl")
-    val written = fileOptions(function, "readJsonl", "add", args, call.span, scope)
-    checkJson(element, "_Readable", call.span)
+  /** Rows of JSONL or Avro, which one function adds. */
+  private def readObjects(element: Type, name: String, args: List[syntax.Argument], inChunks: Boolean, call: syntax.Expr.Call, scope: Scope): Expr =
+    val isAvro = name == "readAvro"
+    val function = Library.standard.function(if isAvro then AvroSchemas.path else JsonCode.path, s"_$name${if inChunks then "InChunks" else ""}")
+    val written = fileOptions(function, name, if isAvro then "schema" else "add", args, call.span, scope)
+    // A Json takes what the file has.
+    val isFree = isAvro && JsonCode.isOwn(element, "Json")
+    if isAvro && !isFree then check(AvroSchemas.message(element, reads = true), call.span)
+    else checkJson(element, "_Readable", call.span)
+    val schema = Option.when(isAvro)(if isFree then Expr.Text("") else Expr.Builtin(Operation.SchemaAvro(element), Nil, Type.String))
     if written.exists(_.value == Expr.Invalid) then Expr.Invalid
     else
       val add = Library.standard.function(JsonCode.path, "_addJsonRow")
       val reader = Variable("reader", Type.array(Type.Byte), mutable = false)
       val rows = Variable("rows", add.parameters.last.variable.tpe.replace(Map(add.typeParams.head -> element)), mutable = false)
-      callWith(function, element, written, List(Expr.Lambda(List(reader, rows), this.call(add, None, List(element), List(Expr.Read(reader), Expr.Read(rows)), call.span))), call.span)
+      callWith(function, element, written, schema.toList :+ Expr.Lambda(List(reader, rows), this.call(add, None, List(element), List(Expr.Read(reader), Expr.Read(rows)), call.span)), call.span)
 
   private def checkJson(tpe: Type, requirement: String, span: Span): Unit = typer.whenKnown {
     for message <- JsonCode.message(Library.standard.requirement(JsonCode.path, requirement), tpe) do errors.report(message, span)
   }
 
-  /** Types `data.writeJsonl(...)`. Columns become the keys of an object, and a row that is one value stands for itself. */
-  private def writeJsonl(data: Expr, args: List[syntax.Argument], span: Span, scope: Scope): Expr =
-    val function = Library.standard.function(JsonCode.path, "_writeJsonl")
-    val written = fileOptions(function, "writeJsonl", "rows", args, span, scope)
+  private def check(message: => Option[String], span: Span): Unit = typer.whenKnown(for text <- message do errors.report(text, span))
+
+  /** Types `data.writeJsonl(...)` and `data.writeAvro(...)`. Columns become the keys of an object, and a row that is one value stands for itself. */
+  private def writeObjects(data: Expr, name: String, path: List[String], args: List[syntax.Argument], span: Span, scope: Scope): Expr =
+    val function = Library.standard.function(path, s"_$name")
+    val written = fileOptions(function, name, "rows", args, span, scope)
     val row = Variable("row", elementOf(data), mutable = false)
     val start = Expr.Read(row)
     checkJson(start.tpe, "_Written", span)
@@ -662,7 +671,15 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
               case _                                       => field(value)
           }
           JsonCode.inOrder((JsonCode.raw("{") :: fields) :+ JsonCode.raw("}"))
-      callWith(function, elementOf(data), written, List(inChunks(data, span), this.function(OnRow(row, body))), span)
+      val isAvro = name == "writeAvro"
+      val named = columns.map((name, value) => name -> value.tpe)
+      // With a schema of the program, any type is fine that has a form in JSON.
+      if isAvro && !args.exists(_.name.contains("schema")) then
+        check(if isTuple then AvroSchemas.columnMessage(named) else AvroSchemas.message(start.tpe, reads = false), span)
+      val schema = Option.when(isAvro) {
+        if args.exists(_.name.contains("schema")) then Expr.Text("") else Expr.Builtin(Operation.SchemaAvro(start.tpe, named), Nil, Type.String)
+      }
+      callWith(function, elementOf(data), written, (inChunks(data, span) :: schema.toList) :+ this.function(OnRow(row, body)), span)
 
   /** The names and values of the columns of a row. `isColumn` says whether a value is one, or a record whose fields are. */
   private def columnsToWrite(data: Expr, row: Expr)(isColumn: (Expr, Boolean) => Boolean): List[(String, Expr)] =

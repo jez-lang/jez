@@ -3226,7 +3226,9 @@ class _FilePart[T](mt _rows: _Gathered[T], mt _done: Array[_Gathered[T]], mt _li
 
 // What the start of a file says: where the rows begin, after how many lines, and for
 // CSV how many values a row has, and where the one for each field is.
-record _FileStart(_from: Int, _lines: Long, _width: Int, _places: Array[Int], _problem: String)
+//
+// '_note' is the schema of an Avro file.
+record _FileStart(_from: Int, _lines: Long, _width: Int, _places: Array[Int], _problem: String, _note: String = "")
 
 // Goes through the rows of all files that a path stands for, and gives them to 'next'
 // in groups for as long as that returns true. Returns an empty text, or what went wrong.
@@ -3578,7 +3580,17 @@ fn _addCsvRow[T](rows: _Gathered[T], row: T): Unit = rows._addRow(row)
 // Writing files with rows
 
 // 'first' is what the file starts with, and 'text' makes the text for some rows.
-fn _writeRows[T](path: String, rows: ChunkedDataset[T], first: String, isSafe: Boolean, text: _Batch[T] => String): Result[Unit, Error] = {
+//
+// With 'pack', the texts of neighboring batches go through that function first. A result of it
+// that starts with a character 0 is not for the file, but says what is wrong.
+fn _writeRows[T](
+  path: String,
+  rows: ChunkedDataset[T],
+  first: String,
+  isSafe: Boolean,
+  text: _Batch[T] => String,
+  pack: (Array[String] => String)+ = None
+): Result[Unit, Error] = {
   vl state = Array.fill(2, 0L)
   vl draft = _file_draft(path, state)
   if (_get(state, 0) != 0L) Err(_FileError("can't write '$path': $draft"))
@@ -3597,12 +3609,26 @@ fn _writeRows[T](path: String, rows: ChunkedDataset[T], first: String, isSafe: B
         vl from = block
         vl count = if (source._blocks - from < 256) source._blocks - from else 256
         vl made = _resultsOf(_inParallel(count, source._isSafe && isSafe, 100000L, false, () => _Part(_room[String](0)), (into, start, end) =>
-          for (i : start until end) run(from + i, batch => {
-            _push(into._items, text(batch))
-            true
-          })
+          pack match {
+            case None => for (i : start until end) run(from + i, batch => {
+              _push(into._items, text(batch))
+              true
+            })
+            case Some(join) => {
+              vl parts = _Part(_room[String](16))
+              for (i : start until end) run(from + i, batch => {
+                _push(parts._items, text(batch))
+                true
+              })
+              if (parts._items.size > 0) _push(into._items, join(parts._items))
+            }
+          }
         ))
-        for (one : made) _push(waiting._items, one)
+        for (one : made) {
+          if (pack.nonEmpty && _starts_with_zero(one)) {
+            if (problem._items.size == 0) _push(problem._items, one[1:])
+          } else _push(waiting._items, one)
+        }
         block += count
         if (!isAtOnce) _writeWaiting(draft, waiting, problem)
       }
@@ -3700,6 +3726,7 @@ fn _csv_put_single(writer: Array[Byte], value: Float): Unit = _native
 fn _csv_put_boolean(writer: Array[Byte], value: Boolean): Unit = _native
 fn _csv_put_null(writer: Array[Byte]): Unit = _native
 fn _csv_put_row(writer: Array[Byte]): Unit = _native
+fn _starts_with_zero(text: String): Boolean = _native
 fn _file_open(path: String, inParts: Boolean, state: Array[Long]): String = _native
 fn _file_match(path: String, state: Array[Long]): Int = _native
 fn _file_matched(state: Array[Long], index: Int): String = _native

@@ -4,9 +4,10 @@ import jez.syntax
 import jez.syntax.{Annotation, Span, TextPiece}
 
 /** What a field or a case is called outside the program, for example in a file. `aliases` are more names to accept when
-  * reading. What is skipped is neither read nor written.
+  * reading. What is skipped is neither read nor written. `digits` are how many a `Decimal` has in Avro, in all and behind
+  * the point.
   */
-final case class Naming(name: String, aliases: List[String] = Nil, isSkipped: Boolean = false)
+final case class Naming(name: String, aliases: List[String] = Nil, isSkipped: Boolean = false, digits: Option[(Int, Int)] = None)
 
 /** Reads annotations such as `@name("e-mail")`. Only jez itself defines them. */
 private final class Annotations(errors: Errors):
@@ -22,6 +23,8 @@ private final class Annotations(errors: Errors):
         if data.isEnum then dataCase.naming = naming(dataCase.name, ofCase, Place.Case, hasDefault = false, renamed)
         for (field, param) <- dataCase.parameters.zip(params) do
           field.naming = naming(field.name, param.annotations, Place.Field, param.default.isDefined, renamed)
+          for annotation <- param.annotations.find(_.name == "decimal") if !hasDecimal(field.variable.tpe) do
+            errors.report(s"'@decimal' is for a Decimal, and '${field.name}' has none", annotation.span)
         val fields = dataCase.parameters.zip(params).filterNot(_._1.naming.isSkipped)
         reportTwice(fields.map((field, param) => (field.name, field.naming, param.span)), "fields")
       if data.isEnum then
@@ -43,7 +46,7 @@ private final class Annotations(errors: Errors):
       if annotation.args.nonEmpty then errors.report("'@skip' takes no arguments", annotation.span)
       else if !hasDefault then errors.report(s"'@skip' needs a default value for '$name', because nothing else gives it one", annotation.span)
       else for other <- annotations.find(_.name != "skip") do errors.report(s"'$name' has '@skip', so it needs no '@${other.name}'", other.span)
-    Naming(own.getOrElse(renamed(name)), aliases, skip.isDefined)
+    Naming(own.getOrElse(renamed(name)), aliases, skip.isDefined, one(annotations, place, "decimal").flatMap(digits))
 
   /** The annotation with this name. Also reports what can't stand in this place. */
   private def one(annotations: List[Annotation], place: Place, name: String): Option[Annotation] =
@@ -68,6 +71,21 @@ private final class Annotations(errors: Errors):
       errors.report(s"'@${annotation.name}' needs one text, as in '@${annotation.name}(\"${examples.getOrElse(annotation.name, "name")}\")'", annotation.span)
       None
 
+  /** `@decimal(10, 2)` */
+  private def digits(annotation: Annotation): Option[(Int, Int)] = annotation.args match
+    case List(syntax.Argument(None, syntax.Expr.WholeNumber(all, _, _), false), syntax.Argument(None, syntax.Expr.WholeNumber(behind, _, _), false))
+        if all >= 1 && all <= 38 && behind <= all => Some((all.toInt, behind.toInt))
+    case _ =>
+      errors.report("'@decimal' needs how many digits a number has in all, at most 38, and how many of them behind the point, as in '@decimal(10, 2)'", annotation.span)
+      None
+
+  /** Whether a type is a `Decimal`, or holds some without a record around them. */
+  private def hasDecimal(tpe: Type): Boolean = tpe.known match
+    case tpe if tpe.isExact               => true
+    case Type.Unknown | _: Type.Param     => true
+    case Type.Data(definition, args)      => definition.isLibrary && args.exists(hasDecimal)
+    case _                                => false
+
   private def rename(annotation: Annotation): Option[String => String] = annotation.args match
     case List(syntax.Argument(None, syntax.Expr.Name(name), false)) if rules.contains(name) => Some(rules(name))
     case _ =>
@@ -91,7 +109,8 @@ private[jez] object Annotations:
     "names" -> List(Place.Record, Place.Enum),
     "alias" -> List(Place.Field, Place.Case),
     "skip" -> List(Place.Field),
-    "tag" -> List(Place.Enum)
+    "tag" -> List(Place.Enum),
+    "decimal" -> List(Place.Field)
   )
 
   private val examples = Map("name" -> "e-mail", "alias" -> "mail", "tag" -> "kind")

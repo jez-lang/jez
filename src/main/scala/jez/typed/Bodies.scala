@@ -1107,7 +1107,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaAvro") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1137,7 +1137,7 @@ private final class Bodies(
     val name = nameOf(target)
     val known = target match
       case syntax.Expr.Name(name) if scope.rows.isDefined && typeArgs.isEmpty => datasets.functionCall(name, call.args, call.span, scope)
-      case syntax.Expr.Select(syntax.Expr.Name(typeName @ DataType.Dataset.name), "readCsv" | "readJsonl")
+      case syntax.Expr.Select(syntax.Expr.Name(typeName @ DataType.Dataset.name), "readCsv" | "readJsonl" | "readAvro")
           if isTypeName(typeName, scope) && types(typeName).isLibrary && !typer.isLibrary =>
         Some(datasets.readFile(name, typeArgs, call, hint, scope))
       case syntax.Expr.Select(syntax.Expr.Call(syntax.Expr.Name(function), args), "over")
@@ -1404,6 +1404,7 @@ private final class Bodies(
       case "_takeJson"    => Some(made(Operation.TakeJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_absentJson"  => Some(made(Operation.AbsentJson(typeArgs.get.head), Type.option(typeArgs.get.head)))
       case "_schemaJson"  => Some(made(Operation.SchemaJson(typeArgs.get.head), Type.String))
+      case "_schemaAvro"  => Some(made(Operation.SchemaAvro(typeArgs.get.head), Type.String))
       case "_readJsonKey" => Some(made(Operation.ReadJsonKey(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_fail"   => Some(made(Operation.Fail, typeArgs.map(_.head).orElse(hint).get, checked(0, Type.String)))
       case "_toChar" => Some(made(Operation.ToChar, Type.Char, checked(0, Type.Int)))

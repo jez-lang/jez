@@ -282,9 +282,13 @@ Dataset(Visit(/shop, List(), Some(ann)))
 
 `readJsonl` has the arguments `ignoreInvalidRows`, as above, and `strict`, which makes an unknown key a mistake. Empty lines are skipped. `Dataset.readJsonl[Json]` takes rows of any form. When `writeJsonl` gets tuples, it writes objects with the names of the columns.
 
+## Avro files
+
+`readAvro` and `writeAvro` are for files in [Avro](/jez/library/avro/), which are compressed and have their schema with them.
+
 ## Files that don't fit in memory
 
-With `inChunks = true`, `readCsv` and `readJsonl` give a `ChunkedDataset`. It reads about 16 MB at a time, and forgets the rows once all steps are done with them. All cores work on each chunk.
+With `inChunks = true`, `readCsv`, `readJsonl` and `readAvro` give a `ChunkedDataset`. It reads about 16 MB at a time, and forgets the rows once all steps are done with them. All cores work on each chunk.
 
 ```jez
 record Sale(id: Int, shop: String, price: Double)
@@ -311,7 +315,7 @@ Dataset(Sale(2, South, 30.0))
 | `filter`, `where`, `map`, `take`, and `join` or `leftJoin` with an ordinary `Dataset` on the right | A `ChunkedDataset`. Nothing is read yet. |
 | `agg`, also after `groupBy`, `top` and `collect()` | A `Result` with an ordinary `Dataset` |
 | `size` and `foreach` | A `Result`, with a `Long` for `size` |
-| `writeCsv` and `writeJsonl` | A `Result` |
+| `writeCsv`, `writeJsonl` and `writeAvro` | A `Result` |
 
 The results are the same as in memory, also their order and the last digit of a sum. Everything that gives a `Result` reads the file again, and an `Err` says in which file and line something is wrong. Only a file on a disk can be read in chunks, not a pipe.
 

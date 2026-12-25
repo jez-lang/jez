@@ -1,3 +1,4 @@
+jez.avro avro/avro.jez
 jez.collections collections/BiMap.jez
 jez.collections collections/BitSet.jez
 jez.collections collections/Counter.jez

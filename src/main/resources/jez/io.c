@@ -428,6 +428,8 @@ static void do_write_texts(void *data) {
   if (fclose(file) != 0 && writing->error == 0) writing->error = errno;
 }
 
+bool jez_starts_with_zero(const Text *text) { return text->length > 0 && text->bytes[0] == 0; }
+
 // Adds texts to the end of a file.
 Text *jez_file_write_texts(const Text *path, const Array *texts) {
   TextsWriting writing = {path, texts, 0};

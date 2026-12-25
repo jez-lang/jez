@@ -58,7 +58,7 @@ object Lowering:
     val waitingForParts = Set("jez_parallel_wait", "jez_parallel_check")
 
     /** What the names of functions start with that give the same result each time and change nothing. */
-    private val pure = List("jez_text_", "jez_bytes_", "jez_character_", "jez_math_", "jez_zone_", "jez_decimal_", "jez_csv_field_", "jez_csv_put_", "jez_json_", vector, exact)
+    private val pure = List("jez_text_", "jez_bytes_", "jez_character_", "jez_math_", "jez_zone_", "jez_decimal_", "jez_csv_field_", "jez_csv_put_", "jez_json_", "jez_avro_", vector, exact)
     private val pureOnes = Set(writeString, writeCharacter, beginText, endText)
 
     /** Whether nobody can notice when and on which thread a function in C runs. */
@@ -1291,6 +1291,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Operation.TakeJson(tpe)    => expr(json.take(actual(tpe), arg(0)))
       case Operation.AbsentJson(tpe)  => expr(json.absent(actual(tpe)))
       case Operation.SchemaJson(tpe)  => expr(Expr.Text(JsonSchemas.of(actual(tpe))))
+      case Operation.SchemaAvro(tpe, columns) => expr(Expr.Text(AvroSchemas.of(actual(tpe), columns.map((name, tpe) => name -> actual(tpe)))))
       case Operation.Matches =>
         once(expr(arg(0)))(array => once(expr(arg(1)))(index => once(expr(arg(2)))(Core.MatchingBytes(array, index, _))))
       case Operation.Zeros => Core.TrailingZeros(expr(arg(0)))

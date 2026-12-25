@@ -64,7 +64,7 @@ final class Clang(command: String = "clang"):
 object Clang:
   /** The part of every program that is written in C, as one file. */
   private lazy val runtime: Array[Byte] =
-    List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c").map(read).reduce(_ ++ _)
+    List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "avro/codecs.c", "avro/schema.c", "avro/read.c", "avro/write.c", "avro/avro.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c").map(read).reduce(_ ++ _)
 
   /** Tells the linker to leave out the functions in C that a program doesn't use. */
   private val onlyUsed: String = if sys.props("os.name").startsWith("Mac") then "-Wl,-dead_strip" else "-Wl,--gc-sections"

@@ -316,6 +316,9 @@ enum Operation:
   /** The JSON Schema of a type, as a text. */
   case SchemaJson(tpe: Type)
 
+  /** The Avro schema of a type, or of rows with some columns. */
+  case SchemaAvro(tpe: Type, columns: List[(String, Type)] = Nil)
+
 enum ArithmeticOp:
   case Add, Subtract, Multiply, Divide, Remainder
   case And, Or, Xor
