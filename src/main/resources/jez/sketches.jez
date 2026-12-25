@@ -1,0 +1,558 @@
+// The package 'jez.sketches': estimates in little memory, for more values than
+// fit in it. Two sketches of the same size can be joined with '+'.
+//
+// Each sketch has its data in an object that 'add' changes in place if nothing
+// else refers to it, like the table of a 'Map'. The functions at the end are
+// for 'approxCountDistinct' and the like in 'agg' of a 'Dataset'.
+
+import jez.math.precise.log
+import jez.random.Random
+
+// How many different values there are. Up to a limit, it keeps the hash of each
+// value, and the count is exact. Then it only keeps 2^precision bytes. Each one
+// has the longest row of zeros in a part of the hashes. 'count' is the improved
+// estimate of Otmar Ertl (2017), which needs no tables for small counts.
+record HyperLogLog[T](precision: Int = 14, _found: _Found = _Found(Set(_newTable[Long, Unit](0)), _room[Byte](0))) extends _Keyed[T] {
+  fn add(value: T): HyperLogLog[T] = {
+    _checkPrecision(precision)
+    vl found = _ownedFound(_found)
+    found._include(_longHash(value), precision)
+    HyperLogLog(precision, found)
+  }
+
+  fn count: Long = _found._count(precision)
+
+  fn +(other: HyperLogLog[T]): HyperLogLog[T] = {
+    if (precision != other.precision) _stop("can't join sketches with the precisions $precision and ${other.precision}")
+    _checkPrecision(precision)
+    vl found = _ownedFound(_found)
+    found._join(other._found, precision)
+    HyperLogLog(precision, found)
+  }
+
+  fn _write(name: String): Unit = printch("HyperLogLog(${_found._describe(precision)})")
+
+  object {
+    fn from[T](values: _Items[T], precision: Int = 14): HyperLogLog[T] = {
+      mt result = HyperLogLog[T](precision)
+      for (value : values._array) result = result.add(value)
+      result
+    }
+  }
+}
+
+private fn _checkPrecision(precision: Int): Unit =
+  if (precision < 4 || precision > 18) _stop("the precision of a HyperLogLog is from 4 to 18, not $precision")
+
+// The same object if nothing else refers to it, or else a copy. It has to be an
+// argument, because a method doesn't see who else uses its own sketch.
+private fn _ownedFound(found: _Found): _Found = if (_isOnly(found)) found else _Found(found._few, _copy(found._longest))
+
+class _Found(mt _few: Set[Long], mt _longest: Array[Byte]) {
+  fn _include(hash: Long, precision: Int): Unit =
+    if (_longest.size > 0) _note(hash, precision)
+    else {
+      _few = _few.append(hash)
+      if (_few.size > (1 << precision - 5)) _spread(precision)
+    }
+
+  fn _spread(precision: Int): Unit = {
+    vl hashes = _few
+    _few = Set(_newTable[Long, Unit](0))
+    _longest = Array.fill(1 << precision, 0.toByte)
+    for (hash : hashes) _note(hash, precision)
+  }
+
+  // The first bits choose the byte, and the others count.
+  fn _note(hash: Long, precision: Int): Unit = {
+    vl place = (hash >>> 64 - precision).toInt
+    vl length = _zerosIn(hash | 1L << 64 - precision) + 1
+    if (length > _get(_longest, place).toInt) _set(_longest, place, length.toByte)
+  }
+
+  fn _join(other: _Found, precision: Int): Unit =
+    if (other._longest.size == 0) for (hash : other._few) _include(hash, precision)
+    else {
+      if (_longest.size == 0) _spread(precision)
+      for (i : 0 until _longest.size) if (_get(other._longest, i) > _get(_longest, i)) _set(_longest, i, _get(other._longest, i))
+    }
+
+  fn _count(precision: Int): Long =
+    if (_longest.size == 0) _few.size.toLong
+    else {
+      vl size = _longest.size.toDouble
+      vl last = 64 - precision + 1
+      vl counts = Array.fill(last + 1, 0)
+      for (length : _longest) _set(counts, length.toInt, _get(counts, length.toInt) + 1)
+      mt sum = size * _tau(1.0 - _get(counts, last).toDouble / size)
+      for (i : last - 1 to 1 by -1) sum = 0.5 * (sum + _get(counts, i).toDouble)
+      sum += size * _sigma(_get(counts, 0).toDouble / size)
+      (0.7213475204444817 * size * size / sum + 0.5).toLong
+    }
+
+  fn _describe(precision: Int): String = if (_longest.size == 0) "${_few.size}" else "about ${_count(precision)}"
+}
+
+private fn _zerosIn(bits: Long): Int = {
+  vl low = bits.toInt
+  if (low != 0) _zeros(low) else 32 + _zeros((bits >>> 32).toInt)
+}
+
+// x + x^2 * 1 + x^4 * 2 + x^8 * 4 + ... for x below 1
+private fn _sigma(start: Double): Double = {
+  mt x = start
+  mt factor = 1.0
+  mt sum = start
+  mt before = -1.0
+  while (sum != before) {
+    x = x * x
+    before = sum
+    sum += x * factor
+    factor += factor
+  }
+  sum
+}
+
+private fn _tau(start: Double): Double =
+  if (start == 0.0 || start == 1.0) 0.0
+  else {
+    mt x = start
+    mt factor = 1.0
+    mt sum = 1.0 - start
+    mt before = -1.0
+    while (sum != before) {
+      x = _llvm_sqrt(x)
+      before = sum
+      factor *= 0.5
+      sum -= (1.0 - x) * (1.0 - x) * factor
+    }
+    sum / 3.0
+  }
+
+private fn _llvm_sqrt[T](x: T): T = _native
+
+// Whether a value has been added. Each value sets a few bits. If one of them is
+// missing, the value can't be there. Otherwise it may be.
+record BloomFilter[T](expected: Int, errors: Double = 0.01, _bits: _Bits = _Bits(_room[Long](0), 0)) extends _Keyed[T] {
+  fn add(value: T): BloomFilter[T] = {
+    vl bits = _ownedBits(_bits, expected, errors)
+    bits._include(_longHash(value))
+    BloomFilter(expected, errors, bits)
+  }
+
+  fn mayContain(value: T): Bool = _bits._words.size > 0 && _bits._has(_longHash(value))
+
+  fn +(other: BloomFilter[T]): BloomFilter[T] = {
+    if (expected != other.expected || errors != other.errors) _stop("can't join a BloomFilter with one for another number of values or errors")
+    vl bits = _ownedBits(_bits, expected, errors)
+    for (i : 0 until other._bits._words.size) _set(bits._words, i, _get(bits._words, i) | _get(other._bits._words, i))
+    BloomFilter(expected, errors, bits)
+  }
+
+  fn _write(name: String): Unit = printch("BloomFilter($expected, $errors)")
+
+  object {
+    fn from[T](values: _Items[T], errors: Double = 0.01): BloomFilter[T] = {
+      vl items = values._array
+      mt result = BloomFilter[T](if (items.size == 0) 1 else items.size, errors)
+      for (value : items) result = result.add(value)
+      result
+    }
+  }
+}
+
+private fn _ownedBits(bits: _Bits, expected: Int, errors: Double): _Bits =
+  if (bits._words.size > 0) { if (_isOnly(bits)) bits else _Bits(_copy(bits._words), bits._times) }
+  else {
+    if (expected < 1) _stop("a BloomFilter needs at least 1 expected value, not $expected")
+    if (!(errors > 0.0 && errors < 1.0)) _stop("the errors of a BloomFilter are above 0 and below 1, not $errors")
+    vl each = -log(errors) / 0.4804530139182014 // the bits for each value
+    vl times = (each * 0.6931471805599453 + 0.5).toInt
+    _Bits(Array.fill((each * expected.toDouble / 64.0).toInt + 1, 0L), if (times < 1) 1 else times)
+  }
+
+class _Bits(vl _words: Array[Long], vl _times: Int) {
+  // Two hashes are enough to make the others (Kirsch and Mitzenmacher).
+  fn _include(hash: Long): Unit = {
+    vl step = _mixed(hash) | 1L
+    mt at = hash
+    for (_ : 0 until _times) {
+      vl word = _wordOf(at)
+      _set(_words, word, _get(_words, word) | 1L << (at & 63L).toInt)
+      at += step
+    }
+  }
+
+  fn _has(hash: Long): Bool = {
+    vl step = _mixed(hash) | 1L
+    mt at = hash
+    mt left = _times
+    while (left > 0) {
+      if ((_get(_words, _wordOf(at)) >>> (at & 63L).toInt & 1L) == 0L) left = -1
+      else {
+        left -= 1
+        at += step
+      }
+    }
+    left == 0
+  }
+
+  fn _wordOf(at: Long): Int = ((at >>> 32) * _words.size.toLong >>> 32).toInt
+}
+
+// The most frequent values. It counts up to twice as many values as 'size'. Then
+// it subtracts the same number from all counts and drops the smaller half, as
+// Misra and Gries did (1982). 'error' has the sum of these numbers.
+record HeavyHitters[T](size: Int = 1000, _counts: _Counts[T] = _Counts(_newTable[T, Long](0), 0L, 0L)) extends _Keyed[T] {
+  fn add(value: T, times: Long = 1L): HeavyHitters[T] = {
+    if (times < 0L) _stop("can't add a value $times times")
+    _checkSize(size)
+    vl counts = _ownedCounts(_counts)
+    counts._include(value, times)
+    if (counts._table._keys.size > size * 2) counts._shrink(size)
+    HeavyHitters(size, counts)
+  }
+
+  // How many values were added.
+  fn total: Long = _counts._total
+
+  // By how much a count can be too high.
+  fn error: Long = _counts._error
+
+  // The highest counts first. None is too low.
+  fn top(count: Int): Vector[(T, Long)] = _counts._top(count)
+
+  fn +(other: HeavyHitters[T]): HeavyHitters[T] = {
+    if (size != other.size) _stop("can't join sketches with the sizes $size and ${other.size}")
+    _checkSize(size)
+    vl counts = _ownedCounts(_counts)
+    vl more = other._counts
+    vl total = counts._total + more._total
+    for (i : 0 until more._table._keys.size) counts._include(_get(more._table._keys, i), _get(more._table._values, i))
+    counts._total = total
+    counts._error += more._error
+    if (counts._table._keys.size > size * 2) counts._shrink(size)
+    HeavyHitters(size, counts)
+  }
+
+  fn _write(name: String): Unit = printch("HeavyHitters(${_counts._total} values)")
+
+  object {
+    fn from[T](values: _Items[T], size: Int = 1000): HeavyHitters[T] = {
+      mt result = HeavyHitters[T](size)
+      for (value : values._array) result = result.add(value)
+      result
+    }
+  }
+}
+
+private fn _checkSize(size: Int): Unit =
+  if (size < 1 || size > 100000000) _stop("the size of HeavyHitters is from 1 to 100000000, not $size")
+
+private fn _ownedCounts[T](counts: _Counts[T]): _Counts[T] =
+  if (_isOnly(counts)) counts else _Counts(counts._table._copied, counts._total, counts._error)
+
+class _Counts[T](mt _table: _Table[T, Long], mt _total: Long, mt _error: Long) {
+  fn _include(value: T, times: Long): Unit = {
+    _total += times
+    vl index = _table._find(value)
+    if (index >= 0) _set(_table._values, index, _get(_table._values, index) + times)
+    else if (times > 0L) _table._put(value, times)
+  }
+
+  // Keeps at most 'size' values.
+  fn _shrink(size: Int): Unit = {
+    vl sorted = _copy(_table._values)
+    _sortBy(sorted, count => count, true, false)
+    vl less = _get(sorted, size)
+    vl table = _newTable[T, Long](size)
+    for (i : 0 until _table._keys.size) {
+      vl count = _get(_table._values, i) - less
+      if (count > 0L) table._put(_get(_table._keys, i), count)
+    }
+    _table = table
+    _error += less
+  }
+
+  fn _top(count: Int): Vector[(T, Long)] = {
+    vl pairs = Array.tabulate(_table._keys.size) { i => (_get(_table._keys, i), _get(_table._values, i) + _error) }
+    _sortBy(pairs, pair => pair[1], true, false)
+    Vector(pairs).take(count)
+  }
+}
+
+// Values at chosen places of the sorted order, such as the median. This is the
+// sketch of Karnin, Lang and Liberty (2016). The newest values are kept as they
+// are. When there are too many, every second one of the sorted values goes on to
+// the next level, where it counts twice.
+record Quantiles[T](precision: Int = 200, _levels: _Levels[T] = _noLevels[T]()) extends _Sorted[T] {
+  fn add(value: T): Quantiles[T] = {
+    _checkLevels(precision)
+    vl levels = _ownedLevels(_levels)
+    levels._include(value, precision)
+    Quantiles(precision, levels)
+  }
+
+  // How many values were added.
+  fn count: Long = _levels._count
+
+  // The value below which this part of all values lies: 0.5 for the median, 0 for the smallest one.
+  fn quantile(part: Double): T = {
+    if (!(part >= 0.0 && part <= 1.0)) _stop("a quantile is from 0 to 1, not $part")
+    if (_levels._count == 0L) _stop("'quantile' needs at least one value")
+    _levels._quantile(part)
+  }
+
+  // Which part of the values is not larger than this one.
+  fn rank(value: T): Double = {
+    if (_levels._count == 0L) _stop("'rank' needs at least one value")
+    mt found = 0L
+    for ((x, times) : _levels._weighted) if (!_less(value, x)) found += times
+    found.toDouble / _levels._count.toDouble
+  }
+
+  fn +(other: Quantiles[T]): Quantiles[T] = {
+    if (precision != other.precision) _stop("can't join sketches with the precisions $precision and ${other.precision}")
+    _checkLevels(precision)
+    vl levels = _ownedLevels(_levels)
+    levels._join(other._levels, precision)
+    Quantiles(precision, levels)
+  }
+
+  fn _write(name: String): Unit = printch("Quantiles(${_levels._count} values)")
+
+  object {
+    fn from[T](values: _Items[T], precision: Int = 200): Quantiles[T] = {
+      mt result = Quantiles[T](precision)
+      for (value : values._array) result = result.add(value)
+      result
+    }
+  }
+}
+
+private fn _checkLevels(precision: Int): Unit =
+  if (precision < 8 || precision > 1000000) _stop("the precision of Quantiles is from 8 to 1000000, not $precision")
+
+private fn _ownedLevels[T](levels: _Levels[T]): _Levels[T] = if (_isOnly(levels)) levels else levels._copied
+
+// '_newest' has the values that count once, and '_higher' those that count 2, 4,
+// 8 and so on times. '_ends' has the smallest and the largest value.
+class _Levels[T](mt _newest: Array[T], mt _higher: Array[Array[T]], mt _ends: Array[T], mt _count: Long, mt _chance: Long) {
+  fn _include(value: T, precision: Int): Unit = {
+    if (_count == 0L) _ends = Array.fill(2, value)
+    else if (_less(value, _get(_ends, 0))) _set(_ends, 0, value)
+    else if (_less(_get(_ends, 1), value)) _set(_ends, 1, value)
+    _count += 1L
+    _push(_newest, value)
+    if (_newest.size >= precision) _shrink(precision)
+  }
+
+  // Chance that depends on the order of the values, so the same values in the same
+  // order give the same sketch, but parts of the data don't all round the same way.
+  fn _mixOrder(): Unit = {
+    mt bits = _count
+    for (i : 1 until (if (_newest.size > 64) 64 else _newest.size))
+      bits = bits * 3L + (if (_less(_get(_newest, i), _get(_newest, i - 1))) 1L else 0L)
+    _chance = _mixed(_chance ^ bits)
+  }
+
+  // Moves values up until no level has too many.
+  fn _shrink(precision: Int): Unit = {
+    _mixOrder()
+    mt moving = _halfOf(_newest, 0)
+    _newest = _restOf(_newest)
+    mt level = 0
+    while (moving.size > 0) {
+      if (level == _higher.size) _higher = _with(_higher, _room[T](0))
+      // A copy of the sketch can still have the same array.
+      mt before = _get(_higher, level)
+      _set(_higher, level, _room[T](0))
+      mt values = _owned(before)
+      for (x : moving) _push(values, x)
+      if (values.size > _limit(precision, level)) {
+        moving = _halfOf(values, level + 1)
+        _set(_higher, level, _restOf(values))
+      }
+      else {
+        moving = _room[T](0)
+        _set(_higher, level, values)
+      }
+      level += 1
+    }
+  }
+
+  // Each level below the highest one has 2/3 of the room.
+  fn _limit(precision: Int, level: Int): Int = {
+    mt result = precision.toDouble
+    for (_ : level until _higher.size - 1) result = result * 2.0 / 3.0
+    if (result < 8.0) 8 else result.toInt
+  }
+
+  // Sorts the values and gives every second one, from the first or the second on by chance.
+  fn _halfOf(values: Array[T], level: Int): Array[T] = {
+    _sortBy(values, x => x, false, false)
+    vl first = (_mixed(_chance + level.toLong) & 1L).toInt
+    Array.tabulate(values.size / 2) { i => _get(values, i * 2 + first) }
+  }
+
+  // Of an odd number of values, the last one stays.
+  fn _restOf(values: Array[T]): Array[T] = _part(values, values.size - values.size % 2, values.size)
+
+  fn _join(other: _Levels[T], precision: Int): Unit = if (other._count > 0L) {
+    if (_count == 0L) _ends = _copy(other._ends)
+    else {
+      if (_less(_get(other._ends, 0), _get(_ends, 0))) _set(_ends, 0, _get(other._ends, 0))
+      if (_less(_get(_ends, 1), _get(other._ends, 1))) _set(_ends, 1, _get(other._ends, 1))
+    }
+    _count += other._count
+    _chance = _mixed(_chance * 3L + other._chance)
+    for (x : other._newest) _push(_newest, x)
+    for (level : 0 until other._higher.size) {
+      if (level == _higher.size) _higher = _with(_higher, _room[T](0))
+      mt values = _copy(_get(_higher, level))
+      for (x : _get(other._higher, level)) _push(values, x)
+      _set(_higher, level, values)
+    }
+    // Values can only go up, so this looks at each level once.
+    for (level : 0 until _higher.size) {
+      vl values = _get(_higher, level)
+      if (values.size > _limit(precision, level)) {
+        vl sorted = _copy(values)
+        vl moving = _halfOf(sorted, level + 1)
+        _set(_higher, level, _restOf(sorted))
+        if (level + 1 == _higher.size) _higher = _with(_higher, moving)
+        else {
+          mt next = _copy(_get(_higher, level + 1))
+          for (x : moving) _push(next, x)
+          _set(_higher, level + 1, next)
+        }
+      }
+    }
+    if (_newest.size >= precision) _shrink(precision)
+  }
+
+  // The kept values, each with how many it stands for.
+  fn _weighted: Array[(T, Long)] = {
+    mt result = _room[(T, Long)](_newest.size)
+    for (x : _newest) _push(result, (x, 1L))
+    for (level : 0 until _higher.size, x : _get(_higher, level)) _push(result, (x, 2L << level))
+    result
+  }
+
+  fn _quantile(part: Double): T =
+    if (part == 0.0) _get(_ends, 0)
+    else if (part == 1.0) _get(_ends, 1)
+    else {
+      vl all = _weighted
+      _sortBy(all, pair => pair[0], false, false)
+      vl wanted = part * _count.toDouble
+      mt index = 0
+      mt before = _get(all, 0)[1]
+      while (before.toDouble < wanted && index < all.size - 1) {
+        index += 1
+        before += _get(all, index)[1]
+      }
+      _get(all, index)[0]
+    }
+
+  fn _copied: _Levels[T] = _Levels(_roomyCopy(_newest), _copy(_higher), _copy(_ends), _count, _chance)
+}
+
+private fn _noLevels[T](): _Levels[T] = _Levels(_room[T](0), _room[Array[T]](0), _room[T](0), 0L, 0L)
+
+private fn _with[T](items: Array[T], value: T): Array[T] = {
+  mt result = _copy(items)
+  _push(result, value)
+  result
+}
+
+// A fair choice of the values that were added: each one is in it with the same chance.
+record Sample[T](size: Int, seed: Long = Random.long(), _chosen: _Kept[T] = _Kept(_room[T](0), 0L)) {
+  fn add(value: T): Sample[T] = {
+    if (size < 1) _stop("a Sample needs a size of at least 1, not $size")
+    vl chosen = _ownedKept(_chosen)
+    chosen._include(value, size, seed)
+    Sample(size, seed, chosen)
+  }
+
+  // How many values were added.
+  fn count: Long = _chosen._count
+
+  fn values: Vector[T] = Vector(_copy(_chosen._values))
+
+  // Takes from each of the two as often as their numbers of values make it likely.
+  fn +(other: Sample[T]): Sample[T] = {
+    if (size != other.size) _stop("can't join samples with the sizes $size and ${other.size}")
+    vl random = Random(_mixed(seed + _chosen._count) ^ _mixed(other.seed) + other._chosen._count)
+    vl first = random.shuffled(Vector(_chosen._values))
+    vl second = random.shuffled(Vector(other._chosen._values))
+    mt left = _chosen._count
+    mt right = other._chosen._count
+    mt values = _room[T](size)
+    mt i = 0
+    mt j = 0
+    while (values.size < size && left + right > 0L) {
+      if ((random.long() >>> 1) % (left + right) < left) {
+        _push(values, first[i])
+        i += 1
+        left -= 1L
+      }
+      else {
+        _push(values, second[j])
+        j += 1
+        right -= 1L
+      }
+    }
+    Sample(size, seed, _Kept(values, _chosen._count + other._chosen._count))
+  }
+
+  fn _write(name: String): Unit = printch("Sample(${_chosen._values.size} of ${_chosen._count} values)")
+
+  object {
+    fn from[T](values: _Items[T], size: Int, seed: Long = Random.long()): Sample[T] = {
+      mt result = Sample[T](size, seed)
+      for (value : values._array) result = result.add(value)
+      result
+    }
+  }
+}
+
+private fn _ownedKept[T](kept: _Kept[T]): _Kept[T] = if (_isOnly(kept)) kept else _Kept(_roomyCopy(kept._values), kept._count)
+
+class _Kept[T](mt _values: Array[T], mt _count: Long) {
+  fn _include(value: T, size: Int, seed: Long): Unit = {
+    _count += 1L
+    if (_values.size < size) _push(_values, value)
+    else {
+      vl place = (_mixed(_mixed(seed) + _count) >>> 1) % _count
+      if (place < size.toLong) _set(_values, place.toInt, value)
+    }
+  }
+}
+
+// For 'agg' of a 'Dataset'. Each state belongs to one group, so it changes in place.
+
+fn _hashesOf[T](value: T): _Found = _hashesWith(_Found(Set(_newTable[Long, Unit](0)), _room[Byte](0)), value)
+fn _hashesWith[T](found: _Found, value: T): _Found = {
+  found._include(_longHash(value), 14)
+  found
+}
+fn _hashesCount(found: _Found): Long = found._count(14)
+
+fn _levelsOf[T](value: T): _Levels[T] = _levelsWith(_noLevels[T](), value)
+fn _levelsWith[T](levels: _Levels[T], value: T): _Levels[T] = {
+  levels._include(value, 200)
+  levels
+}
+fn _levelsQuantile[T](levels: _Levels[T], part: Double): T = {
+  if (!(part >= 0.0 && part <= 1.0)) _stop("a quantile is from 0 to 1, not $part")
+  levels._quantile(part)
+}
+
+fn _countsOf[T](value: T): _Counts[T] = _countsWith(_Counts(_newTable[T, Long](0), 0L, 0L), value)
+fn _countsWith[T](counts: _Counts[T], value: T): _Counts[T] = {
+  counts._include(value, 1L)
+  if (counts._table._keys.size > 2000) counts._shrink(1000)
+  counts
+}
+fn _countsTop[T](counts: _Counts[T], count: Int): Vector[(T, Long)] = counts._top(count)

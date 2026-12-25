@@ -782,6 +782,9 @@ __attribute__((constructor)) static void choose_seed(void) {
 // Equal texts have the same hash.
 int32_t jez_text_hash(const Text *text) { return (int32_t)hash_bytes(text->bytes, (uint64_t)text->length, hash_seed); }
 
+// The same in each run and on every system.
+int64_t jez_text_long_hash(const Text *text) { return (int64_t)hash_bytes(text->bytes, (uint64_t)text->length, 0); }
+
 int32_t jez_decimal_hash(double value) {
   if (value == 0) return 0; // also for -0.0, which is equal to 0.0
   uint64_t bits;

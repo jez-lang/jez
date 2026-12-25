@@ -102,7 +102,7 @@ Dataset((Andrzej, 23, 2))
 (Maciej, 21, 1)
 ```
 
-The functions in `agg` are `count()`, `sum`, `min`, `max`, `avg`, `countDistinct`, `first` and `last`. Several results make a tuple, and `as` gives a result a name for the next steps. It works in `map` too. Groups come in no promised order.
+The functions in `agg` are `count()`, `sum`, `min`, `max`, `avg`, `countDistinct`, `first` and `last`. For large groups, `approxCountDistinct(user)`, `approxQuantile(ms, 0.99)` and `approxTop(page, 10)` give [estimates](/jez/library/sketches/) in little memory. Several results make a tuple, and `as` gives a result a name for the next steps. It works in `map` too. Groups come in no promised order.
 
 Without `groupBy`, `agg` makes one row from all rows, as in `people.agg(count(), max(age))`. If there are no rows, it makes none.
 
@@ -319,7 +319,7 @@ Dataset(Sale(2, South, 30.0))
 
 The results are the same as in memory, also their order and the last digit of a sum. Everything that gives a `Result` reads the file again, and an `Err` says in which file and line something is wrong. Only a file on a disk can be read in chunks, not a pipe.
 
-The groups of `agg` stay in memory, and so do the different values of `countDistinct`. `sorted`, windows and methods such as `toVector` need all rows, so the compiler rejects them. Use `top`, or `collect()` if the rows that are left fit in memory.
+The groups of `agg` stay in memory, and so do the different values of `countDistinct`. `approxCountDistinct` needs at most 16 KB for each group. `sorted`, windows and methods such as `toVector` need all rows, so the compiler rejects them. Use `top`, or `collect()` if the rows that are left fit in memory.
 
 ## Several files
 

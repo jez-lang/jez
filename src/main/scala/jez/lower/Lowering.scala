@@ -84,6 +84,7 @@ object Lowering:
     val stopAtIndex = "jez_stop_with_index"
     val hashText = "jez_text_hash"
     val hashDecimal = "jez_decimal_hash"
+    val longHashText = "jez_text_long_hash"
 
     val all: List[External] = List(
       External(writeString, List(CoreType.Text), CoreType.Unit),
@@ -103,7 +104,8 @@ object Lowering:
       External(stop, List(CoreType.Text, CoreType.Text), CoreType.Unit, stops = true),
       External(stopAtIndex, List(CoreType.Text, CoreType.Int32, CoreType.Int32), CoreType.Unit, stops = true),
       External(hashText, List(CoreType.Text), CoreType.Int32),
-      External(hashDecimal, List(CoreType.Float64), CoreType.Int32)
+      External(hashDecimal, List(CoreType.Float64), CoreType.Int32),
+      External(longHashText, List(CoreType.Text), CoreType.Int64)
     )
 
   /** What the names of functions from CORE-MATH start with. */
@@ -1703,6 +1705,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           case other => List(other)
         later(answers => parts.forall(answers.canShare))
       case Operation.Hash => hash(actual(arg(0).tpe), expr(arg(0)))
+      case Operation.LongHash => longHash(actual(arg(0).tpe), expr(arg(0)))
       case Operation.HasRank(tpe) => Core.BoolConst(hasRank(actual(tpe)))
       case Operation.IsText(tpe) => Core.BoolConst(actual(tpe) == Type.String)
       case Operation.AsText      => expr(arg(0))
@@ -2353,6 +2356,46 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           }
           Core.Call(name, List(value))
       case _: Type.Function => throw Unsupported(s"'$current' compares functions, which is not possible")
+      case other            => throw IllegalArgumentException(s"$other has no hash")
+
+  /** Equal values have the same one, in each run of a program and on every system.
+    * It can stand for the value itself, because two different values almost never share it.
+    */
+  private def longHash(tpe: Type, value: Core): Core =
+    def mixed(number: Core): Core = callLibrary("_mixed", Nil, number)
+    def unsupported(reason: String) = throw Unsupported(s"a sketch can't tell apart values of the type ${tpe.show}, because $reason")
+    tpe match
+      case basic if hasRank(basic) => mixed(rank(basic, value))
+      case Type.Bool             => mixed(Core.If(value, Core.IntConst(1), Core.IntConst(0)))
+      case Type.Unit             => Core.Then(value, Core.IntConst(0))
+      case Type.String           => Core.Call(Runtime.longHashText, List(value))
+      case data @ Type.Data(definition, _) =>
+        if definition.isChangeable then unsupported("their content can change")
+        else if definition.isUnordered then callMethod(data, "_longHashInAnyOrder", value)
+        else if definition.isCollection || (definition eq DataType.Exact) then callMethod(data, "_longHash", value)
+        else if definition.methods.contains("==") then unsupported("it has its own '=='")
+        else if definition.isClass then unsupported("they are objects")
+        else
+          val name = s"${keyOf(data)} (long hash)"
+          val params = List(core.Param("value", coreType(data)))
+          val place = Core.Local("value")
+          if definition.isTrait then
+            requestOver(name) {
+              val choices = behind(data).zipWithIndex.map((tpe, index) => longHash(tpe, Core.Field(place, index, 0)))
+              core.Function(name, params, core.Type.Int64, choosing(place, choices, name, params))
+            }
+          else
+            requestOnce(name) {
+              val body = perCase(data, place) { dataCase =>
+                dataCase.fieldTypes(data.args).zipWithIndex.map((tpe, index) => longHash(tpe, Core.Field(place, dataCase.index, index)))
+                  .foldLeft(Core.IntConst(dataCase.index + 1): Core) { (before, next) =>
+                    mixed(Core.Binary(BinaryOp.WrappingAdd, Core.Binary(BinaryOp.WrappingMul, before, Core.IntConst(31)), next))
+                  }
+              }
+              core.Function(name, params, core.Type.Int64, body)
+            }
+          Core.Call(name, List(value))
+      case _: Type.Function => unsupported("they are functions")
       case other            => throw IllegalArgumentException(s"$other has no hash")
 
   private def arrayEquality(element: Type): String =

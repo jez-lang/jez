@@ -245,6 +245,9 @@ enum Operation:
   case Less
   case Hash
 
+  /** The same with 64 bits, and the same in each run of a program. */
+  case LongHash
+
   /** Whether `Rank` works for values of a type. This is known when a function is compiled. */
   case HasRank(tpe: Type)
 

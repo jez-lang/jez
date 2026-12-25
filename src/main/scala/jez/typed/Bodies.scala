@@ -1388,6 +1388,7 @@ private final class Bodies(
       case "_share"  => Some(made(Operation.Share, Type.Unit, value(0)))
       case "_less"   => Some(made(Operation.Less, Type.Bool, value(0), value(1)))
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
+      case "_longHash" => Some(made(Operation.LongHash, Type.Long, value(0)))
       case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Bool))
       case "_isText"  => Some(made(Operation.IsText(typeArgs.get.head), Type.Bool))
       case "_asText"  => Some(made(Operation.AsText, Type.String, value(0)))

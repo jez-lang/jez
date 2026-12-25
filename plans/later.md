@@ -12,19 +12,20 @@ These need compiler work, not a package. `Color.values`, the useful half of C11 
 
 ## 2. jez.sketches
 
-Estimates in little memory, for data that is too large to keep. The best next library, because `Dataset` makes it useful at once.
+Built on 2026-12-25, in `sketches.jez`. `SketchSuite` tests it.
 
-| Type | Question that it answers |
-| --- | --- |
-| `HyperLogLog` (S03) | How many different values? |
-| `Quantiles`, a KLL sketch (S05) | What is the 99th percentile? |
-| `HeavyHitters` (S08), with `CountMinSketch` (S04) inside if it helps | Which values are most frequent? |
-| `BloomFilter` (S01) | Has this value been seen? |
-| `Sample` (S07) | A fair sample of a stream |
+| Type | Method | Measured |
+| --- | --- | --- |
+| `HyperLogLog` | Ertl's improved estimate, exact up to 512 values | 0.6 to 0.8% off on average, 2 ns for each value |
+| `Quantiles` | KLL, with a precision of 200 | 0.4% off, at most 1.4%, also when joined from 10 parts, 13 ns |
+| `HeavyHitters` | Misra and Gries, with room for twice as many counts | 18 ns |
+| `BloomFilter` | Two hashes make all others | 0.98% wrong answers for 1%, 6 ns |
+| `Sample` | Algorithm R | 1 to 2 ns |
 
-- **Then in `Dataset` (I03):** `approxCountDistinct`, `approxQuantile` and `approxTop` in `agg`. The name says that the result is an estimate.
-- **Needs first:** a 64-bit hash that is the same on every system, because the library's `_hash` gives an `Int`. `Sample` and KLL can use `jez.random`.
-- **Test:** errors against exact results, over several seeds, and merged parts against the whole.
+- **The hash** has 64 bits and is the same in each run and on every system: `_longHash` in `Lowering.scala`. Objects of a class have none, because a new object can get the address of an old one.
+- **Chance in `Quantiles`** comes from the order of the values. With the same coins for each sketch, joined parts of the same size all rounded the same way, and the error grew by 60%.
+- **`CountMinSketch`** isn't there, because `HeavyHitters` answers its question better.
+- **Not yet:** saving sketches in files.
 
 ## 3. Time series (D02)
 

@@ -607,6 +607,18 @@ trait _Collection[out T] {
     result
   }
 
+  fn _longHash: Long = {
+    mt result = 1L
+    for (x : this) result = _mixed(result * 31L + _longHash(x))
+    result
+  }
+
+  fn _longHashInAnyOrder: Long = {
+    mt result = 1L
+    for (x : this) result += _longHash(x)
+    _mixed(result)
+  }
+
   fn _write(name: String): Unit = {
     printch(name)
     printch('(')
@@ -1848,6 +1860,15 @@ fn _sameTables[K, V](first: _Table[K, V], second: _Table[K, V]): Bool = {
   result
 }
 
+// Spreads each bit of a number over all 64 bits (the last step of SplitMix64).
+// Different numbers have different results.
+fn _mixed(number: Long): Long = {
+  vl start = number + -7046029254386353131L
+  vl first = (start ^ start >>> 30) * -4658895280553007687L
+  vl second = (first ^ first >>> 27) * -7723592293110705685L
+  second ^ second >>> 31
+}
+
 // The order of the entries makes no difference.
 fn _hashOf[K, V](table: _Table[K, V]): Int = {
   mt result = table._keys.size
@@ -2722,6 +2743,10 @@ record Decimal(_high: Long, _low: Long, _scale: Int) extends Ordered[Decimal] {
   fn _hash: Int = {
     vl short = trimmed
     (_hash(short._low) * 31 + _hash(short._high)) * 31 + short._scale
+  }
+  fn _longHash: Long = {
+    vl short = trimmed
+    _mixed(_mixed(short._low * 31L + short._scale.toLong) + short._high)
   }
 
   // How many digits stand behind the point.

@@ -44,7 +44,10 @@ private object Datasets:
 
   /** The operations that go through the rows once. */
   val chunkedOperations: Set[String] = operations - "sorted" - "toMap"
-  val aggregates: Set[String] = Set("count", "sum", "min", "max", "avg", "countDistinct", "first", "last")
+  val aggregates: Set[String] = Set("count", "sum", "min", "max", "avg", "countDistinct", "first", "last", "approxCountDistinct", "approxQuantile", "approxTop")
+
+  /** The package with the functions behind those that estimate. */
+  val sketches: List[String] = List("jez", "sketches")
   val windowOnly: Set[String] = Set("rowNumber", "rank", "lag", "lead")
 
   /** What else a program can use on a `Dataset`. */
@@ -527,7 +530,10 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     case _ => None
 
   private def aggregateCall(name: String, args: List[syntax.Argument], span: Span, aggregates: Aggregates): Expr =
-    val count = if name == "count" then 0 else 1
+    val count = name match
+      case "count"                        => 0
+      case "approxQuantile" | "approxTop" => 2
+      case _                              => 1
     for arg <- args do
       if arg.name.isDefined then errors.report(s"'$name' has no parameter '${arg.name.get}'", arg.span)
     if args.length != count then bodies.invalid(s"'$name' takes ${Bodies.count(count, "argument")}, not ${args.length}", span)
@@ -552,6 +558,14 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
           code.copy(body = Expr.Block(List(Statement.Define(value, code.body)), choice))
         }
         def less(first: Expr, second: Expr) = Expr.Builtin(Operation.Less, List(first, second), Type.Bool)
+        def sketch(function: String, types: List[Type], args: List[Expr]) =
+          call(Library.standard.function(Datasets.sketches, function), None, types, args, span)
+        def estimated(kind: String) =
+          state(name, code.copy(body = sketch(s"${kind}Of", List(tpe), List(code.body)))) { before =>
+            code.copy(body = sketch(s"${kind}With", List(tpe), List(before, code.body)))
+          }
+        /** The second argument, which is the same for all rows. */
+        def option(needed: Type) = bodies.check(args(1).value, needed, aggregates.scope.copy(rows = None))
         def wrong(reason: String) = bodies.invalid(s"'$name' doesn't work here, because ${tpe.show} $reason", span)
         if code.body == Expr.Invalid || tpe == Type.Unknown then Expr.Invalid
         else if tpe == Type.Unit then bodies.invalid("this has no value", args.head.span)
@@ -569,6 +583,14 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
             case "avg" =>
               val total = added(if tpe == Type.Double then code else code.copy(body = Expr.Convert(code.body, Type.Double)(span)))
               Expr.Arithmetic(ArithmeticOp.Divide, total, Expr.Convert(counted, Type.Double)(span))(span)
+            case "approxCountDistinct" =>
+              typer.whenKnown(typer.checkKey(tpe, args.head.span))
+              sketch("_hashesCount", Nil, List(estimated("_hashes")))
+            case "approxQuantile" if !bodies.isOrdered(tpe) => wrong(s"doesn't extend Ordered[${tpe.show}]")
+            case "approxQuantile" => sketch("_levelsQuantile", List(tpe), List(estimated("_levels"), option(Type.Double)))
+            case "approxTop" =>
+              typer.whenKnown(typer.checkKey(tpe, args.head.span))
+              sketch("_countsTop", List(tpe), List(estimated("_counts"), option(Type.Int)))
             case _ => // countDistinct
               typer.whenKnown(typer.checkKey(tpe, args.head.span))
               val found = state(name, code.copy(body = helper("_distinctOf", List(tpe), List(code.body), span))) { before =>

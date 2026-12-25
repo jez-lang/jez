@@ -134,7 +134,7 @@ sales.map((shop, price * 2 as double)).writeJsonl("out.jsonl")?
 
 - One chunk of 16 MB is in memory at a time, and the bytes of the next one. All cores take it apart, and then do the steps.
 - **The results are the same as in memory,** also the last digit of a decimal sum. Groups already belong to one thread that sees the rows in order, so this carries over.
-- Groups stay in memory. With as many groups as rows, they don't fit either. The documentation says so, and `countDistinct` is the common case. `approxCountDistinct` from [later.md](later.md) is the answer to it.
+- Groups stay in memory. With as many groups as rows, they don't fit either. The documentation says so, and `countDistinct` is the common case. `approxCountDistinct` is the answer to it.
 - An error stops the work, and the `Err` has the file and the line. `ignoreInvalidRows` works as before. A file from `write...` gets its final name only at the end, so half a file never looks finished.
 - `inChunks` has to be written as `true` or `false`, because the type depends on it.
 - A path can have `*` in it, as in `"logs/*.jsonl"`, for one dataset of several files.

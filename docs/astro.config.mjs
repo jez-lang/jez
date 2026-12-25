@@ -48,6 +48,7 @@ export default defineConfig({
             'library/more-collections',
             'library/graphs',
             'library/datasets',
+            'library/sketches',
             'library/files',
             'library/json',
             'library/yaml',

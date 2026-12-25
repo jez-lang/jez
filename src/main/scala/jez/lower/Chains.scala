@@ -142,4 +142,4 @@ private final class Effects(functions: List[core.Function]):
 
 private object Effects:
   /** What the names of functions in C start with that can't stop the program. */
-  private val endingExternals = List("llvm.", "cr_", "jez_text_equal", "jez_text_compare", "jez_text_hash", "jez_text_join")
+  private val endingExternals = List("llvm.", "cr_", "jez_text_equal", "jez_text_compare", "jez_text_hash", "jez_text_long_hash", "jez_text_join")
