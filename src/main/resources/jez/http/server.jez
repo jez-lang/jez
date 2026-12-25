@@ -42,11 +42,11 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
   // Adds all routes of a controller, with paths that start with 'under'. The compiler replaces this.
   fn add(controller: Controller, under: String = ""): Unit = _fail("'add' needs the class of the controller")
   // What the compiler calls for all routes. 'describe' is for 'openApi'.
-  fn _addRoute(method: String, under: String, path: String, describe: () => _Operation, answer: Request => Response): Unit = {
+  fn _addRoute(method: String, under: String, path: String, isStreamed: Bool, describe: () => _Operation, answer: Request => Response): Unit = {
     vl start = if (under.endsWith("/")) under.take(under.size - 1) else under
     vl all = start + path
     vl whole = if (all.isEmpty) "/" else all
-    _include(_Route(method, whole, _partsOf(whole), answer, Some(describe)))
+    _include(_Route(method, whole, _partsOf(whole), answer, Some(describe), None, isStreamed))
   }
 
   // Answers with a description of all routes of the program, in OpenAPI 3.1. Other
@@ -61,6 +61,13 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
     if (!start.isEmpty) route("GET", start, r => Response(308, Headers._create("Location" -> "$start/")))
     route("GET", "$start/{path*}", r => _fileIn(folder, r, maxAge))
   }
+
+  // Speaks WebSocket at this path. 'work' gets the connection, which closes when it ends.
+  // Browsers can only connect from pages of the same host, or from 'origins', such as
+  // "https://example.com", or "*" for all. The first of 'protocols' that the client knows
+  // is the one for the connection.
+  fn socket(path: String, work: WebSocket => Unit, origins: Vector[String] = Vector(_room[String](0)), protocols: Vector[String] = Vector(_room[String](0))): Unit =
+    route("GET", path, r => _openSocket(r, origins, protocols, work))
 
   // Puts a step around all requests, or those whose path starts with 'under'. It gets
   // the request and a function for the rest of the way. The first step is around all others.
@@ -157,6 +164,7 @@ class _ServerState(mt certificate: Certificate+) {
   // The numbers of the sockets of all connections. The connections themselves belong
   // only to their work, so that they close when that is cancelled.
   mt open: MtSet[Long] = MtSet(_newTable[Long, Unit](0))
+  mt sockets: MtMap[Long, _SocketCore] = MtMap(_newTable[Long, _SocketCore](0))
 }
 
 private fn _stopServer(state: Shared[_ServerState], grace: Duration): Unit = state.use { s =>
@@ -173,9 +181,15 @@ private fn _finishAll(state: Shared[_ServerState]): Unit = {
   vl grace = state.use { s => s.grace }
   if (grace > Duration.zero) {
     vl watch = Stopwatch()
-    state.use { s => for (id : s.open) _askEnd(id) }
+    vl sockets = state.use { s =>
+      for (id : s.open) _askEnd(id)
+      s.sockets.values.toVector
+    }
+    for (socket : sockets) socket._leave(1001, "the server ends".toBytes, None)
     while (watch.elapsed < grace && state.use { s => !s.open.isEmpty }) sleep(5.milliseconds)
   }
+  // These would keep their connections open.
+  state.use { s => s.sockets = MtMap(_newTable[Long, _SocketCore](0)) }
 }
 
 // Steps and routes, as they are while the server runs.
@@ -188,6 +202,12 @@ record _Step(under: Vector[String], run: (Request, Request => Response) => Respo
 }
 record _Site(root: _Node, steps: Vector[_Step]) {
   fn _answer(request: Request): Response = if (steps.isEmpty) root._answer(request) else _after(0, request)
+
+  // Whether the route wants the body in parts.
+  fn _isStreamed(request: Request): Bool = _readParts(request.path) match {
+    case Some(parts) => root._find(request.method, parts, 0).map(route => route.isStreamed).getOrElse(false)
+    case None        => false
+  }
 
   fn _after(at: Int, request: Request): Response =
     if (at == steps.size) root._answer(request)
@@ -216,27 +236,49 @@ private fn _answerAll(connection: Connection, site: _Site, state: Shared[_Server
     if (isTwo) {
       vl two = _Two(connection, limits, true)
       two._begin()
-      two._run(http._rest, r => site._answer(r))
+      two._run(http._rest, r => site._answer(r), r => site._isStreamed(r))
     }
     mt goesOn = !isTwo
-    while (goesOn) http.readRequest() match {
+    mt isSocket = false
+    while (goesOn) http._readRequest(r => site._isStreamed(r)) match {
       case Ok(Some(request)) =>
         // A request that comes after 'stop' gets no answer, also if it was there without waiting.
         Future.check()
-        goesOn = http.write(site._answer(request)).isOk && http.isOpen && connection._rest()
+        vl response = site._answer(request)
+        response._stream.flatMap(s => s._upgrade) match {
+          case Some(upgrade) if http._canUpgrade =>
+            if (http._writeUpgrade(response).isOk) _useSocket(connection, limits, state, upgrade, http._rest)
+            isSocket = true
+            goesOn = false
+          case Some(_) => goesOn = http.write(HttpError(426, "this address only speaks WebSocket").toResponse).isOk && http.isOpen && connection._rest()
+          case None    => goesOn = http.write(response).isOk && http.isOpen && connection._rest()
+        }
       case Ok(None)          => goesOn = false
       case Err(e) =>
         http.reject(e)
         goesOn = false
     }
-    if (!isTwo) http.close()
+    if (isSocket) connection.close() else if (!isTwo) http.close()
   }
   state.use { s => s.open.remove(connection._socket._id) }
   ()
 }
 
+private fn _useSocket(connection: Connection, limits: HttpLimits, state: Shared[_ServerState], upgrade: _Upgrade, rest: Bytes): Unit = {
+  vl socket = _SocketCore._start(connection, limits, true, upgrade.request, upgrade.protocol, rest)
+  vl id = connection._socket._id
+  vl isLate = state.use { s =>
+    if (!s.isStopped) s.sockets[id] = socket._core
+    s.isStopped
+  }
+  if (!isLate) upgrade.work(socket)
+  socket.close(if (isLate) 1001 else 1000)
+  state.use { s => s.sockets.remove(id) }
+  ()
+}
+
 // 'parts' are those of the path. '{' starts one with a name.
-record _Route(method: String, path: String, parts: Vector[String], answer: Request => Response, describe: (() => _Operation)+ = None, api: _ApiInfo+ = None)
+record _Route(method: String, path: String, parts: Vector[String], answer: Request => Response, describe: (() => _Operation)+ = None, api: _ApiInfo+ = None, isStreamed: Bool = false)
 
 // All routes whose paths start in the same way: those that go on with a written
 // part, with '{id}' or with '{rest*}', and those that end here.
@@ -341,7 +383,7 @@ private fn _call(route: _Route, request: Request, parts: Vector[String]): Respon
   }
   if (isWrong) HttpError(400, "the path is wrong").toResponse
   else if (params.isEmpty) route.answer(request)
-  else route.answer(Request(request.method, request.target, request.headers, request.body, params.toMap, request.notes, request.remote))
+  else route.answer(Request(request.method, request.target, request.headers, request.body, params.toMap, request.notes, request.remote, request._parts))
 }
 
 // The parts between '/'. '.' and '..' could lead out of a folder, so they are wrong.

@@ -17,18 +17,20 @@ private final class Routes(errors: Errors):
   import JsonCode.{ifPresent, inOrder, isOption, some}
   import Routes.*
 
-  /** The function from a `Request` to a `Response` for a route, and before it the one that describes it. `method` and `path` are empty if they aren't written there. */
-  def answerer(handler: Handler, method: Option[String], path: Option[String], span: Span): Option[(Expr, Expr)] =
+  /** The code for a route. `method` and `path` are empty if they aren't written there. */
+  def answerer(handler: Handler, method: Option[String], path: Option[String], span: Span): Option[Work] =
     val names = path.map(namesIn)
     val problems = path.flatMap(problemIn).toList ++ problemsOf(handler, method, names)
     for problem <- problems do errors.report(problem, span)
     Option.when(problems.isEmpty)(work(handler, names.getOrElse(Nil), ""))
 
-  private def work(handler: Handler, names: List[String], group: String): (Expr, Expr) = (described(handler, names, group), made(handler, names))
+  private def work(handler: Handler, names: List[String], group: String): Work =
+    val isStreamed = handler.params.zip(handler.inputs).exists((param, tpe) => Set(Source.Parts, Source.Values)(sourceOf(param, tpe, names)))
+    Work(isStreamed, described(handler, names, group), made(handler, names))
 
-  def added(server: Expr, method: Expr, under: Expr, path: Expr, work: (Expr, Expr), span: Span): Expr =
+  def added(server: Expr, method: Expr, under: Expr, path: Expr, work: Work, span: Span): Expr =
     val add = serverType.methods("_addRoute")
-    Expr.Call(add, Nil, Some(server), add.parameters.zip(List(method, under, path, work._1, work._2)).map(Argument(_, _)), isExact = false)(span)
+    Expr.Call(add, Nil, Some(server), add.parameters.zip(List(method, under, path, Expr.Bool(work.isStreamed), work.describe, work.answer)).map(Argument(_, _)), isExact = false)(span)
 
   /** `server.add(Users(), under = "/api")` */
   def add(server: Expr, controller: Expr, under: Expr, span: Span): Expr = controller.tpe.known match
@@ -86,13 +88,16 @@ private final class Routes(errors: Errors):
         case Source.Body =>
           JsonCode.problem(tpe, reads = true).map(reason => s"'${param.name}' can't be read from the body, because $reason")
             .orElse(Option.when(hasNoBody(method))(s"'${param.name}' would be the body, because it is ${JsonCode.article(tpe)}, but a ${method.get} request has none"))
-        case Source.Bytes if hasNoBody(method) => Some(s"'${param.name}' would be the body, but a ${method.get} request has none")
+        case Source.Values =>
+          JsonCode.problem(elementOf(tpe), reads = true).map(reason => s"'${param.name}' can't be read from the lines of the body, because $reason")
+            .orElse(Option.when(hasNoBody(method))(s"'${param.name}' would be the body, but a ${method.get} request has none"))
+        case Source.Bytes | Source.Parts if hasNoBody(method) => Some(s"'${param.name}' would be the body, but a ${method.get} request has none")
         case Source.Header(name) if !isText(tpe) => Some(s"'${param.name}' can't be ${JsonCode.article(tpe)}, because it comes from the header '$name'")
         case Source.Cookie(name) if !isText(tpe) => Some(s"'${param.name}' can't be ${JsonCode.article(tpe)}, because it comes from the cookie '$name'")
         case Source.Path(name) if !isText(tpe)   => Some(s"'${param.name}' can't be ${JsonCode.article(tpe)}, because it comes from the path")
         case _ => None
     }
-    val bodies = params.filter((param, tpe) => Set(Source.Body, Source.Bytes)(sourceOf(param, tpe, names.getOrElse(Nil))))
+    val bodies = params.filter((param, tpe) => Set(Source.Body, Source.Bytes, Source.Parts, Source.Values)(sourceOf(param, tpe, names.getOrElse(Nil))))
     val several = bodies.lift(1).map((param, _) => s"'${bodies.head._1.name}' and '${param.name}' would both be the body, and a request has only one")
     val unused = for name <- names.getOrElse(Nil) if !hasRequest && !params.exists((param, tpe) => sourceOf(param, tpe, names.get) == Source.Path(name)) yield
       s"the path has '{$name}', but the function has no parameter with this name"
@@ -107,6 +112,9 @@ private final class Routes(errors: Errors):
     case Type.Data(DataType.Option, List(inner))        => problemOf(inner)
     case Type.Data(DataType.Result, List(value, error)) => problemOf(value).orElse(problemOfError(error))
     case Type.Data(_, List(value)) if isOwn(tpe, "Created") => problemOf(JsonCode.problem(value, reads = false), value)
+    case tpe if isStream(tpe) =>
+      val value = elementOf(tpe)
+      if value == Type.bytes || isOwn(value, "Event") then None else problemOf(JsonCode.problem(value, reads = false), tpe)
     case other                                          => problemOf(JsonCode.problem(other, reads = false), other)
 
   private def problemOf(reason: Option[String], tpe: Type): Option[String] =
@@ -122,6 +130,8 @@ private final class Routes(errors: Errors):
 
   private enum Source:
     case Request, Body, Bytes
+    /** A stream of bytes, and one of values as JSON on each line. */
+    case Parts, Values
     case Path(name: String)
     case Query(name: String)
     case Header(name: String)
@@ -135,6 +145,7 @@ private final class Routes(errors: Errors):
       case _ if names.contains(param.naming.name) => Source.Path(param.naming.name)
       case _ if isText(tpe)                 => Source.Query(param.naming.name)
       case _ if inner(tpe) == Type.bytes    => Source.Bytes
+      case _ if isStream(inner(tpe))        => if elementOf(inner(tpe)) == Type.bytes then Source.Parts else Source.Values
       case _                                => Source.Body
 
   /** Reads all arguments before it reports what is wrong with them. */
@@ -155,6 +166,8 @@ private final class Routes(errors: Errors):
         case Source.Cookie(name) => Some(text("cookie", name))
         case Source.Body         => Some(callOf("_bodyArgument", List(inner(tpe)), Expr.Read(input), Expr.Bool(isNeeded)))
         case Source.Bytes        => Some(call("_bytesArgument", Expr.Read(input), Expr.Bool(isNeeded)))
+        case Source.Parts        => Some(call("_streamArgument", Expr.Read(input)))
+        case Source.Values       => Some(callOf("_linesArgument", List(elementOf(inner(tpe))), Expr.Read(input)))
       (param, tpe, read.map(_ -> Variable(param.name, Type.option(inner(tpe)), mutable = false)))
     }
     val wrong = call("_wrongInput", Expr.Read(input))
@@ -195,7 +208,8 @@ private final class Routes(errors: Errors):
         case Source.Header(name) => input("header", name)
         case Source.Cookie(name) => input("cookie", name)
         case Source.Body         => Some(describe("_describeBody", Expr.Text("application/json"), isNeeded, schema(inner(tpe))))
-        case Source.Bytes        => Some(describe("_describeBody", Expr.Text("application/octet-stream"), isNeeded, none))
+        case Source.Bytes | Source.Parts => Some(describe("_describeBody", Expr.Text("application/octet-stream"), isNeeded, none))
+        case Source.Values => Some(describe("_describeBody", Expr.Text("application/jsonl"), isNeeded, schema(elementOf(inner(tpe)))))
     }
     def answers(tpe: Type): List[Expr] =
       def one(status: Int, kind: String, schema: Expr) = List(describe("_describeAnswer", Expr.WholeNumber(status, Type.Int), Expr.Text(kind), schema))
@@ -209,6 +223,11 @@ private final class Routes(errors: Errors):
         case Type.Data(DataType.Option, List(inner))            => answers(inner) :+ describe("_describeMissing")
         case Type.Data(DataType.Result, List(value, error))     => answers(value) ++ Option.when(isOwn(error, "Response"))(describe("_describeOpen"))
         case Type.Data(_, List(value)) if isOwn(tpe, "Created") => one(201, "application/json", schema(value))
+        case tpe if isStream(tpe) =>
+          val value = elementOf(tpe)
+          if value == Type.bytes then one(200, "application/octet-stream", none)
+          else if isOwn(value, "Event") then one(200, "text/event-stream", none)
+          else one(200, "application/jsonl", schema(value))
         case other                                              => one(200, "application/json", schema(other))
     val start = Statement.Define(operation, call("_operation", Expr.Text(handler.name), Expr.Text(group)))
     Expr.Lambda(Nil, Expr.Block(List(start, Statement.Run(inOrder(inputs ++ answers(handler.result)))), Expr.Read(operation)))
@@ -230,6 +249,11 @@ private final class Routes(errors: Errors):
         Branch(Pattern.Fits(err, List(Pattern.Bind(wrong, Pattern.Anything))), None, errorAnswer(Expr.Read(wrong)))
       ))
     case Type.Data(_, List(inner)) if isOwn(value.tpe, "Created") => callOf("_createdAnswer", List(inner), value)
+    case tpe if isStream(tpe) =>
+      val element = elementOf(tpe)
+      if element == Type.bytes then call("_streamAnswer", value)
+      else if isOwn(element, "Event") then call("_eventsAnswer", value)
+      else callOf("_linesAnswer", List(element), value)
     case other                                                    => callOf("_jsonAnswer", List(other), value)
 
   /** `error` is a variable. */
@@ -245,6 +269,9 @@ object Routes:
   private[typed] val needsController = "a route needs a class that extends Controller, from 'jez.http'"
   private val path = List("jez", "http")
   private val nowhere = Span(0, 0)
+
+  /** What a server needs for a route: whether the body comes in parts, a function that describes it, and the one from a `Request` to a `Response`. */
+  private[typed] final case class Work(isStreamed: Boolean, describe: Expr, answer: Expr)
 
   /** A function that answers requests. `inputs` are the types of its parameters. */
   private[typed] final case class Handler(params: List[Parameter], inputs: List[Type], result: Type, default: Parameter => Option[Expr], call: List[Expr] => Expr, name: String = "")
@@ -277,6 +304,13 @@ object Routes:
   private def isOwn(tpe: Type, name: String): Boolean = tpe.known match
     case data: Type.Data => data.definition.isLibrary && data.definition.name == name && data.definition.origin == path.mkString(".")
     case _               => false
+
+  private def isStream(tpe: Type): Boolean = tpe.known match
+    case data: Type.Data => data.definition.isLibrary && data.definition.name == "Stream" && data.definition.origin == "jez.stream"
+    case _               => false
+  private def elementOf(stream: Type): Type = stream.known match
+    case Type.Data(_, List(element)) => element.known
+    case other                       => other
 
   private def isRequest(tpe: Type): Boolean = isOwn(tpe, "Request")
   private def isController(data: Type.Data): Boolean = (data :: Members.ancestors(data)).exists(isOwn(_, "Controller"))

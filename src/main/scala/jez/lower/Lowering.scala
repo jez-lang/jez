@@ -143,6 +143,8 @@ object Lowering:
     // The library would find these mistakes too, but only in its own code.
     case InRoute extends Isolation("a route of a Server")
     case InServe extends Isolation("the work of a Listener")
+    /** The steps of a stream can run in other futures. */
+    case InStream extends Isolation("a step of a Stream")
 
   /** The steps of a chain, as `this` of a method that goes through their results. */
   private final case class Chain(source: Source, steps: List[Step]):
@@ -257,8 +259,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private val answers = mutable.ListBuffer.empty[(String, Answers => Boolean)]
   private val decisions = mutable.LinkedHashMap.empty[String, Boolean]
 
-  /** What each `Channel` takes from one `Future` to another, and where it is created. */
-  private val sent = mutable.ListBuffer.empty[(Type, Span)]
+  /** What each `Channel` or `Topic` takes from one `Future` to another, and where. */
+  private val sent = mutable.ListBuffer.empty[(String, Type, Span)]
 
   /** The function that is being lowered. */
   private var current = ""
@@ -818,11 +820,15 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       else if (owner eq DataType.Collection) && function.name.startsWith("_parallel") then Some(Isolation.InParallel)
       else if owner.isImported && !isInLibrary && owner.name == "Server" then Some(Isolation.InRoute)
       else if owner.isImported && !isInLibrary && owner.name == "Listener" then Some(Isolation.InServe)
+      else if owner.isImported && !isInLibrary && owner.name == "Stream" then Option.when(!Set("each", "fold")(function.name))(Isolation.InStream)
       else if !owner.isShared then None
       else if function.name == "_create" then Some(Isolation.ForShared)
       else Option.when(function.name == "use")(Isolation.InUse)
     }
-    if function.isLibrary && function.name == "_create" && function.owner.exists(_.isChannel) then sent += types.head -> call.span
+    if function.isLibrary && function.name == "_create" && function.owner.exists(_.isChannel) then sent += (("Channel", types.head, call.span))
+    if !isInLibrary && function.name == "send" && function.owner.exists(owner => owner.isImported && owner.isLibrary && owner.name == "Topic") then sent += (("Topic", types.head, call.span))
+    if isolation.contains(Isolation.InStream) && Set("ahead", "from", "mapParallel", "merge", "timeout")(function.name) then
+      for tpe <- types do sent += ((s"Stream with '${function.name}'", tpe, call.span))
     // In a lambda, the checks see where a function value comes from.
     def isUnnamed(value: Expr) = !value.isInstanceOf[Expr.Read]
     // For the work of a server, only if that doesn't evaluate anything again for each request.
@@ -1927,9 +1933,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     import answers.{needs, sharing}
     for (tpe, span) <- spread; element <- elementTypes(tpe); reason <- sharing.problem(Use("", element, isInLibrary = false)) do
       throw Mistake(SourceError(s"'parallel' can't work with ${element.show}, because $reason", span))
-    for (tpe, span) <- sent; reason <- sharing.problem(Use("", tpe, isInLibrary = false)) do
-      throw Mistake(SourceError(s"a Channel can't take ${tpe.show}, because $reason", span))
-    for Isolated(kind, work, result, span) <- isolated.sortBy(found => found.kind != Isolation.InRoute && found.kind != Isolation.InServe) do
+    for (name, tpe, span) <- sent.sortBy(_._1 == "Channel"); reason <- sharing.problem(Use("", tpe, isInLibrary = false)) do
+      throw Mistake(SourceError(s"a $name can't take ${tpe.show}, because $reason", span))
+    for Isolated(kind, work, result, span) <- isolated.sortBy(found => !Set(Isolation.InRoute, Isolation.InServe, Isolation.InStream)(found.kind)) do
       def fail(what: String, reason: String): Nothing = throw Mistake(SourceError(s"${kind.subject} can't $what, because $reason", span))
       for use <- work.uses; reason <- sharing.problem(use) do fail(s"use '${use.name}'", reason)
       for tpe <- result; reason <- sharing.problem(Use("", tpe, isInLibrary = false)) do fail(s"give back ${tpe.show}", reason)

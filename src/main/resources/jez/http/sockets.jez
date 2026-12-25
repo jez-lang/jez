@@ -1,0 +1,500 @@
+// A part of the package 'jez.http': WebSockets, as in RFC 6455. The functions without
+// code are in 'sockets.c'.
+
+import jez.json.{Json, _Readable, _Written, toJsonBytes}
+import jez.net.*
+import jez.stream.{Stream, _Next, _Item, _Over}
+import jez.time.*
+
+enum Message {
+  case Text(text: String)
+  case Binary(bytes: Bytes)
+}
+
+// How the other side has closed a connection. 1000 is a normal end, and 1005 stands for no code.
+record Closing(code: Int, reason: String)
+
+// A connection on which both sides can send messages at any time. Several 'Future's
+// can use it at once. It ends when nothing refers to it any more, but only 'close'
+// says so to the other side.
+class WebSocket(vl request: Request, vl protocol: String, vl _core: _SocketCore, vl _reader: Future[Unit], vl _writer: Future[Unit]) {
+  // What the other side sends. The stream ends when the connection closes, and with
+  // an error if that wasn't on purpose. Each message goes to only one reader.
+  fn messages: Stream[Message] = {
+    vl socket = this
+    Stream(() => () => socket._core._receive())
+  }
+  // The same for those who only expect texts. Other messages are an error.
+  fn texts: Stream[String] = messages.tryMap(message => message match {
+    case Text(text) => Ok(text)
+    case Binary(_)  => Err(HttpError(400, "the message is not a text"))
+  })
+  // Reads each message as JSON.
+  fn jsonMessages[T: _Readable](): Stream[T] = texts.tryMap(text => Json.read[T](text) match {
+    case Ok(value) => Ok(value)
+    case Err(e)    => Err(HttpError(400, e.message))
+  })
+
+  // These wait if the other side is slower than this one. They give back whether the connection is still open.
+  fn send(text: String): Bool = _core._send(1, text.toBytes)
+  fn sendBytes(bytes: Bytes): Bool = _core._send(2, bytes)
+  fn sendJson[T: _Written](value: T): Bool = _core._send(1, value.toJsonBytes)
+
+  fn isOpen: Bool = _core.state.use { s => !s.isClosing && !s.isOver }
+  // What the other side has said when it closed the connection.
+  fn closing: Closing+ = _core.state.use { s => s.closing }
+
+  // Says goodbye, and waits for the same from the other side, but for 2 seconds at most.
+  // Messages that nobody has read by then are lost. Programs can use the codes from 3000 to 4999.
+  fn close(code: Int = 1000, reason: String = ""): Unit = {
+    if (code != 1000 && code != 1001 && !(code >= 1007 && code <= 1014) && code != 1003 && (code < 3000 || code > 4999)) _stop("a WebSocket can't close with the code $code")
+    vl text = reason.toBytes
+    if (text.size > 123) _stop("the reason for closing a WebSocket has room for 123 bytes, not ${text.size}")
+    _core._leave(code, text, None)
+    vl left = 2.seconds
+    _future_wait(_reader._state, left._seconds, left._nanos)
+    _core._end()
+  }
+
+  fn _write(name: String): Unit = printch("WebSocket(${request.target})")
+}
+
+record _Frame(bytes: Bytes, isLast: Bool)
+
+class _SocketState {
+  mt frames = MtVector(_room[_Frame](0))
+  mt size = 0L                              // of all of them
+  mt pong: Bytes+ = None                    // for the last ping
+  mt messages = MtVector(_room[Message](0))
+  mt unread = 0L                            // the size of all of them, and a bit for each
+  mt isClosing = false                      // This side has said goodbye.
+  mt isOver = false                         // Nothing more arrives.
+  mt isDone = false                         // Nothing more goes out.
+  mt error: HttpError+ = None
+  mt closing: Closing+ = None
+  mt isDrained = false                      // Someone has read all messages before the goodbye.
+  mt waiting = MtVector(_room[Array[Long]](0))
+
+  // Something has changed. All who wait look again.
+  fn wake(): Unit = {
+    for (signal : waiting) _future_finish(signal)
+    if (!waiting.isEmpty) waiting = MtVector(_room[Array[Long]](0))
+  }
+}
+
+// So many bytes can wait on each side until a sender has to.
+private vl _mostWaiting = 65536L
+
+private fn _sizeOf(message: Message): Long = 64L + (message match {
+  case Text(text)    => _text_bytes(text)
+  case Binary(bytes) => bytes.size
+}).toLong
+
+// What the 'Future's of a connection share.
+record _SocketCore(connection: Connection, isServer: Bool, limits: HttpLimits, state: Shared[_SocketState]) {
+  // Asks again after each change, until there is an answer.
+  fn _until[T](ask: _SocketState => T+): T = {
+    mt result = state.use(ask)
+    while (result.isEmpty) {
+      vl signal = _newSignal()
+      result = state.use { s =>
+        vl found = ask(s)
+        if (found.isEmpty) s.waiting.add(signal)
+        found
+      }
+      if (result.isEmpty) _future_wait(signal, -1L, 0)
+    }
+    result match {
+      case Some(value) => value
+      case None        => _fail("")
+    }
+  }
+
+  // Waits for this too, but not longer than 'limit'.
+  fn _await(limit: Duration, isReady: _SocketState => Bool): Unit = {
+    vl watch = Stopwatch()
+    mt goesOn = true
+    while (goesOn) {
+      vl signal = _newSignal()
+      vl left = limit - watch.elapsed
+      goesOn = left > Duration.zero && state.use { s =>
+        vl isOver = isReady(s)
+        if (!isOver) s.waiting.add(signal)
+        !isOver
+      }
+      if (goesOn) _future_wait(signal, left._seconds, left._nanos)
+    }
+  }
+
+  fn _receive(): _Next[Message] = _until[_Next[Message]] { s =>
+    if (!s.messages.isEmpty) {
+      vl message = s.messages.removeAt(0)
+      s.unread -= _sizeOf(message)
+      s.wake()
+      Some(_Item(message))
+    } else if (s.isOver || s.isClosing || !s.closing.isEmpty) {
+      s.isDrained = true
+      s.wake()
+      s.error match {
+        case Some(e) => Some(_Over(Some(e)))
+        case None    => Some(_Over(None))
+      }
+    } else None
+  }
+
+  fn _send(kind: Int, content: Bytes): Bool = {
+    vl frame = _Frame(_frameOf(kind, content, !isServer), false)
+    _until[Bool] { s =>
+      if (s.isClosing || s.isOver || s.isDone) Some(false)
+      else if (s.size >= _mostWaiting) None
+      else {
+        s.frames.add(frame)
+        s.size += frame.bytes.size.toLong
+        s.wake()
+        Some(true)
+      }
+    }
+  }
+
+  // The last frame. Only the first one counts. 'error' is for those who read messages.
+  fn _leave(code: Int, reason: Bytes, error: HttpError+): Unit = {
+    vl mine = _goodbye(code, reason, !isServer)
+    state.use { s =>
+      // The answer to a goodbye has the same code.
+      vl frame = s.closing match {
+        case Some(c) if error.isEmpty => _goodbye(c.code, Vector(_room[Byte](0)), !isServer)
+        case _                        => mine
+      }
+      if (!s.isClosing) {
+        s.isClosing = true
+        s.error = error
+        s.frames.add(frame)
+        s.wake()
+      }
+    }
+  }
+
+  fn _end(): Unit = {
+    state.use { s =>
+      s.isOver = true
+      s.isDone = true
+      s.wake()
+    }
+    connection.close()
+  }
+
+  fn _writeAll(): Unit = {
+    mt goesOn = true
+    while (goesOn) {
+      vl (bytes, isLast) = _until[(Bytes, Bool)] { s =>
+        vl pong = s.pong
+        s.pong = None
+        mt all = _room[Bytes](s.frames.size + 1)
+        mt isLast = s.isDone
+        pong match {
+          case Some(frame) => _push(all, frame)
+          case None        => ()
+        }
+        for (frame : s.frames) if (!isLast) {
+          _push(all, frame.bytes)
+          isLast = frame.isLast
+        }
+        s.frames = MtVector(_room[_Frame](0))
+        s.size = 0L
+        if (all.size == 0 && !isLast) None
+        else {
+          s.wake()
+          Some((_joinedBytes(all), isLast))
+        }
+      }
+      vl isWritten = bytes.isEmpty || connection.writeBytes(bytes).isOk
+      if (!isWritten) _end()
+      goesOn = isWritten && !isLast
+    }
+    state.use { s =>
+      s.isDone = true
+      s.wake()
+    }
+  }
+
+  // 'start' is what has been read behind the headers.
+  fn _readAll(start: Bytes): Unit = {
+    vl reader = _SocketReader(this, start._toArray)
+    vl error = reader._run()
+    state.use { s =>
+      if (!s.isClosing) s.error = error
+      s.isOver = true
+      s.wake()
+    }
+    // The goodbye has to go out first.
+    vl mostTime = 2.seconds
+    vl watch = Stopwatch()
+    if (state.use { s => s.isClosing }) {
+      _await(mostTime, s => s.isDone)
+      // If this closed at once, the other side could lose what it hasn't read yet.
+      mt goesOn = connection.finish().isOk && (isServer || !error.isEmpty)
+      while (goesOn) {
+        vl left = mostTime - watch.elapsed
+        goesOn = left > Duration.zero && (connection.within(left).readBytes() match {
+          case Ok(Some(_)) => true
+          case _           => false
+        })
+      }
+    }
+    _end()
+  }
+
+  object {
+    fn _start(connection: Connection, limits: HttpLimits, isServer: Bool, request: Request, protocol: String, rest: Bytes): WebSocket = {
+      vl core = _SocketCore(connection, isServer, limits, Shared._create(_SocketState()))
+      vl reader = Future._create({ core._readAll(rest) })
+      vl writer = Future._create({ core._writeAll() })
+      WebSocket(request, protocol, core, reader, writer)
+    }
+  }
+}
+
+fn _goodbye(code: Int, reason: Bytes, isMasked: Bool): _Frame = {
+  vl start = if (code == 1005) Vector(_room[Byte](0)) else Vector(Array.fill(1, (code / 256).toByte)) + Vector(Array.fill(1, (code % 256).toByte))
+  _Frame(_frameOf(8, start + reason, isMasked), true)
+}
+
+fn _frameOf(kind: Int, content: Bytes, isMasked: Bool): Bytes = {
+  vl result = _fullBytes(_socket_size(content.size, isMasked))
+  _socket_frame(result, kind, content._toArray, content.size, isMasked)
+  Vector(result)
+}
+
+fn _joinedBytes(all: Array[Bytes]): Bytes =
+  if (all.size == 1) _get(all, 0)
+  else {
+    mt size = 0
+    for (part : all) size += part.size
+    vl result = _fullBytes(size)
+    mt at = 0
+    for (part : all) {
+      _http_copy(part._toArray, 0, part.size, result, at)
+      at += part.size
+    }
+    Vector(result)
+  }
+
+// Reads the frames of one connection, which only one 'Future' does.
+class _SocketReader(vl core: _SocketCore, mt bytes: Array[Byte]) {
+  private mt at = 0
+  private mt end = bytes.size
+  private vl numbers = Array.fill(4, 0L)
+  private vl most = if (core.limits.bodySize < 1000000000L) core.limits.bodySize else 1000000000L
+
+  // The message that isn't complete: 'size' bytes in an array with more room.
+  private mt message = _room[Byte](0)
+  private mt size = 0
+  private mt kind = 0
+
+  private mt problem: HttpError+ = None
+  private mt goesOn = true
+
+  // Gives back what went wrong, or 'None' if the other side has closed the connection.
+  fn _run(): HttpError+ = {
+    while (goesOn) {
+      vl head = _socket_head(bytes, at, end, core.isServer, numbers)
+      if (head < 0) wrong(-head, "a frame of the WebSocket is damaged")
+      else if (head == 0) more()
+      else {
+        at += head
+        vl frame = _get(numbers, 0).toInt
+        if (frame >= 8) control(frame, _get(numbers, 2).toInt) else data(frame)
+      }
+    }
+    problem
+  }
+
+  private fn wrong(code: Int, text: String): Unit = {
+    problem = Some(HttpError(400, text))
+    core._leave(code, text.toBytes, problem)
+    goesOn = false
+  }
+
+  // Waits for more behind what is there. If nothing comes for too long, this asks
+  // whether the other side still lives, and then waits once more.
+  private fn more(): Unit = {
+    mt isAsked = false
+    mt isOver = false
+    while (!isOver) core.connection.within(core.limits.idle).readBytes() match {
+      case Ok(Some(new)) =>
+        vl kept = end - at
+        if (kept == 0) bytes = new._toArray
+        else {
+          vl all = _fullBytes(kept + new.size)
+          _http_copy(bytes, at, end, all, 0)
+          _http_copy(new._toArray, 0, new.size, all, kept)
+          bytes = all
+        }
+        at = 0
+        end = bytes.size
+        isOver = true
+      case Err(e) if e.problem == NetProblem.TimedOut && !isAsked =>
+        isAsked = true
+        vl ping = _frameOf(9, Vector(_room[Byte](0)), !core.isServer)
+        core.state.use { s =>
+          if (s.pong.isEmpty) s.pong = Some(ping)
+          s.wake()
+        }
+      case found =>
+        problem = Some(HttpError(0, found match {
+          case Err(e) if e.problem == NetProblem.TimedOut => "the other side of the WebSocket doesn't answer any more"
+          case Err(e)                                     => e.message
+          case Ok(_)                                      => "the connection ended without a goodbye"
+        }))
+        isOver = true
+        goesOn = false
+    }
+  }
+
+  // Moves the content of a frame to the end of the message.
+  private fn take(): Unit = {
+    vl whole = _get(numbers, 2)
+    vl mask = _get(numbers, 3)
+    mt done = 0L
+    while (goesOn && done < whole) {
+      if (at == end) more()
+      if (goesOn) {
+        vl left = whole - done
+        vl count = if (left < (end - at).toLong) left.toInt else end - at
+        if (size + count > message.size) {
+          vl larger = _fullBytes(if (size == 0 && left == count.toLong && _get(numbers, 1) != 0L) count else (size + count) * 2)
+          _http_copy(message, 0, size, larger, 0)
+          message = larger
+        }
+        _socket_take(bytes, at, at + count, message, size, mask, done)
+        at += count
+        size += count
+        done += count.toLong
+      }
+    }
+  }
+
+  private fn data(frame: Int): Unit =
+    if ((frame == 0) != (kind != 0)) wrong(1002, "a frame of the WebSocket is not where it belongs")
+    else if (size.toLong + _get(numbers, 2) > most) wrong(1009, "a message can have at most $most bytes")
+    else {
+      if (frame != 0) kind = frame
+      take()
+      if (goesOn && _get(numbers, 1) != 0L) {
+        mt all = message
+        if (all.size != size) {
+          all = _fullBytes(size)
+          _http_copy(message, 0, size, all, 0)
+        }
+        vl content = Vector(all)
+        vl isText = kind == 1
+        message = _room[Byte](0)
+        size = 0
+        kind = 0
+        if (!isText) deliver(Message.Binary(content))
+        else content.toText match {
+          case Ok(text) => deliver(Message.Text(text))
+          case Err(_)   => wrong(1007, "a text is not in UTF-8")
+        }
+      }
+    }
+
+  // Some messages wait here, so that the next one is there at once. If nobody reads, nothing more is read.
+  private fn deliver(message: Message): Unit = core._until[Unit] { s =>
+    if (s.isClosing || s.isOver) Some(())
+    else if (s.unread >= _mostWaiting) None
+    else {
+      s.messages.add(message)
+      s.unread += _sizeOf(message)
+      s.wake()
+      Some(())
+    }
+  }
+
+  // At most 125 bytes. They can come between the frames of a message, so they don't touch that.
+  private fn control(frame: Int, count: Int): Unit = {
+    while (goesOn && end - at < count) more()
+    if (goesOn) {
+      vl content = _fullBytes(count)
+      _socket_take(bytes, at, at + count, content, 0, _get(numbers, 3), 0L)
+      at += count
+      if (frame == 9) {
+        vl pong = _frameOf(10, Vector(content), !core.isServer)
+        // Only the last one needs an answer, so that a flood of them takes no memory.
+        core.state.use { s =>
+          s.pong = Some(pong)
+          s.wake()
+        }
+      } else if (frame == 8) closed(content, count)
+    }
+  }
+
+  private fn closed(content: Array[Byte], count: Int): Unit = {
+    vl code = if (count >= 2) _get(content, 0).toInt * 256 + _get(content, 1).toInt else 1005
+    vl isKnown = count == 0 || code >= 1000 && code <= 1003 || code >= 1007 && code <= 1014 || code >= 3000 && code <= 4999
+    if (count == 1 || !isKnown) wrong(1002, "the goodbye of the WebSocket is damaged")
+    else Vector(content).drop(2).toText match {
+      case Err(_) => wrong(1007, "a text is not in UTF-8")
+      case Ok(reason) =>
+        core.state.use { s =>
+          s.closing = Some(Closing(code, reason))
+          s.wake()
+        }
+        // The answers to the last messages can still go out.
+        core._await(1.seconds, s => s.isDrained || s.isClosing || s.isOver)
+        core._leave(code, Vector(_room[Byte](0)), None)
+        goesOn = false
+    }
+  }
+}
+
+// The handshake
+
+record _Upgrade(work: WebSocket => Unit, request: Request, protocol: String)
+
+fn _acceptOf(key: String): String = {
+  vl result = _fullBytes(20)
+  _socket_accept(key, result)
+  Vector(result).toBase64()
+}
+
+fn _newKey(): String = {
+  vl bytes = _fullBytes(16)
+  _socket_random(bytes, 16)
+  Vector(bytes).toBase64()
+}
+
+fn _hasWord(headers: Headers, name: String, word: String): Bool = headers.all(name).join(",").split(",").exists(w => w.trim.toLowerCase == word)
+
+// Whether a page from there can connect. Browsers send cookies with it, so without
+// this, the page of a stranger could act for the user. Programs send no 'Origin'.
+private fn _isAllowed(request: Request, origins: Vector[String]): Bool = request.headers.get("Origin") match {
+  case None => true
+  case Some(origin) =>
+    vl host = origin.toLowerCase.split("://")
+    origins.exists(o => o == "*" || o.toLowerCase == origin.toLowerCase) || host.size == 2 && Some(host[1]) == request.headers.get("Host").map(h => h.toLowerCase)
+}
+
+fn _openSocket(request: Request, origins: Vector[String], protocols: Vector[String], work: WebSocket => Unit): Response = {
+  vl headers = request.headers
+  vl key = headers.get("Sec-WebSocket-Key").getOrElse("")
+  if (request.method != "GET" || !_hasWord(headers, "Upgrade", "websocket") || !_hasWord(headers, "Connection", "upgrade") || headers.get("Sec-WebSocket-Version") != Some("13")) {
+    vl response = HttpError(426, "this address only speaks WebSocket").toResponse
+    Response(426, response.headers.add("Upgrade", "websocket").add("Sec-WebSocket-Version", "13"), response.body)
+  } else if (key.size != 24 || headers.all("Sec-WebSocket-Key").size != 1 || Bytes.fromBase64(key).map(b => b.size).getOrElse(0) != 16) HttpError(400, "the 'Sec-WebSocket-Key' is wrong").toResponse
+  else if (!_isAllowed(request, origins)) HttpError(403, "this page can't connect here").toResponse
+  else {
+    vl offered = headers.all("Sec-WebSocket-Protocol").join(",").split(",").map(p => p.trim)
+    vl protocol = protocols.find(p => offered.contains(p)).getOrElse("")
+    mt answer = Headers._create("Upgrade" -> "websocket", "Connection" -> "Upgrade", "Sec-WebSocket-Accept" -> _acceptOf(key))
+    if (!protocol.isEmpty) answer = answer.add("Sec-WebSocket-Protocol", protocol)
+    Response(101, answer, Vector(_room[Byte](0)), Some(_Stream(out => (), 0L, Some(_Upgrade(work, request, protocol)))))
+  }
+}
+
+private fn _socket_accept(key: String, result: Array[Byte]): Unit = _native
+private fn _socket_random(result: Array[Byte], count: Int): Unit = _native
+private fn _socket_head(bytes: Array[Byte], at: Int, end: Int, fromClient: Bool, result: Array[Long]): Int = _native
+private fn _socket_take(from: Array[Byte], start: Int, end: Int, to: Array[Byte], at: Int, mask: Long, done: Long): Unit = _native
+private fn _socket_size(size: Int, isMasked: Bool): Int = _native
+private fn _socket_frame(result: Array[Byte], kind: Int, content: Array[Byte], size: Int, isMasked: Bool): Unit = _native

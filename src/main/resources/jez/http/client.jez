@@ -2,6 +2,7 @@
 
 import jez.json.{_Readable, _Written, toJsonBytes}
 import jez.net.*
+import jez.stream.Stream
 import jez.time.*
 
 // Sends requests to addresses behind 'base', or anywhere if they are complete. It
@@ -55,7 +56,7 @@ class Client(
           left -= 1
           vl target = _readUrl(_resolved(address, location))?
           // What proves who the user is isn't for others.
-          if (target.origin != address.origin) next = Request(next.method, next.target, next.headers.removed("Authorization").removed("Cookie").removed("Host"), next.body)
+          if (target.origin != address.origin) next = Request(next.method, next.target, next.headers.removed("Authorization").removed("Cookie").removed("Host"), next.body, _parts = next._parts)
           if (status == 303 && next.method != "HEAD" || status < 303 && next.method == "POST")
             next = Request("GET", next.target, next.headers.removed("Content-Type"))
           address = target
@@ -95,6 +96,52 @@ class Client(
     }
   }
 
+  // The answer, whose body comes while something reads 'response.stream'. 'timeout' is
+  // for the start of the answer, and then for each part. The connection ends with the
+  // stream. This takes a new one with HTTP/1.1, and follows no redirects.
+  fn stream(request: Request): Result[Response, HttpError] = {
+    vl address = _readUrl(_joined(base, request.target))?
+    vl home = if (base.isEmpty) "" else _readUrl(base)?.origin
+    vl complete = Request(request.method, address.target, _completed(request.headers, address, address.origin == home), request.body, _parts = request._parts)
+    vl connection = _open(address, timeout, 1).mapErr(e => HttpError(0, e.message))?
+    vl http = HttpConnection(connection, HttpLimits(limits.headSize, limits.headerCount, 9000000000000000000L, limits.idle, timeout, timeout))
+    http.send(complete)?
+    vl head = http._readAnswerHead()?
+    vl response = Response(head.status, head.headers, _parts = Some(_Parts(http._bodyInParts(timeout))))
+    if (response.status < 400) Ok(response)
+    else {
+      // Only its start, if it is long.
+      vl all = MtVector(_room[Byte](0))
+      response.stream.take(16).each(part => if (all.size < 65536) for (b : part._toArray) all.add(b))
+      _failed(request, Response(head.status, head.headers, all.toVector))
+    }
+  }
+
+  // Opens a WebSocket. The address can start with 'ws://' or 'wss://', and otherwise
+  // with 'http' or 'https'. 'protocols' are those that this side knows, and
+  // 'socket.protocol' is the one that the server has chosen. 'timeout' is for the start.
+  fn socket(path: String, headers: Headers = Headers._create(), protocols: Vector[String] = Vector(_room[String](0))): Result[WebSocket, HttpError] = {
+    vl start = _asHttp(base)
+    vl address = _readUrl(_joined(start, _asHttp(path)))?
+    vl home = if (start.isEmpty) "" else _readUrl(start)?.origin
+    vl key = _newKey()
+    mt all = _completed(headers, address, address.origin == home).updated("Upgrade", "websocket").updated("Sec-WebSocket-Version", "13").updated("Sec-WebSocket-Key", key)
+    if (!protocols.isEmpty) all = all.updated("Sec-WebSocket-Protocol", protocols.join(", "))
+    vl request = Request("GET", address.target, all)
+    vl connection = _open(address, timeout, 1).mapErr(e => HttpError(0, e.message))?
+    vl http = HttpConnection(connection, HttpLimits(limits.headSize, limits.headerCount, limits.bodySize, limits.idle, timeout, timeout))
+    http._allow(timeout)
+    http._upgrades = true
+    http.send(request)?
+    vl head = http._readAnswerHead()?
+    if (head.status != 101) _failed(request, Response(head.status, head.headers, http._readBody(504).getOrElse(Vector(_room[Byte](0)))))?
+    vl chosen = head.headers.get("Sec-WebSocket-Protocol").getOrElse("")
+    vl isRight = _hasWord(head.headers, "Upgrade", "websocket") && _hasWord(head.headers, "Connection", "upgrade") && head.headers.get("Sec-WebSocket-Accept") == Some(_acceptOf(key))
+    if (!isRight || !chosen.isEmpty && !protocols.contains(chosen) || head.headers.contains("Sec-WebSocket-Extensions"))
+      _quit[Unit](HttpError(502, "the server has answered the handshake of the WebSocket in a wrong way"))?
+    Ok(_SocketCore._start(connection.within(timeout), limits, false, request, chosen, http._rest))
+  }
+
   // Gives each server-sent event to 'use', until that gives back false or the server
   // ends the answer. 'timeout' is also the longest silence.
   fn events(request: Request, use: Event => Bool): Result[Unit, HttpError] = {
@@ -123,12 +170,14 @@ class Client(
     // Only what this asks for itself is unpacked again.
     vl unzips = !all.contains("Accept-Encoding")
     if (unzips) all = all.add("Accept-Encoding", "gzip")
-    vl complete = Request(request.method, address.target, all, request.body)
+    vl complete = Request(request.method, address.target, all, request.body, _parts = request._parts)
     // The server can close a connection at the moment when a request starts. Then it
     // hasn't seen it, or it doesn't matter if it gets this one twice.
     vl canRepeat = "GET HEAD PUT DELETE OPTIONS".split(" ").contains(request.method)
-    mt result = if (address.isSecure) _askShared(address.origin, complete, canRepeat, watch) else None
-    if (result.isEmpty) _takeIdle(address.origin) match {
+    // A body in parts takes a new connection with HTTP/1.1, because it can't start again.
+    vl isInParts = !request._parts.isEmpty
+    mt result = if (address.isSecure && !isInParts) _askShared(address.origin, complete, canRepeat, watch) else None
+    if (result.isEmpty && !isInParts) _takeIdle(address.origin) match {
       case Some(connection) =>
         vl answer = _exchangeOn(connection, address, complete, watch)
         if (answer.isOk || !canRepeat || answer.mapErr(e => e.status) != Err(0)) result = Some(answer)
@@ -139,7 +188,7 @@ class Client(
       case None =>
         vl left = timeout - watch.elapsed
         if (left <= Duration.zero) Err(_tooLate)
-        else _open(address, left, 2) match {
+        else _open(address, left, if (isInParts) 1 else 2) match {
           case Ok(connection) if connection._isTwo => _shareTwo(address.origin, connection.within(timeout))._ask(complete, timeout - watch.elapsed) match {
             case Some(found) => found.result
             case None        => Err(HttpError(0, "the server has closed the connection"))
@@ -163,6 +212,7 @@ class Client(
     http._allow(left)
     // A server can answer before it has read everything, for example that the body is too large.
     vl sent = http.send(request)
+    if (sent.mapErr(e => e.status) == Err(-1)) sent.mapErr(e => HttpError(0, e.message))?
     vl response = http.readResponse()
     if (sent.isOk && response.isOk && http.isOpen) _keepIdle(address.origin, connection)
     if (sent.isOk || response.isOk) response else Err(sent.mapErr(e => e) match {
@@ -194,7 +244,7 @@ class Client(
   fn _shareTwo(origin: String, connection: Connection): _Two = {
     vl two = _Two(connection, HttpLimits(limits.headSize, limits.headerCount, limits.bodySize, 30.seconds, timeout, timeout), false)
     two._begin()
-    vl work = Future._create({ two._run(Vector(_room[Byte](0)), r => Response(500)) })
+    vl work = Future._create({ two._run(Vector(_room[Byte](0)), r => Response(500), r => false) })
     vl open = _Open(origin, two, work)
     _shared.use { all => all.add(open) }
     two
@@ -260,6 +310,9 @@ private fn _isComplete(address: String): Bool = {
   vl start = address.take(8).toLowerCase
   start.startsWith("http://") || start.startsWith("https://")
 }
+
+private fn _asHttp(address: String): String =
+  if (address.take(5).toLowerCase == "ws://") "http${address.drop(2)}" else if (address.take(6).toLowerCase == "wss://") "https${address.drop(3)}" else address
 
 private fn _joined(base: String, path: String): String =
   if (base.isEmpty || _isComplete(path)) path

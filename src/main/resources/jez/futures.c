@@ -1298,4 +1298,7 @@ int32_t jez_parallel_wait(Array *array, bool can_wait) {
   }
   return status_for(fiber, state);
 }
+#else
+// A type can have room for a `Future` in a program that never starts one.
+void jez_future_cancel(Array *array) { (void)array; }
 #endif

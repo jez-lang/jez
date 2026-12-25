@@ -1,0 +1,141 @@
+// A part of the package 'jez.http': bodies as streams.
+
+import jez.json.{Json, _Readable, _Written, toJsonBytes}
+import jez.net.*
+import jez.stream.*
+import jez.stream.{_Next, _Item, _Over}
+import jez.time.*
+
+// A stream in a request or an answer. As an object of a class, it doesn't matter for '=='.
+class _Parts(vl stream: Stream[Bytes])
+
+fn _partsOfBytes(body: Bytes): Stream[Bytes] = if (body.isEmpty) Stream._create[Bytes]() else Stream._create(body)
+
+// What a 'Future' reads from a connection for somebody else: the body of one message.
+class _Body(vl state: Shared[_BodyState], vl wanted: Array[Long], vl parts: Channel[Result[Bytes, HttpError]], vl work: Future[Unit]) {
+  // It can be read once.
+  fn stream: Stream[Bytes] = {
+    vl body = this
+    Stream(() => {
+      vl isFirst = body.state.use { s =>
+        vl isFirst = !s.isTaken
+        s.isTaken = true
+        isFirst
+      }
+      if (isFirst) _future_finish(body.wanted)
+      () => if (!isFirst) _Over(Some(HttpError(500, "a body that comes in parts can only be read once"))) else body.parts.receive() match {
+        case Some(Ok(part)) => _Item(part)
+        case Some(Err(e))   => _Over(Some(e))
+        case None           => _Over(None)
+      }
+    })
+  }
+
+  // The bytes behind the body, if all of it was read.
+  fn _rest: Bytes+ = state.use { s => s.rest }
+
+  // Whether the one who sends the body still waits for the word that it is welcome. This says so once.
+  fn _takeExpects(): Bool = state.use { s =>
+    vl expects = s.expects
+    s.expects = false
+    expects
+  }
+
+  // Ends the reading, and waits for that. The connection belongs to the caller again.
+  fn _end(): Unit = {
+    work.cancel()
+    _future_wait(work._state, -1L, 0)
+    ()
+  }
+}
+
+class _BodyState(mt expects: Bool) {
+  mt isTaken = false
+  mt rest: Bytes+ = None
+}
+
+// 'left' says how the body goes on, as in 'HttpConnection'. Each part has to arrive within 'limit'.
+fn _bodyFrom(connection: Connection, limits: HttpLimits, start: Bytes, left: Long, isRequest: Bool, expects: Bool, limit: Duration): _Body = {
+  vl state = Shared._create(_BodyState(expects))
+  vl wanted = Array.fill(4, 0L)
+  _share(wanted)
+  vl parts = Channel._create[Result[Bytes, HttpError]](1)
+  vl allowed = HttpLimits(limits.headSize, limits.headerCount, 9000000000000000000L, limits.idle, limits.headTime, limits.bodyTime)
+  vl work = Future._create({
+    _future_wait(wanted, -1L, 0)
+    vl expects = state.use { s =>
+      vl expects = s.expects
+      s.expects = false
+      expects
+    }
+    if (expects) connection.write("HTTP/1.1 100 Continue\r\n\r\n")
+    vl http = HttpConnection(connection, allowed)
+    http._resume(start, left)
+    http._useBody(limit, part => {
+      parts.send(Ok(part))
+      true
+    }, isRequest) match {
+      case Ok(_) =>
+        vl rest = http._rest
+        if (http.isOpen) state.use { s => s.rest = Some(rest) }
+      case Err(e) => parts.send(Err(e))
+    }
+    parts.close()
+  })
+  _Body(state, wanted, parts, work)
+}
+
+// Sends all of a stream. If it ends with an error, the answer must not look complete.
+fn _sendStream(stream: Stream[Bytes], out: Sender): Unit = {
+  vl next = stream._start()
+  mt goesOn = true
+  while (goesOn) next() match {
+    case _Item(part) => goesOn = out.sendBytes(part)
+    case _Over(e) =>
+      if (!e.isEmpty) out._isBroken = true
+      goesOn = false
+  }
+}
+
+// The compiler uses these for routes.
+
+fn _streamArgument(input: _Input): Stream[Bytes]+ = Some(input.request.stream)
+
+fn _linesArgument[T: _Readable](input: _Input): Stream[T]+ =
+  if (_isKind(input.request, "application/jsonl") || _isKind(input.request, "application/x-ndjson")) Some(_valuesIn[T](input.request.stream, 400))
+  else {
+    input.status = 415
+    _addProblem(input, "the body needs the 'Content-Type' application/jsonl")
+    None
+  }
+
+fn _streamAnswer(stream: Stream[Bytes]): Response = Response.ofStream(stream)
+fn _eventsAnswer(stream: Stream[Event]): Response = Response.ofEvents(stream)
+fn _linesAnswer[T: _Written](stream: Stream[T]): Response = Response.ofJsonStream[T](stream)
+
+// A value of JSON from each line that isn't blank.
+fn _valuesIn[T: _Readable](parts: Stream[Bytes], status: Int): Stream[T] =
+  parts.lines(10485760).zipWithIndex.filter(line => !line[0].trim.isEmpty).tryMap(line => Json.read[T](line[0]) match {
+    case Ok(value) => Ok(value)
+    case Err(e)    => Err(HttpError(status, "line ${line[1] + 1}: ${e.message}"))
+  })
+
+fn _eventsIn(parts: Stream[Bytes]): Stream[Event] = {
+  vl start = parts._start
+  Stream(() => {
+    vl next = start()
+    vl found = MtVector(_room[Event](0))
+    vl reader = _EventReader(event => {
+      found.add(event)
+      true
+    })
+    () => {
+      mt result: _Next[Event]+ = None
+      while (result.isEmpty) if (!found.isEmpty) result = Some(_Item(found.removeAt(0))) else next() match {
+        case _Item(part) => reader._add(part)
+        case _Over(e)    => result = Some(_Over(e))
+      }
+      result.getOrElse(_Over(None))
+    }
+  })
+}

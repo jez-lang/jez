@@ -1,6 +1,7 @@
 // A part of the package 'jez.http': messages of HTTP/1.1 on a connection.
 
 import jez.net.*
+import jez.stream.Stream
 import jez.time.*
 
 // Sends and receives messages, as a server or as a client. Servers and clients
@@ -23,6 +24,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   private mt _dropsParts = false
 
   mt _remote = ""  // for the requests that a server reads
+  mt _upgrades = false  // The message now is the handshake of a WebSocket.
 
   // For a client: how long all of this can take from now on.
   private mt _watch = Stopwatch()
@@ -46,7 +48,11 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   // Waits for the next request, with all of its body. 'None' if the client has
   // ended the connection, or hasn't sent anything for a while. After an error,
   // 'reject' tells the client about it.
-  fn readRequest(): Result[Request+, HttpError] = {
+  fn readRequest(): Result[Request+, HttpError] = _readRequest(r => false)
+
+  // The body of a request for which 'isStreamed' is true is only read while something
+  // reads 'request.stream'.
+  fn _readRequest(isStreamed: Request => Bool): Result[Request+, HttpError] = {
     _method = ""
     if (!_goesOn || _at < _end && !connection._begin()) Ok(None)
     else _readHead(true)? match {
@@ -56,12 +62,58 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
         _goesOn = _get(head._numbers, 9) == 0L && (!_isOld || _get(head._numbers, 10) != 0L)
         _method = head._text(1)
         vl target = head._text(3)
-        vl headers = head._headers
-        _beginBody(head, _noBody)?
-        // The client waits for this before it sends a large body.
-        if (_get(head._numbers, 11) != 0L && _left != 0L && _at == _end) connection.write("HTTP/1.1 100 Continue\r\n\r\n").mapErr(e => _failed(e))?
-        Ok(Some(Request(_method, target, headers, _readBody(408)?, Map(_newTable[String, String](0)), Map(_newTable[String, String](0)), _remote)))
+        vl start = _requestOf(target, head._headers, Vector(_room[Byte](0)))
+        vl isInParts = isStreamed(start)
+        _beginBody(head, _noBody, if (isInParts) 9000000000000000000L else limits.bodySize)?
+        // The client waits for a word before it sends a large body.
+        vl expects = _get(head._numbers, 11) != 0L && _left != 0L && _at == _end
+        if (isInParts && _left != 0L) {
+          vl body = _bodyFrom(connection, limits, _rest, _left, true, expects, limits.idle)
+          _body = Some(body)
+          _resume(Vector(_room[Byte](0)), _noBody)
+          Ok(Some(Request(start.method, start.target, start.headers, start.body, start.params, start.notes, start.remote, Some(_Parts(body.stream)))))
+        } else {
+          if (expects) connection.write("HTTP/1.1 100 Continue\r\n\r\n").mapErr(e => _failed(e))?
+          Ok(Some(_requestOf(target, start.headers, _readBody(408)?)))
+        }
     }
+  }
+  fn _requestOf(target: String, headers: Headers, body: Bytes): Request =
+    Request(_method, target, headers, body, Map(_newTable[String, String](0)), Map(_newTable[String, String](0)), _remote)
+
+  // The body that another 'Future' reads now.
+  private mt _body: _Body+ = None
+
+  // Goes on with these bytes instead of what has been read before.
+  fn _resume(bytes: Bytes, left: Long): Unit = {
+    _bytes = bytes._toArray
+    _at = 0
+    _end = bytes.size
+    _isSpare = false
+    _left = left
+    if (left == _inChunks) _chunks = Array.fill(11, 0L)
+  }
+
+  // Before an answer. If nobody has read all of the body, another request can't follow it.
+  fn _endBody(isInParts: Bool): Unit = _body match {
+    case None => ()
+    case Some(body) => body._rest match {
+      case Some(rest) =>
+        _resume(rest, _noBody)
+        _body = None
+      case None =>
+        _goesOn = false
+        // The answer can still read it, and then it is too late for this.
+        if (isInParts) {
+          if (body._takeExpects()) connection.write("HTTP/1.1 100 Continue\r\n\r\n")
+        } else _dropBody()
+    }
+  }
+  fn _dropBody(): Unit = _body match {
+    case Some(body) =>
+      body._end()
+      _body = None
+    case None => ()
   }
 
   // Whether a client starts with HTTP/2, without having asked before. Waits for its first bytes.
@@ -81,17 +133,34 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   // Answers the last request.
   fn write(response: Response): Result[Unit, HttpError] = {
     if (connection._shouldEnd) _goesOn = false
-    response._stream match {
+    _endBody(!response._stream.isEmpty)
+    vl result = response._stream match {
       case Some(stream) => _writeStream(response, stream)
       case None         => _writeWhole(response)
     }
+    _dropBody()
+    result
   }
+
+  // Agrees to go on with a WebSocket. Nothing else can use this connection then.
+  fn _writeUpgrade(response: Response): Result[Unit, HttpError] = {
+    _upgrades = true
+    _goesOn = false
+    _send(_finishHead("HTTP/1.1 101 Switching Protocols\r\n", response.headers), _room[Byte](0))
+  }
+  fn _canUpgrade: Bool = !_isOld && _body.isEmpty
 
   fn _writeStream(response: Response, stream: _Stream): Result[Unit, HttpError] = {
     vl sender = Sender(bytes => _sendPart(bytes).isOk)
     if (stream._size < 0L) {
       startParts(Response(response.status, response.headers))?
       if (!_dropsParts) stream._work(sender)
+      if (sender._isBroken) {
+        // Without the last chunk, the client knows that this isn't all.
+        _isInParts = false
+        connection.close()
+        _quit[Unit](HttpError(0, "the answer has ended with an error"))?
+      }
       endParts()?
     } else {
       if (_isInParts) _stop("the last answer needs 'endParts' before the next one")
@@ -154,6 +223,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   // Tells the client what is wrong, and ends the connection.
   fn reject(error: HttpError): Unit = {
     _goesOn = false
+    _dropBody()
     if (error.status > 0 && !_isInParts && write(Response.ofText("${error.message}\n", error.status)).isOk) close() else connection.close()
   }
 
@@ -162,6 +232,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   // the client to close too, but for 2 seconds at most.
   fn close(): Unit = {
     _goesOn = false
+    _dropBody()
     vl watch = Stopwatch()
     mt goesOn = connection.finish().isOk
     while (goesOn) {
@@ -190,6 +261,32 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
     _isOld = false
     vl target = if (request.target.isEmpty) "/" else _http_target(request.target)
     vl size = request.body.size
+    if (request._parts.isEmpty) _sendWhole(request, target, size) else _sendParts(request, target)
+  }
+
+  fn _sendParts(request: Request, target: String): Result[Unit, HttpError] = {
+    mt head = "$_method $target HTTP/1.1\r\n"
+    if (!request.headers.contains("Host")) head += "Host: ${connection.remote}\r\n"
+    _send(_finishHead("${head}Transfer-Encoding: chunked\r\n", request.headers), _room[Byte](0))?
+    vl sender = Sender(bytes => writePart(bytes).isOk)
+    _isInParts = true
+    _dropsParts = false
+    _sendStream(request.stream, sender)
+    if (sender._isBroken) {
+      _isInParts = false
+      _goesOn = false
+      connection.close()
+      _quit[Unit](HttpError(-1, "the body of the request has ended with an error"))?
+    }
+    if (!sender.isOpen) {
+      // The server can have answered already.
+      _isInParts = false
+      _quit[Unit](HttpError(0, "the server has stopped reading the body"))?
+    }
+    endParts()
+  }
+
+  fn _sendWhole(request: Request, target: String, size: Int): Result[Unit, HttpError] = {
     mt head = "$_method $target HTTP/1.1\r\n"
     if (!request.headers.contains("Host")) head += "Host: ${connection.remote}\r\n"
     if (size > 0 || _method == "POST" || _method == "PUT" || _method == "PATCH") head += "Content-Length: $size\r\n"
@@ -206,7 +303,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   }
 
   // Gives the parts of the body to 'use' as they arrive, until that gives back false.
-  fn _useBody(limit: Duration, use: Bytes => Bool): Result[Unit, HttpError] = {
+  fn _useBody(limit: Duration, use: Bytes => Bool, isRequest: Bool = false): Result[Unit, HttpError] = {
     mt goesOn = true
     while (goesOn && _left != 0L) {
       if (_at == _end) _readMore(limit) match {
@@ -214,19 +311,23 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
         case Ok(false) =>
           _goesOn = false
           if (_left == _untilEnd) _left = 0L
-          else _quit[Unit](HttpError(502, "the connection ended in the middle of the body"))?
+          else _quit[Unit](HttpError(if (isRequest) 400 else 502, "the connection ended in the middle of the body"))?
         case Err(e) =>
           _goesOn = false
-          _quit[Unit](if (e.problem == NetProblem.TimedOut) HttpError(504, "nothing more came in time") else HttpError(0, e.message))?
+          _quit[Unit](if (e.problem == NetProblem.TimedOut) HttpError(if (isRequest) 408 else 504, "nothing more came in time") else HttpError(0, e.message))?
       }
       if (_at < _end && _left != 0L) {
-        vl part = _nextPart(false)?
+        vl part = _nextPart(isRequest)?
         if (part.size > 0) goesOn = use(part)
       }
     }
     if (!goesOn) _goesOn = false
     Ok(())
   }
+
+  // What follows the headers of an answer, for another 'Future' to read.
+  fn _bodyInParts(limit: Duration): Stream[Bytes] =
+    if (_left == 0L) Stream._create[Bytes]() else _bodyFrom(connection, limits, _rest, _left, false, false, limit).stream
 
   // The answer without its body.
   fn _readAnswerHead(): Result[Response, HttpError] = {
@@ -239,7 +340,10 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
         // Before the real answer, there can be others that only say that it takes longer.
         if (status < 200) {
           early += 1
-          if (status == 101 || early > 20) {
+          if (status == 101 && _upgrades) {
+            _left = 0L
+            result = Some(Response(status, head._headers))
+          } else if (status == 101 || early > 20) {
             _goesOn = false
             _quit[Unit](HttpError(502, "the server never answers with a final status"))?
           }
@@ -248,7 +352,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
           _isOld = _get(head._numbers, 5) == 0L
           if (_get(head._numbers, 9) != 0L || _isOld && _get(head._numbers, 10) == 0L) _goesOn = false
           vl headers = head._headers
-          if (_method == "HEAD" || !_canHaveBody(status)) _left = 0L else _beginBody(head, _untilEnd)?
+          if (_method == "HEAD" || !_canHaveBody(status)) _left = 0L else _beginBody(head, _untilEnd, limits.bodySize)?
           result = Some(Response(status, headers))
         }
     }
@@ -279,7 +383,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
         if (_http_same_name(pair[1], "close")) _goesOn = false
       } else if (!_http_same_name(name, "Content-Length") && !_http_same_name(name, "Transfer-Encoding")) head += "$name: ${pair[1]}\r\n"
     }
-    if (!_goesOn) head += "Connection: close\r\n" else if (_isOld) head += "Connection: keep-alive\r\n"
+    if (_upgrades) head += "Connection: Upgrade\r\n" else if (!_goesOn) head += "Connection: close\r\n" else if (_isOld) head += "Connection: keep-alive\r\n"
     "$head\r\n"
   }
 
@@ -388,13 +492,13 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   }
 
   // 'other' says what it means if the headers don't have a length.
-  fn _beginBody(head: _Head, other: Long): Result[Unit, HttpError] = {
+  fn _beginBody(head: _Head, other: Long, most: Long): Result[Unit, HttpError] = {
     vl length = _get(head._numbers, 7)
     if (_get(head._numbers, 8) != 0L) {
       _left = _inChunks
       _chunks = Array.fill(11, 0L)
     } else _left = if (length >= 0L) length else other
-    if (length > limits.bodySize) Err(_wrong(-16, other == _noBody)) else Ok(())
+    if (length > most) Err(_wrong(-16, other == _noBody)) else Ok(())
   }
 
   fn _readBody(late: Int): Result[Bytes, HttpError] = {

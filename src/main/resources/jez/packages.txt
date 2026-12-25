@@ -24,6 +24,8 @@ jez.http http/steps.jez
 jez.http http/files.jez
 jez.http http/forms.jez
 jez.http http/events.jez
+jez.http http/streams.jez
+jez.http http/sockets.jez
 jez.http http/routes.jez
 jez.http http/api.jez
 jez.http http/client.jez
@@ -45,6 +47,7 @@ jez.math.vector vector.jez
 jez.net net.jez
 jez.random random.jez
 jez.sketches sketches.jez
+jez.stream streams.jez
 jez.time time/lengths.jez
 jez.time time/dates.jez
 jez.time time/zones.jez

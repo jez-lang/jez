@@ -10,22 +10,24 @@ record Event(data: String, name: String = "message", id: String = "", retry: Dur
 
 class EventSender(vl _out: Sender) {
   fn isOpen: Bool = _out.isOpen
-  fn send(event: Event): Bool = {
-    mt text = ""
-    if (event.name != "message") text += "event: ${_oneLine(event.name)}\n"
-    if (!event.id.isEmpty) text += "id: ${_oneLine(event.id)}\n"
-    event.retry match {
-      case Some(time) => text += "retry: ${time.toMillis}\n"
-      case None       => ()
-    }
-    for (line : _linesOf(event.data)) text += "data: $line\n"
-    _out.send("$text\n")
-  }
+  fn send(event: Event): Bool = _out.send(_eventText(event))
   fn sendJson[T: _Written](value: T, name: String = "message"): Bool = send(Event(value.toJsonBytes.toText.getOrElse(""), name))
 
   // Sends something that clients ignore. After a long silence, this shows whether the
   // client is still there, and keeps others in between from closing the connection.
   fn keepAlive(): Bool = _out.send(":\n\n")
+}
+
+fn _eventText(event: Event): String = {
+  mt text = ""
+  if (event.name != "message") text += "event: ${_oneLine(event.name)}\n"
+  if (!event.id.isEmpty) text += "id: ${_oneLine(event.id)}\n"
+  event.retry match {
+    case Some(time) => text += "retry: ${time.toMillis}\n"
+    case None       => ()
+  }
+  for (line : _linesOf(event.data)) text += "data: $line\n"
+  "$text\n"
 }
 
 private fn _oneLine(text: String): String = _linesOf(text).join(" ")

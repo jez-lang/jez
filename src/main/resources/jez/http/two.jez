@@ -5,6 +5,7 @@
 // each too. What all of them know is in a '_TwoState'. Nobody waits while using it.
 
 import jez.net.*
+import jez.stream.{Stream, _Next, _Item, _Over}
 import jez.time.*
 
 // What each side can send before the other one allows more. A server that holds
@@ -42,6 +43,18 @@ class _TwoStream(vl id: Int, vl method: String, mt window: Long, mt room: Long) 
   mt isRead = false
   vl since = Stopwatch()
   mt limit: Duration+ = None  // for a client: after this, nobody waits for it any more
+
+  // For a body that something reads while it arrives: who waits for more of it, and how much there was.
+  mt isStreamed = false
+  mt reader: Array[Long]+ = None
+  mt total = 0L
+  mt arrived = Stopwatch()
+  fn wakeReader(): Unit = reader match {
+    case Some(waiting) =>
+      reader = None
+      _future_finish(waiting)
+    case None => ()
+  }
 
   // What goes out: the rest of 'out', and nothing after that if 'isLast'.
   mt out: Bytes = Vector(_room[Byte](0))
@@ -129,6 +142,7 @@ class _TwoState(vl isServer: Bool, vl bodySize: Long) {
     streams.remove(stream.id)
     held -= stream.size.toLong
     stream.wake()
+    stream.wakeReader()
     if (streams.isEmpty) idle = Stopwatch()
     allow()
   }
@@ -274,7 +288,7 @@ class _Two(vl connection: Connection, vl limits: HttpLimits, vl isServer: Bool) 
       case Some(stream) =>
         vl sender = Sender(bytes => _give(id, bytes))
         stream._work(sender)
-        vl isRight = size < 0L || sender._sent == size
+        vl isRight = !sender._isBroken && (size < 0L || sender._sent == size)
         _state.use { s => s.streams.get(id) match {
           case Some(stream) =>
             // The client waits for the rest, which never comes.
@@ -287,6 +301,47 @@ class _Two(vl connection: Connection, vl limits: HttpLimits, vl isServer: Bool) 
         } }
       case None => ()
     }
+  }
+
+  // The body of a request that something reads while it arrives.
+  fn _bodyOf(id: Int): Stream[Bytes] = {
+    vl two = this
+    vl isTaken = Shared._create(_BodyState(false))
+    Stream(() => {
+      vl isFirst = isTaken.use { s =>
+        vl isFirst = !s.isTaken
+        s.isTaken = true
+        isFirst
+      }
+      () => if (isFirst) two._nextPart(id) else _Over(Some(HttpError(500, "a body that comes in parts can only be read once")))
+    })
+  }
+
+  fn _nextPart(id: Int): _Next[Bytes] = {
+    mt result: _Next[Bytes]+ = None
+    while (result.isEmpty) {
+      vl signal = _newSignal()
+      result = _state.use { s => s.streams.get(id) match {
+        case None => Some(_Over(Some(HttpError(400, "the client has ended the request"))))
+        case Some(stream) =>
+          if (stream.size > 0) {
+            vl part = stream.whole
+            s.held -= stream.size.toLong
+            // Only now can the client send more.
+            stream.owed += stream.size.toLong
+            stream.size = 0
+            s.allow()
+            Some(_Item(part))
+          } else if (stream.isRead) Some(_Over(None))
+          else {
+            stream.reader = Some(signal)
+            stream.arrived = Stopwatch()
+            None
+          }
+      } }
+      if (result.isEmpty) _future_wait(signal, -1L, 0)
+    }
+    result.getOrElse(_Over(None))
   }
 
   // Waits until the part before this one is out. Returns false if nobody wants it any more.
@@ -397,9 +452,9 @@ class _Two(vl connection: Connection, vl limits: HttpLimits, vl isServer: Bool) 
   }
 
   // Reads until the connection ends. 'start' has what has been read before.
-  fn _run(start: Bytes, answer: Request => Response): Unit = {
+  fn _run(start: Bytes, answer: Request => Response, isStreamed: Request => Bool): Unit = {
     vl writer = Future._create({ _writeAll() })
-    _TwoReader(this, start._toArray, answer)._run()
+    _TwoReader(this, start._toArray, answer, isStreamed)._run()
     _state.use { s => s.failAll() }
     connection.close()
     writer.cancel()
@@ -443,7 +498,7 @@ class _Two(vl connection: Connection, vl limits: HttpLimits, vl isServer: Bool) 
 }
 
 // Reads the frames of one connection, which only one 'Future' does.
-class _TwoReader(vl two: _Two, mt bytes: Array[Byte], vl answer: Request => Response) {
+class _TwoReader(vl two: _Two, mt bytes: Array[Byte], vl answer: Request => Response, vl isStreamed: Request => Bool) {
   private mt at = 0
   private mt end = bytes.size
   private vl table = _fullTable()
@@ -538,6 +593,9 @@ class _TwoReader(vl two: _Two, mt bytes: Array[Byte], vl answer: Request => Resp
       mt found = _room[Int](0)
       for (stream : s.streams.values.toVector) {
         if (stream.at < stream.out.size && stream.progress.elapsed >= timeout) s.reset(stream, _cancelled, HttpError(504, "the server took too long"))
+        else if (stream.isStreamed) {
+          if (!stream.isRead && !stream.reader.isEmpty && stream.arrived.elapsed >= limits.idle) s.reset(stream, _cancelled, HttpError(408, "nothing more came in time"))
+        }
         else if (s.isServer && !stream.isRead && !stream.isLast && stream.since.elapsed >= limits.bodyTime) _push(found, stream.id)
         else stream.limit match {
           case Some(limit) if stream.since.elapsed > limit + 1.seconds =>
@@ -756,7 +814,8 @@ class _TwoReader(vl two: _Two, mt bytes: Array[Byte], vl answer: Request => Resp
           case None => 0
           case Some(stream) =>
             stream.room -= all
-            stream.owed += all
+            // The room of a part that something has to read first comes back after that.
+            stream.owed += if (stream.isStreamed && from <= to) all - (to - from).toLong else all
             if (stream.isSent && s.isServer || !stream.error.isEmpty || stream.isLast && s.isServer) 0
             else if (stream.isRead) {
               s.reset(stream, _closedStream, HttpError(502, "the server goes on after the end"))
@@ -767,10 +826,12 @@ class _TwoReader(vl two: _Two, mt bytes: Array[Byte], vl answer: Request => Resp
             } else if (!s.isServer && stream.response.isEmpty) {
               s.reset(stream, _protocol, HttpError(502, "the server has sent a body without headers"))
               0
-            } else if (stream.size.toLong + (to - from).toLong > limit) -2
+            } else if (!stream.isStreamed && stream.size.toLong + (to - from).toLong > limit) -2
             else {
               stream.take(from_, from, to)
               s.held += (to - from).toLong
+              stream.total += (to - from).toLong
+              if (stream.size > 0) stream.wakeReader()
               if (ends) -1
               else {
                 if (stream.owed >= (if (s.isServer) _serverRoom else _clientRoom) / 2L) s.allow()
@@ -849,7 +910,24 @@ class _TwoReader(vl two: _Two, mt bytes: Array[Byte], vl answer: Request => Resp
         case Some(stream) => stream.isRead = true
         case None         => ()
       } }
+      vl streamed = made match {
+        case Some(request) if !ends && isStreamed(request) => Some(request)
+        case _                                             => None
+      }
       if (!isRight) refuse(id, HttpError(_http_status(count), _http_reason(count)))
+      else if (!streamed.isEmpty) {
+        two._state.use { s =>
+          if (expects) s.put(_headFrames(":status\n100\n", id, false))
+          s.streams.get(id) match {
+            case Some(stream) => stream.isStreamed = true
+            case None         => ()
+          }
+        }
+        streamed match {
+          case Some(r) => start(id, Request(r.method, r.target, r.headers, r.body, r.params, r.notes, r.remote, Some(_Parts(two._bodyOf(id)))))
+          case None    => ()
+        }
+      }
       else if (length > two.limits.bodySize) refuse(id, HttpError(413, _http_reason(-16)))
       else if (ends) complete(id)
       else if (expects) two._state.use { s => s.put(_headFrames(":status\n100\n", id, false)) }
@@ -883,12 +961,14 @@ class _TwoReader(vl two: _Two, mt bytes: Array[Byte], vl answer: Request => Resp
       case None => None
       case Some(stream) =>
         if (!stream.error.isEmpty || stream.isLast && s.isServer) None
-        else if (stream.length >= 0L && stream.length != stream.size.toLong) {
+        else if (stream.length >= 0L && stream.length != stream.total) {
           s.reset(stream, _protocol, HttpError(502, "the body has another length than the headers say"))
           None
         } else {
           stream.isRead = true
-          if (s.isServer) stream.request.map(r => Request(r.method, r.target, r.headers, stream.whole, r.params, r.notes, r.remote))
+          stream.wakeReader()
+          if (stream.isStreamed) None
+          else if (s.isServer) stream.request.map(r => Request(r.method, r.target, r.headers, stream.whole, r.params, r.notes, r.remote))
           else {
             if (!stream.isSent) {
               stream.isSent = true
@@ -900,18 +980,21 @@ class _TwoReader(vl two: _Two, mt bytes: Array[Byte], vl answer: Request => Resp
         }
     } }
     found match {
-      case Some(request) =>
-        clean()
-        vl connection = two
-        vl work = answer
-        running[id] = Future._create({
-          // A request that comes after 'stop' gets no answer.
-          Future.check()
-          connection._answer(id, request.method, work(request))
-          connection._state.use { s => s.ended.add(id) }
-        })
-      case None => ()
+      case Some(request) => start(id, request)
+      case None          => ()
     }
+  }
+
+  private fn start(id: Int, request: Request): Unit = {
+    clean()
+    vl connection = two
+    vl work = answer
+    running[id] = Future._create({
+      // A request that comes after 'stop' gets no answer.
+      Future.check()
+      connection._answer(id, request.method, work(request))
+      connection._state.use { s => s.ended.add(id) }
+    })
   }
 }
 

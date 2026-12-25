@@ -244,7 +244,7 @@ Checked on 2026-12-25, only on the Mac: the header packing agrees with Java's in
 | 6, done | Steps around each request (logs, sign-in, CORS), files, gzip, cookies, forms, server-sent events, JSONL bodies, a clean end, OpenAPI | `curl` and the client agree on all of it |
 | 7, done | HTTP/2 | The same programs run with it |
 
-Later, if something needs them: WebSockets, gRPC, HOCON's includes from URLs, Avro's registry.
+WebSockets and bodies as streams followed in [their own plan](streams.md). Later, if something needs them: gRPC, HOCON's includes from URLs, Avro's registry.
 
 ## Defaults chosen here
 
