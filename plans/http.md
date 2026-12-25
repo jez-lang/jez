@@ -1,6 +1,6 @@
 # Plan: jez.http
 
-A server and a client for HTTP, on the `Future`s and the JSON that jez has. Stages 0 to 6 are done.
+A server and a client for HTTP, on the `Future`s and the JSON that jez has. All stages are done.
 
 ## Decisions
 
@@ -217,6 +217,20 @@ The page `library/http` of the docs describes all of it. Except for gzip, dates 
 
 Checked on 2026-12-25, only on the Mac: `WebSuite` has all of it, with damaged forms and gzip, and paths that try to leave the folder. ThreadSanitizer found no races in a clean end, and nothing leaks when the work is cancelled. With three steps, the server gave 122,000 requests per second with 64 connections, and 125,000 without any.
 
+## What stage 7 built
+
+Programs don't change. A server speaks HTTP/2 if the client asks for it: in the greeting of TLS, or without TLS by starting with it. A client offers it for https. `http://` stays HTTP/1.1.
+
+- **C packs and unpacks the headers,** in `http/two.c`. The frames and the state of a connection are in jez, in `http/two.jez`.
+- **One `Future` reads and one writes,** for each connection. Each request on a server runs in one of its own, so a slow one holds up no other. If the client cancels a request, its `Future` is cancelled too.
+- **Only the writer counts what the other side allows,** at the moment when it takes a part. So a cancelled request can't break a frame or lose room for the others. Large answers take turns.
+- **Headers that are sent only use the fixed table.** That costs a few bytes for each request, and needs no order between requests.
+- **Limits against floods:** 100 requests at once for each connection, 1,000 cancelled ones, 10,000 waiting replies, and the limits of `HttpLimits` for headers and bodies. Unfinished bodies of one connection share `bodySize`, and then only the oldest goes on.
+- **A client shares one connection** for all requests to a server, and opens another one when that is full. If the server says that it hasn't looked at a request, the client sends it again, also a `POST`.
+- **Not built:** the `Upgrade` from HTTP/1.1, which RFC 9113 dropped, pushes and priorities, and HTTP/2 for `HttpConnection`, `client.receive` and `client.events`.
+
+Checked on 2026-12-25, only on the Mac: the header packing agrees with Java's in both directions for 6,000 random blocks, `curl`, Node.js and Java's client can talk to the server, and `TwoSuite` has wrong frames for both sides. After 55,000 connections with random frames, the server still answered with 21 MB of memory. It gave 177,000 requests per second with 8 connections and 10 requests at once on each, and 111,000 with HTTP/1.1 and 64 connections.
+
 ## Stages
 
 | Stage | Content | Done when |
@@ -228,7 +242,7 @@ Checked on 2026-12-25, only on the Mac: `WebSuite` has all of it, with damaged f
 | 4, done | Annotations on classes, methods and parameters, `Controller` | The example above runs |
 | 5, done | https for both | Certificates are checked, also wrong, old and foreign ones |
 | 6, done | Steps around each request (logs, sign-in, CORS), files, gzip, cookies, forms, server-sent events, JSONL bodies, a clean end, OpenAPI | `curl` and the client agree on all of it |
-| 7 | HTTP/2 | The same programs run with it |
+| 7, done | HTTP/2 | The same programs run with it |
 
 Later, if something needs them: WebSockets, gRPC, HOCON's includes from URLs, Avro's registry.
 

@@ -585,7 +585,8 @@ int64_t jez_net_certificates(const Text *file, const Text *key) {
 
 // Prepares TLS on a connection. `certificates` is a result of `jez_net_certificates`,
 // or 0 for a client that trusts what the system trusts. A server has no `host`.
-int32_t jez_net_secure(int64_t id, int64_t certificates, const Text *host, bool is_server) {
+// `protocols` is what 'jez.http' speaks, as in 'tls.c'.
+int32_t jez_net_secure(int64_t id, int64_t certificates, const Text *host, bool is_server, int32_t protocols) {
   SSL_CTX *context = NULL;
   int32_t error = 0;
   if (certificates != 0) context = ((Socket *)(intptr_t)certificates)->context;
@@ -595,7 +596,7 @@ int32_t jez_net_secure(int64_t id, int64_t certificates, const Text *host, bool 
   if (socket == NULL) return IS_CLOSED;
   char *name = copy_of(host);
   // A name with a zero in it would be checked only up to there.
-  Tls *tls = strlen(name) != (size_t)host->length ? NULL : new_tls(context, socket->file, is_server ? NULL : name, &error);
+  Tls *tls = strlen(name) != (size_t)host->length ? NULL : new_tls(context, socket->file, is_server ? NULL : name, protocols, &error);
   if (tls == NULL && error == 0) error = IS_BROKEN;
   free(name);
   Tls *none = NULL;
@@ -617,6 +618,21 @@ int32_t jez_net_greet(int64_t id) {
   int32_t result = greet(tls);
   pthread_mutex_unlock(&tls->lock);
   set_events_before(before[result == NEEDS_ROOM ? WRITING : READING]);
+  end_use(socket);
+  return result;
+}
+
+// Whether both sides have agreed on HTTP/2.
+bool jez_net_is_two(int64_t id) {
+  Socket *socket = use_socket(id);
+  if (socket == NULL) return false;
+  Tls *tls = socket->tls;
+  bool result = false;
+  if (tls != NULL) {
+    pthread_mutex_lock(&tls->lock);
+    result = tls->is_ready && speaks_h2(tls);
+    pthread_mutex_unlock(&tls->lock);
+  }
   end_use(socket);
   return result;
 }

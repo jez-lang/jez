@@ -18,6 +18,7 @@ jez.graph graph.jez
 jez.hocon hocon/hocon.jez
 jez.http http/messages.jez
 jez.http http/connections.jez
+jez.http http/two.jez
 jez.http http/server.jez
 jez.http http/steps.jez
 jez.http http/files.jez

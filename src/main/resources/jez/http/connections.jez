@@ -64,6 +64,20 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
     }
   }
 
+  // Whether a client starts with HTTP/2, without having asked before. Waits for its first bytes.
+  fn _startsTwo(): Bool = {
+    mt goesOn = true
+    while (goesOn && _end - _at < _twoStart.size && _startsWith(_bytes, _at, _twoStart.take(_end - _at)))
+      goesOn = _readMore(if (_at == _end) limits.idle else limits.headTime).getOrElse(false)
+    _end - _at >= _twoStart.size && _startsWith(_bytes, _at, _twoStart)
+  }
+  // What has been read and not used yet.
+  fn _rest: Bytes = {
+    vl result = _fullBytes(_end - _at)
+    _http_copy(_bytes, _at, _end, result, 0)
+    Vector(result)
+  }
+
   // Answers the last request.
   fn write(response: Response): Result[Unit, HttpError] = {
     if (connection._shouldEnd) _goesOn = false
@@ -74,7 +88,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   }
 
   fn _writeStream(response: Response, stream: _Stream): Result[Unit, HttpError] = {
-    vl sender = Sender(this)
+    vl sender = Sender(bytes => _sendPart(bytes).isOk)
     if (stream._size < 0L) {
       startParts(Response(response.status, response.headers))?
       if (!_dropsParts) stream._work(sender)
@@ -465,7 +479,7 @@ private record _Head(_from: Array[Byte], _numbers: Array[Long]) {
   }
 }
 
-private fn _canHaveBody(status: Int): Bool = status >= 200 && status != 204 && status != 304
+fn _canHaveBody(status: Int): Bool = status >= 200 && status != 204 && status != 304
 
 private fn _hexadecimal(number: Int): String = {
   mt result = ""

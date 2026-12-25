@@ -1,0 +1,1036 @@
+// A part of the package 'jez.http': HTTP/2, as in RFC 9113. Servers and clients use
+// it where both sides know it. The functions without code are in 'two.c'.
+//
+// One 'Future' reads all frames, and one writes them. Requests on a server have one
+// each too. What all of them know is in a '_TwoState'. Nobody waits while using it.
+
+import jez.net.*
+import jez.time.*
+
+// What each side can send before the other one allows more. A server that holds
+// more than 'bodySize' of unfinished bodies only allows it for the oldest one.
+private vl _serverRoom = 1048576L
+private vl _clientRoom = 8388608L
+private vl _allRoom = 16777216L
+private vl _mostStreams = 100
+private vl _frameRoom = 16384
+private vl _mostWindow = 2147483647L
+
+// The codes for what is wrong.
+private vl _noProblem = 0
+private vl _protocol = 1
+private vl _internal = 2
+private vl _flow = 3
+private vl _closedStream = 5
+private vl _wrongSize = 6
+private vl _refused = 7
+private vl _cancelled = 8
+private vl _damaged = 9
+private vl _tooMuch = 11
+
+vl _twoStart = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+// A request and its answer.
+class _TwoStream(vl id: Int, vl method: String, mt window: Long, mt room: Long) {
+  // What arrives: 'size' bytes of a body, in an array with more room.
+  mt request: Request+ = None
+  mt response: Response+ = None
+  mt body = _room[Byte](0)
+  mt size = 0
+  mt length = -1L
+  mt owed = 0L
+  mt isRead = false
+  vl since = Stopwatch()
+  mt limit: Duration+ = None  // for a client: after this, nobody waits for it any more
+
+  // What goes out: the rest of 'out', and nothing after that if 'isLast'.
+  mt out: Bytes = Vector(_room[Byte](0))
+  mt at = 0
+  mt isLast = false
+  mt isSent = false
+  mt isReady = false
+  mt progress = Stopwatch()
+
+  // Who waits for this, and what went wrong. If the server hasn't looked at a
+  // request, a client can send it again.
+  mt signal: Array[Long]+ = None
+  mt error: HttpError+ = None
+  mt isUnseen = false
+
+  fn wake(): Unit = signal match {
+    case Some(waiting) =>
+      signal = None
+      _future_finish(waiting)
+    case None => ()
+  }
+  fn take(from: Array[Byte], start: Int, end: Int): Unit = {
+    vl more = end - start
+    if (size + more > body.size) {
+      vl larger = _fullBytes(if (size == 0) more else (size + more) * 2)
+      _http_copy(body, 0, size, larger, 0)
+      body = larger
+    }
+    _http_copy(from, start, end, body, size)
+    size += more
+  }
+  fn whole: Bytes = {
+    mt all = body
+    body = _room[Byte](0)
+    if (all.size != size) {
+      vl fitting = _fullBytes(size)
+      _http_copy(all, 0, size, fitting, 0)
+      all = fitting
+    }
+    Vector(all)
+  }
+}
+
+record _Piece(bytes: Array[Byte], start: Int, end: Int)
+
+class _TwoState(vl isServer: Bool, vl bodySize: Long) {
+  mt streams = MtMap(_newTable[Int, _TwoStream](0))
+  mt control = _room[Bytes](0)            // frames that go out before all others
+  mt ready = MtVector(_room[Int](0))      // streams that have something to send
+  mt window = 65535L
+  mt firstWindow = 65535L
+  mt most = 100
+  mt room = _allRoom
+  mt held = 0L                            // bytes of bodies in all streams
+  mt last = 0                             // the newest stream of the other side
+  mt next = 1
+  mt ended = MtVector(_room[Int](0))      // streams whose work is done
+  mt idle = Stopwatch()
+  mt isBusy = false
+  mt isEnding = false                     // No new streams.
+  mt isOver = false                       // Nothing at all after what is in 'control'.
+  mt problem = HttpError(0, "the server has closed the connection")
+  mt signal: Array[Long]+ = None          // of the one that writes
+
+  fn wake(): Unit = signal match {
+    case Some(waiting) =>
+      signal = None
+      _future_finish(waiting)
+    case None => ()
+  }
+  fn put(frame: Bytes): Unit = {
+    _push(control, frame)
+    wake()
+  }
+  fn isUnknown(id: Int): Bool = if (isServer) id % 2 == 0 || id > last else id % 2 == 0 || id >= next
+
+  fn makeReady(stream: _TwoStream): Unit = if (!stream.isReady && !stream.isSent && (stream.at < stream.out.size || stream.isLast)) {
+    stream.isReady = true
+    ready.add(stream.id)
+    wake()
+  }
+
+  // Forgets a stream.
+  fn drop(stream: _TwoStream): Unit = {
+    streams.remove(stream.id)
+    held -= stream.size.toLong
+    stream.wake()
+    if (streams.isEmpty) idle = Stopwatch()
+    allow()
+  }
+  fn reset(stream: _TwoStream, code: Int, error: HttpError): Unit = {
+    put(_frame(3, 0, stream.id, 4, code.toLong))
+    fail(stream, error)
+  }
+  // The one who has asked still has to see the error.
+  fn fail(stream: _TwoStream, error: HttpError): Unit =
+    if (isServer) drop(stream)
+    else {
+      if (stream.error.isEmpty) stream.error = Some(error)
+      stream.isSent = true
+      stream.wake()
+    }
+  // Ends everything after an error of the whole connection.
+  fn break(code: Int, message: String): Unit = if (!isOver) {
+    problem = HttpError(0, message)
+    put(_frame(7, 0, 0, 8, last.toLong * 4294967296L + code.toLong))
+    failAll()
+  }
+  fn failAll(): Unit = {
+    isEnding = true
+    isOver = true
+    for (stream : streams.values.toVector) fail(stream, problem)
+    wake()
+  }
+  // Takes no new streams, and ends when the others have.
+  fn retire(): Unit = {
+    if (!isEnding) {
+      isEnding = true
+      put(_frame(7, 0, 0, 8, last.toLong * 4294967296L))
+    }
+    if (streams.isEmpty) isOver = true
+    wake()
+  }
+
+  // Lets the other side send more of the bodies.
+  fn allow(): Unit = {
+    vl whole = if (isServer) _serverRoom else _clientRoom
+    vl isFree = !isServer || held < bodySize
+    mt oldest = 0
+    if (!isFree) for (stream : streams.values) if ((!stream.isRead || stream.size > 0) && (oldest == 0 || stream.id < oldest)) oldest = stream.id
+    for (stream : streams.values) if (!stream.isRead && stream.owed >= whole / 2L && (isFree || stream.id == oldest)) {
+      put(_frame(8, 0, stream.id, 4, stream.owed))
+      stream.room += stream.owed
+      stream.owed = 0L
+    }
+  }
+
+  // Everything is out. A server doesn't want the rest of a request after its answer.
+  fn sent(stream: _TwoStream): Unit = {
+    stream.isSent = true
+    if (isServer) {
+      if (!stream.isRead) put(_frame(3, 0, stream.id, 4, _noProblem.toLong))
+      drop(stream)
+    }
+  }
+
+  // What can go out now: all other frames, and then parts of the bodies in turns.
+  fn collect(): Array[_Piece] = {
+    mt pieces = _room[_Piece](control.size + 4)
+    for (frame : control) _push(pieces, _Piece(frame._toArray, 0, frame.size))
+    control = _room[Bytes](0)
+    mt left = 65536L
+    mt stuck = MtVector(_room[Int](0))
+    while (!ready.isEmpty && left > 0L) {
+      vl id = ready.removeAt(0)
+      streams.get(id) match {
+        case Some(stream) if !stream.isSent =>
+          vl rest = (stream.out.size - stream.at).toLong
+          mt size = if (rest < _frameRoom.toLong) rest else _frameRoom.toLong
+          if (size > left) size = left
+          if (size > window) size = window
+          if (size > stream.window) size = stream.window
+          if (rest > 0L && size <= 0L) {
+            // It is ready again when the other side allows more.
+            if (stream.window > 0L) stuck.add(id) else stream.isReady = false
+          } else {
+            vl start = stream.at
+            stream.at += size.toInt
+            stream.window -= size
+            window -= size
+            left -= size
+            vl ends = stream.isLast && stream.at == stream.out.size
+            _push(pieces, _Piece(_frameHead(size.toInt, 0, if (ends) 1 else 0, id), 0, 9))
+            if (size > 0L) _push(pieces, _Piece(stream.out._toArray, start, stream.at))
+            stream.progress = Stopwatch()
+            if (stream.at < stream.out.size) ready.add(id)
+            else {
+              stream.isReady = false
+              stream.out = Vector(_room[Byte](0))
+              stream.at = 0
+              if (ends) sent(stream) else stream.wake()
+            }
+          }
+        case _ => ()
+      }
+    }
+    for (id : stuck) ready.add(id)
+    pieces
+  }
+}
+
+// 'isUnseen' says that the server has done nothing with the request.
+record _TwoAnswer(result: Result[Response, HttpError], isUnseen: Bool)
+
+// A connection. Several 'Future's can use it.
+class _Two(vl connection: Connection, vl limits: HttpLimits, vl isServer: Bool) {
+  vl _state = Shared._create(_TwoState(isServer, limits.bodySize))
+
+  // As a server
+
+  fn _answer(id: Int, method: String, response: Response): Unit = {
+    vl status = response.status
+    if (status < 200 || status > 599) _stop("an answer needs a status from 200 to 599, not $status")
+    vl hasBody = _canHaveBody(status)
+    vl size = response._stream match {
+      case Some(stream) => stream._size
+      case None         => response.body.size.toLong
+    }
+    mt lines = ":status\n$status\n"
+    if (hasBody && size >= 0L) lines += "content-length\n$size\n"
+    if (!response.headers.contains("Date")) lines += "date\n${_http_date()}\n"
+    lines += _headerLines(response.headers)
+    vl isEmpty = !hasBody || method == "HEAD" || size == 0L
+    vl head = _headFrames(lines, id, isEmpty)
+    vl body = response.body
+    vl isWhole = response._stream.isEmpty
+    _state.use { s => s.streams.get(id) match {
+      case Some(stream) =>
+        s.put(head)
+        if (isEmpty) s.sent(stream)
+        else if (isWhole) {
+          stream.out = body
+          stream.isLast = true
+          stream.progress = Stopwatch()
+          s.makeReady(stream)
+        }
+      case None => ()
+    } }
+    if (!isEmpty) response._stream match {
+      case Some(stream) =>
+        vl sender = Sender(bytes => _give(id, bytes))
+        stream._work(sender)
+        vl isRight = size < 0L || sender._sent == size
+        _state.use { s => s.streams.get(id) match {
+          case Some(stream) =>
+            // The client waits for the rest, which never comes.
+            if (!isRight) s.reset(stream, _internal, HttpError(0, ""))
+            else {
+              stream.isLast = true
+              s.makeReady(stream)
+            }
+          case None => ()
+        } }
+      case None => ()
+    }
+  }
+
+  // Waits until the part before this one is out. Returns false if nobody wants it any more.
+  fn _give(id: Int, bytes: Bytes): Bool = {
+    mt result: Bool+ = None
+    while (result.isEmpty) {
+      vl signal = _newSignal()
+      result = _state.use { s => s.streams.get(id) match {
+        case None => Some(false)
+        case Some(stream) =>
+          if (stream.at < stream.out.size) {
+            stream.signal = Some(signal)
+            None
+          } else {
+            if (bytes.size > 0) {
+              stream.out = bytes
+              stream.at = 0
+              stream.progress = Stopwatch()
+              s.makeReady(stream)
+            }
+            Some(true)
+          }
+      } }
+      if (result.isEmpty) _future_wait(signal, -1L, 0)
+    }
+    result.getOrElse(false)
+  }
+
+  // As a client
+
+  // Sends a request and waits for its answer. 'None' if this connection takes no more requests.
+  fn _ask(request: Request, limit: Duration): _TwoAnswer+ = {
+    if (!_http_is_token(request.method)) _stop("'${request.method}' is not a method of HTTP")
+    vl method = request.method
+    vl body = request.body
+    vl target = if (request.target.isEmpty) "/" else _http_target(request.target)
+    vl host = request.headers.get("Host").getOrElse("${connection.remote}")
+    mt lines = ":method\n$method\n:scheme\nhttps\n:authority\n$host\n:path\n$target\n"
+    if (body.size > 0 || method == "POST" || method == "PUT" || method == "PATCH") lines += "content-length\n${body.size}\n"
+    vl all = lines + _headerLines(request.headers)
+    vl watch = Stopwatch()
+    vl id = _state.use { s =>
+      if (s.isEnding || s.streams.size >= s.most || s.next > 2000000000) 0
+      else {
+        vl stream = _TwoStream(s.next, method, s.firstWindow, _clientRoom)
+        s.next += 2
+        s.streams[stream.id] = stream
+        stream.limit = Some(limit)
+        stream.out = body
+        stream.isLast = true
+        s.put(_headFrames(all, stream.id, body.isEmpty))
+        if (body.isEmpty) stream.isSent = true else s.makeReady(stream)
+        stream.id
+      }
+    }
+    if (id == 0) None
+    else {
+      mt result: _TwoAnswer+ = None
+      while (result.isEmpty) {
+        vl signal = _newSignal()
+        vl isLate = watch.elapsed >= limit
+        result = _state.use { s => s.streams.get(id) match {
+          case None => Some(_TwoAnswer(Err(s.problem), false))
+          case Some(stream) =>
+            vl answer: _TwoAnswer+ = stream.error match {
+              case Some(e) => Some(_TwoAnswer(Err(e), stream.isUnseen))
+              case None =>
+                if (stream.isRead) {
+                  vl head = stream.response.getOrElse(Response(502))
+                  Some(_TwoAnswer(Ok(Response(head.status, head.headers, stream.whole)), false))
+                } else if (isLate) {
+                  s.reset(stream, _cancelled, HttpError(0, ""))
+                  Some(_TwoAnswer(Err(HttpError(504, "the answer took too long")), false))
+                } else {
+                  stream.signal = Some(signal)
+                  None
+                }
+            }
+            if (!answer.isEmpty) {
+              s.drop(stream)
+              if (s.isEnding && s.streams.isEmpty) s.retire()
+            }
+            answer
+        } }
+        if (result.isEmpty) {
+          vl left = limit - watch.elapsed
+          if (left > Duration.zero) _future_wait(signal, left._seconds, left._nanos)
+        }
+      }
+      result
+    }
+  }
+
+  fn _isUsable: Bool = _state.use { s => !s.isEnding && s.streams.size < s.most }
+  fn _isEnding: Bool = _state.use { s => s.isEnding }
+  fn _canClose: Bool = _state.use { s => s.streams.isEmpty }
+
+  // Both
+
+  // Says what this side allows, which has to come before anything else.
+  fn _begin(): Unit = {
+    vl room = if (isServer) _serverRoom else _clientRoom
+    _state.use { s =>
+      if (!isServer) s.put(_twoStart.toBytes)
+      s.put(_settings(room))
+      s.put(_frame(8, 0, 0, 4, _allRoom - 65535L))
+    }
+  }
+
+  // Reads until the connection ends. 'start' has what has been read before.
+  fn _run(start: Bytes, answer: Request => Response): Unit = {
+    vl writer = Future._create({ _writeAll() })
+    _TwoReader(this, start._toArray, answer)._run()
+    _state.use { s => s.failAll() }
+    connection.close()
+    writer.cancel()
+  }
+
+  fn _writeAll(): Unit = {
+    mt goesOn = true
+    while (goesOn) {
+      vl signal = _newSignal()
+      vl (pieces, isOver) = _state.use { s =>
+        if (isServer && !s.isEnding && connection._shouldEnd) s.retire()
+        vl found = s.collect()
+        if (found.size == 0 && !s.isOver) s.signal = Some(signal)
+        (Vector(found), s.isOver)
+      }
+      if (!pieces.isEmpty) {
+        vl written = connection.writeBytes(_joinedPieces(pieces._toArray))
+        written match {
+          case Err(e) =>
+            _state.use { s =>
+              if (!s.isOver) s.problem = HttpError(0, e.message)
+              s.failAll()
+            }
+            connection.close()
+            goesOn = false
+          case Ok(_) => if (isServer) _state.use { s =>
+            if (s.isBusy && s.streams.isEmpty && s.control.size == 0) {
+              s.isBusy = false
+              if (!connection._rest()) s.retire()
+            }
+          }
+        }
+      } else if (isOver) {
+        // If this closed at once, the other side could lose what it hasn't read yet.
+        if (connection.finish().isOk) sleep(if (isServer) 2.seconds else 100.milliseconds)
+        connection.close()
+        goesOn = false
+      } else _future_wait(signal, -1L, 0)
+    }
+  }
+}
+
+// Reads the frames of one connection, which only one 'Future' does.
+class _TwoReader(vl two: _Two, mt bytes: Array[Byte], vl answer: Request => Response) {
+  private mt at = 0
+  private mt end = bytes.size
+  private vl table = _fullTable()
+  private mt running = MtMap(_newTable[Int, Future[Unit]](0))
+  private mt resets = 0
+  private mt lastLook = Stopwatch()
+  private mt needsStart = two.isServer
+  private mt needsSettings = true
+
+  // Headers that go on in further frames.
+  private mt block = _room[Byte](0)
+  private mt blockOf = 0
+  private mt blockEnds = false
+  private mt blockParts = 0
+  private mt blockSince = Stopwatch()
+
+  fn _run(): Unit = {
+    mt goesOn = true
+    while (goesOn) {
+      if (two._state.use { s => s.isOver }) at = end
+      if (lastLook.elapsed > 1.seconds) look()
+      vl there = end - at
+      if (needsStart) {
+        if (there < _twoStart.size) goesOn = more()
+        else {
+          if (!_startsWith(bytes, at, _twoStart)) goesOn = false
+          at += _twoStart.size
+          needsStart = false
+        }
+      } else if (there < 9) goesOn = more()
+      else {
+        vl size = _numberAt(bytes, at, 3).toInt
+        if (size > _frameRoom) break(_wrongSize, "a frame is too large")
+        else if (there < 9 + size) goesOn = more()
+        else {
+          vl start = at + 9
+          at = start + size
+          frame(_get(bytes, start - 6).toInt, _get(bytes, start - 5).toInt, (_numberAt(bytes, start - 4, 4) % 2147483648L).toInt, start, start + size)
+        }
+      }
+    }
+  }
+
+  private fn break(code: Int, message: String): Unit = {
+    two._state.use { s => s.break(code, message) }
+    at = end
+  }
+
+  private fn more(): Bool = {
+    vl isInBlock = blockOf != 0
+    vl limits = two.limits
+    vl timeout = two.connection.timeout
+    vl limit = two._state.use { s =>
+      if (s.isOver) 3.seconds
+      else if (isInBlock) limits.headTime
+      else if (!s.streams.isEmpty) _least(5.seconds, _least(limits.bodyTime, timeout))
+      else limits.idle - s.idle.elapsed
+    }
+    two.connection.within(if (limit > Duration.zero) limit else Duration.zero).readBytes() match {
+      case Ok(None) => false
+      case Ok(Some(found)) =>
+        vl kept = end - at
+        if (kept == 0) bytes = found._toArray
+        else {
+          vl all = _fullBytes(kept + found.size)
+          _http_copy(bytes, at, end, all, 0)
+          _http_copy(found._toArray, 0, found.size, all, kept)
+          bytes = all
+        }
+        at = 0
+        end = kept + found.size
+        true
+      case Err(e) =>
+        if (e.problem != NetProblem.TimedOut) {
+          two._state.use { s => if (!s.isOver) s.problem = HttpError(0, e.message) }
+          false
+        } else {
+          look()
+          true
+        }
+    }
+  }
+
+  // Looks for everything that takes too long.
+  private fn look(): Unit = {
+    lastLook = Stopwatch()
+    clean()
+    vl limits = two.limits
+    vl timeout = two.connection.timeout
+    if (blockOf != 0 && blockSince.elapsed >= limits.headTime) break(_tooMuch, "the headers took too long")
+    vl late = two._state.use { s =>
+      mt found = _room[Int](0)
+      for (stream : s.streams.values.toVector) {
+        if (stream.at < stream.out.size && stream.progress.elapsed >= timeout) s.reset(stream, _cancelled, HttpError(504, "the server took too long"))
+        else if (s.isServer && !stream.isRead && !stream.isLast && stream.since.elapsed >= limits.bodyTime) _push(found, stream.id)
+        else stream.limit match {
+          case Some(limit) if stream.since.elapsed > limit + 1.seconds =>
+            if (!stream.isRead && stream.error.isEmpty) s.reset(stream, _cancelled, HttpError(504, "the answer took too long"))
+            s.drop(stream)
+          case _ => ()
+        }
+      }
+      if (s.streams.isEmpty && s.idle.elapsed >= limits.idle) s.retire()
+      Vector(found)
+    }
+    for (id : late) refuse(id, HttpError(408, "the body took too long"))
+  }
+
+  private fn clean(): Unit = {
+    vl ended = two._state.use { s =>
+      vl all = s.ended.toVector
+      s.ended = MtVector(_room[Int](0))
+      all
+    }
+    for (id : ended) {
+      running.remove(id)
+      if (resets > 0) resets -= 1
+    }
+  }
+
+  private fn frame(kind: Int, flags: Int, id: Int, start: Int, end: Int): Unit = {
+    vl size = end - start
+    if (needsSettings && kind != 4) break(_protocol, "the settings have to come first")
+    else if (blockOf != 0 && (kind != 9 || id != blockOf)) break(_protocol, "something came between headers")
+    else if (kind <= 3 && id == 0 || (kind == 4 || kind == 6 || kind == 7) && id != 0) break(_protocol, "a frame is for the wrong stream")
+    else kind match {
+      case 0 => data(flags, id, start, end)
+      case 1 =>
+        vl isPadded = flags / 8 % 2 == 1
+        vl from = start + (if (isPadded) 1 else 0) + (if (flags / 32 % 2 == 1) 5 else 0)
+        vl to = end - (if (isPadded && size > 0) _get(bytes, start).toInt else 0)
+        if (from > to) break(if (from > end) _wrongSize else _protocol, "the headers have a wrong size")
+        else if (flags / 4 % 2 == 1) headers(bytes, from, to, id, flags % 2 == 1)
+        else {
+          blockOf = id
+          blockEnds = flags % 2 == 1
+          blockParts = 0
+          blockSince = Stopwatch()
+          block = _room[Byte](0)
+          extend(from, to)
+        }
+      case 2 => if (size != 5) break(_wrongSize, "a frame has a wrong size")
+      case 3 =>
+        if (size != 4) break(_wrongSize, "a frame has a wrong size")
+        else ended(id, _numberAt(bytes, start, 4).toInt)
+      case 4 => settings(flags % 2 == 1, start, end)
+      case 6 =>
+        if (size != 8) break(_wrongSize, "a frame has a wrong size")
+        else if (flags % 2 == 0) {
+          vl all = _fullBytes(17)
+          _http_copy(_frameHead(8, 6, 1, 0), 0, 9, all, 0)
+          _http_copy(bytes, start, end, all, 9)
+          reply(Vector(all))
+        }
+      case 7 =>
+        if (size < 8) break(_wrongSize, "a frame has a wrong size")
+        else if (!two.isServer) {
+          vl last = _numberAt(bytes, start, 4) % 2147483648L
+          vl code = _numberAt(bytes, start + 4, 4)
+          two._state.use { s =>
+            if (code != 0L) s.problem = HttpError(0, "the server has ended the connection, with the code $code")
+            s.isEnding = true
+            for (stream : s.streams.values.toVector) if (stream.id.toLong > last && !stream.isRead) {
+              stream.isUnseen = true
+              s.fail(stream, s.problem)
+            }
+            if (s.streams.isEmpty) s.retire()
+          }
+        }
+      case 8 =>
+        if (size != 4) break(_wrongSize, "a frame has a wrong size")
+        else moreRoom(id, _numberAt(bytes, start, 4) % 2147483648L)
+      case 9 =>
+        if (blockOf == 0) break(_protocol, "these headers don't go on")
+        else {
+          extend(start, end)
+          if (flags / 4 % 2 == 1 && blockOf != 0) {
+            vl all = block
+            vl stream = blockOf
+            block = _room[Byte](0)
+            blockOf = 0
+            headers(all, 0, all.size, stream, blockEnds)
+          }
+        }
+      case 5 => break(_protocol, "nobody has asked for this")
+      case _ => ()
+    }
+  }
+
+  // Someone who asks without reading the answers would fill the memory.
+  private fn reply(frame: Bytes): Unit = {
+    vl count = two._state.use { s =>
+      s.put(frame)
+      s.control.size
+    }
+    if (count > 10000) break(_tooMuch, "too many frames wait")
+  }
+
+  private fn extend(start: Int, end: Int): Unit = {
+    vl kept = block.size
+    blockParts += 1
+    if (kept + end - start > two.limits.headSize + _frameRoom || blockParts > 16 + two.limits.headSize / 1024) break(_tooMuch, "the headers are too large")
+    else {
+      vl all = _fullBytes(kept + end - start)
+      _http_copy(block, 0, kept, all, 0)
+      _http_copy(bytes, start, end, all, kept)
+      block = all
+    }
+  }
+
+  private fn settings(isReply: Bool, start: Int, end: Int): Unit = {
+    needsSettings = false
+    if ((end - start) % 6 != 0 || isReply && end > start) break(_wrongSize, "the settings have a wrong size")
+    else if (!isReply) {
+      mt i = start
+      while (i < end) {
+        vl value = _numberAt(bytes, i + 2, 4)
+        _numberAt(bytes, i, 2).toInt match {
+          case 2 => if (value > 1L) break(_protocol, "a setting is wrong")
+          case 3 => two._state.use { s => s.most = if (value > 1000L) 1000 else value.toInt }
+          case 4 =>
+            vl isRight = value <= _mostWindow && two._state.use { s =>
+              vl change = value - s.firstWindow
+              s.firstWindow = value
+              mt fits = true
+              for (stream : s.streams.values.toVector) {
+                stream.window += change
+                if (stream.window > _mostWindow) fits = false
+                s.makeReady(stream)
+              }
+              fits
+            }
+            if (!isRight) break(_flow, "a window is too large")
+          case 5 => if (value < 16384L || value > 16777215L) break(_protocol, "a setting is wrong")
+          case _ => ()
+        }
+        i += 6
+      }
+      reply(_frame(4, 1, 0, 0, 0L))
+    }
+  }
+
+  private fn moreRoom(id: Int, more: Long): Unit = {
+    vl problem = two._state.use { s =>
+      if (id == 0) {
+        s.window += more
+        s.wake()
+        if (more == 0L) _protocol else if (s.window > _mostWindow) _flow else 0
+      } else if (s.isUnknown(id)) _protocol
+      else {
+        s.streams.get(id) match {
+          case Some(stream) =>
+            stream.window += more
+            if (more == 0L || stream.window > _mostWindow) s.reset(stream, if (more == 0L) _protocol else _flow, HttpError(502, "the server has sent a wrong window"))
+            else s.makeReady(stream)
+          case None => ()
+        }
+        0
+      }
+    }
+    if (problem != 0) break(problem, "a window is wrong")
+  }
+
+  // The other side has ended a stream.
+  private fn ended(id: Int, code: Int): Unit = {
+    vl isUnknown = two._state.use { s =>
+      s.streams.get(id) match {
+        case Some(stream) =>
+          // After a whole answer, this only says that the rest of the request isn't needed.
+          if (!stream.isRead || s.isServer) {
+            if (code == _refused) stream.isUnseen = true
+            s.fail(stream, HttpError(if (code == _refused) 503 else 502, "the server has ended the request, with the code $code"))
+          }
+        case None => ()
+      }
+      s.isUnknown(id)
+    }
+    if (isUnknown) break(_protocol, "a frame is for a stream that doesn't exist")
+    else if (two.isServer) {
+      clean()
+      // This cancels the work, if there is still some.
+      if (running.contains(id)) {
+        running.remove(id)
+        resets += 2
+      } else resets += 1
+      if (resets > 1000) break(_tooMuch, "too many requests were cancelled")
+    }
+  }
+
+  private fn data(flags: Int, id: Int, start: Int, end: Int): Unit = {
+    vl isPadded = flags / 8 % 2 == 1
+    vl from = if (isPadded) start + 1 else start
+    vl to = if (isPadded && end > start) end - _get(bytes, start).toInt else end
+    vl ends = flags % 2 == 1
+    vl from_ = bytes
+    vl limit = two.limits.bodySize
+    vl all = (end - start).toLong
+    // 0 if everything is right, -1 if the stream has all of its body, and -2 if that is too large.
+    vl state = two._state.use { s =>
+      s.room -= all
+      if (from > to || s.isUnknown(id)) _protocol
+      else if (s.room < 0L) _flow
+      else {
+        if (s.room < _allRoom / 2L) {
+          s.put(_frame(8, 0, 0, 4, _allRoom - s.room))
+          s.room = _allRoom
+        }
+        s.streams.get(id) match {
+          // It has ended here, but the other side didn't know that yet.
+          case None => 0
+          case Some(stream) =>
+            stream.room -= all
+            stream.owed += all
+            if (stream.isSent && s.isServer || !stream.error.isEmpty || stream.isLast && s.isServer) 0
+            else if (stream.isRead) {
+              s.reset(stream, _closedStream, HttpError(502, "the server goes on after the end"))
+              0
+            } else if (stream.room < 0L) {
+              s.reset(stream, _flow, HttpError(502, "the server sends too much at once"))
+              0
+            } else if (!s.isServer && stream.response.isEmpty) {
+              s.reset(stream, _protocol, HttpError(502, "the server has sent a body without headers"))
+              0
+            } else if (stream.size.toLong + (to - from).toLong > limit) -2
+            else {
+              stream.take(from_, from, to)
+              s.held += (to - from).toLong
+              if (ends) -1
+              else {
+                if (stream.owed >= (if (s.isServer) _serverRoom else _clientRoom) / 2L) s.allow()
+                0
+              }
+            }
+        }
+      }
+    }
+    if (state > 0) break(state, "a body is wrong")
+    else if (state == -1) complete(id)
+    else if (state == -2) refuse(id, HttpError(if (two.isServer) 413 else 502, _http_reason(-16)))
+  }
+
+  // What is wrong with one message, and not with the connection. A server answers, and a client only sees the error.
+  private fn refuse(id: Int, error: HttpError): Unit =
+    if (two.isServer) two._answer(id, "GET", Response.ofText("${error.message}\n", error.status))
+    else two._state.use { s => s.streams.get(id) match {
+      case Some(stream) => s.reset(stream, _protocol, HttpError(502, error.message))
+      case None         => ()
+    } }
+
+  private fn headers(from: Array[Byte], start: Int, end: Int, id: Int, ends: Bool): Unit = {
+    // 0 for a request, 1 for an answer, 2 for what comes after a body, 3 for a stream that has ended here.
+    vl kind = two._state.use { s => s.streams.get(id) match {
+      case Some(stream) => if (s.isServer || !stream.response.isEmpty) 2 else 1
+      case None         => if (!s.isUnknown(id)) 3 else if (s.isServer && id % 2 == 1) 0 else -1
+    } }
+    if (kind < 0) break(_protocol, "a frame is for a stream that doesn't exist")
+    else {
+      vl count = _http2_read(table, from, start, end, if (kind == 3) 2 else kind, two.limits.headerCount, two.limits.headSize)
+      if (count == -21) break(_damaged, "the headers are damaged")
+      else if (kind == 0) request(id, count, ends)
+      else if (kind == 1) response(id, count, ends)
+      else if (kind == 2) {
+        // Nothing uses what is in there.
+        if (count < 0 || !ends) two._state.use { s => s.streams.get(id) match {
+          case Some(stream) => s.reset(stream, _protocol, HttpError(502, "the headers after the body are wrong"))
+          case None         => ()
+        } }
+        else complete(id)
+      }
+      _http2_done()
+    }
+  }
+
+  private fn request(id: Int, count: Int, ends: Bool): Unit = {
+    vl isRight = count >= 0
+    vl method = if (isRight) _http2_text(0) else "GET"
+    vl length = if (isRight) _http2_number(9) else -1L
+    vl expects = isRight && _http2_number(10) != 0L
+    vl made = if (isRight) Some(Request(method, _http2_text(6), _requestHeaders(count), Vector(_room[Byte](0)), Map(_newTable[String, String](0)), Map(_newTable[String, String](0)), two.connection.remote.host)) else None
+    vl connection = two.connection
+    vl isTaken = two._state.use { s =>
+      if (s.isOver || s.isEnding) false
+      else if (connection._shouldEnd || !s.isBusy && !connection._begin()) {
+        s.retire()
+        false
+      } else {
+        s.isBusy = true
+        s.last = id
+        if (s.streams.size >= _mostStreams) {
+          s.put(_frame(3, 0, id, 4, _refused.toLong))
+          false
+        } else {
+          vl stream = _TwoStream(id, method, s.firstWindow, _serverRoom)
+          stream.request = made
+          stream.length = length
+          s.streams[id] = stream
+          true
+        }
+      }
+    }
+    if (isTaken) {
+      if (ends) two._state.use { s => s.streams.get(id) match {
+        case Some(stream) => stream.isRead = true
+        case None         => ()
+      } }
+      if (!isRight) refuse(id, HttpError(_http_status(count), _http_reason(count)))
+      else if (length > two.limits.bodySize) refuse(id, HttpError(413, _http_reason(-16)))
+      else if (ends) complete(id)
+      else if (expects) two._state.use { s => s.put(_headFrames(":status\n100\n", id, false)) }
+    }
+  }
+
+  private fn response(id: Int, count: Int, ends: Bool): Unit =
+    if (count < 0) refuse(id, HttpError(502, _http_reason(count)))
+    else {
+      vl status = _http2_number(8).toInt
+      if (status < 200) {
+        // These only say that it takes longer.
+        if (ends || status == 101) refuse(id, HttpError(502, "the server never answers with a final status"))
+      } else {
+        vl length = _http2_number(9)
+        vl head = Response(status, _twoHeaders(count))
+        two._state.use { s => s.streams.get(id) match {
+          case Some(stream) =>
+            stream.response = Some(head)
+            stream.length = if (stream.method == "HEAD" || !_canHaveBody(status)) -1L else length
+          case None => ()
+        } }
+        if (length > two.limits.bodySize && !ends) refuse(id, HttpError(502, _http_reason(-16)))
+        else if (ends) complete(id)
+      }
+    }
+
+  // All of a message is there.
+  private fn complete(id: Int): Unit = {
+    vl found = two._state.use { s => s.streams.get(id) match {
+      case None => None
+      case Some(stream) =>
+        if (!stream.error.isEmpty || stream.isLast && s.isServer) None
+        else if (stream.length >= 0L && stream.length != stream.size.toLong) {
+          s.reset(stream, _protocol, HttpError(502, "the body has another length than the headers say"))
+          None
+        } else {
+          stream.isRead = true
+          if (s.isServer) stream.request.map(r => Request(r.method, r.target, r.headers, stream.whole, r.params, r.notes, r.remote))
+          else {
+            if (!stream.isSent) {
+              stream.isSent = true
+              s.put(_frame(3, 0, stream.id, 4, _cancelled.toLong))
+            }
+            stream.wake()
+            None
+          }
+        }
+    } }
+    found match {
+      case Some(request) =>
+        clean()
+        vl connection = two
+        vl work = answer
+        running[id] = Future._create({
+          // A request that comes after 'stop' gets no answer.
+          Future.check()
+          connection._answer(id, request.method, work(request))
+          connection._state.use { s => s.ended.add(id) }
+        })
+      case None => ()
+    }
+  }
+}
+
+private fn _least(a: Duration, b: Duration): Duration = if (a < b) a else b
+
+fn _newSignal(): Array[Long] = {
+  vl signal = Array.fill(4, 0L)
+  _share(signal)
+  signal
+}
+
+private fn _fullTable(): Array[Long] = {
+  vl table = Array.fill(_http2_table_size(), 0L)
+  _http2_table(table)
+  table
+}
+
+fn _startsWith(bytes: Array[Byte], at: Int, text: String): Bool = {
+  vl expected = text.toBytes._toArray
+  mt i = 0
+  while (i < expected.size && at + i < bytes.size && _get(bytes, at + i) == _get(expected, i)) i += 1
+  i == expected.size
+}
+
+private fn _numberAt(bytes: Array[Byte], at: Int, size: Int): Long = {
+  mt result = 0L
+  for (i : at until at + size) result = result * 256L + _get(bytes, i).toLong
+  result
+}
+
+private fn _frameHead(size: Int, kind: Int, flags: Int, stream: Int): Array[Byte] = {
+  vl result = _fullBytes(9)
+  _setNumber(result, 0, 3, size.toLong)
+  _setNumber(result, 3, 1, kind.toLong)
+  _setNumber(result, 4, 1, flags.toLong)
+  _setNumber(result, 5, 4, stream.toLong)
+  result
+}
+private fn _setNumber(bytes: Array[Byte], at: Int, size: Int, number: Long): Unit = {
+  mt left = number
+  mt i = at + size - 1
+  while (i >= at) {
+    _set(bytes, i, (left % 256L).toByte)
+    left = left / 256L
+    i -= 1
+  }
+}
+
+// A frame with one number of this size.
+private fn _frame(kind: Int, flags: Int, stream: Int, size: Int, number: Long): Bytes = {
+  vl result = _fullBytes(9 + size)
+  _http_copy(_frameHead(size, kind, flags, stream), 0, 9, result, 0)
+  _setNumber(result, 9, size, number)
+  Vector(result)
+}
+
+// No pushes, this many streams, and this much room for each.
+private fn _settings(room: Long): Bytes = {
+  vl result = _fullBytes(27)
+  _http_copy(_frameHead(18, 4, 0, 0), 0, 9, result, 0)
+  _setNumber(result, 9, 2, 2L)
+  _setNumber(result, 11, 4, 0L)
+  _setNumber(result, 15, 2, 3L)
+  _setNumber(result, 17, 4, _mostStreams.toLong)
+  _setNumber(result, 21, 2, 4L)
+  _setNumber(result, 23, 4, room)
+  Vector(result)
+}
+
+private fn _joinedPieces(pieces: Array[_Piece]): Bytes =
+  if (pieces.size == 1 && _get(pieces, 0).end == _get(pieces, 0).bytes.size) Vector(_get(pieces, 0).bytes)
+  else {
+    mt size = 0
+    for (piece : pieces) size += piece.end - piece.start
+    vl result = _fullBytes(size)
+    mt at = 0
+    for (piece : pieces) {
+      _http_copy(piece.bytes, piece.start, piece.end, result, at)
+      at += piece.end - piece.start
+    }
+    Vector(result)
+  }
+
+private fn _headFrames(lines: String, stream: Int, ends: Bool): Bytes = {
+  vl result = _fullBytes(_http2_head(lines, stream, ends, _frameRoom))
+  _http2_bytes(result)
+  Vector(result)
+}
+
+// A line for each name and each value, without what HTTP/2 says in another way.
+private fn _headerLines(headers: Headers): String = {
+  mt result = ""
+  for (pair : headers._pairs) {
+    vl name = pair[0]
+    if (!_http2_is_left_out(name)) result += "$name\n${pair[1]}\n"
+  }
+  result
+}
+
+private fn _twoHeaders(count: Int): Headers = {
+  mt pairs = _room[(String, String)](count)
+  for (i : 0 until count) _push(pairs, (_http2_text(12 + 4 * i), _http2_text(14 + 4 * i)))
+  Headers(pairs)
+}
+
+// As a program would see them with HTTP/1.1: with 'Host', and with one header for all cookies.
+private fn _requestHeaders(count: Int): Headers = {
+  mt result = _twoHeaders(count)
+  if (_http2_number(4) >= 0L && !result.contains("Host")) result = Headers._create("Host" -> _http2_text(4)) + result
+  if (_http2_number(11) > 1L) result = result.updated("Cookie", result.all("Cookie").join("; "))
+  result
+}
+
+fn _http2_is_left_out(name: String): Bool = _native
+private fn _http2_table_size(): Int = _native
+private fn _http2_table(table: Array[Long]): Unit = _native
+private fn _http2_read(table: Array[Long], bytes: Array[Byte], start: Int, end: Int, kind: Int, most: Int, mostBytes: Int): Int = _native
+private fn _http2_number(place: Int): Long = _native
+private fn _http2_text(place: Int): String = _native
+private fn _http2_done(): Unit = _native
+private fn _http2_head(lines: String, stream: Int, ends: Bool, size: Int): Int = _native
+private fn _http2_bytes(to: Array[Byte]): Unit = _native

@@ -59,7 +59,11 @@ typedef struct X509_VERIFY_PARAM_st X509_VERIFY_PARAM;
   F(int, SSL_write, SSL *, const void *, int) \
   F(int, SSL_get_error, const SSL *, int) \
   F(int, SSL_shutdown, SSL *) \
-  F(int, SSL_get_shutdown, const SSL *)
+  F(int, SSL_get_shutdown, const SSL *) \
+  F(BIO *, SSL_get_rbio, const SSL *) \
+  F(int, SSL_set_alpn_protos, SSL *, const unsigned char *, unsigned) \
+  F(void, SSL_CTX_set_alpn_select_cb, SSL_CTX *, int (*)(SSL *, const unsigned char **, unsigned char *, const unsigned char *, unsigned, void *), void *) \
+  F(void, SSL_get0_alpn_selected, const SSL *, const unsigned char **, unsigned *)
 #define CRYPTO_FUNCTIONS(F) \
   F(int, OPENSSL_init_crypto, uint64_t, const void *) \
   F(void, ERR_clear_error, void) \
@@ -110,7 +114,9 @@ enum {
   BIO_ASKS_FOR_END = 2,
   BIO_FLUSH = 11,
   BIO_READS_AGAIN = 0x01 | 0x08,
-  BIO_ALL_RETRIES = 0x0f
+  BIO_ALL_RETRIES = 0x0f,
+  CHOSEN = 0,      // SSL_TLSEXT_ERR_OK
+  NOT_CHOSEN = 3,  // SSL_TLSEXT_ERR_NOACK
 };
 
 // TLS on one socket. A `Future` can read while another one writes, but OpenSSL
@@ -119,6 +125,7 @@ typedef struct {
   pthread_mutex_t lock;
   SSL *state;
   int file;
+  int protocols;     // which of `known_protocols` this side speaks, or 0 if it says nothing about that
   bool is_ready;     // The other side is known.
   bool is_finished;  // Nothing more goes out.
   bool at_end;       // The other side has closed its socket.
@@ -272,6 +279,34 @@ static int32_t openssl_error(void) {
   return error == 0 || error > INT32_MAX + (long)TLS_ERROR ? IS_BROKEN : TLS_ERROR - (int32_t)error;
 }
 
+// What both sides can speak over TLS, the best one first: a length and a name for each.
+static const unsigned char known_protocols[] = "\2h2\10http/1.1";
+enum { ONLY_HTTP1 = 1, BOTH_HTTP = 2, H2_SIZE = 3, HTTP1_SIZE = 9 };
+
+// A server chooses the first one that the client knows too.
+static int choose_protocol(SSL *state, const unsigned char **chosen, unsigned char *size, const unsigned char *offered, unsigned offered_size, void *unused) {
+  (void)unused;
+  const Tls *tls = ssl.BIO_get_data(ssl.SSL_get_rbio(state));
+  if (tls->protocols == 0) return NOT_CHOSEN;
+  for (int i = tls->protocols == BOTH_HTTP ? 0 : 1; i < 2; i++) {
+    const unsigned char *known = known_protocols + (i == 0 ? 0 : H2_SIZE);
+    for (unsigned at = 0; at < offered_size; at += 1u + offered[at])
+      if (offered[at] == known[0] && at + 1u + offered[at] <= offered_size && memcmp(offered + at + 1, known + 1, known[0]) == 0) {
+        *chosen = known + 1;
+        *size = known[0];
+        return CHOSEN;
+      }
+  }
+  return NOT_CHOSEN;
+}
+
+static bool speaks_h2(Tls *tls) {
+  const unsigned char *chosen = NULL;
+  unsigned size = 0;
+  ssl.SSL_get0_alpn_selected(tls->state, &chosen, &size);
+  return size == 2 && memcmp(chosen, "h2", 2) == 0;
+}
+
 // Settings for connections. With `key`, for a server with the certificates in
 // `file`. Otherwise for a client, which trusts those in `file` too, if there is one.
 static int32_t make_context(const char *file, const char *key, SSL_CTX **result) {
@@ -284,6 +319,7 @@ static int32_t make_context(const char *file, const char *key, SSL_CTX **result)
   ssl.SSL_CTX_ctrl(context, SET_SESSION_CACHE, 0, NULL);
   ssl.SSL_CTX_set_options(context, NO_RENEGOTIATION);
   ssl.SSL_CTX_set_default_passwd_cb(context, no_password);
+  if (key != NULL) ssl.SSL_CTX_set_alpn_select_cb(context, choose_protocol, NULL);
   bool is_right;
   if (key != NULL) is_right = ssl.SSL_CTX_use_certificate_chain_file(context, file) == 1 && ssl.SSL_CTX_use_PrivateKey_file(context, key, PEM) == 1;
   else is_right = ssl.SSL_CTX_set_default_verify_paths(context) == 1 && (file == NULL || ssl.SSL_CTX_load_verify_locations(context, file, NULL) == 1);
@@ -328,11 +364,12 @@ static void free_tls(Tls *tls) {
 
 // For a client, `host` is the name or address that the certificate has to be for.
 // For a server, it is NULL. Returns NULL with an error.
-static Tls *new_tls(SSL_CTX *context, int file, const char *host, int32_t *error) {
+static Tls *new_tls(SSL_CTX *context, int file, const char *host, int protocols, int32_t *error) {
   Tls *tls = calloc(1, sizeof *tls);
   if (tls == NULL) out_of_memory();
   pthread_mutex_init(&tls->lock, NULL);
   tls->file = file;
+  tls->protocols = protocols;
   ssl.ERR_clear_error();
   tls->state = ssl.SSL_new(context);
   BIO *bio = tls->state == NULL ? NULL : ssl.BIO_new(ssl.method);
@@ -350,6 +387,8 @@ static Tls *new_tls(SSL_CTX *context, int file, const char *host, int32_t *error
       if (ssl.X509_VERIFY_PARAM_set1_ip_asc(ssl.SSL_get0_param(tls->state), host) != 1)
         is_right = host[0] != 0 && ssl.SSL_set1_host(tls->state, host) == 1 && ssl.SSL_ctrl(tls->state, SET_HOST_NAME, 0, (void *)host) == 1;
       ssl.ERR_clear_error();
+      // This one gives back 0 for a success.
+      if (is_right && protocols != 0) is_right = ssl.SSL_set_alpn_protos(tls->state, known_protocols + (protocols == BOTH_HTTP ? 0 : H2_SIZE), protocols == BOTH_HTTP ? H2_SIZE + HTTP1_SIZE : HTTP1_SIZE) == 0;
     }
   }
   if (is_right) return tls;

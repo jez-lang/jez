@@ -31,7 +31,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Avro](/jez/library/avro/) | Schemas from types, `Dataset.readAvro`, `writeAvro`, changed schemas, `toAvro`, messages with a fingerprint | The schema registry and remote calls, which need HTTP |
 | [Concurrency](/jez/library/concurrency/) | `Future`, `await`, time limits, cancelling, `sleep`, `Shared`, `Channel`, `xs.parallel` | |
 | [Network](/jez/library/network/) | `jez.net`: connections over TCP, listeners, time limits, TLS | |
-| [HTTP](/jez/library/http/) | `jez.http`: `Server` with functions for paths and controllers with annotations, `Client`, JSON, limits, HTTP/1.1, https, steps, files, forms, cookies, gzip, server-sent events, a clean end, OpenAPI | HTTP/2 |
+| [HTTP](/jez/library/http/) | `jez.http`: `Server` with functions for paths and controllers with annotations, `Client`, JSON, limits, HTTP/1.1 and HTTP/2, https, steps, files, forms, cookies, gzip, server-sent events, a clean end, OpenAPI | WebSockets |
 | [Dates and time](/jez/library/time/) | `jez.time` | |
 | [Random numbers and math](/jez/library/random-math/) | `jez.math`, `jez.math.precise`, `jez.math.vector`, `jez.random` | |
 

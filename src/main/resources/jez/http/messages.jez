@@ -219,7 +219,7 @@ class _Stream(vl _work: Sender => Unit, vl _size: Long)
 
 // Sends the parts of an answer. Each call gives back whether the client is still
 // there. If it isn't, the work has no use any more and should end.
-class Sender(vl _http: HttpConnection) {
+class Sender(vl _give: Bytes => Bool) {
   private mt _isOpen = true
   mt _sent = 0L
   fn isOpen: Bool = _isOpen
@@ -228,7 +228,7 @@ class Sender(vl _http: HttpConnection) {
   fn sendJson[T: _Written](value: T): Bool = sendBytes(_jsonLines(Vector(Array.fill(1, value))))
   fn sendBytes(bytes: Bytes): Bool = {
     if (_isOpen) {
-      _isOpen = _http._sendPart(bytes).isOk
+      _isOpen = _give(bytes)
       _sent += bytes.size.toLong
     }
     _isOpen

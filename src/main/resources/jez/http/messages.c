@@ -29,6 +29,8 @@ static const struct {
     {417, "'100-continue' is the only known 'Expect'"},
     {501, "CONNECT is not supported"},
     {400, "a header that matters for the whole message comes after its body"},
+    {400, "it has something that HTTP/2 doesn't allow"},
+    {400, "the headers are damaged"},
 };
 
 enum {
@@ -50,7 +52,9 @@ enum {
   LARGE_BODY = -16,
   UNKNOWN_EXPECT = -17,
   HAS_CONNECT = -18,
-  LATE_HEADER = -19
+  LATE_HEADER = -19,
+  BAD_TWO = -20,
+  BAD_TABLE = -21
 };
 
 int32_t jez_http_status(int32_t problem) { return http_problems[-problem - 1].status; }

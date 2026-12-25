@@ -97,16 +97,20 @@ class Connection(vl _socket: _Socket, vl timeout: Duration) {
   // Goes on with TLS, as a client. The other side has to prove that it is 'host',
   // with a certificate that the system or 'trust' knows. This connection is then the
   // same as the result.
-  fn secure(host: String, trust: Trust+ = None): Result[Connection, NetError] = {
+  fn secure(host: String, trust: Trust+ = None): Result[Connection, NetError] = _secure(host, trust, 0)
+  // 'protocols' is 2 for HTTP/2 or HTTP/1.1, 1 for only the latter, and 0 for anything else.
+  fn _secure(host: String, trust: Trust+, protocols: Int): Result[Connection, NetError] = {
     vl known = trust match {
-      case Some(t) => _net_secure(_socket._id, t._files._id, host, false)
-      case None    => _net_secure(_socket._id, 0L, host, false)
+      case Some(t) => _net_secure(_socket._id, t._files._id, host, false, protocols)
+      case None    => _net_secure(_socket._id, 0L, host, false, protocols)
     }
     _greet(known)
   }
 
   // Goes on with TLS, as a server that has this certificate.
-  fn secureAs(certificate: Certificate): Result[Connection, NetError] = _greet(_net_secure(_socket._id, certificate._files._id, "", true))
+  fn secureAs(certificate: Certificate): Result[Connection, NetError] = _secureAs(certificate, 0)
+  fn _secureAs(certificate: Certificate, protocols: Int): Result[Connection, NetError] = _greet(_net_secure(_socket._id, certificate._files._id, "", true, protocols))
+  fn _isTwo: Bool = _net_is_two(_socket._id)
 
   // All of it together takes at most as long as 'timeout'.
   fn _greet(prepared: Int): Result[Connection, NetError] = {
@@ -162,10 +166,11 @@ class Connection(vl _socket: _Socket, vl timeout: Duration) {
     }
 
     // Connects with TLS. The other side needs a certificate for 'host', as 'secure' says.
-    fn openSecure(host: String, port: Int, timeout: Duration = 30.seconds, trust: Trust+ = None): Result[Connection, NetError] = {
+    fn openSecure(host: String, port: Int, timeout: Duration = 30.seconds, trust: Trust+ = None): Result[Connection, NetError] = _openSecure(host, port, timeout, trust, 0)
+    fn _openSecure(host: String, port: Int, timeout: Duration, trust: Trust+, protocols: Int): Result[Connection, NetError] = {
       vl watch = Stopwatch()
       vl plain = open(host, port, timeout)?
-      plain.within(timeout - watch.elapsed).secure(host, trust) match {
+      plain.within(timeout - watch.elapsed)._secure(host, trust, protocols) match {
         case Ok(connection) => Ok(connection.within(timeout))
         case Err(e)         => Err(_describe(e, "can't connect to ${Address(host, port)}"))
       }
@@ -355,7 +360,8 @@ private fn _net_flush(id: Long): Int = _native
 private fn _net_finish(id: Long): Int = _native
 private fn _net_file_error(name: String): Int = _native
 private fn _net_certificates(certificates: String, key: String): Long = _native
-private fn _net_secure(id: Long, certificates: Long, host: String, isServer: Bool): Int = _native
+private fn _net_secure(id: Long, certificates: Long, host: String, isServer: Bool, protocols: Int): Int = _native
+private fn _net_is_two(id: Long): Bool = _native
 private fn _net_greet(id: Long): Int = _native
 private fn _net_close(id: Long): Unit = _native
 private fn _net_keep(id: Long): Unit = _native

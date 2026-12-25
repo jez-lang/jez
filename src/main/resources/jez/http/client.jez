@@ -17,6 +17,8 @@ class Client(
   vl trust: Trust+ = None
 ) {
   vl _idle = Shared._create(MtVector(_room[_Idle](0)))
+  // Connections with HTTP/2, which several requests use at once.
+  vl _shared = Shared._create(MtVector(_room[_Open](0)))
 
   // These give an error for an answer with a status from 400 on.
   fn get(path: String, query: Vector[(String, String)] = Vector(_room[(String, String)](0)), headers: Headers = Headers._create()): Result[Response, HttpError] =
@@ -68,12 +70,12 @@ class Client(
 
   // Gives the parts of an answer to 'use' as they arrive, until that gives back false.
   // The result has no body, unless it is an error. 'timeout' is for the start of the
-  // answer, and then for each part. This always takes a new connection, and follows no redirects.
+  // answer, and then for each part. This always takes a new connection with HTTP/1.1, and follows no redirects.
   fn receive(request: Request, use: Bytes => Bool): Result[Response, HttpError] = {
     vl address = _readUrl(_joined(base, request.target))?
     vl home = if (base.isEmpty) "" else _readUrl(base)?.origin
     vl complete = Request(request.method, address.target, _completed(request.headers, address, address.origin == home), request.body)
-    vl connection = _open(address, timeout).mapErr(e => HttpError(0, e.message))?
+    vl connection = _open(address, timeout, 1).mapErr(e => HttpError(0, e.message))?
     vl http = HttpConnection(connection, HttpLimits(limits.headSize, limits.headerCount, 9000000000000000000L, limits.idle, timeout, timeout))
     http.send(complete)?
     vl response = http._readAnswerHead()?
@@ -109,8 +111,8 @@ class Client(
     all
   }
 
-  fn _open(address: Url, limit: Duration): Result[Connection, NetError] =
-    if (address.isSecure) Connection.openSecure(address.name, address.port, limit, trust) else Connection.open(address.name, address.port, limit)
+  fn _open(address: Url, limit: Duration, protocols: Int): Result[Connection, NetError] =
+    if (address.isSecure) Connection._openSecure(address.name, address.port, limit, trust, protocols) else Connection.open(address.name, address.port, limit)
 
   fn _failed(request: Request, response: Response): Result[Response, HttpError] =
     Err(HttpError(response.status, "${request.method} ${request.target}: ${response.status} ${_http_status_text(response.status)}", Some(response)))
@@ -122,13 +124,13 @@ class Client(
     vl unzips = !all.contains("Accept-Encoding")
     if (unzips) all = all.add("Accept-Encoding", "gzip")
     vl complete = Request(request.method, address.target, all, request.body)
-    mt result: Result[Response, HttpError]+ = None
-    _takeIdle(address.origin) match {
+    // The server can close a connection at the moment when a request starts. Then it
+    // hasn't seen it, or it doesn't matter if it gets this one twice.
+    vl canRepeat = "GET HEAD PUT DELETE OPTIONS".split(" ").contains(request.method)
+    mt result = if (address.isSecure) _askShared(address.origin, complete, canRepeat, watch) else None
+    if (result.isEmpty) _takeIdle(address.origin) match {
       case Some(connection) =>
         vl answer = _exchangeOn(connection, address, complete, watch)
-        // The server can close a connection at the moment when a request starts. Then it
-        // hasn't seen it, or it doesn't matter if it gets this one twice.
-        vl canRepeat = "GET HEAD PUT DELETE OPTIONS".split(" ").contains(request.method)
         if (answer.isOk || !canRepeat || answer.mapErr(e => e.status) != Err(0)) result = Some(answer)
       case None => ()
     }
@@ -137,7 +139,11 @@ class Client(
       case None =>
         vl left = timeout - watch.elapsed
         if (left <= Duration.zero) Err(_tooLate)
-        else _open(address, left) match {
+        else _open(address, left, 2) match {
+          case Ok(connection) if connection._isTwo => _shareTwo(address.origin, connection.within(timeout))._ask(complete, timeout - watch.elapsed) match {
+            case Some(found) => found.result
+            case None        => Err(HttpError(0, "the server has closed the connection"))
+          }
           case Ok(connection) => _exchangeOn(connection.within(timeout), address, complete, watch)
           case Err(e)         => Err(HttpError(0, e.message))
         }
@@ -163,6 +169,35 @@ class Client(
       case Err(e) => e
       case Ok(_)  => _tooLate
     })
+  }
+
+  // Asks on a connection with HTTP/2, if there is one. 'None' if it needs a new one.
+  fn _askShared(origin: String, request: Request, canRepeat: Bool, watch: Stopwatch): Result[Response, HttpError]+ = {
+    mt result: Result[Response, HttpError]+ = None
+    vl all = _shared.use { all =>
+      mt i = 0
+      while (i < all.size) if (all[i].two._isEnding && all[i].two._canClose) all.removeAt(i) else i += 1
+      all.toVector
+    }
+    for (open : all) if (result.isEmpty && open.origin == origin) {
+      vl left = timeout - watch.elapsed
+      if (left <= Duration.zero) result = Some(Err(_tooLate))
+      else open.two._ask(request, left) match {
+        case Some(answer) => if (answer.result.isOk || !answer.isUnseen && (!canRepeat || answer.result.mapErr(e => e.status) != Err(0))) result = Some(answer.result)
+        case None         => ()
+      }
+    }
+    result
+  }
+
+  // Keeps a new connection with HTTP/2 for all who ask the same server.
+  fn _shareTwo(origin: String, connection: Connection): _Two = {
+    vl two = _Two(connection, HttpLimits(limits.headSize, limits.headerCount, limits.bodySize, 30.seconds, timeout, timeout), false)
+    two._begin()
+    vl work = Future._create({ two._run(Vector(_room[Byte](0)), r => Response(500)) })
+    vl open = _Open(origin, two, work)
+    _shared.use { all => all.add(open) }
+    two
   }
 
   // An open connection to this server that nothing uses, if it still works.
@@ -207,6 +242,8 @@ extension (result: Result[Response, HttpError]) {
   }
 }
 
+// The 'Future' reads and writes, for as long as something refers to it.
+record _Open(origin: String, two: _Two, work: Future[Unit])
 record _Idle(origin: String, connection: Connection, since: Stopwatch)
 
 private vl _tooLate = HttpError(504, "the answer took too long")

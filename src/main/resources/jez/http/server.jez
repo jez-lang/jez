@@ -203,7 +203,7 @@ private fn _answerAll(connection: Connection, site: _Site, state: Shared[_Server
     (s.open.size, s.certificate)
   }
   vl isReady = count <= most && (certificate match {
-    case Some(c) => connection.within(limits.headTime).secureAs(c).isOk
+    case Some(c) => connection.within(limits.headTime)._secureAs(c, 2).isOk
     case None    => true
   })
   if (!isReady) {
@@ -212,7 +212,13 @@ private fn _answerAll(connection: Connection, site: _Site, state: Shared[_Server
   } else {
     vl http = HttpConnection(connection, limits)
     http._remote = connection.remote.host
-    mt goesOn = true
+    vl isTwo = if (certificate.isEmpty) http._startsTwo() else connection._isTwo
+    if (isTwo) {
+      vl two = _Two(connection, limits, true)
+      two._begin()
+      two._run(http._rest, r => site._answer(r))
+    }
+    mt goesOn = !isTwo
     while (goesOn) http.readRequest() match {
       case Ok(Some(request)) =>
         // A request that comes after 'stop' gets no answer, also if it was there without waiting.
@@ -223,7 +229,7 @@ private fn _answerAll(connection: Connection, site: _Site, state: Shared[_Server
         http.reject(e)
         goesOn = false
     }
-    http.close()
+    if (!isTwo) http.close()
   }
   state.use { s => s.open.remove(connection._socket._id) }
   ()

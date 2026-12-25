@@ -3,7 +3,7 @@ title: HTTP
 description: Servers with functions for paths or controllers, files, events, OpenAPI, and clients.
 ---
 
-`jez.http` has servers and clients. The routes of a server are functions for paths, or classes with annotations. Both speak HTTP/1.1, also as [https](#https). HTTP/2 is planned.
+`jez.http` has servers and clients. The routes of a server are functions for paths, or classes with annotations. Both speak HTTP/1.1 and [HTTP/2](#http2), also as [https](#https).
 
 ```jez
 import jez.http.*
@@ -349,6 +349,17 @@ can't read cert.pem: No such file or directory
 
 https needs OpenSSL 3, as [Network](/jez/library/network/#tls) explains.
 
+## HTTP/2
+
+Programs don't have to do anything for it:
+
+- **With https,** both sides agree on it while they greet each other. Browsers, `curl` and the `Client` of jez all use HTTP/2 then.
+- **Without https,** a server also understands clients that start with HTTP/2, as with `curl --http2-prior-knowledge`. That is for proxies in front of it. A `Client` uses HTTP/1.1 for `http://`.
+
+Many requests share a connection, and answers come in any order. A server works on up to 100 requests of one connection at the same time, each in its own `Future`. If a client gives up a request, its `Future` is cancelled. The order of the work on a connection isn't fixed, unlike with HTTP/1.1.
+
+Handlers see the same `Request`, with a `Host`. `client.receive`, `client.events` and `HttpConnection` stay with HTTP/1.1.
+
 ## Messages
 
 | | |
@@ -464,6 +475,8 @@ As a client, `http.send(request)` and `http.readResponse()` belong together. If 
 | `idle` | 60 seconds without a new request | The connection ends |
 | `headTime` | 10 seconds for all of the headers | 408 |
 | `bodyTime` | 5 minutes for all of the body | 408 |
+
+With HTTP/2, these also hold for each request, and headers that are much too large end the connection. Unfinished bodies on one connection share `bodySize`: over that, only the oldest one goes on.
 
 The times are for the whole, so sending one byte now and then doesn't help. All limits except `idle` are also for the answers that a client reads. A `Client` has its `timeout` instead of the times. An `HttpConnection` waits for the start of an answer for the `timeout` of the connection.
 
