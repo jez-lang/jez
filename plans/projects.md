@@ -46,7 +46,7 @@ fn discountForLargeOrders(): Unit = {
 | Stage | What |
 | --- | --- |
 | 1, done | `project.jp`, and `jez new`, `run`, `build` and `check` without a file. A single file keeps working as today. |
-| 2 | `@test`, `check`, `given`/`when`/`then`, `jez test` |
+| 2, done | `@test`, `check`, `given`/`when`/`then`, `jez test` |
 | 3 | Dependencies from folders and Git, `project.lock`, `jez add`, `remove`, `update` |
 | 4 | The index, with its layout, checks and `jez add money` |
 
@@ -82,3 +82,5 @@ fn discountForLargeOrders(): Unit = {
 - Sections are optional, can have a text and can repeat.
 - Each test runs in a process of its own group, so that one that stops the program doesn't end the others. `jez test name` runs only those that fit.
 - Tests can use what is private in their package.
+- `@test` can have a text, as in `@test("large orders get a discount")`. A comparison shows both values, and other conditions only their code.
+- Several tests run at the same time unless `--sequential` is given, and one that takes longer than a minute has failed. `jez test file.jez` works without a project.

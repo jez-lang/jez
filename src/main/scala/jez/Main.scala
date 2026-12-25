@@ -6,6 +6,7 @@ import java.nio.file.{FileSystemException, Files, Path}
 
 import jez.lower.BuildMode
 import jez.syntax.Parser
+import jez.typed.Test
 
 /** The command line. */
 object Main:
@@ -16,10 +17,12 @@ object Main:
       |  jez run [--release] [-- ...]     compile the project and run it with these arguments
       |  jez build [--release]            write the executable of the project to its folder 'build'
       |  jez check                        look for errors in all files of the project
+      |  jez test [name]                  run the tests of the project, or those with this in their name
       |
       |  jez run [--release] file.jez ... compile a program and run it with these arguments
       |  jez build [--release] file.jez   write the executable to the current folder
       |  jez check file.jez               look for errors in a program
+      |  jez test file.jez                run the tests in this file
       |  jez tree file.jez                print the syntax tree
       |  jez help                         print this
       |
@@ -28,7 +31,9 @@ object Main:
       |folders below it.
       |
       |Without --release, whole numbers that get too big stop the program.
-      |With it, they wrap around.""".stripMargin
+      |With it, they wrap around.
+      |
+      |Tests run at the same time. With 'jez test --sequential', one follows another.""".stripMargin
 
   def main(args: Array[String]): Unit =
     // Trees are walked by recursion, and long functions make deep trees.
@@ -53,6 +58,10 @@ object Main:
       case List("run")                                           => withProject((_, source) => run(source, mode, others))
       case List("build")                                         => withProject(build(_, _, mode))
       case List("check") if mode == BuildMode.Development       => inProject(check)
+      case List("test")                                          => testProject("", isSequential = false)
+      case List("test", "--sequential")                          => testProject("", isSequential = true)
+      case List("test", name)                                    => test(name, isSequential = false)
+      case List("test", "--sequential", name)                    => test(name, isSequential = true)
       case List("run", file)                                     => withSource(file)(run(_, mode, others))
       case List("build", file) =>
         withSource(file)(build(_, mode, Path.of(Path.of(file).getFileName.toString.stripSuffix(".jez")).toAbsolutePath))
@@ -130,6 +139,42 @@ object Main:
       finished(safely(Compiler().checkFiles(packages, files.map(_._2).distinct).flatMap { _ =>
         ofProgram.fold(Right(()))(one => Compiler().check(one.name, one.text, one.packages, one.path))
       }))
+
+  /** `name` is a file, or a part of the names of tests. */
+  private def test(name: String, isSequential: Boolean): Int =
+    if !name.endsWith(".jez") then testProject(name, isSequential)
+    else
+      withSource(name) { one =>
+        val folder = Option(Path.of(name).toAbsolutePath.getParent).getOrElse(Path.of(""))
+        runTests(Loader.load(one.name, one.text, one.packages, one.path), folder, isSequential, _.file == one.name)
+      }
+
+  private def testProject(name: String, isSequential: Boolean): Int = inProject { project =>
+    val files = Project.files(project.source) ++ Project.files(project.test)
+    if files.isEmpty then failure(s"the project '${project.name}' has no files in '${Project.shown(project.source)}'")
+    else
+      val loaded = Loader.loadAll(project.packages(withTests = true), files.map(_._2).distinct)
+      runTests(loaded, project.folder, isSequential, test => name.isEmpty || s"${test.fullName}: ${test.text}".contains(name))
+  }
+
+  private def runTests(loaded: Loaded, folder: Path, isSequential: Boolean, isChosen: Test => Boolean): Int =
+    val executable = Files.createTempFile("jez-test", "")
+    executable.toFile.deleteOnExit()
+    try
+      Compiler().compileTests(loaded, executable) match
+        case Left(errors) => failure(errors)
+        case Right(all) =>
+          val chosen = all.zipWithIndex.filter((test, _) => isChosen(test))
+          if chosen.isEmpty then failure(if all.isEmpty then "there are no tests. A test is a function with '@test' before it" else "there is no such test")
+          else
+            var failed = 0
+            TestRunner.run(executable, chosen, folder, isSequential) { outcome =>
+              if !outcome.isPassed then failed += 1
+              println(TestRunner.show(outcome))
+            }
+            println(s"\n${chosen.length - failed} passed, $failed failed")
+            if failed == 0 then 0 else 1
+    finally Files.deleteIfExists(executable): Unit
 
   private def finished(result: Either[String, Unit]): Int = result.fold(failure, _ => 0)
 

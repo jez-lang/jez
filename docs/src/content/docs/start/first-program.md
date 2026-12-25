@@ -51,6 +51,7 @@ jez run fib.jez
 | `jez build fib.jez` | Writes the executable `fib` to the current folder |
 | `jez check fib.jez` | Looks for errors without running the program |
 | `jez tree fib.jez` | Prints the syntax tree |
+| `jez test fib.jez` | Runs the [tests](/jez/start/tests/) in the file |
 | `jez new shop` | Starts a [project](/jez/start/projects/) in the new folder `shop` |
 | `jez help` | Lists the commands |
 

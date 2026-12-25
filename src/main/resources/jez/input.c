@@ -170,3 +170,15 @@ void jez_print_error(const Text *message) {
   fwrite(message->bytes, 1, (size_t)message->length, stderr);
   fputc('\n', stderr);
 }
+
+static int test_status;
+
+bool jez_test_chosen(int32_t index) { return argument_count > 1 && atoi(argument_values[1]) == index; }
+
+// Several threads can fail at the same time. The message goes out in one piece.
+void jez_test_failed(const Text *message) {
+  __atomic_store_n(&test_status, 1, __ATOMIC_RELAXED);
+  jez_print_error(message);
+}
+
+int64_t jez_test_status(void) { return __atomic_load_n(&test_status, __ATOMIC_RELAXED); }

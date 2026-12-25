@@ -8,6 +8,10 @@ import jez.syntax.Span
   */
 final case class Program(main: Signature, imported: List[List[String]])
 
+/** A function with `@test`, in the package `path`. */
+final case class Test(name: String, text: String, path: List[String], file: String):
+  def fullName: String = (path :+ name).mkString(".")
+
 /** A value that a file defines outside of functions, also in an object. `origin` is the file, as in
   * `Signature`. It has a type and an expression once something has checked it.
   */

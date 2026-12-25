@@ -60,8 +60,12 @@ private final case class Scope(
     outside: Set[Variable] = Set.empty,
     ending: Option[Ending] = None,
     rows: Option[RowScope] = None,
-    typeParams: List[TypeParam] = Nil
+    typeParams: List[TypeParam] = Nil,
+    test: Option[TestSections] = None
 )
+
+/** The sections of a test that have a text, each with the offset where it starts and what it shows, such as `given an empty list`. */
+private final case class TestSections(named: List[(Int, String)])
 
 private object Bodies:
   /** The closest number with 16 bits. */
@@ -72,6 +76,12 @@ private object Bodies:
     val closest = choices.filter(one => !one.isNaN && !one.isInfinite).minByOption(one => (BigDecimal(one) - value).abs)
     if java.lang.Float.float16ToFloat(near).isInfinite then Double.PositiveInfinity else closest.getOrElse(0.0)
 
+
+  /** Stands for a function that gets a line of `then`. No source can have this name. */
+  private val line = "line:"
+
+  /** What only functions with `@test` can call. */
+  private val inTests = Set("given", "when", "then", "check")
 
   /** The internal name of the method that defines `-v`. */
   val negation = "-()"
@@ -193,6 +203,86 @@ private final class Bodies(
   def complete(expr: syntax.Expr, expected: Type, scope: Scope): Expr = expr match
     case syntax.Expr.Name("_native") if typer.isLibrary => Expr.Native(expected)
     case _ => inference.completing(check(expr, expected, scope))
+
+  /** Types a function with `@test`. What `given` and `when` define belongs to the whole function. */
+  def testBody(body: syntax.Expr, result: Type, scope: Scope): Expr =
+    val named = List.newBuilder[(Int, String)]
+    def isSection(expr: syntax.Statement) = expr match
+      case syntax.Expr.Call(syntax.Expr.Name(name @ ("given" | "when" | "then")), _) => isFree(name, scope)
+      case _                                                                         => false
+    val flat = body match
+      case syntax.Expr.Block(statements) =>
+        val inner = statements.flatMap {
+          case section @ syntax.Expr.Call(syntax.Expr.Name(name), args) if isSection(section) =>
+            sectionParts(name, args, section.span) match
+              case None => Nil
+              case Some((text, inside)) =>
+                for text <- text do named += section.span.start -> s"$name $text"
+                if name == "then" then List(section) else inside
+          case other => List(other)
+        }
+        // The sections have no value, so they can't end with `Ok(())`.
+        val end = (statements.lastOption, result.known) match
+          case (Some(last), Type.Data(DataType.Result, _)) if isSection(last) =>
+            given Span = last.span
+            List(syntax.Expr.Call(syntax.Expr.Name("Ok"), List(syntax.Argument(None, syntax.Expr.UnitValue(), spread = false))))
+          case _ => Nil
+        syntax.Expr.Block(inner ++ end)(using body.span)
+      case other => other
+    complete(flat, result, scope.copy(test = Some(TestSections(named.result()))))
+
+  /** The text and the code of `given("text") { ... }`. */
+  private def sectionParts(name: String, args: List[syntax.Argument], span: Span): Option[(Option[String], List[syntax.Statement])] = args match
+    case List(syntax.Argument(None, syntax.Expr.Block(inside), false)) => Some((None, inside))
+    case List(syntax.Argument(None, syntax.Expr.Text(List(TextPiece.Characters(text))), false), syntax.Argument(None, syntax.Expr.Block(inside), false)) =>
+      Some((Some(text), inside))
+    case _ =>
+      errors.report(s"'$name' needs a block, as in '$name { ... }' or '$name(\"an empty list\") { ... }'", span)
+      None
+
+  /** `given`, `when`, `then` and `check` in a test. Returns nothing for other names. */
+  private def testCall(name: String, call: syntax.Expr.Call, scope: Scope): Option[Expr] = name match
+    case Bodies.line =>
+      val line = call.args.head.value
+      val value = inference.completing(infer(line, None, scope))
+      Some(if value.tpe.known == Type.Bool then checked(value, line.span, scope) else notForgotten(value, line.span))
+    case "check" if isFree(name, scope) =>
+      call.args match
+        case List(syntax.Argument(None, condition, false)) => Some(checked(check(condition, Type.Bool, scope), condition.span, scope))
+        case args =>
+          ignoreArguments(args, scope)
+          Some(invalid("'check' takes one condition, as in 'check(total == 5)'", call.span))
+    case "then" if isFree(name, scope) =>
+      sectionParts(name, call.args, call.span).map { (_, inside) =>
+        val lines = inside.map {
+          case line: syntax.Expr => syntax.Expr.Call(syntax.Expr.Name(Bodies.line)(using line.span), List(syntax.Argument(None, line, spread = false)(using line.span)))(using line.span)
+          case other             => other
+        }
+        block(lines, scope)(infer(_, Some(Type.Unit), _), Type.Unit, call.span)
+      }.orElse(Some(Expr.Invalid))
+    case "given" | "when" if isFree(name, scope) =>
+      Some(invalid(s"'$name' has to stand directly in the function with '@test'", call.span))
+    case _ => None
+
+  /** Reports a condition of a test that doesn't hold, with the values of both sides of a comparison. */
+  private def checked(condition: Expr, span: Span, scope: Scope): Expr =
+    val sections = scope.test.toList.flatMap(_.named).filter(_._1 <= span.start).map(_._2)
+    val start = s"${typer.placeOf(span)}: ${typer.codeAt(span)}" + (if sections.isEmpty then "" else sections.mkString("\n  ", ", ", ""))
+    def failed(pieces: PrintPiece*) =
+      val function = Library.standard.function("_test_failed")
+      Expr.Call(function, Nil, None, List(Argument(function.parameters.head, Expr.Format(PrintPiece.Characters(start) :: pieces.toList))), isExact = false)(span)
+    def shown(value: Expr) =
+      val quote = if value.tpe.known == Type.String then List(PrintPiece.Characters("\"")) else Nil
+      quote ++ (PrintPiece.Value(value) :: quote)
+    def canShow(tpe: Type) = tpe.known != Type.Unknown && !Members.holdsFunction(tpe) && !Datasets.isChunked(tpe)
+    condition match
+      case _ if isUnknown(condition) => Expr.Invalid
+      case Expr.Compare(op, left, right) if canShow(left.tpe) && canShow(right.tpe) =>
+        val sides = List(Variable("left", left.tpe, mutable = false), Variable("right", right.tpe, mutable = false))
+        val List(first, second) = sides.map(Expr.Read(_)): @unchecked
+        val pieces = List(PrintPiece.Characters("\n  left:  ")) ++ shown(first) ++ List(PrintPiece.Characters("\n  right: ")) ++ shown(second)
+        Expr.Block(sides.zip(List(left, right)).map(Statement.Define(_, _)), Expr.If(Expr.Compare(op, first, second), Expr.UnitValue, failed(pieces*)))
+      case _ => Expr.If(condition, Expr.UnitValue, failed())
 
   /** Types a value that is defined outside of functions. */
   def valueOf(expr: syntax.Expr, declared: Option[Type], scope: Scope): Expr =
@@ -1086,7 +1176,8 @@ private final class Bodies(
       if hint.exists(_.known == Type.Unknown) then Expr.Invalid
       else invalid(s"'$name' needs the name of its enum here. Write ${cases.mkString(" or ")}", span)
     else
-      typer.undefined(name, s"'$name' is not defined", span)
+      val message = if Bodies.inTests(name) then s"'$name' can only be called in a function with '@test'" else s"'$name' is not defined"
+      typer.undefined(name, message, span)
       Expr.Invalid
 
   /** The name as the source has it. */
@@ -1210,6 +1301,7 @@ private final class Bodies(
           case List(syntax.Argument(None, window, false)) => Some(datasets.over(function, args, window, call.span, scope))
           case _                                          => Some(invalid("'over' takes one window", call.span))
       case syntax.Expr.Name(_) if typer.isLibrary => builtin(name, typeArgs, call, hint, scope)
+      case syntax.Expr.Name(_) if scope.test.isDefined && typeArgs.isEmpty => testCall(name, call, scope)
       case _                                      => None
     known.getOrElse(callFound(call, target, typeArgs, name, hint, scope))
 

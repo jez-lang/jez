@@ -6,7 +6,7 @@ import jez.core.{Cancelling, Checker, Counting, Exits, Inlining, Loops, Program}
 import jez.llvm.{Clang, Emitter, MathCode, Threads, ZoneCode}
 import jez.lower.{BuildMode, Lowering}
 import jez.syntax.SourceError
-import jez.typed.Typer
+import jez.typed.{Test, Typer}
 
 /** The path from source text to a native executable. With `checkMemory`, the
   * program reports data that it didn't free when it ends. `options` are for clang.
@@ -25,6 +25,14 @@ final class Compiler(clang: Clang = Clang(), checkMemory: Boolean = false, optio
   def checkFiles(packages: Packages, paths: List[List[String]]): Either[String, Unit] =
     val loaded = Loader.loadAll(packages, paths)
     loaded.files.flatMap(Typer.checkFiles).left.map(shown(_, loaded))
+
+  /** Makes an executable out of all tests in these files. With an index as its argument, it runs that one. */
+  def compileTests(loaded: Loaded, executable: Path): Either[String, List[Test]] =
+    for
+      (program, tests) <- loaded.files.flatMap(Typer.checkTests).left.map(shown(_, loaded))
+      lowered <- if tests.isEmpty then Right(None) else Lowering.lower(program, BuildMode.Development, loaded.sources).map(Some(_))
+      _ <- lowered.fold(Right(()))(compile(_, executable))
+    yield tests
 
   private def shown(errors: List[SourceError], loaded: Loaded): String = errors.map(loaded.sources.render).mkString("\n\n")
 

@@ -28,6 +28,7 @@ They work in the folder of the project and in all folders inside it.
 | `jez run` | Compiles the program and runs it. What follows a `--` are its arguments, as in `jez run -- fast`. |
 | `jez build` | Writes the executable to `build/shop` |
 | `jez check` | Looks for errors in all files, also in those that the program doesn't use |
+| `jez test` | Runs the [tests](/jez/start/tests/) |
 
 `jez run` and `jez build` take `--release` too. `jez run src/tools/clean.jez` runs another program of the project.
 

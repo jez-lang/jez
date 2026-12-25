@@ -50,6 +50,9 @@ private final class Annotations(errors: Errors):
         case first :: _ if !signature.place.isInstanceOf[jez.typed.Place.Method] => errors.report(Routes.needsController, first.span)
         case first :: _ => signature.route = path(first).map(Route(methods(first.name), _, first.span))
         case Nil        => ()
+      for annotation <- source.annotations.find(_.name == "test") do
+        if signature.place != jez.typed.Place.File then errors.report("only a function outside of types can be a test", annotation.span)
+        else signature.testText = if annotation.args.isEmpty then Some("") else text(annotation).orElse(Some(""))
     for (parameter, param) <- signature.parameters.zip(source.params.getOrElse(Nil)) if param.annotations.nonEmpty do
       checkPlaces(param.annotations, Place.Parameter)
       def named(name: String) = param.annotations.find(_.name == name).flatMap(text)
@@ -157,10 +160,11 @@ private[jez] object Annotations:
     "patch" -> List(Place.Function),
     "delete" -> List(Place.Function),
     "header" -> List(Place.Parameter),
-    "cookie" -> List(Place.Parameter)
+    "cookie" -> List(Place.Parameter),
+    "test" -> List(Place.Function)
   )
 
-  private val examples = Map("name" -> "e-mail", "alias" -> "mail", "tag" -> "kind", "header" -> "X-Id", "cookie" -> "session") ++ ("path" :: methods.keys.toList).map(_ -> "/users")
+  private val examples = Map("name" -> "e-mail", "alias" -> "mail", "tag" -> "kind", "header" -> "X-Id", "cookie" -> "session", "test" -> "large orders get a discount") ++ ("path" :: methods.keys.toList).map(_ -> "/users")
 
   private val rules: Map[String, String => String] = Map(
     "snakeCase" -> (words(_).map(_.toLowerCase).mkString("_")),

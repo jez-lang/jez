@@ -123,7 +123,7 @@ private final class Loader(packages: Packages):
           val byMention = candidates.filter(other => names.exists(other.offers(_, file.path)))
           for other <- byName ++ byMention if needed.add(other) do waiting += other
           val unread = candidates.flatMap(other => other.tree.left.toOption.map(UnreadFile(other.source.text, _)))
-          result += ProgramFile(tree, file.source.name, file.path, unread, packages = whole.toMap, fromTypes = fromTypes)
+          result += ProgramFile(tree, file.source.name, file.path, unread, packages = whole.toMap, fromTypes = fromTypes, source = Some(file.source))
     val found = errors.toList.distinct.sortBy(_.span.start)
     Loaded(Sources(sources.toList), if found.isEmpty then Right(result.toList) else Left(found))
 

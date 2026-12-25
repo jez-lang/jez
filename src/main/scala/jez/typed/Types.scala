@@ -481,6 +481,9 @@ final class Signature(
   /** Which requests a method of a controller answers. */
   var route: Option[Route] = None
 
+  /** The text of `@test`, which can be empty. */
+  var testText: Option[String] = None
+
   private var checkedBody: Expr = Expr.Invalid
   @volatile private var bodyCheck: Option[() => Expr] = None
 

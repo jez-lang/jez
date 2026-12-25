@@ -40,6 +40,8 @@ class DocsSuite extends ProgramChecks:
   private def check(sample: Block, after: Option[Block], packages: Packages): Unit =
     val source = if definesMain(sample.code) then sample.code else s"fn main(): Unit = {\n${sample.code}\n}\n"
     if sample.title.contains(planned) then checkPlanned(source, sample.parses)
+    else if sample.code.linesIterator.exists(_.startsWith("@test")) then
+      assertNoDiff(testsIn(sample.code, packages), after.filter(_.title.contains("jez test")).fold("")(_.code))
     else
       after match
         case Some(Block(_, Some("Output"), expected, _, _))            => checkRun(source, 0, expected, packages)
@@ -60,6 +62,17 @@ class DocsSuite extends ProgramChecks:
     for mode <- BuildMode.values do
       val outcome = run(source, mode, packages)
       assertEquals((outcome.status, withoutHashes(outcome.output + withoutLeaks(outcome.errors))), (status, withoutHashes(expected)), mode)
+
+  /** What `jez test` shows for the sample. */
+  private def testsIn(source: String, packages: Packages): String =
+    val executable = Files.createTempFile("jez-docs", "")
+    try
+      val tests = Compiler().compileTests(Loader.load("numbers.jez", source, packages), executable).fold(fail(_), identity)
+      val outcomes = List.newBuilder[TestRunner.Outcome]
+      TestRunner.run(executable, tests.zipWithIndex, Path.of(""), isSequential = true)(outcomes += _)
+      val (passed, failed) = outcomes.result().partition(_.isPassed)
+      s"${outcomes.result().map(TestRunner.show(_) + "\n").mkString}\n${passed.length} passed, ${failed.length} failed\n"
+    finally Files.deleteIfExists(executable): Unit
 
   /** The compiler must reject the sample. As soon as it accepts it, the page has
     * to change. The parser is ahead of the compiler, so it finds typing mistakes

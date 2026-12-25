@@ -4769,6 +4769,11 @@ fn _argument_count(): Int = _native
 fn _argument(index: Int): String = _native
 fn _print_error(message: String): Unit = _native
 
+// For programs that run tests. A failed check doesn't end the test.
+fn _test_chosen(index: Int): Bool = _native
+fn _test_failed(message: String): Unit = _native
+fn _test_status(): Long = _native
+
 // The arguments for a parameter with '*', if some come from collections.
 fn _joinedParts[T](parts: Array[Vector[T]]): Vector[T] = {
   mt size = 0

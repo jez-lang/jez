@@ -4,7 +4,7 @@ import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 
 import jez.syntax
-import jez.syntax.{Definition, Import, ImportSelector, Lifting, LocalType, Modifier, ParamKind, SourceError, SourceFile, Span, Variance}
+import jez.syntax.{Definition, Import, ImportSelector, Lifting, LocalType, Modifier, ParamKind, Source, SourceError, SourceFile, Sources, Span, Variance}
 
 /** A source file of a program. `path` is its package. `unread` are files that it
   * could use, but that have a syntax error. `localTypes` came out of functions
@@ -18,7 +18,8 @@ final case class ProgramFile(
     unread: List[UnreadFile] = Nil,
     localTypes: List[LocalType] = Nil,
     packages: Map[String, List[String]] = Map.empty,
-    fromTypes: List[TypeImport] = Nil
+    fromTypes: List[TypeImport] = Nil,
+    source: Option[Source] = None
 ):
   /** The imports of definitions in packages. */
   def imports: List[Import] =
@@ -47,11 +48,19 @@ object Typer:
   def checkAll(files: List[ProgramFile]): Either[List[SourceError], Program] =
     checked(files, _.main()).flatMap((main, imported, errors) => main.map(Program(_, imported)).toRight(errors))
 
+  /** Makes a program out of all functions with `@test`. Its first argument is the index of the one to run. */
+  def checkTests(files: List[ProgramFile]): Either[List[SourceError], (Program, List[Test])] =
+    var all = List.empty[Typer]
+    checked(files, _ => (), typers => all = typers).map { (_, imported, _) =>
+      val tests = all.flatMap(typer => typer.tests.map(test => Test(test.name, test.testText.getOrElse(""), typer.file.path, typer.file.name) -> test))
+      (Program(all.head.startingTests(tests.map(_._2)), imported), tests.map(_._1))
+    }
+
   /** Checks files that don't have to be a program. */
   def checkFiles(files: List[ProgramFile]): Either[List[SourceError], Unit] = checked(files, _ => ()).map(_ => ())
 
   /** `finish` gets the first file, once everything is known. */
-  private def checked[A](files: List[ProgramFile], finish: Typer => A): Either[List[SourceError], (A, List[List[String]], List[SourceError])] =
+  private def checked[A](files: List[ProgramFile], finish: Typer => A, before: List[Typer] => Unit = _ => ()): Either[List[SourceError], (A, List[List[String]], List[SourceError])] =
     val shared = Shared()
     val lifted = files.map { file =>
       val (tree, types) = Lifting.lift(file.tree)
@@ -59,6 +68,7 @@ object Typer:
     }
     val typers = lifted.zipWithIndex.map((file, index) => Typer(file, isMain = index == 0, shared, Some(Library.standard)))
     define(typers, shared)
+    before(typers)
     val found = finish(typers.head)
     val imported = files.flatMap(file => file.imports.map(_.path) ++ file.packages.values ++ file.fromTypes.map(_.path)).filter(_.headOption.contains("jez")).distinct
     if shared.errors.count == 0 then Right((found, imported, shared.errors.all)) else Left(shared.errors.all)
@@ -583,6 +593,50 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
             case _ => errors.report("'main' must have the result type 'Unit' or a 'Result[Unit, ...]'", function.result.span)
     functions.get("main").map(main => if main.parameters.isEmpty && main.result == Type.Unit then main else starting(main))
 
+  /** The functions with `@test`. */
+  private def tests: List[Signature] = fileFunctions.flatMap(function => functions.get(function.name)).filter(_.testText.isDefined)
+
+  /** The function that runs the chosen test. Its result is the exit status. */
+  private def startingTests(tests: List[Signature]): Signature =
+    val library = Library.standard
+    val place = Span(0, 0)
+    def call(function: Signature, args: Expr*) =
+      Expr.Call(function, Nil, None, function.parameters.zip(args).map(Argument(_, _)), isExact = false)(place)
+    val runs = tests.zipWithIndex.map { (test, index) =>
+      val called = call(test)
+      val run = test.result match
+        case Type.Data(DataType.Result, List(_, tpe)) =>
+          val List(ok, err) = DataType.Result.cases: @unchecked
+          val error = Variable("error", tpe, mutable = false)
+          val message = Expr.Format(List(PrintPiece.Characters("the test ended with an error: "), PrintPiece.Value(Expr.Read(error))))
+          Expr.Match(called, List(
+            Branch(Pattern.Fits(ok, List(Pattern.Anything)), None, Expr.UnitValue),
+            Branch(Pattern.Fits(err, List(Pattern.Bind(error, Pattern.Anything))), None, call(library.function("_test_failed"), message))
+          ))
+        case _ => called
+      Statement.Run(Expr.If(call(library.function("_test_chosen"), Expr.WholeNumber(index, Type.Int)), run, Expr.UnitValue))
+    }
+    val start = Signature("main (tests)", Place.File, Nil, Some(Nil), Type.Long, isPrivate = false, isInfix = false, isOverride = false, isFinished = true)
+    start.body = Expr.Block(runs, call(library.function("_test_status")))
+    start
+
+  /** Checks how a function with `@test` looks. */
+  private def checkTest(function: Definition.Function, signature: Signature): Unit =
+    if function.params.isEmpty then errors.report(s"a test needs parentheses: 'fn ${function.name}(): Unit'", function.span)
+    for param <- function.params.getOrElse(Nil).headOption do errors.report("a test can't have parameters", param.span)
+    for param <- function.typeParams.headOption do errors.report("a test can't have type parameters", param.span)
+    signature.result match
+      case Type.Unit | Type.Unknown => ()
+      case Type.Data(DataType.Result, List(Type.Unit, error)) if !Members.holdsFunction(error) && error != Type.Unit => ()
+      case _ => errors.report("a test must have the result type 'Unit' or a 'Result[Unit, ...]'", function.result.span)
+
+  /** Shows a place of this file as `file:line:column`. */
+  private[typed] def placeOf(span: Span): String = file.source.fold("")(source => Sources(List(source)).place(span))
+
+  /** The code at a place, in one line. */
+  private[typed] def codeAt(span: Span): String =
+    file.source.fold("")(source => source.text.substring(span.start - source.start, span.end - source.start).linesIterator.map(_.trim).mkString(" "))
+
   /** The function that gives `main` the arguments, and prints the error that it returns. Its result is the exit status. */
   private def starting(main: Signature): Signature =
     val library = Library.standard
@@ -1004,8 +1058,11 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
         case Some(name) => scopeFor(Place.File, typeNames).copy(names = locals ++ signature.self.map(name -> Entry.Defined(_)), ending = ending)
         case None       => scopeFor(place, typeNames).copy(names = locals, self = signature.self, ending = ending)
       val complete = scope.copy(typeParams = signature.typeParams)
+      if signature.testText.isDefined then checkTest(function, signature)
       for body <- function.body do
-        def checked = bodies.complete(body, signature.result, complete)
+        def checked =
+          if signature.testText.isDefined then bodies.testBody(body, signature.result, complete)
+          else bodies.complete(body, signature.result, complete)
         // How an object is stored depends on whether a method reads a parameter without `vl` or `mt`.
         val isNeeded = signature.owner.exists(_.fields.exists(_.access == Access.Unmarked))
         if !isLibrary || isNeeded then signature.body = checked
