@@ -172,7 +172,19 @@ Built on 2026-12-25, in `Reuse.scala`, `Parting.scala`, `Counting.scala` and `In
 - Of the 32 benchmarks, `balanced` takes 11% less time, and the others stayed the same. Building a program takes about 5% longer.
 - Development builds use memory again too, so the tests cover it.
 
-**Still open:** the second tree takes longer than the first one, because the free memory is scattered. Lists of free memory for each 64 KB, as in mimalloc, could help more than sorting it. That changes how all small objects get their memory, so it needs a trial of its own.
+**Free memory in blocks** was built the same day, in `runtime.c`. After a large tree was freed, the list of free memory went back and forth through all of it, and so did new data.
+
+| After three trees with a million nodes were freed | Before | Now |
+| --- | --- | --- |
+| Making a list with a million elements | 29 ms | 7 ms |
+| Going through it 5 times | 160 ms | 6 ms, as in new memory |
+| Rebuilding a second tree | 79 ms | 28 ms |
+| Trees and texts in several threads | 19 to 22 ms | 12 to 14 ms |
+
+- **How:** after 32,768 objects that are freed at once, or 1 MB in a program with several threads, the free memory goes back to the 64 KB blocks where it is. A block is handed out as a whole, in the order of its addresses. mimalloc also has lists for each block, but always uses them.
+- **Smaller amounts** still go the short way, where the last freed object is the next one to be used. The 32 benchmarks stayed the same.
+- **Counting each freed object** was the first try, and made `chain` 68% slower. Now only `jez_free` counts, in a register.
+- Inserting a million keys in random order gained only about 10%. That time goes to the tree itself.
 
 ## The rest of the roadmap
 

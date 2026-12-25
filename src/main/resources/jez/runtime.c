@@ -28,8 +28,10 @@ typedef struct {
   void *free_lists[17];
   void **dead_start, *gap_1, **dead_top, *gap_2, **dead_end;
   int32_t freed[17];  // how many objects came into each list since `jez_set_aside`
-  char *chunk;
+  char *chunk;  // where the next block starts
   size_t chunk_left;
+  char *block[17];  // what is left of a new block for each size class
+  size_t block_left[17];
   void *returned[17];
   void *set_aside[17];
   int32_t returned_count[17];
@@ -200,49 +202,142 @@ void jez_release(void *data) {
 
 // Memory for small objects. Class n is for objects of up to n * 16 bytes. The
 // compiler's code takes objects from the thread's `free_lists` and puts them back.
-
-// An object that several threads used can be freed by another thread than the one
-// that created it. If the objects always go the same way, one thread gets more and
-// more free memory, and the other one always needs new. So such objects are
-// collected in `returned`, and full lists of them go to `returned_lists`, where all
-// threads can take them. The second word of an object there links whole lists.
 //
-// The same can happen to objects that belong to one thread at a time, such as the
-// results of parallel work, which helpers create and the caller frees. So a thread
-// counts what it frees. After 256 KB, it sets the list aside, and gives the one that
-// it set aside before to all threads. A thread that frees and creates objects in
-// turn gets its own list back each time, without a lock.
-#ifdef JEZ_THREADS
-static pthread_mutex_t returned_lock = PTHREAD_MUTEX_INITIALIZER;
-static void *_Atomic returned_lists[17];
+// The last object that was freed is the next one to be used, because it is still in
+// the cache. But if a program frees a lot, for example a large tree, then such a list
+// goes back and forth through all of the memory, and so would the data that is made
+// next: going through a list was 30 times slower then. So a thread counts what it
+// frees. After 256 KB, it sets the list aside. What it had set aside before goes back
+// to the blocks of 64 KB where the objects are. Later, the objects of one block are
+// handed out together, in the order of their addresses. A thread that frees and
+// creates objects in turn gets its own list back each time, and needs no block.
+//
+// The blocks belong to all threads. An object can be freed by another thread than the
+// one that created it. If the objects always go the same way, one thread would
+// otherwise get more and more free memory, and the other one always need new.
+// Objects that several threads used at once are collected in `returned` first.
 
+#define BLOCK_SIZE ((uintptr_t)1 << 16)
+#define CHUNK_SIZE ((uintptr_t)1 << 20)
+
+#ifdef JEZ_THREADS
+#define SHARED _Atomic
+#else
+#define SHARED
+#endif
+
+// Memory for objects of one size class. A chunk starts with these, one for each of its blocks.
+typedef struct Block {
+  void *SHARED free;
+  struct Block *next;  // while the block waits for its objects to be used again
+} Block;
+
+// The blocks with free objects for each size class, the first of which waits for the longest time.
+static struct {
+  Block *SHARED first;
+  Block *last;
+} waiting_blocks[17];
+
+#ifdef JEZ_THREADS
+static pthread_mutex_t blocks_lock = PTHREAD_MUTEX_INITIALIZER;
+static void lock_blocks(void) { pthread_mutex_lock(&blocks_lock); }
+static void unlock_blocks(void) { pthread_mutex_unlock(&blocks_lock); }
+#else
+static void lock_blocks(void) {}
+static void unlock_blocks(void) {}
+#endif
+
+static inline uintptr_t block_start(const void *data) { return (uintptr_t)data & ~(BLOCK_SIZE - 1); }
+
+// Gives a list of objects back to the blocks where they are.
+static void give_back(void *list, int64_t size_class) {
+  while (list != NULL) {
+    // Neighbors in the list are often in the same block.
+    uintptr_t start = block_start(list), chunk = start & ~(CHUNK_SIZE - 1);
+    void *first = list, *last = list;
+    while ((list = *(void **)last) != NULL && block_start(list) == start) last = list;
+    Block *block = (Block *)chunk + (start - chunk) / BLOCK_SIZE;
+#ifdef JEZ_THREADS
+    void *before = atomic_load_explicit(&block->free, memory_order_relaxed);
+    do *(void **)last = before;
+    while (!atomic_compare_exchange_weak_explicit(&block->free, &before, first, memory_order_release, memory_order_relaxed));
+#else
+    void *before = block->free;
+    *(void **)last = before;
+    block->free = first;
+#endif
+    if (before != NULL) continue;
+    lock_blocks();
+    block->next = NULL;
+    if (waiting_blocks[size_class].first == NULL) waiting_blocks[size_class].first = block;
+    else waiting_blocks[size_class].last->next = block;
+    waiting_blocks[size_class].last = block;
+    unlock_blocks();
+  }
+}
+
+// Returns the free objects of a block as a list, in the order of their addresses, or NULL.
+static void *take_block(int64_t size_class) {
+  if (waiting_blocks[size_class].first == NULL) return NULL;
+  lock_blocks();
+  Block *block = waiting_blocks[size_class].first;
+  if (block != NULL) waiting_blocks[size_class].first = block->next;
+  unlock_blocks();
+  if (block == NULL) return NULL;
+#ifdef JEZ_THREADS
+  void *list = atomic_exchange_explicit(&block->free, NULL, memory_order_acquire);
+#else
+  void *list = block->free;
+  block->free = NULL;
+#endif
+  // One bit for each place where an object can start.
+  uint64_t places[BLOCK_SIZE / 16 / 64] = {0};
+  uintptr_t start = block_start(list);
+  for (void *object = list; object != NULL; object = *(void **)object) {
+    uintptr_t place = ((uintptr_t)object - start) / 16;
+    places[place / 64] |= 1ull << (place % 64);
+  }
+  void *first = NULL, **end = &first;
+  for (uintptr_t i = 0; i < BLOCK_SIZE / 16 / 64; i++) {
+    for (uint64_t rest = places[i]; rest != 0; rest &= rest - 1) {
+      void **object = (void **)(start + (i * 64 + (uintptr_t)__builtin_ctzll(rest)) * 16);
+      *end = object;
+      end = object;
+    }
+  }
+  *end = NULL;
+  return first;
+}
+
+void jez_set_aside(int64_t size_class) {
+  Own *mine = own;
+  void *before = mine->set_aside[size_class];
+  mine->set_aside[size_class] = mine->free_lists[size_class];
+  mine->free_lists[size_class] = NULL;
+  mine->freed[size_class] = 0;
+  give_back(before, size_class);
+}
+
+// The compiler's code calls this after it has freed many objects at once. It doesn't
+// count the others one by one, because that would make programs up to 20% slower.
+void jez_set_all_aside(void) {
+  for (int64_t size_class = 1; size_class <= 16; size_class++)
+    if (own->free_lists[size_class] != NULL) jez_set_aside(size_class);
+}
+
+#ifdef JEZ_THREADS
 void jez_return(void *data, int64_t size_class) {
   Own *mine = own;
   *(void **)data = mine->returned[size_class];
   mine->returned[size_class] = data;
   if (++mine->returned_count[size_class] < 4096 / (size_class * 16)) return;
-  pthread_mutex_lock(&returned_lock);
-  ((void **)data)[1] = returned_lists[size_class];
-  returned_lists[size_class] = data;
-  pthread_mutex_unlock(&returned_lock);
   mine->returned[size_class] = NULL;
   mine->returned_count[size_class] = 0;
+  give_back(data, size_class);
 }
+#endif
 
-void jez_set_aside(int64_t size_class) {
-  Own *mine = own;
-  void **before = mine->set_aside[size_class];
-  mine->set_aside[size_class] = mine->free_lists[size_class];
-  mine->free_lists[size_class] = NULL;
-  mine->freed[size_class] = 0;
-  if (before == NULL) return;
-  pthread_mutex_lock(&returned_lock);
-  before[1] = returned_lists[size_class];
-  returned_lists[size_class] = before;
-  pthread_mutex_unlock(&returned_lock);
-}
-
-// Returns a list of objects, or NULL.
+// Returns a list of objects that were used before, or NULL.
 static void *take_returned(int64_t size_class) {
   Own *mine = own;
   void *list = mine->set_aside[size_class];
@@ -250,42 +345,45 @@ static void *take_returned(int64_t size_class) {
     mine->set_aside[size_class] = NULL;
     return list;
   }
+#ifdef JEZ_THREADS
   list = mine->returned[size_class];
   if (list != NULL) {
     mine->returned[size_class] = NULL;
     mine->returned_count[size_class] = 0;
     return list;
   }
-  if (returned_lists[size_class] == NULL) return NULL;
-  pthread_mutex_lock(&returned_lock);
-  list = returned_lists[size_class];
-  if (list != NULL) returned_lists[size_class] = ((void **)list)[1];
-  pthread_mutex_unlock(&returned_lock);
-  return list;
-}
 #endif
+  return take_block(size_class);
+}
 
 // Called when a list is empty. Returns one object and adds some more to the
 // list, but not too many, because that would touch memory before it is needed.
 void *jez_refill(int64_t size_class) {
   Own *mine = own;
-#ifdef JEZ_THREADS
   void **list = take_returned(size_class);
   if (list != NULL) {
     mine->free_lists[size_class] = *list;
     return list;
   }
-#endif
   size_t size = (size_t)size_class * 16;
   size_t wanted = 4096 / size * size;
-  if (mine->chunk_left < wanted) {
-    mine->chunk_left = 1 << 20;
-    mine->chunk = malloc(mine->chunk_left);
-    if (mine->chunk == NULL) out_of_memory();
+  if (mine->block_left[size_class] < wanted) {
+    size_t used = 0;
+    if (mine->chunk_left == 0) {
+      mine->chunk_left = CHUNK_SIZE;
+      mine->chunk = aligned_alloc(CHUNK_SIZE, CHUNK_SIZE);
+      if (mine->chunk == NULL) out_of_memory();
+      used = CHUNK_SIZE / BLOCK_SIZE * sizeof(Block);
+      memset(mine->chunk, 0, used);
+    }
+    mine->block[size_class] = mine->chunk + used;
+    mine->block_left[size_class] = BLOCK_SIZE - used;
+    mine->chunk += BLOCK_SIZE;
+    mine->chunk_left -= BLOCK_SIZE;
   }
-  char *first = mine->chunk, *end = first + wanted;
-  mine->chunk = end;
-  mine->chunk_left -= wanted;
+  char *first = mine->block[size_class], *end = first + wanted;
+  mine->block[size_class] = end;
+  mine->block_left[size_class] -= wanted;
   for (char *object = first + size; object < end; object += size)
     *(void **)object = object + size < end ? object + size : NULL;
   mine->free_lists[size_class] = first + size;
@@ -367,7 +465,7 @@ void jez_release_sized(void *data, int64_t size) {
     *(void **)data = mine->free_lists[size_class];
     mine->free_lists[size_class] = data;
 #ifdef JEZ_THREADS
-    if (++mine->freed[size_class] >= 16384 / size_class) jez_set_aside(size_class);
+    if (++mine->freed[size_class] >= 65536 / size_class) jez_set_aside(size_class);
 #endif
     return;
   }

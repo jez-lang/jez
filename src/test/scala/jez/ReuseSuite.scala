@@ -148,6 +148,30 @@ class ReuseSuite extends ProgramChecks:
     "Vector(1, 2, 3, 6, 4, 7, 8, 131)"
   )
 
+  // More objects than a thread keeps for itself, of several sizes, that other threads free too.
+  testBody(
+    "large trees that are freed",
+    """fn built(n: Int, seed: Int): Tree = {
+      |  mt tree = Tree.Leaf
+      |  mt key = seed.toLong
+      |  for (_ : 0 until n) {
+      |    key = key * 48271L % 2147483647L
+      |    tree = insert(tree, key.toInt % 20000)
+      |  }
+      |  tree
+      |}
+      |vl expected = sum(built(50000, 7))
+      |for (round : 0 until 3) {
+      |  vl tree = built(50000, 7)
+      |  mt chain: Chain[String] = Chain.End
+      |  for (i : 0 until 40000) chain = Chain.Link("text $i", chain)
+      |  vl trees = (1 to 8).toVector.parallel.map(i => built(9000, i))
+      |  vl sums = trees.map(sum(_))
+      |  vl again = trees.parallel.map(t => sum(insert(t, 2000000)) - 2000000)
+      |  print("${sum(tree) == expected} ${sums == again} ${turned(chain, Chain.End) match { case Chain.Link(head, _) => head; case Chain.End => "" }}")
+      |}"""
+  )(List.fill(3)("true true text 0")*)
+
   /** All that the program does with the references of a function, and how often it uses memory again. */
   private def counted(name: String): (Int, Int) =
     val source = program(

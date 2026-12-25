@@ -59,6 +59,7 @@ object Emitter:
       |!17 = !{}
       |!18 = !{!"field", !0}
       |!19 = !{!18, !18, i64 0}
+      |!20 = !{!"branch_weights", i32 1, i32 2000}
       |""".stripMargin
   private[llvm] val lengthTag = "!tbaa !3"
   private[llvm] val fieldTag = "!tbaa !19"
@@ -149,6 +150,7 @@ object Emitter:
       "declare void @jez_grow_dead() cold",
       "declare void @jez_return(ptr, i64)",
       "declare void @jez_set_aside(i64) cold",
+      "declare void @jez_set_all_aside() cold",
       "declare i32 @jez_run(ptr)"
     )
     (checked ++ toWhole ++ runtime).mkString("", "\n", "\n")
@@ -337,14 +339,14 @@ object Emitter:
        |}
        |""".stripMargin
 
-  /** Counts a freed object, so that `jez_set_aside` can give long lists to other threads. */
+  /** Counts a freed object, so that `jez_set_aside` can sort long lists by where the objects are. */
   private def countFreed(threads: Threads): String =
     s"""  %all_freed = ${ownField(threads, freed)}
        |  %freed = getelementptr inbounds i32, ptr %all_freed, i64 %class
        |  %before = load i32, ptr %freed
        |  %count = add i32 %before, 1
        |  store i32 %count, ptr %freed
-       |  %most = udiv i64 16384, %class
+       |  %most = udiv i64 65536, %class
        |  %least = trunc i64 %most to i32
        |  %is_short = icmp slt i32 %count, %least
        |  br i1 %is_short, label %done, label %aside, !prof !16
@@ -1325,7 +1327,10 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
        |}
        |""".stripMargin
 
-  /** `jez_free`, which frees an object, and then all others that only it kept alive. */
+  /** `jez_free`, which frees an object, and then all others that only it kept alive. After
+    * a lot of them, the free memory gets sorted, so that new data doesn't end up all over it.
+    * With a loop instead of the call at the end, clang would make programs up to 20% slower.
+    */
   def freeing: String =
     val cases = boxedCases
     for (layout, caseIndex, number) <- cases do
@@ -1362,6 +1367,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
        |  br label %loop
        |loop:
        |  %data = phi ptr [ %first, %entry ], [ %other, %pop ]
+       |  %freed = phi i32 [ 0, %entry ], [ %more, %pop ]
        |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
        |  %number = load i32, ptr %position
        |${if threads.isOne then "" else "  %references = load i32, ptr %data\n  %was_shared = icmp slt i32 %references, 0"}
@@ -1377,7 +1383,13 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
        |  %place = getelementptr inbounds ptr, ptr %top, i64 -1
        |  %other = load ptr, ptr %place
        |  store ptr %place, ptr %top_place
-       |  br label %loop
+       |  %more = add i32 %freed, 1
+       |  %is_many = icmp eq i32 %more, 32768
+       |  br i1 %is_many, label %aside, label %loop, !prof !20
+       |aside:
+       |  call void @jez_set_all_aside()
+       |  notail call void @jez_free(ptr %other)
+       |  ret void
        |done:
        |  ret void
        |}
