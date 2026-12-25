@@ -9,6 +9,8 @@ enum Json {
   case Text(value: String)
   case List(items: Vector[Json])
   case Object(fields: Vector[(String, Json)])
+  // What a key or an index finds if nothing is there. It is never in a text.
+  case Missing(path: String)
 
   object {
     fn parse(text: String, lastWins: Boolean = false, limits: JsonLimits = JsonLimits()): Result[Json, JsonError] = {
@@ -33,15 +35,73 @@ enum Json {
       lastWins: Boolean = false,
       limits: JsonLimits = JsonLimits()
     ): Result[T, JsonError] = _readAll[T](text, strict, lastWins, limits)
+
+    // The schema for the JSON of a type.
+    fn schemaOf[T: _Readable]: Json = Json.parse(_schemaJson[T]()).getOrElse(Json.Null)
   }
 
   // The same as 'Json.read' for a value that has been parsed already.
-  fn as[T: _Readable](strict: Boolean = false): Result[T, JsonError] =
-    // The place in this text would help nobody.
-    _readAll[T](this.toJson(), strict, true, JsonLimits(depth = 2147483647)).mapErr(error => JsonError(error.reason, error.path, 0, 0))
+  fn as[T: _Readable](strict: Boolean = false): Result[T, JsonError] = _asAt[T](this, strict, () => "")
+
+  // All elements of a list, or all values of an object, and those that a function wants.
+  fn each: JsonPlaces = JsonPlaces(this, JsonPath(_only(_Step.Each)))
+  fn where[T: _Readable](test: T => Boolean): JsonPlaces = JsonPlaces(this, JsonPath(_only(_stepWhere[T](test))))
+
+  // The values of all keys with this name, at any depth.
+  fn find(name: String): Vector[Json] = {
+    vl found = MtVector(_room[Json](4))
+    _allNamed(this, name, found)
+    found.toVector
+  }
+
+  // Puts a value there. Objects on the way that are missing are made.
+  fn set[T: _Written](path: JsonPath, value: T): Json = _change(this, path, _Work.Put(_ => _jsonOf[T](value), true))
+
+  // Changes what is there. Nothing happens if it is missing.
+  fn update[T: _Readable](path: JsonPath, change: T => T): Json =
+    _change(this, path, _Work.Put(json => _fromJson[T](json, false) match {
+      case Ok(value) => _jsonOf[T](change(value))
+      case Err(error) => {
+        _stop("'update' of '${path._shown}': ${error.message}")
+        json
+      }
+    }, false))
+
+  fn remove(path: JsonPath): Json = _change(this, path, _Work.Drop)
+
+  // Puts a value into a list, before the element that is there.
+  fn insert[T: _Written](path: JsonPath, value: T): Json = _change(this, path, _Work.Insert(_jsonOf[T](value)))
+
+  // Adds a value to the end of a list, which is made if it is missing.
+  fn append[T: _Written](path: JsonPath, value: T): Json = _change(this, path, _Work.Put(json => _appended(json, _jsonOf[T](value)), true))
+
+  // Puts the keys of another object into this one, also deeper. 'null' takes a key out.
+  fn merge[T: _Written](patch: T): Json = _merged(this, _jsonOf[T](patch))
+
+  // The value at a JSON Pointer, such as "/orders/0/price".
+  fn at(pointer: String): Json = _pointedAt(this, pointer)
+
+  // The values that a JSONPath finds, such as "$.orders[?@.price > 5]".
+  fn query(path: String): Result[Vector[Json], JsonError] = JsonQuery.parse(path).map(query => query.valuesIn(this))
+
+  // The changes from this value to another one, as a JSON Patch. 'patch' does the changes of one.
+  fn diff[T: _Written](other: T): Json = _differences(this, _jsonOf[T](other))
+  fn patch(changes: Json): Result[Json, JsonError] = _patched(this, changes)
+
+  // The one form that all programs write for the same value, for signatures and hashes.
+  fn canonical: String = {
+    _json_start()
+    _writeCanonical(this)
+    _json_done()
+  }
+
+  fn _isMissing: Boolean = this match {
+    case Missing(_) => true
+    case _          => false
+  }
 
   fn _writeTo(): Unit = this match {
-    case Null => _json_put_raw("null")
+    case Null | Missing(_) => _json_put_raw("null")
     case Bool(value) => _json_put_raw(if (value) "true" else "false")
     case Whole(value) => _json_put_whole(value)
     case Decimal(value) =>

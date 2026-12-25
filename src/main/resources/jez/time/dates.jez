@@ -112,6 +112,11 @@ record Date(year: Int, month: Int, day: Int) extends Ordered[Date] {
     }
     fn today(zone: Zone = Zone.system): Date = Instant.now().in(zone).date
     fn parse(text: String, pattern: String = "", names: Names = Names()): Result[Date, Error] = _parsed(text, pattern, "Date", names).flatMap(f => f.date)
+    // The same without a pattern, but faster.
+    fn _parse(text: String): Result[Date, Error] = _isoDate(text, true) match {
+      case Some(value) => Ok(value)
+      case None        => parse(text)
+    }
   }
 }
 
@@ -214,6 +219,11 @@ record Time(hour: Int, minute: Int, second: Int, nanosecond: Int) extends Ordere
     fn midnight: Time = Time(0, 0, 0, 0)
     fn noon: Time = Time(12, 0, 0, 0)
     fn parse(text: String, pattern: String = "", names: Names = Names()): Result[Time, Error] = _parsed(text, pattern, "Time", names).flatMap(f => f.time)
+    // The same without a pattern, but faster.
+    fn _parse(text: String): Result[Time, Error] = _isoTime(text, 0, false) match {
+      case Some(value) => Ok(value)
+      case None        => parse(text)
+    }
   }
 }
 
@@ -271,6 +281,11 @@ record DateTime(date: Date, time: Time) extends Ordered[DateTime], _FromDateTime
   object {
     fn now(zone: Zone = Zone.system): DateTime = Instant.now().in(zone).dateTime
     fn parse(text: String, pattern: String = "", names: Names = Names()): Result[DateTime, Error] = _parsed(text, pattern, "DateTime", names).flatMap(f => f.dateTime)
+    // The same without a pattern, but faster.
+    fn _parse(text: String): Result[DateTime, Error] = _isoDateTime(text, false) match {
+      case Some(value) => Ok(value)
+      case None        => parse(text)
+    }
   }
 }
 

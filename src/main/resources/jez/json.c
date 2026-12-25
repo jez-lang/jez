@@ -48,11 +48,9 @@ static void json_problem(JsonReader *r, JsonProblem problem, const char *place) 
   r->place = place;
 }
 
-// A strict reader doesn't accept unknown fields. With `last_wins`, a key can be there twice.
-void jez_json_open(Array *reader, const Text *text, int32_t depth, bool strict, bool last_wins) {
-  JsonReader *r = json_reader(reader);
-  r->at = r->start = r->last = text->bytes;
-  r->end = text->bytes + text->length;
+static inline void json_open(JsonReader *r, const char *start, const char *end, int32_t depth, bool strict, bool last_wins) {
+  r->at = r->start = r->last = start;
+  r->end = end;
   r->depth = 0;
   r->limit = depth < 0 ? 0 : depth;
   r->fresh = false;
@@ -63,6 +61,12 @@ void jez_json_open(Array *reader, const Text *text, int32_t depth, bool strict, 
   r->key_hash = 0;
   r->whole = 0;
   r->decimal = 0;
+}
+
+// A strict reader doesn't accept unknown fields. With `last_wins`, a key can be there twice.
+void jez_json_open(Array *reader, const Text *text, int32_t depth, bool strict, bool last_wins) {
+  JsonReader *r = json_reader(reader);
+  json_open(r, text->bytes, text->bytes + text->length, depth, strict, last_wins);
   if (text->length >= 3 && memcmp(r->at, "\xef\xbb\xbf", 3) == 0) json_problem(r, JSON_BOM, r->at);
 }
 
@@ -1044,6 +1048,21 @@ static bool json_name(const char *bytes, int32_t length) {
   return true;
 }
 
+// The path to a key of the object at `path`.
+Text *jez_json_join(const Text *path, const Text *key) {
+  jez_begin_text();
+  jez_write_string(path);
+  if (json_name(key->bytes, key->length)) {
+    if (path->length > 0) put_char('.');
+    jez_write_string(key);
+  } else {
+    put_char('[');
+    json_put_quoted(key->bytes, key->bytes + key->length);
+    put_char(']');
+  }
+  return jez_end_text();
+}
+
 Text *jez_json_path(Array *reader) {
   JsonReader *r = json_reader(reader);
   if (!r->problem || r->place == r->start) return json_empty();
@@ -1163,3 +1182,46 @@ Text *jez_json_done(void) { return jez_end_text(); }
 int32_t jez_json_item_capacity(const Array *items) { return items->capacity; }
 int32_t jez_json_field_capacity(const Array *fields) { return fields->capacity; }
 void jez_json_keep_input(const Text *text) { (void)text; }
+
+// Files with a value in each line.
+
+// Fills `ends` with the positions where slices end, which is always behind a
+// line. With `is_last`, the last slice has all that is left. Returns how many there are.
+int32_t jez_json_split(const Array *bytes, int32_t from, bool is_last, int32_t size, Array *ends) {
+  const char *all = (const char *)(bytes + 1), *end = all + bytes->length, *last = all + from;
+  int32_t *found = (int32_t *)(ends + 1), count = 0;
+  while (end - last > size) {
+    const char *next = memchr(last + size - 1, '\n', (size_t)(end - last - size + 1));
+    if (next == NULL) break;
+    last = next + 1;
+    found[count++] = (int32_t)(last - all);
+  }
+  if (is_last) {
+    if (last < end) found[count++] = bytes->length;
+  } else {
+    const char *stop = end;
+    while (stop > last && stop[-1] != '\n') stop--;
+    if (stop > last) found[count++] = (int32_t)(stop - all);
+  }
+  return count;
+}
+
+bool jez_json_are_texts(const Array *bytes, int32_t from, int32_t to) {
+  return is_utf8((const unsigned char *)(bytes + 1) + from, to - from);
+}
+
+// Lets a reader go to the line that starts at `from`, and returns where it ends.
+int32_t jez_json_open_line(Array *reader, const Array *bytes, int32_t from, int32_t to, int32_t depth, bool strict) {
+  const char *start = (const char *)(bytes + 1) + from;
+  const char *end = memchr(start, '\n', (size_t)(to - from));
+  if (end == NULL) end = start + (to - from);
+  json_open(json_reader(reader), start, end, depth, strict, false);
+  return from + (int32_t)(end - start);
+}
+
+bool jez_json_is_blank(Array *reader) {
+  JsonReader *r = json_reader(reader);
+  return json_spaces(r->start, r->end) == r->end;
+}
+
+void jez_json_keep_bytes(const Array *bytes) { (void)bytes; }

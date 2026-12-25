@@ -16,7 +16,16 @@ jez.collections collections/Span.jez
 jez.graph graph.jez
 jez.io io.jez
 jez.json json/convert.jez
+jez.json json/formats.jez
 jez.json json/json.jez
+jez.json json/lines.jez
+jez.json json/patches.jez
+jez.json json/paths.jez
+jez.json json/patterns.jez
+jez.json json/queries.jez
+jez.json json/schemas.jez
+jez.json json/streams.jez
+jez.json json/values.jez
 jez.math math.jez
 jez.math.precise precise.jez
 jez.math.vector vector.jez

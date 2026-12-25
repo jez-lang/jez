@@ -58,7 +58,7 @@ object Lowering:
     val waitingForParts = Set("jez_parallel_wait", "jez_parallel_check")
 
     /** What the names of functions start with that give the same result each time and change nothing. */
-    private val pure = List("jez_text_", "jez_bytes_", "jez_character_", "jez_math_", "jez_zone_", "jez_decimal_", vector, exact)
+    private val pure = List("jez_text_", "jez_bytes_", "jez_character_", "jez_math_", "jez_zone_", "jez_decimal_", "jez_csv_field_", "jez_csv_put_", "jez_json_", vector, exact)
     private val pureOnes = Set(writeString, writeCharacter, beginText, endText)
 
     /** Whether nobody can notice when and on which thread a function in C runs. */
@@ -1285,6 +1285,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Operation.WriteJson(tpe)   => expr(json.write(actual(tpe), arg(0), arg(1)))
       case Operation.ReadJson(tpe)    => expr(json.read(actual(tpe), arg(0)))
       case Operation.ReadJsonKey(tpe) => expr(json.readKey(actual(tpe), arg(0)))
+      case Operation.MakeJson(tpe)    => expr(json.make(actual(tpe), arg(0)))
+      case Operation.TakeJson(tpe)    => expr(json.take(actual(tpe), arg(0)))
+      case Operation.AbsentJson(tpe)  => expr(json.absent(actual(tpe)))
+      case Operation.SchemaJson(tpe)  => expr(Expr.Text(JsonSchemas.of(actual(tpe))))
       case Operation.Matches =>
         once(expr(arg(0)))(array => once(expr(arg(1)))(index => once(expr(arg(2)))(Core.MatchingBytes(array, index, _))))
       case Operation.Zeros => Core.TrailingZeros(expr(arg(0)))
@@ -1342,7 +1346,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
             }
           }
         }
-      case Operation.CopyRows =>
+      case Operation.CopyRows | Operation.MoveRows =>
         val count = columnTypes(columnsFor(dataOf(arg(0).tpe).args.head)).length
         def all(args: List[Expr], values: List[Core]): Core = args match
           case first :: others => once(expr(first))(value => all(others, values :+ value))
@@ -1355,7 +1359,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
             inOrder(List.tabulate(count) { column =>
               counting(size) { i =>
                 val row = rows.fold(plus(start, i))(Core.Element(_, plus(start, i)))
-                Core.Put(Core.Field(to, 0, column), plus(target, i), Core.Element(Core.Field(from, 0, column), row))
+                val source = Core.Field(from, 0, column)
+                Core.Put(Core.Field(to, 0, column), plus(target, i), if builtin.operation == Operation.MoveRows then Core.Take(source, row) else Core.Element(source, row))
               }
             })
         all(builtin.args, Nil)
@@ -1966,7 +1971,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     requestOnce(name) {
       val value = Core.Local("value")
       // `Json` prints as the text that it stands for.
-      val body = if JsonCode.isJson(data) then callFunction(data.definition.methods("_writeTo"), Nil, List(value)) else perCase(data, value) { dataCase =>
+      val body = if JsonCode.isJson(data) || JsonCode.isOwn(data, "JsonPlaces") then callFunction(data.definition.methods("_writeTo"), Nil, List(value)) else perCase(data, value) { dataCase =>
         val fields = dataCase.fieldTypes(data.args).zipWithIndex.map((tpe, index) => write(tpe, Core.Field(value, dataCase.index, index)))
         val separated = fields.flatMap(field => List(Core.WriteText(", "), field)).drop(1)
         val parts = if dataCase.params.isEmpty then Nil else (Core.WriteText("(") :: separated) :+ Core.WriteText(")")
@@ -1988,7 +1993,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   private def print(pieces: List[PrintPiece], endsLine: Boolean): Core =
     withPieces(pieces) { writes =>
-      inOrder((Core.Call(Runtime.beginLine, Nil) :: writes) ++ Option.when(endsLine)(Core.WriteText("\n")) :+ Core.Call(Runtime.endLine, Nil))
+      // The library only does this as a part of something else that is written.
+      if isInLibrary && !endsLine then inOrder(writes)
+      else inOrder((Core.Call(Runtime.beginLine, Nil) :: writes) ++ Option.when(endsLine)(Core.WriteText("\n")) :+ Core.Call(Runtime.endLine, Nil))
     }
 
   /** Evaluates all the values before `use` can write anything. */

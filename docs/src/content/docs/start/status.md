@@ -21,11 +21,11 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, `SortedMap`, `SortedSet`, methods, slices | `xs.lazy`, merging the steps of a chain |
 | [More collections](/jez/library/more-collections/) | `Counter`, `MultiMap`, `BiMap`, `OrderedMap`, `OrderedSet`, `MtDeque`, `MtKeyedQueue`, `MtLruCache`, `MtDisjointSet`, `Span`, `RangeSet`, `RangeMap`, `IntervalIndex`, `BitSet`, `PrefixMap` | |
 | [Graphs](/jez/library/graphs/) | `jez.graph` | |
-| [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, CSV files, work on all processor cores | |
+| [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, CSV and JSON files, also larger than memory, work on all processor cores | |
 | [Files](/jez/library/files/) | `File` with `read`, `write`, `readBytes`, `writeBytes` and `close` | |
-| [JSON](/jez/library/json/) | `toJson`, `Json.read`, `Json.parse`, `as` | Reaching into a `Json` with dots, and changing it |
+| [JSON](/jez/library/json/) | `toJson`, `Json.read`, `Json.parse`, reaching in with dots, changes, schemas, JSON Pointer, JSONPath, patches, reading and writing piece by piece | |
 | [Concurrency](/jez/library/concurrency/) | `Future`, `await`, time limits, cancelling, `sleep`, `Shared`, `Channel`, `xs.parallel` | |
 | [Dates and time](/jez/library/time/) | `jez.time` | |
 | [Random numbers and math](/jez/library/random-math/) | `jez.math`, `jez.math.precise`, `jez.math.vector`, `jez.random` | |
 
-More for JSON comes next, then YAML, HOCON and Avro, all as packages of the standard library. HTTP follows.
+YAML comes next, then HOCON and Avro, all as packages of the standard library. HTTP follows.

@@ -13,12 +13,13 @@ record Names(
 
 private fn _yearText(year: Int): String = if (year < 0) "-${_padded((0 - year).toLong, 4)}" else _padded(year.toLong, 4)
 
-fn _dateText(date: Date): String = "${_yearText(date.year)}-${_padded(date.month.toLong, 2)}-${_padded(date.day.toLong, 2)}"
+fn _dateText(date: Date): String =
+  if (date.year >= 0 && date.year <= 9999) _text_of_date(date.year, date.month, date.day)
+  else "${_yearText(date.year)}-${_padded(date.month.toLong, 2)}-${_padded(date.day.toLong, 2)}"
 
 fn _timeText(time: Time, hasSeconds: Boolean): String = {
-  vl start = "${_padded(time.hour.toLong, 2)}:${_padded(time.minute.toLong, 2)}"
-  if (time.second == 0 && time.nanosecond == 0 && !hasSeconds) start
-  else "$start:${_padded(time.second.toLong, 2)}${_fraction(time.nanosecond)}"
+  vl text = _text_of_time(time.hour, time.minute, time.second, hasSeconds || time.second != 0 || time.nanosecond != 0)
+  if (time.nanosecond == 0) text else "$text${_fraction(time.nanosecond)}"
 }
 
 fn _dateTimeText(at: DateTime, hasSeconds: Boolean): String = "${_dateText(at.date)}T${_timeText(at.time, hasSeconds)}"
@@ -34,6 +35,32 @@ private fn _offsetWith(offset: Int, separator: String, hasMinutes: Boolean): Str
 }
 
 // Reading
+
+// The usual texts, without a list of their characters. These give 'None' for all others, also for wrong ones.
+
+fn _isoDate(text: String, isWhole: Boolean): Date+ = {
+  vl found = _text_iso_date(text, isWhole)
+  if (found < 0) None else Some(Date(found / 10000, found / 100 % 100, found % 100))
+}
+
+fn _isoTime(text: String, start: Int, hasZ: Boolean): Time+ = {
+  vl found = _text_iso_time(text, start, hasZ)
+  if (found < 0L) None
+  else {
+    vl second = (found / 1000000000L).toInt
+    Some(Time(second / 3600, second / 60 % 60, second % 60, (found % 1000000000L).toInt))
+  }
+}
+
+fn _isoDateTime(text: String, hasZ: Boolean): DateTime+ = _isoDate(text, false) match {
+  case Some(date) => _isoTime(text, 11, hasZ).map(time => DateTime(date, time))
+  case None       => None
+}
+
+fn _text_of_date(year: Int, month: Int, day: Int): String = _native
+fn _text_of_time(hour: Int, minute: Int, second: Int, hasSeconds: Boolean): String = _native
+fn _text_iso_date(text: String, isWhole: Boolean): Int = _native
+fn _text_iso_time(text: String, start: Int, hasZ: Boolean): Long = _native
 
 // Goes through a text. After the first thing that is wrong, 'isRight' is false and the results mean nothing.
 class _Reader(text: String) {

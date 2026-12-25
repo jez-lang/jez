@@ -1,0 +1,1017 @@
+// The package 'jez.json': JSON Schema, draft 2020-12.
+//
+// A schema becomes a list of nodes, which refer to each other by their index. Texts are
+// only taken apart once, and a schema can be used in several Futures at the same time.
+
+enum _Rule {
+  case Never
+  case Types(mask: Int, expected: String)
+  case Among(values: Vector[Json])
+  case Only(value: Json)
+  case MultipleOf(number: Json)
+  // 'side' is -1 for a maximum and 1 for a minimum.
+  case Limit(side: Int, number: Json, isExclusive: Boolean)
+  // What is counted: characters 0, elements 1, keys 2.
+  case Size(kind: Int, least: Int, most: Int)
+  case Fits(pattern: _Pattern, text: String)
+  case Unique
+  case Contains(node: Int, least: Int, most: Int)
+  case Required(names: Vector[String])
+  case Needs(name: String, others: Vector[String])
+  // A node is -1 if there is none.
+  case Fields(named: Map[String, Int], patterns: Vector[(_Pattern, Int)], rest: Int)
+  case Items(first: Vector[Int], rest: Int)
+  case Names(node: Int)
+  case All(nodes: Vector[Int])
+  case AnyOf(nodes: Vector[Int])
+  case OneOf(nodes: Vector[Int])
+  case Not(node: Int)
+  case Choice(test: Int, yes: Int, no: Int)
+  case IfKey(name: String, node: Int)
+  case Same(node: Int)
+  // The outermost schema on the way here that has an anchor with this name.
+  case Dynamic(name: String, node: Int)
+  case OtherFields(node: Int)
+  case OtherItems(node: Int)
+  case Format(name: String, check: _FormatCheck)
+}
+
+// '_looksBack' says whether a rule needs to know what the others have looked at.
+record _Rules(_rules: Vector[_Rule], _scope: Int, _looksBack: Boolean)
+
+record JsonSchema(_nodes: Vector[_Rules], _anchors: Vector[Map[String, Int]], _root: Int, _json: Json) {
+  object {
+    fn parse(text: String, formats: Boolean = false, schemas: Map[String, Json] = _noKeys[Json]()): Result[JsonSchema, JsonError] =
+      Json.parse(text).flatMap(json => JsonSchema.from(json, formats, schemas))
+
+    // 'schemas' has those that '$ref' can find by their address. Nothing is loaded from elsewhere.
+    fn from(json: Json, formats: Boolean = false, schemas: Map[String, Json] = _noKeys[Json]()): Result[JsonSchema, JsonError] = {
+      vl builder = _SchemaBuilder(schemas, formats)
+      vl root = builder.build(json)
+      if (builder.reason.nonEmpty) Err(JsonError(builder.reason, builder.place, 0, 0))
+      else Ok(JsonSchema(Vector(builder.nodes), builder.anchors, root, json))
+    }
+  }
+
+  // Everything that doesn't fit, with the path to it. There is nothing in it if the value is right.
+  fn validate(json: Json): Vector[JsonError] = {
+    vl check = _SchemaCheck(_nodes._toArray, _anchors._toArray, true)
+    check.run(_root, json, _room[Boolean](0))
+    Vector(check.errors)
+  }
+
+  // The same question without the reasons, which is faster.
+  fn isValid(json: Json): Boolean = _SchemaCheck(_nodes._toArray, _anchors._toArray, false).run(_root, json, _room[Boolean](0))
+
+  fn toJsonValue: Json = _json
+  fn toString: String = _textFrom(_json)
+}
+
+// Checking
+
+fn _typeBit(json: Json): Int = json match {
+  case Null | Missing(_) => 1
+  case Bool(_) => 2
+  case Whole(_) => 4 | 8
+  case Decimal(_) | Number(_) => if (_isWholeNumber(json)) 4 | 8 else 4
+  case Text(_) => 16
+  case List(_) => 32
+  case Object(_) => 64
+}
+
+// Goes through a value. 'marks' has a place for each element or key of the value, and
+// says which of them a rule has looked at. It is empty if nobody asks.
+class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], collects: Boolean) {
+  mt errors: Array[JsonError] = _room[JsonError](0)
+  private mt trail: Array[_Step] = _room[_Step](8)
+  // The schemas with an address of their own that led here.
+  private mt scopes: Array[Int] = _room[Int](4)
+  // Whether a value differs from the only one allowed, such as the name of a case.
+  private mt hasOther: Boolean = false
+  // How many nodes led here since the last step into the value.
+  private mt depth: Int = 0
+
+  fn fail(reason: String): Boolean = {
+    if (collects) _push(errors, JsonError(reason, _textOf(trail, trail.size), 0, 0))
+    false
+  }
+
+  fn run(node: Int, json: Json, marks: Array[Boolean]): Boolean = {
+    vl rules = _get(nodes, node)
+    if (depth > 500) fail("the schema refers to itself without end")
+    else {
+      depth += 1
+      vl isNewScope = scopes.size == 0 || _get(scopes, scopes.size - 1) != rules._scope
+      if (isNewScope) _push(scopes, rules._scope)
+      vl own = if (rules._looksBack) _marksFor(json) else marks
+      mt isRight = true
+      mt i = 0
+      while (i < rules._rules.size && (isRight || collects)) {
+        if (!follows(_get(rules._rules._toArray, i), json, own)) isRight = false
+        i += 1
+      }
+      if (rules._looksBack && isRight) _addMarks(own, marks)
+      if (isNewScope) _resize(scopes, scopes.size - 1)
+      depth -= 1
+      isRight
+    }
+  }
+
+  // A value inside this one.
+  fn inside(step: _Step, node: Int, json: Json): Boolean = {
+    vl before = depth
+    depth = 0
+    _push(trail, step)
+    vl isRight = run(node, json, _room[Boolean](0))
+    leave()
+    depth = before
+    isRight
+  }
+
+  fn leave(): Unit = {
+    vl last = _take(trail, trail.size - 1)
+    _resize(trail, trail.size - 1)
+  }
+
+  // Whether a node fits, without errors. What it has looked at only counts if it does.
+  fn fits(node: Int, json: Json, marks: Array[Boolean]): Boolean = {
+    vl before = errors
+    errors = _room[JsonError](0)
+    vl own = if (marks.size > 0) Array.fill(marks.size, false) else marks
+    vl isRight = run(node, json, own)
+    if (isRight && marks.size > 0) _addMarks(own, marks)
+    errors = before
+    isRight
+  }
+
+  fn follows(rule: _Rule, json: Json, marks: Array[Boolean]): Boolean = rule match {
+    case Never => fail("nothing is allowed here")
+    case Types(mask, expected) => if ((_typeBit(json) & mask) != 0) true else fail("expected $expected, found ${_kindOf(json)}")
+    case Among(values) => if (values.exists(value => _isSame(value, json))) true else fail("expected ${_listed(values)}, found ${_short(json)}")
+    case Only(value) => if (_isSame(value, json)) true else {
+      hasOther = true
+      fail("expected ${_short(value)}, found ${_short(json)}")
+    }
+    case MultipleOf(number) => if (!_isNumber(json) || _isMultiple(json, number)) true else fail("${_short(json)} is not a multiple of ${_short(number)}")
+    case Limit(side, number, isExclusive) =>
+      if (!_isNumber(json)) true
+      else {
+        vl order = _compareNumbers(json, number) * side
+        if (order > 0 || order == 0 && !isExclusive) true
+        else fail("${_short(json)} is too ${if (side < 0) "large" else "small"}, it has to be ${if (isExclusive) (if (side < 0) "less than" else "more than") else if (side < 0) "at most" else "at least"} ${_short(number)}")
+      }
+    case Size(kind, least, most) => {
+      vl size = json match {
+        case Text(text) if kind == 0 => text.size
+        case List(items) if kind == 1 => items.size
+        case Object(fields) if kind == 2 => fields.size
+        case _ => -1
+      }
+      if (size < 0 || size >= least && size <= most) true
+      else {
+        vl name = if (kind == 0) "character" else if (kind == 1) "element" else "key"
+        vl unit = if (size == 1) "$name is" else "${name}s are"
+        fail(if (size < least) "$size $unit too few, at least $least are needed" else "$size $unit too many, at most $most are allowed")
+      }
+    }
+    case Fits(pattern, text) => json match {
+      case Text(value) => if (pattern._isIn(value)) true else fail("${_short(json)} doesn't fit the pattern '$text'")
+      case _ => true
+    }
+    case Unique => json match {
+      case List(items) => {
+        vl repeated = _repeatedItem(items._toArray)
+        if (repeated < 0) true else {
+          _push(trail, _Step.Item(repeated))
+          fail("this element is there twice")
+          leave()
+          false
+        }
+      }
+      case _ => true
+    }
+    case Contains(node, least, most) => json match {
+      case List(items) => {
+        mt found = 0
+        for (i : 0 until items.size) {
+          vl before = depth
+          depth = 0
+          if (fits(node, _get(items._toArray, i), _room[Boolean](0))) {
+            found += 1
+            if (marks.size > 0) _set(marks, i, true)
+          }
+          depth = before
+        }
+        if (found < least) fail(if (least == 1) "none of the elements is what the list has to contain" else "$found elements are what the list has to contain, but at least $least are needed")
+        else if (found > most) fail("$found elements are of a kind of which at most $most are allowed")
+        else true
+      }
+      case _ => true
+    }
+    case Required(names) => json match {
+      case Object(fields) => {
+        mt isRight = true
+        vl keys = _Fields(fields._toArray)
+        for (i : 0 until names.size) if (keys.placeOf(names[i], i) < 0) isRight = missing(names[i], "this is missing")
+        isRight
+      }
+      case _ => true
+    }
+    case Needs(name, others) => json match {
+      case Object(fields) if _placeOf(fields._toArray, name) >= 0 => {
+        mt isRight = true
+        for (other : others) if (_placeOf(fields._toArray, other) < 0) isRight = missing(other, "this is missing, and '$name' needs it")
+        isRight
+      }
+      case _ => true
+    }
+    case Fields(named, patterns, rest) => json match {
+      case Object(fields) => {
+        mt isRight = true
+        for (i : 0 until fields.size) if (isRight || collects) {
+          vl (key, value) = _get(fields._toArray, i)
+          mt isKnown = false
+          named.get(key) match {
+            case Some(node) => {
+              isKnown = true
+              if (!inside(_Step.Key(key), node, value)) isRight = false
+            }
+            case None => ()
+          }
+          for ((pattern, node) : patterns) if (pattern._isIn(key)) {
+            isKnown = true
+            if (!inside(_Step.Key(key), node, value)) isRight = false
+          }
+          if (!isKnown && rest >= 0) {
+            isKnown = true
+            if (!other(_Step.Key(key), rest, value)) isRight = false
+          }
+          if (isKnown && marks.size > 0) _set(marks, i, true)
+        }
+        isRight
+      }
+      case _ => true
+    }
+    case Items(first, rest) => json match {
+      case List(items) => {
+        mt isRight = true
+        for (i : 0 until items.size) if (isRight || collects) {
+          vl item = _get(items._toArray, i)
+          if (i < first.size) {
+            if (!inside(_Step.Item(i), first[i], item)) isRight = false
+          }
+          else if (rest >= 0 && !other(_Step.Item(i), rest, item)) isRight = false
+          if (marks.size > 0 && (i < first.size || rest >= 0)) _set(marks, i, true)
+        }
+        isRight
+      }
+      case _ => true
+    }
+    case Names(node) => json match {
+      case Object(fields) => {
+        mt isRight = true
+        for ((key, _) : fields) if ((isRight || collects) && !inside(_Step.Key(key), node, Json.Text(key))) isRight = false
+        isRight
+      }
+      case _ => true
+    }
+    case All(several) => {
+      mt isRight = true
+      for (node : several) if ((isRight || collects) && !run(node, json, marks)) isRight = false
+      isRight
+    }
+    case AnyOf(several) => {
+      mt isRight = false
+      // All of them have to run if somebody asks what they look at.
+      for (node : several) if ((!isRight || marks.size > 0) && fits(node, json, marks)) isRight = true
+      if (isRight) true else noneOf(several, json)
+    }
+    case OneOf(several) => {
+      mt found = 0
+      for (node : several) if (found < 2 && fits(node, json, marks)) found += 1
+      if (found == 1) true else if (found == 0) noneOf(several, json) else fail("this fits more than one of the forms that exclude each other")
+    }
+    case Not(node) => if (fits(node, json, _marksLike(marks))) fail("this has a form that is not allowed") else true
+    case Choice(test, yes, no) => {
+      vl next = if (fits(test, json, marks)) yes else no
+      next < 0 || run(next, json, marks)
+    }
+    case IfKey(name, node) => json match {
+      case Object(fields) if _placeOf(fields._toArray, name) >= 0 => run(node, json, marks)
+      case _ => true
+    }
+    case Same(node) => run(node, json, marks)
+    case Dynamic(name, node) => {
+      mt found = node
+      mt i = 0
+      while (i < scopes.size) {
+        _get(anchors, _get(scopes, i)).get(name) match {
+          case Some(other) => {
+            found = other
+            i = scopes.size
+          }
+          case None => i += 1
+        }
+      }
+      run(found, json, marks)
+    }
+    case OtherFields(node) => json match {
+      case Object(fields) => {
+        mt isRight = true
+        for (i : 0 until fields.size) if (!_get(marks, i) && (isRight || collects)) {
+          vl (key, value) = _get(fields._toArray, i)
+          if (!other(_Step.Key(key), node, value)) isRight = false
+          _set(marks, i, true)
+        }
+        isRight
+      }
+      case _ => true
+    }
+    case OtherItems(node) => json match {
+      case List(items) => {
+        mt isRight = true
+        for (i : 0 until items.size) if (!_get(marks, i) && (isRight || collects)) {
+          if (!other(_Step.Item(i), node, _get(items._toArray, i))) isRight = false
+          _set(marks, i, true)
+        }
+        isRight
+      }
+      case _ => true
+    }
+    case Format(name, check) => json match {
+      case Text(text) => if (_hasFormat(text, check)) true else fail("${_short(json)} is not ${_formatName(name)}")
+      case _ => true
+    }
+  }
+
+  fn missing(name: String, reason: String): Boolean = {
+    _push(trail, _Step.Key(name))
+    fail(reason)
+    leave()
+    false
+  }
+
+  // A key or an element that has no rule of its own.
+  fn other(step: _Step, node: Int, json: Json): Boolean = _get(nodes, node)._rules.headOption match {
+    case Some(Never) => {
+      _push(trail, step)
+      fail(step match {
+        case Key(_) => "this key isn't expected here"
+        case _ => "this element isn't expected here"
+      })
+      leave()
+      false
+    }
+    case _ => inside(step, node, json)
+  }
+
+  // If only one of the forms has the right type, or the right name of a case, its errors say more.
+  fn noneOf(several: Vector[Int], json: Json): Boolean = {
+    if (collects) {
+      vl before = errors
+      vl hadOther = hasOther
+      vl place = _textOf(trail, trail.size)
+      mt likely = _room[JsonError](0)
+      mt likelyCount = 0
+      mt possible = likely
+      mt possibleCount = 0
+      for (node : several) {
+        errors = _room[JsonError](0)
+        hasOther = false
+        run(node, json, _room[Boolean](0))
+        if (errors.size > 0 && _get(errors, 0).path != place) {
+          possible = errors
+          possibleCount += 1
+          if (!hasOther) {
+            likely = errors
+            likelyCount += 1
+          }
+        }
+      }
+      errors = before
+      hasOther = hadOther
+      if (likelyCount == 1) for (error : likely) _push(errors, error)
+      else if (possibleCount == 1) for (error : possible) _push(errors, error)
+      else fail("this fits none of the ${several.size} forms that are allowed")
+    }
+    false
+  }
+}
+
+fn _marksFor(json: Json): Array[Boolean] = Array.fill(json match {
+  case List(items) => items.size
+  case Object(fields) => fields.size
+  case _ => 0
+}, false)
+
+fn _marksLike(marks: Array[Boolean]): Array[Boolean] = Array.fill(marks.size, false)
+
+fn _addMarks(from: Array[Boolean], to: Array[Boolean]): Unit =
+  if (to.size > 0) for (i : 0 until from.size) if (_get(from, i)) _set(to, i, true)
+
+// A value for a message.
+fn _short(json: Json): String = json match {
+  case List(_) | Object(_) => _kindOf(json)
+  case _ => {
+    vl text = _textFrom(json)
+    if (text.size > 40) "${text.take(37)}..." else text
+  }
+}
+
+fn _listed(values: Vector[Json]): String =
+  if (values.size == 1) _short(values[0])
+  else if (values.size == 0 || values.size > 8) "one of ${values.size} values"
+  else {
+    mt text = _short(values[0])
+    for (i : 1 until values.size) text += "${if (i == values.size - 1) " or " else ", "}${_short(values[i])}"
+    text
+  }
+
+// Building
+
+fn _noKeys[V](): Map[String, V] = Map(_newTable[String, V](0))
+fn _noItems[T](): Vector[T] = Vector(_room[T](0))
+
+// A schema with an address of its own. The places in it are JSON Pointers.
+class _SchemaScope(vl uri: String, vl root: Json, vl vocabulary: Int, vl shown: String) {
+  mt named: Map[String, String] = _noKeys[String]()
+  mt dynamic: Map[String, String] = _noKeys[String]()
+}
+
+record _Work2(_scope: Int, _pointer: String, _json: Json, _node: Int)
+
+// The groups of keywords, for schemas that choose them.
+fn _allKeywords(): Int = 7
+
+class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Boolean) {
+  mt nodes: Array[_Rules] = _room[_Rules](16)
+  mt reason: String = ""
+  mt place: String = ""
+  private mt scopes: Array[_SchemaScope] = _room[_SchemaScope](4)
+  private mt places: Map[String, Int] = _noKeys[Int]()
+  private mt known: Map[String, Int] = _noKeys[Int]()
+  private mt waiting: Array[_Work2] = _room[_Work2](16)
+
+  fn fail(scope: Int, pointer: String, message: String): Unit = if (reason.isEmpty) {
+    reason = message
+    mt path = _get(scopes, scope).shown
+    for (part : _pointerParts(pointer).getOrElse(_room[String](0))) path = if (_indexIn(part) >= 0) "$path[$part]" else _json_join(path, part)
+    place = path
+  }
+
+  fn build(json: Json): Int = {
+    vl scope = addScope("", json, None, "")
+    vl root = nodeAt(scope, "", json)
+    finish()
+    root
+  }
+
+  // Nodes are made one after another, because schemas can refer to each other in a circle.
+  fn finish(): Unit = {
+    mt goesOn = true
+    while (goesOn) {
+      while (waiting.size > 0 && reason.isEmpty) {
+        vl work = _take(waiting, waiting.size - 1)
+        _resize(waiting, waiting.size - 1)
+        // This can make nodes, so it comes before the list of them is touched.
+        vl rules = rulesOf(work._scope, work._pointer, work._json)
+        _set(nodes, work._node, rules)
+      }
+      // The anchors for '$dynamicRef' need nodes too, and these can lead to other schemas.
+      if (reason.isEmpty) for (i : 0 until scopes.size) for ((_, pointer) : _get(scopes, i).dynamic) {
+        nodeAt(i, pointer, _pointedAt(_get(scopes, i).root, pointer))
+      }
+      goesOn = waiting.size > 0 && reason.isEmpty
+    }
+  }
+
+  fn anchors: Vector[Map[String, Int]] = {
+    mt result = _room[Map[String, Int]](scopes.size)
+    for (i : 0 until scopes.size) {
+      mt own = _noKeys[Int]()
+      for ((name, pointer) : _get(scopes, i).dynamic) own = own.updated(name, nodeAt(i, pointer, Json.Null))
+      _push(result, own)
+    }
+    Vector(result)
+  }
+
+  // Which keywords count. A schema for schemas can leave out some of them.
+  fn vocabularyOf(json: Json, around: Int+, scope: Int): Int = _takeText(_keyOf(json, "\$schema")) match {
+    case None => around.getOrElse(_allKeywords() | (if (hasFormats) 8 else 0))
+    case Some(text) => {
+      vl uri = _withoutFragment(text)
+      if (uri == "https://json-schema.org/draft/2020-12/schema") _allKeywords() | (if (hasFormats) 8 else 0)
+      else schemas.get(uri) match {
+        case Some(own) => _keyOf(own, "\$vocabulary") match {
+          case Object(fields) => {
+            mt result = 0
+            for ((name, isNeeded) : fields) {
+              vl short = if (name.startsWith("https://json-schema.org/draft/2020-12/vocab/")) name.drop(44) else ""
+              short match {
+                case "applicator" => result = result | 1
+                case "unevaluated" => result = result | 2
+                case "validation" => result = result | 4
+                case "format-assertion" => result = result | 8
+                case "core" | "meta-data" | "format-annotation" | "content" => ()
+                case _ => if (isNeeded == Json.Bool(true)) fail(scope, "", "the keywords of '$name' aren't supported")
+              }
+            }
+            result | (if (hasFormats) 8 else 0)
+          }
+          case _ => _allKeywords() | (if (hasFormats) 8 else 0)
+        }
+        case None => {
+          fail(scope, "/\$schema", "'$text' isn't supported, only draft 2020-12")
+          0
+        }
+      }
+    }
+  }
+
+  // Adds a schema with an address, and everything in it that has a name.
+  fn addScope(uri: String, json: Json, around: Int+, shown: String): Int = {
+    vl index = scopes.size
+    vl own = _takeText(_keyOf(json, "\$id")) match {
+      case Some(id) => _addressIn(uri, _withoutFragment(id))
+      case None => uri
+    }
+    // The first one is only there for messages about '$schema'.
+    _push(scopes, _SchemaScope(own, json, 0, shown))
+    vl vocabulary = vocabularyOf(json, around, index)
+    _set(scopes, index, _SchemaScope(own, json, vocabulary, shown))
+    places = places.updated(uri, index).updated(own, index)
+    addNames(index, "", json)
+    index
+  }
+
+  fn addNames(scope: Int, pointer: String, json: Json): Unit = json match {
+    case Object(fields) => {
+      vl own = _get(scopes, scope)
+      vl id = _takeText(_keyOf(json, "\$id"))
+      if (pointer.nonEmpty && id.nonEmpty) {
+        vl uri = _addressIn(own.uri, _withoutFragment(id.getOrElse("")))
+        if (places.get(uri).isEmpty) {
+          addScope(own.uri, json, Some(own.vocabulary), "${own.shown}${if (own.shown.isEmpty) "" else " "}$uri")
+          // The address around it still belongs to the schema around it.
+          places = places.updated(own.uri, scope)
+        }
+      }
+      else for ((key, value) : fields) {
+        vl inner = "$pointer/${_pointerPart(key)}"
+        key match {
+          case "\$anchor" => _takeText(value) match {
+            case Some(name) => own.named = own.named.updated(name, pointer)
+            case None => ()
+          }
+          case "\$dynamicAnchor" => _takeText(value) match {
+            case Some(name) => {
+              own.named = own.named.updated(name, pointer)
+              own.dynamic = own.dynamic.updated(name, pointer)
+            }
+            case None => ()
+          }
+          case "\$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" | "dependencies" => value match {
+            case Object(inside) => for ((name, one) : inside) addNames(scope, "$inner/${_pointerPart(name)}", one)
+            case _ => ()
+          }
+          case "allOf" | "anyOf" | "oneOf" | "prefixItems" => value match {
+            case List(items) => for (i : 0 until items.size) addNames(scope, "$inner/$i", items[i])
+            case _ => ()
+          }
+          case "items" | "contains" | "additionalProperties" | "propertyNames" | "unevaluatedItems" | "unevaluatedProperties" | "if" | "then" | "else" | "not" | "contentSchema" =>
+            addNames(scope, inner, value)
+          case _ => ()
+        }
+      }
+    }
+    case _ => ()
+  }
+
+  // The node for a place, which can still wait for its rules.
+  fn nodeAt(scope: Int, pointer: String, json: Json): Int = {
+    vl inner = if (pointer.isEmpty) scope else scopeAt(scope, pointer, json)
+    if (inner != scope) nodeAt(inner, "", json)
+    else {
+      vl name = "$scope#$pointer"
+      known.get(name) match {
+        case Some(node) => node
+        case None => {
+          vl node = nodes.size
+          _push(nodes, _Rules(_noItems[_Rule](), scope, false))
+          known = known.updated(name, node)
+          _push(waiting, _Work2(scope, pointer, json, node))
+          node
+        }
+      }
+    }
+  }
+
+  // The scope of a place, which is a new one if it has an address.
+  fn scopeAt(scope: Int, pointer: String, json: Json): Int = _takeText(_keyOf(json, "\$id")) match {
+    case Some(id) => {
+      vl uri = _addressIn(_get(scopes, scope).uri, _withoutFragment(id))
+      if (places.get(uri).isEmpty) addNames(scope, pointer, json)
+      places.get(uri).getOrElse(scope)
+    }
+    case None => scope
+  }
+
+  fn nodesAt(scope: Int, pointer: String, json: Json): Vector[Int] = json match {
+    case List(items) => {
+      if (items.size == 0) fail(scope, pointer, "at least one schema is needed here")
+      items.zipWithIndex.map((item, i) => nodeAt(scope, "$pointer/$i", item))
+    }
+    case _ => {
+      fail(scope, pointer, "expected a list of schemas, found ${_kindOf(json)}")
+      _noItems[Int]()
+    }
+  }
+
+  fn fieldsAt(scope: Int, pointer: String, json: Json): Vector[(String, Json)] = json match {
+    case Object(fields) => fields
+    case _ => {
+      if (!json._isMissing) fail(scope, pointer, "expected an object, found ${_kindOf(json)}")
+      _noItems[(String, Json)]()
+    }
+  }
+
+  fn sizeAt(scope: Int, pointer: String, json: Json): Int = {
+    if (!_isWholeNumber(json) || _compareNumbers(json, Json.Whole(0L)) < 0) {
+      fail(scope, pointer, "expected a whole number that is not negative, found ${_short(json)}")
+      0
+    }
+    else if (_compareNumbers(json, Json.Whole(2147483647L)) >= 0) 2147483647
+    else _text_to_decimal(_numberText(json)).toInt
+  }
+
+  fn numberAt(scope: Int, pointer: String, json: Json): Json = {
+    if (!_isNumber(json)) fail(scope, pointer, "expected a number, found ${_kindOf(json)}")
+    json
+  }
+
+  fn textAt(scope: Int, pointer: String, json: Json): String = _takeText(json) match {
+    case Some(text) => text
+    case None => {
+      fail(scope, pointer, "expected a text, found ${_kindOf(json)}")
+      ""
+    }
+  }
+
+  fn namesAt(scope: Int, pointer: String, json: Json): Vector[String] = json match {
+    case List(items) => items.zipWithIndex.map((item, i) => textAt(scope, "$pointer/$i", item))
+    case _ => {
+      fail(scope, pointer, "expected a list of texts, found ${_kindOf(json)}")
+      _noItems[String]()
+    }
+  }
+
+  fn patternAt(scope: Int, pointer: String, text: String): _Pattern = _patternOf(text, true) match {
+    case Ok(pattern) => pattern
+    case Err(problem) => {
+      fail(scope, pointer, "the pattern '$text' is wrong: $problem")
+      _Pattern(Vector(_only(0)))
+    }
+  }
+
+  fn rulesOf(scope: Int, pointer: String, json: Json): _Rules = json match {
+    case Bool(value) => _Rules(if (value) _noItems[_Rule]() else Vector(_only(_Rule.Never)), scope, false)
+    case Object(_) => {
+      vl rules = MtVector(_room[_Rule](4))
+      vl vocabulary = _get(scopes, scope).vocabulary
+      addReferences(scope, pointer, json, rules)
+      if ((vocabulary & 4) != 0) addLimits(scope, pointer, json, rules)
+      if ((vocabulary & 8) != 0) _keyOf(json, "format") match {
+        case Text(name) => _formatOf(name) match {
+          case Some(check) => rules.add(_Rule.Format(name, check))
+          case None => ()
+        }
+        case _ => ()
+      }
+      if ((vocabulary & 1) != 0) addParts(scope, pointer, json, rules)
+      mt looksBack = false
+      if ((vocabulary & 2) != 0) for (name : "unevaluatedProperties unevaluatedItems".split(" ")) {
+        vl value = _keyOf(json, name)
+        if (!value._isMissing) {
+          vl node = nodeAt(scope, "$pointer/$name", value)
+          rules.add(if (name == "unevaluatedItems") _Rule.OtherItems(node) else _Rule.OtherFields(node))
+          looksBack = true
+        }
+      }
+      _Rules(rules.toVector, scope, looksBack)
+    }
+    case _ => {
+      fail(scope, pointer, "expected a schema, which is an object, true or false, but found ${_kindOf(json)}")
+      _Rules(_noItems[_Rule](), scope, false)
+    }
+  }
+
+  fn addReferences(scope: Int, pointer: String, json: Json, rules: MtVector[_Rule]): Unit = {
+    vl plain = _keyOf(json, "\$ref")
+    if (!plain._isMissing) rules.add(_Rule.Same(target(scope, "$pointer/\$ref", textAt(scope, "$pointer/\$ref", plain))))
+    vl dynamic = _keyOf(json, "\$dynamicRef")
+    if (!dynamic._isMissing) {
+      vl text = textAt(scope, "$pointer/\$dynamicRef", dynamic)
+      vl node = target(scope, "$pointer/\$dynamicRef", text)
+      vl name = _fragmentOf(text)
+      // It is only dynamic if the first place that it leads to says so.
+      vl isDynamic = reason.isEmpty && name.nonEmpty && !name.startsWith("/") && _get(scopes, _get(nodes, node)._scope).dynamic.get(name).nonEmpty
+      rules.add(if (isDynamic) _Rule.Dynamic(name, node) else _Rule.Same(node))
+    }
+  }
+
+  // The node that a reference leads to.
+  fn target(scope: Int, pointer: String, text: String): Int = {
+    vl address = _withoutFragment(text)
+    vl fragment = _fragmentOf(text)
+    vl uri = if (address.isEmpty) _get(scopes, scope).uri else _addressIn(_get(scopes, scope).uri, address)
+    vl found = if (address.isEmpty) Some(scope) else places.get(uri) match {
+      case Some(one) => Some(one)
+      case None => load(uri)
+    }
+    found match {
+      case None => {
+        fail(scope, pointer, "there is no schema with the address '$uri'. Add it to 'schemas'")
+        0
+      }
+      case Some(start) =>
+        if (fragment.isEmpty || fragment.startsWith("/")) walk(start, fragment, scope, pointer, text)
+        else _get(scopes, start).named.get(fragment) match {
+          case Some(inner) => nodeAt(start, inner, _pointedAt(_get(scopes, start).root, inner))
+          case None => {
+            fail(scope, pointer, "'$text' leads to nothing")
+            0
+          }
+        }
+    }
+  }
+
+  fn load(uri: String): Int+ = {
+    vl json = schemas.get(uri) match {
+      case Some(own) => Some(own)
+      case None => _metaSchema(uri)
+    }
+    json.map(one => addScope(uri, one, None, uri))
+  }
+
+  // Follows a pointer, which can lead into a schema with an address of its own.
+  fn walk(start: Int, fragment: String, scope: Int, pointer: String, text: String): Int = {
+    mt here = start
+    mt inner = ""
+    mt value = _get(scopes, start).root
+    _pointerParts(fragment) match {
+      case Some(parts) => for (part : parts) if (!value._isMissing) {
+        value = _pointedAt(value, "/${_pointerPart(part)}")
+        inner = "$inner/${_pointerPart(part)}"
+        vl next = if (value._isMissing) here else scopeAt(here, inner, value)
+        if (next != here) {
+          here = next
+          inner = ""
+        }
+      }
+      case None => value = Json.Missing("")
+    }
+    if (value._isMissing) {
+      fail(scope, pointer, "'$text' leads to nothing")
+      0
+    }
+    else nodeAt(here, inner, value)
+  }
+
+  fn addLimits(scope: Int, pointer: String, json: Json, rules: MtVector[_Rule]): Unit = {
+    vl hasMost = Array.fill(3, 2147483647)
+    vl hasLeast = Array.fill(3, 0)
+    for ((key, value) : fieldsAt(scope, pointer, json)) {
+      vl own = "$pointer/${_pointerPart(key)}"
+      key match {
+        case "type" => rules.add(typesAt(scope, own, value))
+        case "enum" => value match {
+          case List(values) => rules.add(_Rule.Among(values))
+          case _ => fail(scope, own, "expected a list of values, found ${_kindOf(value)}")
+        }
+        case "const" => rules.add(_Rule.Only(value))
+        case "multipleOf" => {
+          if (_compareNumbers(numberAt(scope, own, value), Json.Whole(0L)) <= 0) fail(scope, own, "expected a number above 0")
+          rules.add(_Rule.MultipleOf(value))
+        }
+        case "maximum" => rules.add(_Rule.Limit(-1, numberAt(scope, own, value), false))
+        case "exclusiveMaximum" => rules.add(_Rule.Limit(-1, numberAt(scope, own, value), true))
+        case "minimum" => rules.add(_Rule.Limit(1, numberAt(scope, own, value), false))
+        case "exclusiveMinimum" => rules.add(_Rule.Limit(1, numberAt(scope, own, value), true))
+        case "maxLength" => _set(hasMost, 0, sizeAt(scope, own, value))
+        case "minLength" => _set(hasLeast, 0, sizeAt(scope, own, value))
+        case "maxItems" => _set(hasMost, 1, sizeAt(scope, own, value))
+        case "minItems" => _set(hasLeast, 1, sizeAt(scope, own, value))
+        case "maxProperties" => _set(hasMost, 2, sizeAt(scope, own, value))
+        case "minProperties" => _set(hasLeast, 2, sizeAt(scope, own, value))
+        case "pattern" => {
+          vl text = textAt(scope, own, value)
+          rules.add(_Rule.Fits(patternAt(scope, own, text), text))
+        }
+        case "uniqueItems" => value match {
+          case Bool(isUnique) => if (isUnique) rules.add(_Rule.Unique)
+          case _ => fail(scope, own, "expected true or false, found ${_kindOf(value)}")
+        }
+        case "required" => rules.add(_Rule.Required(namesAt(scope, own, value)))
+        case "dependentRequired" => for ((name, others) : fieldsAt(scope, own, value)) rules.add(_Rule.Needs(name, namesAt(scope, "$own/${_pointerPart(name)}", others)))
+        case _ => ()
+      }
+    }
+    for (kind : 0 until 3) if (_get(hasLeast, kind) > 0 || _get(hasMost, kind) < 2147483647) rules.add(_Rule.Size(kind, _get(hasLeast, kind), _get(hasMost, kind)))
+  }
+
+  fn typesAt(scope: Int, pointer: String, json: Json): _Rule = {
+    vl names = json match {
+      case Text(name) => Vector(_only(name))
+      case _ => namesAt(scope, pointer, json)
+    }
+    mt mask = 0
+    mt shown = _room[String](names.size)
+    for (name : names) {
+      vl (bit, text) = name match {
+        case "null" => (1, "null")
+        case "boolean" => (2, "true or false")
+        case "number" => (4, "a number")
+        case "integer" => (8, "a whole number")
+        case "string" => (16, "a text")
+        case "array" => (32, "a list")
+        case "object" => (64, "an object")
+        case _ => (0, "")
+      }
+      if (bit == 0) fail(scope, pointer, "there is no type '$name', only null, boolean, number, integer, string, array and object")
+      mask = mask | bit
+      _push(shown, text)
+    }
+    mt expected = if (shown.size > 0) _get(shown, 0) else "nothing"
+    for (i : 1 until shown.size) expected += "${if (i == shown.size - 1) " or " else ", "}${_get(shown, i)}"
+    _Rule.Types(mask, expected)
+  }
+
+  fn addParts(scope: Int, pointer: String, json: Json, rules: MtVector[_Rule]): Unit = {
+    fn one(name: String): Int = {
+      vl value = _keyOf(json, name)
+      if (value._isMissing) -1 else nodeAt(scope, "$pointer/$name", value)
+    }
+    vl properties = _keyOf(json, "properties")
+    vl patterns = _keyOf(json, "patternProperties")
+    vl rest = one("additionalProperties")
+    if (rest >= 0 || !properties._isMissing || !patterns._isMissing) {
+      mt named = _noKeys[Int]()
+      for ((name, value) : fieldsAt(scope, "$pointer/properties", properties)) named = named.updated(name, nodeAt(scope, "$pointer/properties/${_pointerPart(name)}", value))
+      vl fitting = fieldsAt(scope, "$pointer/patternProperties", patterns).map((text, value) => {
+        vl own = "$pointer/patternProperties/${_pointerPart(text)}"
+        (patternAt(scope, own, text), nodeAt(scope, own, value))
+      })
+      rules.add(_Rule.Fields(named, fitting, rest))
+    }
+    vl first = _keyOf(json, "prefixItems")
+    vl items = one("items")
+    if (items >= 0 || !first._isMissing) rules.add(_Rule.Items(if (first._isMissing) _noItems[Int]() else nodesAt(scope, "$pointer/prefixItems", first), items))
+    vl contains = one("contains")
+    if (contains >= 0) {
+      // These two belong to the keywords for limits.
+      vl hasLimits = (_get(scopes, scope).vocabulary & 4) != 0
+      vl least = _keyOf(json, "minContains")
+      vl most = _keyOf(json, "maxContains")
+      rules.add(_Rule.Contains(
+        contains,
+        if (least._isMissing || !hasLimits) 1 else sizeAt(scope, "$pointer/minContains", least),
+        if (most._isMissing || !hasLimits) 2147483647 else sizeAt(scope, "$pointer/maxContains", most)
+      ))
+    }
+    vl names = one("propertyNames")
+    if (names >= 0) rules.add(_Rule.Names(names))
+    for (name : "allOf anyOf oneOf".split(" ")) {
+      vl value = _keyOf(json, name)
+      if (!value._isMissing) {
+        vl several = nodesAt(scope, "$pointer/$name", value)
+        rules.add(if (name == "allOf") _Rule.All(several) else if (name == "anyOf") _Rule.AnyOf(several) else _Rule.OneOf(several))
+      }
+    }
+    vl not = one("not")
+    if (not >= 0) rules.add(_Rule.Not(not))
+    vl test = one("if")
+    vl yes = one("then")
+    vl no = one("else")
+    if (test >= 0) rules.add(_Rule.Choice(test, yes, no))
+    for ((name, value) : fieldsAt(scope, "$pointer/dependentSchemas", _keyOf(json, "dependentSchemas")))
+      rules.add(_Rule.IfKey(name, nodeAt(scope, "$pointer/dependentSchemas/${_pointerPart(name)}", value)))
+    // The older form of both, which many schemas still have.
+    for ((name, value) : fieldsAt(scope, "$pointer/dependencies", _keyOf(json, "dependencies"))) {
+      vl own = "$pointer/dependencies/${_pointerPart(name)}"
+      value match {
+        case List(_) => rules.add(_Rule.Needs(name, namesAt(scope, own, value)))
+        case _ => rules.add(_Rule.IfKey(name, nodeAt(scope, own, value)))
+      }
+    }
+  }
+}
+
+fn _metaSchema(uri: String): Json+ =
+  if (!uri.startsWith("https://json-schema.org/draft/2020-12/")) None
+  else {
+    mt found: Json+ = None
+    mt i = 0
+    mt goesOn = true
+    while (goesOn) {
+      vl text = _json_meta_schema(i)
+      if (text.isEmpty) goesOn = false
+      else {
+        vl json = Json.parse(text).getOrElse(Json.Null)
+        if (_keyOf(json, "\$id") == Json.Text(uri)) {
+          found = Some(json)
+          goesOn = false
+        }
+      }
+      i += 1
+    }
+    found
+  }
+
+// Addresses, RFC 3986
+
+fn _withoutFragment(uri: String): String = uri.indexOf("#") match {
+  case Some(place) => uri.take(place)
+  case None => uri
+}
+
+// What comes after '#', with the characters that '%' stands for.
+fn _fragmentOf(uri: String): String = uri.indexOf("#") match {
+  case Some(place) => _decoded(uri.drop(place + 1))
+  case None => ""
+}
+
+fn _decoded(text: String): String = if (!text.contains("%")) text else {
+  vl bytes = text.toBytes
+  mt result = _room[Byte](bytes.size)
+  mt i = 0
+  while (i < bytes.size) {
+    vl value = if (bytes[i].toInt == 37 && i + 2 < bytes.size) _hexDigit(bytes[i + 1].toInt) * 16 + _hexDigit(bytes[i + 2].toInt) else -1
+    if (value >= 0) {
+      _push(result, value.toByte)
+      i += 3
+    } else {
+      _push(result, bytes[i])
+      i += 1
+    }
+  }
+  Vector(result).toText.getOrElse(text)
+}
+
+// Below -100 if it is none.
+fn _hexDigit(c: Int): Int =
+  if (c >= 48 && c <= 57) c - 48 else if ((c | 32) >= 97 && (c | 32) <= 102) (c | 32) - 87 else -1000
+
+// The size of the scheme with its colon, or 0.
+fn _schemeSize(uri: String): Int = uri.indexOf(":") match {
+  case Some(place) => {
+    vl name = uri.take(place)
+    if (place > 0 && name[0].isLetter && _charactersOf(name).forall(c => c.isLetter || c.isDigit || c == '+' || c == '-' || c == '.')) place + 1 else 0
+  }
+  case None => 0
+}
+
+// An address as it is meant inside a schema with another address.
+fn _addressIn(base: String, uri: String): String =
+  if (uri.isEmpty) base
+  else if (_schemeSize(uri) > 0) uri
+  else {
+    vl scheme = _schemeSize(base)
+    vl rest = base.drop(scheme)
+    vl host = if (rest.startsWith("//")) 2 + rest.drop(2).indexOf("/").getOrElse(rest.size - 2) else 0
+    if (uri.startsWith("//")) "${base.take(scheme)}$uri"
+    else {
+      vl start = base.take(scheme + host)
+      vl path = rest.drop(host).split("?")[0]
+      if (uri.startsWith("?")) "$start$path$uri"
+      else if (uri.startsWith("/")) "$start${_shortened(uri)}"
+      else {
+        vl parts = path.split("/")
+        vl folder = if (parts.size < 2) (if (host > 0) "/" else "") else path.take(path.size - parts.last.size)
+        "$start${_shortened("$folder$uri")}"
+      }
+    }
+  }
+
+// Without '.' and '..'.
+fn _shortened(path: String): String = if (!path.contains("./") && !path.endsWith("/.") && !path.endsWith("..")) path else {
+  mt kept = _room[String](8)
+  vl parts = path.split("/")
+  for (i : 0 until parts.size) {
+    vl part = parts[i]
+    vl isLast = i == parts.size - 1
+    if (part == "..") {
+      if (kept.size > 1 || kept.size == 1 && _get(kept, 0).nonEmpty) {
+        vl last = _take(kept, kept.size - 1)
+        _resize(kept, kept.size - 1)
+      }
+      if (isLast) _push(kept, "")
+    }
+    else if (part == ".") (if (isLast) _push(kept, ""))
+    else _push(kept, part)
+  }
+  mt result = ""
+  for (i : 0 until kept.size) result += "${if (i > 0) "/" else ""}${_get(kept, i)}"
+  result
+}
+
+fn _json_meta_schema(index: Int): String = _native

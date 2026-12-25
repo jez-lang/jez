@@ -1,0 +1,479 @@
+// The package 'jez.json': places in a 'Json', and changes to them.
+//
+// The compiler turns 'json.user.tags[0]' into calls of '_keyOf' and '_itemOf', and
+// a path such as '_.user.tags[0]' into a 'JsonPath'. See 'JsonSteps.scala'.
+
+enum _Step {
+  case Key(name: String)
+  case Item(index: Int)
+  case Each
+  case Where(test: Json => Boolean)
+  // Gets the positions of all elements, and gives those of the slice.
+  case Part(choose: Vector[Int] => Vector[Int])
+}
+
+record JsonPath(_steps: Array[_Step]) {
+  fn _shown: String = _textOf(_steps, _steps.size)
+}
+
+fn _stepKey(name: String): _Step = _Step.Key(name)
+fn _stepItem(index: Int): _Step = _Step.Item(index)
+fn _stepEach(): _Step = _Step.Each
+fn _stepWhere[T](test: T => Boolean): _Step = _Step.Where(json => _fromJson[T](json, false) match {
+  case Ok(value) => test(value)
+  case Err(_)    => false
+})
+fn _stepPart(choose: Vector[Int] => Vector[Int]): _Step = _Step.Part(choose)
+fn _shownPath(path: JsonPath): String = path._shown
+fn _pathOf(steps: Array[_Step]): JsonPath = JsonPath(steps)
+
+// The first steps as a text, such as 'orders[2].price'.
+fn _textOf(steps: Array[_Step], count: Int): String = {
+  mt text = ""
+  for (i : 0 until count) text = _get(steps, i) match {
+    case Key(name)   => _json_join(text, name)
+    case Item(index) => "$text[$index]"
+    case Each        => if (text.isEmpty) "each" else "$text.each"
+    case Where(_)    => if (text.isEmpty) "where(...)" else "$text.where(...)"
+    case Part(_)     => "$text[:]"
+  }
+  text
+}
+
+fn _joined(path: String, rest: String): String =
+  if (path.isEmpty) rest else if (rest.isEmpty || rest.startsWith("[")) "$path$rest" else "$path.$rest"
+
+// What it is, for a message.
+fn _kindOf(json: Json): String = json match {
+  case Null                             => "null"
+  case Bool(_)                          => "true or false"
+  case Whole(_) | Decimal(_) | Number(_) => "a number"
+  case Text(_)                          => "a text"
+  case List(_)                          => "a list"
+  case Object(_)                        => "an object"
+  case Missing(_)                       => "missing"
+}
+
+// Reaching in
+
+fn _placeOf(fields: Array[(String, Json)], name: String): Int = {
+  mt i = 0
+  while (i < fields.size && _get(fields, i)[0] != name) i += 1
+  if (i < fields.size) i else -1
+}
+
+fn _keyOf(json: Json, name: String): Json = json match {
+  case Object(fields) => {
+    vl place = _placeOf(fields._toArray, name)
+    if (place < 0) Json.Missing("") else _get(fields._toArray, place)[1]
+  }
+  case _ => Json.Missing("")
+}
+
+fn _itemOf(json: Json, index: Int): Json = json match {
+  case List(items) => if (index >= 0 && index < items.size) _get(items._toArray, index) else Json.Missing("")
+  case _ => Json.Missing("")
+}
+
+// What the steps found, or else the first place that is missing.
+fn _reached(root: Json, found: Json, path: () => JsonPath): Json = found match {
+  case Missing(_) => root match {
+    case Missing(_) => root
+    case _ => {
+      vl steps = path()._steps
+      mt place = root
+      mt count = 0
+      while (count < steps.size && !place._isMissing) {
+        place = _get(steps, count) match {
+          case Key(name)   => _keyOf(place, name)
+          case Item(index) => _itemOf(place, index)
+          case _           => place
+        }
+        count += 1
+      }
+      Json.Missing(_textOf(steps, count))
+    }
+  }
+  case _ => found
+}
+
+// The several places that 'each', 'where' and a slice stand for.
+record JsonPlaces(_root: Json, _path: JsonPath) {
+  fn each: JsonPlaces = _continued(this, JsonPath(_only(_Step.Each)))
+  fn where[T: _Readable](test: T => Boolean): JsonPlaces = _continued(this, JsonPath(_only(_stepWhere[T](test))))
+
+  // The values that are there.
+  fn toVector: Vector[Json] = {
+    vl walk = _Walk(_path._steps, -1)
+    walk.go(_root, 0)
+    mt result = _room[Json](walk.found.size)
+    for (json : walk.found) if (!json._isMissing) _push(result, json)
+    Vector(result)
+  }
+
+  // All values as another type, or the first one that is missing or doesn't fit.
+  fn as[T: _Readable](strict: Boolean = false): Result[Vector[T], JsonError] = {
+    vl walk = _Walk(_path._steps, -1)
+    walk.go(_root, 0)
+    mt result = _room[T](walk.found.size)
+    mt problem: JsonError+ = None
+    mt i = 0
+    while (i < walk.found.size && problem.isEmpty) {
+      vl json = _get(walk.found, i)
+      vl value = if (i == walk.wrong) Err(JsonError("expected a list, found ${_kindOf(walk.wrongValue)}", "", 0, 0)) else _asAt[T](json, strict, () => "")
+      value match {
+        case Ok(found) => _push(result, found)
+        case Err(error) => {
+          vl again = _Walk(_path._steps, i)
+          again.go(_root, 0)
+          problem = Some(JsonError(error.reason, _joined(again.place, if (json._isMissing) "" else error.path), 0, 0))
+        }
+      }
+      i += 1
+    }
+    problem match {
+      case Some(error) => Err(error)
+      case None        => Ok(Vector(result))
+    }
+  }
+
+  fn _writeTo(): Unit = Json.List(toVector)._writeTo()
+}
+
+fn _placesOf(root: Json, path: JsonPath): JsonPlaces = JsonPlaces(root, path)
+fn _continued(places: JsonPlaces, path: JsonPath): JsonPlaces = {
+  mt steps = _copy(places._path._steps)
+  for (step : path._steps) _push(steps, step)
+  JsonPlaces(places._root, JsonPath(steps))
+}
+
+class _Walk(steps: Array[_Step], wanted: Int) {
+  mt found: Array[Json] = _room[Json](4)
+  mt trail: Array[_Step] = _room[_Step](4)
+  mt place: String = ""
+  mt wrong: Int = -1
+  mt wrongValue: Json = Json.Null
+
+  fn add(json: Json): Unit = {
+    if (found.size == wanted) place = _textOf(trail, trail.size)
+    _push(found, json)
+  }
+
+  fn into(step: _Step, json: Json, at: Int): Unit = {
+    _push(trail, step)
+    if (json._isMissing) add(json) else go(json, at + 1)
+    vl last = _take(trail, trail.size - 1)
+    _resize(trail, trail.size - 1)
+  }
+
+  fn go(json: Json, at: Int): Unit =
+    if (at == steps.size) add(json)
+    else _get(steps, at) match {
+      case Key(name)    => into(_Step.Key(name), _keyOf(json, name), at)
+      case Item(index)  => into(_Step.Item(index), _itemOf(json, index), at)
+      case Each         => several(json, at, _ => true)
+      case Where(test)  => several(json, at, test)
+      case Part(choose) => json match {
+        case List(items) => for (i : choose((0 until items.size).toVector)) into(_Step.Item(i), _get(items._toArray, i), at)
+        case _           => fail(json)
+      }
+    }
+
+  fn several(json: Json, at: Int, test: Json => Boolean): Unit = json match {
+    case List(items) => for (i : 0 until items.size) {
+      vl item = _get(items._toArray, i)
+      if (test(item)) into(_Step.Item(i), item, at)
+    }
+    case Object(fields) => for (i : 0 until fields.size) {
+      vl (name, value) = _get(fields._toArray, i)
+      if (test(value)) into(_Step.Key(name), value, at)
+    }
+    case _ => fail(json)
+  }
+
+  fn fail(json: Json): Unit = {
+    if (wrong < 0) {
+      wrong = found.size
+      wrongValue = json
+    }
+    add(Json.Missing(""))
+  }
+}
+
+fn _allNamed(json: Json, name: String, found: MtVector[Json]): Unit = json match {
+  case List(items) => for (item : items) _allNamed(item, name, found)
+  case Object(fields) => for ((key, value) : fields) {
+    if (key == name) found.add(value)
+    _allNamed(value, name, found)
+  }
+  case _ => ()
+}
+
+// Changing
+
+enum _Work {
+  // 'creates' says whether objects on the way are made if they are missing.
+  case Put(make: Json => Json, creates: Boolean)
+  case Drop
+  case Insert(value: Json)
+}
+
+fn _change(json: Json, path: JsonPath, work: _Work): Json = _changed(json, path._steps, 0, work)
+
+fn _cannot(steps: Array[_Step], count: Int, reason: String): Unit = {
+  vl place = _textOf(steps, count)
+  _stop(if (place.isEmpty) "this Json $reason" else "'$place' $reason")
+}
+
+// Each list and object on the way is taken out of its place and put back, so that
+// nothing else refers to it. Then it can be changed without a copy.
+fn _changed(json: Json, steps: Array[_Step], at: Int, work: _Work): Json =
+  if (at == steps.size) work match {
+    case Put(make, _) => make(json)
+    case _ => {
+      _stop("a path to a key or an element is needed here")
+      json
+    }
+  }
+  else _get(steps, at) match {
+    case Key(name)    => _changedKey(json, steps, at, work, name)
+    case Item(index)  => _changedItem(json, steps, at, work, index)
+    case Each         => _changedAll(json, steps, at, work, _ => true)
+    case Where(test)  => _changedAll(json, steps, at, work, test)
+    case Part(choose) => json match {
+      case List(items) => {
+        vl chosen = choose((0 until items.size).toVector)
+        vl marks = Array.fill(items.size, false)
+        for (i : chosen) _set(marks, i, true)
+        Json.List(Vector(_changedItems(_owned(items._toArray), steps, at, work, (i, _) => _get(marks, i))))
+      }
+      case _ => json
+    }
+  }
+
+fn _isLast(steps: Array[_Step], at: Int): Boolean = at == steps.size - 1
+
+fn _isInsert(work: _Work): Boolean = work match {
+  case Insert(_) => true
+  case _         => false
+}
+
+fn _changedKey(json: Json, steps: Array[_Step], at: Int, work: _Work, name: String): Json = {
+  vl creates = work match {
+    case Put(_, makes) => makes
+    case _             => false
+  }
+  json match {
+    case Object(fields) => {
+      mt items = _owned(fields._toArray)
+      vl place = _placeOf(items, name)
+      if (place >= 0) work match {
+        case Drop if _isLast(steps, at) => _removeAt(items, place)
+        case Insert(_) if _isLast(steps, at) => _cannot(steps, at + 1, "is a key, but 'insert' needs the index of an element")
+        case _ => {
+          vl (key, value) = _take(items, place)
+          _put(items, place, (key, _changed(value, steps, at + 1, work)))
+        }
+      }
+      else if (creates) _push(items, (name, _changed(Json.Missing(""), steps, at + 1, work)))
+      else if (_isInsert(work)) _cannot(steps, at + 1, "is missing, so nothing can be inserted")
+      Json.Object(Vector(items))
+    }
+    case Null | Missing(_) if creates => Json.Object(Vector(_only((name, _changed(Json.Missing(""), steps, at + 1, work)))))
+    case _ => {
+      if (creates || _isInsert(work)) _cannot(steps, at, "is ${_kindOf(json)}, so it has no key '$name'")
+      json
+    }
+  }
+}
+
+fn _changedItem(json: Json, steps: Array[_Step], at: Int, work: _Work, index: Int): Json = {
+  vl isNeeded = work match {
+    case Put(_, creates) => creates
+    case Insert(_)       => true
+    case Drop            => false
+  }
+  json match {
+    case List(values) => {
+      mt items = _owned(values._toArray)
+      work match {
+        case Insert(value) if _isLast(steps, at) && index >= 0 && index <= items.size => {
+          _push(items, value)
+          mt i = items.size - 1
+          while (i > index) {
+            _set(items, i, _get(items, i - 1))
+            i -= 1
+          }
+          _set(items, index, value)
+        }
+        case Drop if _isLast(steps, at) && index >= 0 && index < items.size => _removeAt(items, index)
+        case _ =>
+          if (index >= 0 && index < items.size) {
+            vl value = _take(items, index)
+            _put(items, index, _changed(value, steps, at + 1, work))
+          }
+          else if (isNeeded) _cannot(steps, at, "has ${items.size} elements, so there is no [$index]")
+      }
+      Json.List(Vector(items))
+    }
+    case _ => {
+      if (isNeeded) _cannot(steps, at, "is ${_kindOf(json)}, so it has no [$index]")
+      json
+    }
+  }
+}
+
+fn _changedAll(json: Json, steps: Array[_Step], at: Int, work: _Work, test: Json => Boolean): Json = json match {
+  case List(items) => Json.List(Vector(_changedItems(_owned(items._toArray), steps, at, work, (_, item) => test(item))))
+  case Object(fields) => {
+    vl drops = _drops(steps, at, work)
+    mt items = _owned(fields._toArray)
+    mt kept = 0
+    for (i : 0 until items.size) {
+      vl (key, value) = _take(items, i)
+      if (!test(value)) {
+        _put(items, kept, (key, value))
+        kept += 1
+      } else if (!drops) {
+        _put(items, kept, (key, _changed(value, steps, at + 1, work)))
+        kept += 1
+      }
+    }
+    _resize(items, kept)
+    Json.Object(Vector(items))
+  }
+  case _ => json
+}
+
+fn _drops(steps: Array[_Step], at: Int, work: _Work): Boolean = work match {
+  case Drop => _isLast(steps, at)
+  case _    => false
+}
+
+fn _changedItems(items: Array[Json], steps: Array[_Step], at: Int, work: _Work, test: (Int, Json) => Boolean): Array[Json] = {
+  vl drops = _drops(steps, at, work)
+  mt kept = 0
+  for (i : 0 until items.size) {
+    vl value = _take(items, i)
+    if (!test(i, value)) {
+      _put(items, kept, value)
+      kept += 1
+    } else if (!drops) {
+      _put(items, kept, _changed(value, steps, at + 1, work))
+      kept += 1
+    }
+  }
+  _resize(items, kept)
+  items
+}
+
+// Takes out one element, and keeps the order of the others.
+fn _removeAt[T](items: Array[T], index: Int): Unit = {
+  vl removed = _take(items, index)
+  for (i : index until items.size - 1) _put(items, i, _take(items, i + 1))
+  _resize(items, items.size - 1)
+}
+
+fn _appended(json: Json, value: Json): Json = json match {
+  case List(values) => {
+    mt items = _owned(values._toArray)
+    _push(items, value)
+    Json.List(Vector(items))
+  }
+  case Null | Missing(_) => Json.List(Vector(_only(value)))
+  case _ => {
+    _stop("'append' needs a list, but this is ${_kindOf(json)}")
+    json
+  }
+}
+
+// JSON Merge Patch, RFC 7386: 'null' takes a key out.
+fn _merged(json: Json, patch: Json): Json = patch match {
+  case Object(changes) => {
+    mt items = json match {
+      case Object(fields) => _owned(fields._toArray)
+      case _              => _room[(String, Json)](changes.size)
+    }
+    for ((name, change) : changes) {
+      vl place = _placeOf(items, name)
+      if (change == Json.Null) {
+        if (place >= 0) _removeAt(items, place)
+      } else if (place >= 0) {
+        vl (key, value) = _take(items, place)
+        _put(items, place, (key, _merged(value, change)))
+      } else _push(items, (name, _merged(Json.Null, change)))
+    }
+    Json.Object(Vector(items))
+  }
+  case _ => patch
+}
+
+// 'Json("id" -> 1)'. The last value counts if a key is there twice.
+fn _objectOf(pairs: Array[(String, Json)]): Json = {
+  mt items = _room[(String, Json)](pairs.size)
+  for (pair : pairs) {
+    vl place = _placeOf(items, pair[0])
+    if (place >= 0) _set(items, place, pair) else _push(items, pair)
+  }
+  Json.Object(Vector(items))
+}
+
+fn _json_join(path: String, key: String): String = _native
+
+// Between a 'Json' and other types. '_takeJson', '_makeJson' and '_absentJson' are code
+// that the compiler makes for each type. What has no short way goes through a text.
+
+fn _asAt[T](json: Json, strict: Boolean, place: () => String): Result[T, JsonError] = json match {
+  case Missing(path) => _absentJson[T]() match {
+    case Some(value) => Ok(value)
+    case None        => Err(JsonError("this is missing", path, 0, 0))
+  }
+  case _ => _fromJson[T](json, strict).mapErr(error => JsonError(error.reason, _joined(place(), error.path), 0, 0))
+}
+
+fn _fromJson[T](json: Json, strict: Boolean): Result[T, JsonError] = _takeJson[T](json) match {
+  case Some(value) => Ok(value)
+  case None        => _readAll[T](_textFrom(json), strict, true, JsonLimits(depth = 2147483647)).mapErr(error => JsonError(error.reason, error.path, 0, 0))
+}
+
+fn _textFrom(json: Json): String = {
+  _json_start()
+  json._writeTo()
+  _json_done()
+}
+
+fn _throughText[T](value: T): Json = {
+  _json_start()
+  _writeJson[T](value, true)
+  // This text is right, except that a 'Json' in it can have a key twice.
+  Json.parse(_json_done(), lastWins = true, limits = JsonLimits(depth = 2147483647)).getOrElse(Json.Null)
+}
+
+fn _jsonOf[T](value: T): Json = _makeJson[T](value)
+fn _jsonBoolean(value: Boolean): Json = Json.Bool(value)
+fn _jsonWhole(value: Long): Json = Json.Whole(value)
+fn _jsonText(value: String): Json = Json.Text(value)
+fn _jsonItself(value: Json): Json = if (value._isMissing) Json.Null else value
+fn _takeText(json: Json): String+ = json match {
+  case Text(value) => Some(value)
+  case _ => None
+}
+fn _takeBoolean(json: Json): Boolean+ = json match {
+  case Bool(value) => Some(value)
+  case _ => None
+}
+fn _takeWhole(json: Json, bits: Int): Long+ = json match {
+  case Whole(value) if bits == 64 || (value >= -(1L << (bits - 1)) && value < (1L << (bits - 1))) => Some(value)
+  case _ => None
+}
+fn _takeDouble(json: Json): Double+ = json match {
+  case Decimal(value) => Some(value)
+  case Whole(value)   => Some(value.toDouble)
+  case _              => None
+}
+fn _isNull(json: Json): Boolean = json match {
+  case Null => true
+  case _ => false
+}
+
+fn _only[T](value: T): Array[T] = Array.fill(1, value)

@@ -2553,6 +2553,17 @@ class Dataset[T](vl _source: () => _Source[T]) extends _Collection[T] {
     })
   }
 
+  // The first rows of '_sortedWith', without keeping and sorting the others.
+  fn _topWith[K](count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Dataset[T] = {
+    vl source = _source
+    Dataset(() => {
+      vl from = source()
+      vl isSafe = from._isSafe && _isSafe(key) && _isSafe(isBefore) && _canShare[K]()
+      vl found = _topOf(from, count, key, isBefore, isSafe)
+      _scan(found._columns, found._size)
+    })
+  }
+
   fn _groupedBy[K](key: (_Columns[T], Int) => K): _Grouped[K, T] = _Grouped(_source, _isSafe(key) && _canShare[K](), batch => _keysIn(batch, key))
 
   // '_map' with windows. 'prepare' gets all rows, and 'f' what it returns.
@@ -2619,6 +2630,98 @@ class Dataset[T](vl _source: () => _Source[T]) extends _Collection[T] {
     })
   }
 }
+
+// Rows that don't have to fit in memory. They come in chunks, which are ordinary
+// datasets. '_run' gives them to a function, for as long as that returns true, and
+// returns an empty text or what went wrong. Each run reads the files again.
+class ChunkedDataset[T](vl _run: (Dataset[T] => Boolean) => String) {
+  fn _filter(f: (_Columns[T], Int) => Boolean): ChunkedDataset[T] = {
+    vl run = _run
+    ChunkedDataset(next => run(chunk => next(chunk._filter(f))))
+  }
+
+  fn _map[B](f: (_Columns[T], Int) => B): ChunkedDataset[B] = {
+    vl run = _run
+    ChunkedDataset(next => run(chunk => next(chunk._map(f))))
+  }
+
+  fn _groupedBy[K](key: (_Columns[T], Int) => K): _ChunkedGroups[K, T] = _ChunkedGroups(_run, _isSafe(key) && _canShare[K](), batch => _keysIn(batch, key))
+
+  fn _topWith[K](count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Result[Dataset[T], Error] = {
+    vl isSafe = _isSafe(key) && _isSafe(isBefore) && _canShare[K]()
+    vl best = _GatheredParts[T](_room[_Gathered[T]](2))
+    vl run = _run
+    best._result(run(chunk => {
+      vl before = if (best._items.size == 0) _Gathered(_columns[T](0), 0, 0) else _get(best._items, 0)
+      vl isFull = count > 0 && before._size == count
+      vl source = if (isFull) {
+        vl last = key(before._columns, count - 1)
+        chunk._filter((columns, row) => isBefore(key(columns, row), last))._source()
+      } else chunk._source()
+      // The ones from before come first, because of rows that are equal in the order.
+      _push(best._items, _topOf(source, count, key, isBefore, isSafe && source._isSafe))
+      if (best._items.size > 1) {
+        vl both = _scanParts(best._items)
+        vl found = _topOf(both, count, key, isBefore, false)
+        best._items = _room[_Gathered[T]](2)
+        _push(best._items, found)
+      }
+      count > 0
+    }))
+  }
+
+  // Reads the rows and keeps all of them.
+  fn collect(): Result[Dataset[T], Error] = {
+    vl all = _GatheredParts[T](_room[_Gathered[T]](8))
+    vl run = _run
+    all._result(run(chunk => all._addAll(Array.fill(1, _gather(chunk._source())))))
+  }
+
+  fn size: Result[Long, Error] = {
+    vl result = Array.fill(1, 0L)
+    vl run = _run
+    vl problem = run(chunk => {
+      _set(result, 0, _get(result, 0) + chunk.size.toLong)
+      true
+    })
+    if (problem.isEmpty) Ok(_get(result, 0)) else Err(_FileError(problem))
+  }
+
+  fn foreach(f: T => Unit): Result[Unit, Error] = {
+    vl run = _run
+    vl problem = run(chunk => {
+      chunk._source()._each(batch => {
+        vl columns = batch._columns
+        for (i : 0 until batch._size) f(_row(columns, batch._at(i)))
+        true
+      })
+      true
+    })
+    if (problem.isEmpty) Ok(()) else Err(_FileError(problem))
+  }
+
+  fn take(count: Int): ChunkedDataset[T] = {
+    vl run = _run
+    ChunkedDataset(next => {
+      vl left = _Count(count)
+      if (count <= 0) ""
+      else run(chunk => {
+        // All threads help with many rows. Few of them often need only the first blocks.
+        vl rows = _gather((if (left._value > 65536) chunk else chunk.take(left._value))._source())
+        vl size = if (rows._size < left._value) rows._size else left._value
+        vl columns = rows._columns
+        left._value -= size
+        (size == 0 || next(Dataset(() => _scan(columns, size)))) && left._value > 0
+      })
+    })
+  }
+}
+
+// An ordinary dataset as the only chunk.
+fn _asChunk[T](rows: Dataset[T]): ChunkedDataset[T] = ChunkedDataset(next => {
+  next(rows)
+  ""
+})
 
 // Stands for what windows know about each row, in arrays that nothing changes.
 record _Windows[W](_values: W)
@@ -2751,18 +2854,27 @@ class _Gathered[T](mt _columns: _Columns[T], mt _size: Int, mt _capacity: Int) {
 fn _gather[T](source: _Source[T]): _Gathered[T] =
   _together(_perPart(source, () => _Gathered(_columns[T](0), 0, 0), (result, batch) => result._add(batch)))
 
+// Puts the parts together. This empties them.
 fn _together[T](parts: Array[_Gathered[T]]): _Gathered[T] =
   if (parts.size == 1) _get(parts, 0)
   else {
     mt size = 0
-    for (part : parts) size += part._size
-    vl columns = _columns[T](size)
-    mt start = 0
+    mt starting = _room[Int](parts.size)
     for (part : parts) {
-      _copyRows(part._columns, 0, part._size, columns, start)
-      start += part._size
-      _resizeColumns(columns, start)
+      _push(starting, size)
+      size += part._size
     }
+    vl starts = starting
+    vl columns = _columns[T](size)
+    _inParallel(parts.size, _canShare[T]() && size > 100000, 100000L, false, () => _Count(0), (_, start, end) =>
+      for (i : start until end) {
+        vl part = _get(parts, i)
+        _moveRows(part._columns, 0, part._size, columns, _get(starts, i))
+        _resizeColumns(part._columns, 0)
+        part._size = 0
+      }
+    )
+    _resizeColumns(columns, size)
     _Gathered(columns, size, size)
   }
 
@@ -2825,6 +2937,44 @@ fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K
   if (threads == 1) _sort(pairs, (a, b) => isBefore(a[0], b[0]))
   else _sortWithThreads(pairs, (a, b) => isBefore(a[0], b[0]), threads)
   for (pair : pairs) yield pair[1]
+}
+
+// The first 'count' rows in an order. Each thread keeps those of its parts.
+fn _topOf[T, K](source: _Source[T], count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean, isSafe: Boolean): _Gathered[T] =
+  if (count <= 0) _Gathered(_columns[T](0), 0, 0)
+  else {
+    vl parts = _perPart(
+      _Source(source._blocks, isSafe, source._run),
+      () => _Best[T](_Gathered(_columns[T](0), 0, 0), false),
+      (best, batch) => best._add(batch, count, key, isBefore)
+    )
+    vl all = _Best(_together(for (part : parts) yield part._rows), false)
+    all._cut(count, key, isBefore, isSafe)
+    all._rows
+  }
+
+// The first 'count' rows of a part, and some that came later. If '_isFull', the
+// first ones are in order, and only what comes before the last of them matters.
+class _Best[T](mt _rows: _Gathered[T], mt _isFull: Boolean) {
+  fn _add[K](batch: _Batch[T], count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean): Unit = {
+    if (_isFull) {
+      vl last = key(_rows._columns, count - 1)
+      _rows._add(_chosen(batch, (columns, row) => isBefore(key(columns, row), last)))
+    }
+    else _rows._add(batch)
+    if (_rows._size.toLong >= count.toLong * 2L + 1024L) _cut(count, key, isBefore, false)
+  }
+
+  fn _cut[K](count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Boolean, isSafe: Boolean): Unit = {
+    vl size = _rows._size
+    vl order = _sortedRows(_Chosen(_rows._columns, Array.tabulate(size) { i => i }), key, isBefore, isSafe)
+    vl left = if (size < count) size else count
+    vl columns = _columns[T](left)
+    _copyRows(_rows._columns, order, 0, left, columns, 0)
+    _resizeColumns(columns, left)
+    _rows = _Gathered(columns, left, left)
+    _isFull = left == count
+  }
 }
 
 // Does the same as '_sort'. Each thread sorts a part. Then all of them merge the
@@ -2893,12 +3043,226 @@ fn _leftOnes[T](items: Array[T], start: Int, middle: Int, end: Int, count: Int, 
   low
 }
 
+// Reading files with rows
+
+record _FileError(message: String) extends Error
+
+// Some rows of a file: the bytes from '_start' on, and where its slices end. The
+// bytes from '_rest' on belong to a row whose end is in the next group.
+record _FileGroup(_bytes: Array[Byte], _start: Int, _ends: Array[Int], _rest: Int, _problem: String)
+
+// What a thread finds in some slices of a group. '_rows' has the ones of the current
+// slices, and '_done' those of the slices before. '_lines' counts the lines until the
+// end, or until the row with an error.
+class _FilePart[T](mt _rows: _Gathered[T], mt _done: Array[_Gathered[T]], mt _lines: Long, mt _error: String, mt _next: _FileGroup+)
+
+// What the start of a file says: where the rows begin, after how many lines, and for
+// CSV how many values a row has, and where the one for each field is.
+record _FileStart(_from: Int, _lines: Long, _width: Int, _places: Array[Int], _problem: String)
+
+// Goes through the rows of all files that a path stands for, and gives them to 'next'
+// in groups for as long as that returns true. Returns an empty text, or what went wrong.
+// With 'isTest', it only opens the first file and looks at its start.
+//
+// 'split' fills an array with the ends of slices, and 'read' takes some slices apart.
+fn _readFiles[T](
+  path: String,
+  inChunks: Boolean,
+  isTest: Boolean,
+  isSafe: Boolean,
+  split: (Array[Byte], Int, Boolean, Array[Int]) => Int,
+  start: (String, _FileGroup) => _FileStart,
+  read: (_FileGroup, Int, Int, _FileStart, _FilePart[T]) => Unit,
+  next: Array[_Gathered[T]] => Boolean
+): String = {
+  vl found = Array.fill(3, 0L)
+  vl count = _file_match(path, found)
+  vl files = Array.tabulate(if (count < 0) 0 else count) { i => _file_matched(found, i) }
+  _file_match_end(found)
+  if (count < 0) "a file for '$path' has a name that is not a text in UTF-8"
+  else if (count == 0) "no file fits '$path'"
+  else {
+    vl goesOn = _Count(1)
+    mt error = ""
+    mt i = 0
+    while (error.isEmpty && goesOn._value == 1 && i < count) {
+      error = _readFile(_get(files, i), inChunks, isTest, isSafe, split, start, read, next, goesOn)
+      if (isTest) goesOn._value = 0
+      i += 1
+    }
+    error
+  }
+}
+
+// One thread at a time reads a group from the file, while the others go through the last one.
+fn _readFile[T](
+  path: String,
+  inChunks: Boolean,
+  isTest: Boolean,
+  isSafe: Boolean,
+  split: (Array[Byte], Int, Boolean, Array[Int]) => Int,
+  start: (String, _FileGroup) => _FileStart,
+  read: (_FileGroup, Int, Int, _FileStart, _FilePart[T]) => Unit,
+  next: Array[_Gathered[T]] => Boolean,
+  isWanted: _Count
+): String = {
+  vl state = Array.fill(5, 0L)
+  vl problem = _file_open(path, inChunks, state)
+  if (problem.nonEmpty) "can't read '$path': $problem"
+  else {
+    vl isWhole = _get(state, 4) != 0L
+    vl waiting = _fullBytes(if (isWhole) _get(state, 2).toInt else 0)
+    if (isWhole) _file_bytes(waiting)
+    mt group = _fileGroup(path, state, _FileGroup(waiting, 0, _room[Int](0), 0, ""), true, split)
+    vl begin = if (group._problem.isEmpty) start(path, group) else _FileStart(group._start, 0L, 0, _room[Int](0), "")
+    group = _FileGroup(group._bytes, begin._from, group._ends, group._rest, group._problem)
+    mt error = begin._problem
+    mt lines = begin._lines
+    mt goesOn = error.isEmpty && !(isTest && group._problem.isEmpty)
+    while (goesOn) {
+      vl current = group
+      vl isMore = _get(state, 3) < _get(state, 2)
+      vl first = if (isMore) 1 else 0
+      goesOn = false
+      if (current._problem.nonEmpty) error = "can't read '$path': ${current._problem}"
+      else {
+        vl parts = _inParallel(
+          current._ends.size + first,
+          isSafe,
+          if (isMore) -1L else 100000L,
+          false,
+          () => _FilePart(_Gathered(_columns[T](0), 0, 0), _room[_Gathered[T]](1), 0L, "", None),
+          (into, from, end) => {
+            if (isMore && from == 0) into._next = Some(_fileGroup(path, state, current, false, split))
+            vl slice = if (from > first) from - first else 0
+            if (end - first > slice && into._error.isEmpty) {
+              read(current, slice, end - first, begin, into)
+              if (into._rows._size > 0) {
+                // Another thread will free the rows, and then all threads can use their memory again.
+                // Nothing may be added after this, so the next slices for this part start with new rows.
+                if (isSafe && current._ends.size > 1) _share(into._rows)
+                _push(into._done, into._rows)
+                into._rows = _Gathered(_columns[T](0), 0, 0)
+              }
+            }
+          }
+        )
+        mt rows = _room[_Gathered[T]](parts.size)
+        for (part : parts) {
+          if (error.isEmpty) {
+            for (done : part._done) _push(rows, done)
+            lines += part._lines
+            if (part._error.nonEmpty) error = "$path:$lines: ${part._error}"
+          }
+          part._next match {
+            case Some(following) => {
+              group = following
+              goesOn = true
+            }
+            case None => ()
+          }
+        }
+        if (error.nonEmpty) goesOn = false
+        else if (rows.size > 0 && !next(rows)) {
+          goesOn = false
+          isWanted._value = 0
+        }
+      }
+    }
+    error
+  }
+}
+
+// Reads the next group. It starts with what is left of the one before.
+fn _fileGroup(path: String, state: Array[Long], before: _FileGroup, isFirst: Boolean, split: (Array[Byte], Int, Boolean, Array[Int]) => Int): _FileGroup = {
+  mt bytes = before._bytes
+  mt start = before._rest
+  mt from = 0
+  mt ends = _room[Int](0)
+  mt problem = ""
+  mt goesOn = true
+  while (goesOn) {
+    vl kept = bytes.size - start
+    vl left = _get(state, 2) - _get(state, 3)
+    // Long rows need larger groups.
+    mt count = if (kept > 16777216) kept else 16777216
+    if (count > 2147483000 - kept) count = 2147483000 - kept
+    if (left < count.toLong) count = left.toInt
+    vl next = _fullBytes(kept + count)
+    problem = _file_part(path, state, bytes, start, kept, next)
+    bytes = next
+    start = 0
+    if (isFirst) from = _csv_start(bytes)
+    vl isLast = _get(state, 2) == _get(state, 3)
+    ends = _room[Int](bytes.size / 131072 + 3)
+    if (problem.isEmpty) {
+      _resize(ends, bytes.size / 131072 + 3)
+      vl found = split(bytes, from, isLast, ends)
+      _resize(ends, found)
+      goesOn = found == 0 && !isLast
+      if (goesOn && count == 0) problem = "a row has more than 2147483000 bytes"
+    }
+    if (problem.nonEmpty) goesOn = false
+  }
+  _FileGroup(bytes, from, ends, if (ends.size == 0) bytes.size else _get(ends, ends.size - 1), problem)
+}
+
+class _GatheredParts[T](mt _items: Array[_Gathered[T]]) {
+  // Always returns true, to get all of them.
+  fn _addAll(parts: Array[_Gathered[T]]): Boolean = {
+    for (part : parts) _push(_items, part)
+    true
+  }
+
+  fn _result(problem: String): Result[Dataset[T], Error] = {
+    mt size = 0L
+    for (part : _items) size += part._size.toLong
+    if (problem.nonEmpty) Err(_FileError(problem))
+    else if (size > 2147483647L) Err(_FileError("there are $size rows, and a Dataset can have 2147483647. Go through them with 'inChunks = true'"))
+    else {
+      vl rows = if (_items.size == 0) _Gathered(_columns[T](0), 0, 0) else _together(_items)
+      vl columns = rows._columns
+      vl count = rows._size
+      Ok(Dataset(() => _scan(columns, count)))
+    }
+  }
+}
+
+fn _allRows[T](read: (Array[_Gathered[T]] => Boolean) => String): Result[Dataset[T], Error] = {
+  vl all = _GatheredParts[T](_room[_Gathered[T]](8))
+  all._result(read(parts => all._addAll(parts)))
+}
+
+fn _inChunks[T](test: String, read: (Array[_Gathered[T]] => Boolean) => String): Result[ChunkedDataset[T], Error] =
+  if (test.nonEmpty) Err(_FileError(test))
+  else Ok(ChunkedDataset(next => read(parts => next(Dataset(() => _scanParts(parts))))))
+
+// The rows of several parts, without putting them together.
+fn _scanParts[T](parts: Array[_Gathered[T]]): _Source[T] = {
+  vl none = _room[Int](0)
+  mt blocks = 0
+  vl starts = Array.fill(parts.size, 0)
+  for (i : 0 until parts.size) {
+    _set(starts, i, blocks)
+    blocks += _blocksFor(_get(parts, i)._size)
+  }
+  _Source(blocks, _canShare[T](), (block, next) => {
+    mt i = parts.size - 1
+    while (_get(starts, i) > block) i -= 1
+    vl part = _get(parts, i)
+    vl start = (block - _get(starts, i)) * 1024
+    next(_Batch(part._columns, none, start, if (part._size - start < 1024) part._size - start else 1024, false))
+  })
+}
+
 // Reading CSV files
 
-record _CsvError(message: String) extends Error
+fn _csvDelimiterProblem(delimiter: String): String =
+  if (delimiter.isEmpty || delimiter.contains("\"") || delimiter.contains("\n") || delimiter.contains("\r")) "the delimiter can't be empty or have quotes or line breaks in it"
+  else ""
 
 // Makes a dataset of a file. 'names', 'aliases' and 'types' describe the fields of 'T'.
-// 'make' reads the current row, and gets the place of each field in it.
+// 'add' reads the current row and adds it if it is right. It gets the place of each field in it.
 fn _readCsv[T](
   path: String,
   delimiter: String = ",",
@@ -2908,94 +3272,275 @@ fn _readCsv[T](
   names: Array[String],
   aliases: Array[Array[String]],
   types: Array[String],
-  make: Array[Int] => T
-): Result[Dataset[T], Error] =
-  if (delimiter.isEmpty || delimiter.contains("\"") || delimiter.contains("\n") || delimiter.contains("\r"))
-    Err(_CsvError("the delimiter can't be empty or have quotes or line breaks in it"))
-  else {
-    vl problem = _csv_open(path, delimiter, nullValue)
-    if (problem.nonEmpty) Err(_CsvError("can't read '$path': $problem"))
-    else {
-      vl rows = _Gathered(_columns[T](0), 0, 0)
-      vl error = _readRows(path, header, ignoreInvalidRows, names, aliases, types, make, rows)
-      _csv_close()
-      if (error.nonEmpty) Err(_CsvError(error))
-      else {
-        vl columns = rows._columns
-        vl size = rows._size
-        Ok(Dataset(() => _scan(columns, size)))
-      }
-    }
-  }
+  add: (Array[Byte], Array[Int], _Gathered[T]) => Unit
+): Result[Dataset[T], Error] = {
+  vl isSafe = _canShare[T]() && _isSafe(add)
+  _allRows(next => _csvRows(path, delimiter, header, nullValue, ignoreInvalidRows, names, aliases, types, add, false, false, isSafe, next))
+}
 
-// Returns what is wrong, or an empty string.
-fn _readRows[T](
+fn _readCsvInChunks[T](
   path: String,
+  delimiter: String = ",",
+  header: Boolean = true,
+  nullValue: String = "",
+  ignoreInvalidRows: Boolean = false,
+  names: Array[String],
+  aliases: Array[Array[String]],
+  types: Array[String],
+  add: (Array[Byte], Array[Int], _Gathered[T]) => Unit
+): Result[ChunkedDataset[T], Error] = {
+  vl isSafe = _canShare[T]() && _isSafe(add)
+  _inChunks(
+    _csvRows(path, delimiter, header, nullValue, ignoreInvalidRows, names, aliases, types, add, true, true, isSafe, _ => false),
+    next => _csvRows(path, delimiter, header, nullValue, ignoreInvalidRows, names, aliases, types, add, true, false, isSafe, next)
+  )
+}
+
+fn _csvRows[T](
+  path: String,
+  delimiter: String,
   header: Boolean,
+  nullValue: String,
   ignoreInvalidRows: Boolean,
   names: Array[String],
   aliases: Array[Array[String]],
   types: Array[String],
-  make: Array[Int] => T,
-  rows: _Gathered[T]
+  add: (Array[Byte], Array[Int], _Gathered[T]) => Unit,
+  inChunks: Boolean,
+  isTest: Boolean,
+  isSafe: Boolean,
+  next: Array[_Gathered[T]] => Boolean
 ): String = {
-  vl places = Array.tabulate(names.size) { i => i }
-  mt width = names.size
-  mt error = ""
-  if (header) {
-    width = _csv_next()
-    if (width == -1) error = "$path is empty, but needs a header"
-    else if (width < 0) error = "$path:${_csv_line()}: a quote is not closed or has text behind it"
-    else {
-      vl found = Array.tabulate(width) { i => _csv_text(i) }
-      for (i : 0 until names.size) {
-        mt place = found._positionOf(_get(names, i))
-        for (other : _get(aliases, i)) if (place < 0) place = found._positionOf(other)
-        if (place < 0 && error.isEmpty) error = "$path:${_csv_line()}: the header has no column '${_get(names, i)}'"
-        _set(places, i, place)
-      }
-    }
-  }
-  mt goesOn = error.isEmpty
-  while (goesOn) {
-    vl count = _csv_next()
-    if (count == -1) goesOn = false
-    else {
-      mt problem = ""
-      if (count == -2) problem = "a quote is not closed or has text behind it"
-      else if (count != width) problem = "expected $width values, found $count"
-      else {
-        vl row = make(places)
-        vl failed = _csv_failed()
-        if (failed < 0) rows._addRow(row)
-        else {
-          vl field = places._positionOf(failed)
-          problem = "'${_csv_text(failed)}' in the column '${_get(names, field)}' is not ${_get(types, field)}"
-        }
-      }
-      if (problem.nonEmpty && !ignoreInvalidRows) {
-        error = "$path:${_csv_line()}: $problem"
-        goesOn = false
-      }
-    }
-  }
-  error
+  vl wrong = _csvDelimiterProblem(delimiter)
+  if (wrong.nonEmpty) wrong
+  else _readFiles(
+    path,
+    inChunks,
+    isTest,
+    isSafe,
+    (bytes, from, isLast, ends) => _csv_split(bytes, from, isLast, delimiter, 131072, ends),
+    (file, group) =>
+      if (header) _csvStart(file, group, delimiter, names, aliases)
+      else _FileStart(group._start, 0L, names.size, Array.tabulate(names.size) { i => i }, ""),
+    (group, first, end, begin, into) => _readSlices(group, first, end, delimiter, nullValue, ignoreInvalidRows, begin._width, begin._places, names, types, add, into),
+    next
+  )
 }
 
-// Written in C, in 'csv.c'. They work on the file that is open.
+// Finds the fields in the header.
+fn _csvStart(path: String, group: _FileGroup, delimiter: String, names: Array[String], aliases: Array[Array[String]]): _FileStart = {
+  vl places = Array.fill(names.size, 0)
+  mt error = ""
+  vl reader = _csvHeader(group, delimiter)
+  vl width = _csv_next(reader)
+  if (width == -1) error = "$path is empty, but needs a header"
+  else if (width < 0) error = "$path:${_csv_line(reader)}: a quote is not closed or has text behind it"
+  else {
+    vl found = Array.tabulate(width) { i => _csv_field_text(reader, i) }
+    for (i : 0 until names.size) {
+      mt place = found._positionOf(_get(names, i))
+      for (other : _get(aliases, i)) if (place < 0) place = found._positionOf(other)
+      if (place < 0 && error.isEmpty) error = "$path:${_csv_line(reader)}: the header has no column '${_get(names, i)}'"
+      _set(places, i, place)
+    }
+  }
+  vl result = _FileStart(_csv_position(reader, group._bytes), _csv_next_line(reader) - 1L, width, places, error)
+  _csv_keep(group._bytes, delimiter, "")
+  result
+}
 
-fn _csv_open(path: String, delimiter: String, nullValue: String): String = _native
-fn _csv_close(): Unit = _native
-fn _csv_next(): Int = _native
-fn _csv_line(): Int = _native
-fn _csv_failed(): Int = _native
-fn _csv_is_null(field: Int): Boolean = _native
-fn _csv_text(field: Int): String = _native
-fn _csv_whole(field: Int, bits: Int): Long = _native
-fn _csv_decimal(field: Int): Double = _native
-fn _csv_single(field: Int): Float = _native
-fn _csv_boolean(field: Int): Boolean = _native
-fn _csv_character(field: Int): Char = _native
+// A reader at the start of a group, with room for all values of the first row.
+fn _csvHeader(group: _FileGroup, delimiter: String): Array[Byte] = {
+  mt room = 64
+  mt result = _csvReader(group, group._start, group._rest, delimiter, "", room)
+  vl count = _csv_next(result)
+  if (count > room) room = count
+  result = _csvReader(group, group._start, group._rest, delimiter, "", room)
+  result
+}
+
+fn _csvReader(group: _FileGroup, start: Int, end: Int, delimiter: String, nullValue: String, fields: Int): Array[Byte] = {
+  vl reader = _fullBytes(_csv_size(fields))
+  _csv_open(reader, group._bytes, start, end, delimiter, nullValue, fields)
+  reader
+}
+
+fn _readSlices[T](
+  group: _FileGroup,
+  first: Int,
+  end: Int,
+  delimiter: String,
+  nullValue: String,
+  ignoreInvalidRows: Boolean,
+  width: Int,
+  places: Array[Int],
+  names: Array[String],
+  types: Array[String],
+  add: (Array[Byte], Array[Int], _Gathered[T]) => Unit,
+  into: _FilePart[T]
+): Unit = {
+  vl start = if (first == 0) group._start else _get(group._ends, first - 1)
+  vl reader = _csvReader(group, start, _get(group._ends, end - 1), delimiter, nullValue, width)
+  vl rows = into._rows
+  mt goesOn = true
+  while (goesOn) {
+    vl count = _csv_next(reader)
+    if (count == width) add(reader, places, rows)
+    if (count != width || _csv_field_failed(reader) >= 0) {
+      if (count == -1) goesOn = false
+      else if (!ignoreInvalidRows) {
+        goesOn = false
+        into._error =
+          if (count == -2) "a quote is not closed or has text behind it"
+          else if (count != width) "expected $width values, found $count"
+          else {
+            vl failed = _csv_field_failed(reader)
+            vl field = places._positionOf(failed)
+            "'${_csv_field_text(reader, failed)}' in the column '${_get(names, field)}' is not ${_get(types, field)}"
+          }
+      }
+    }
+  }
+  into._lines += if (into._error.isEmpty) _csv_next_line(reader) - 1L else _csv_line(reader)
+  _csv_keep(group._bytes, delimiter, nullValue)
+}
+
+fn _addCsvRow[T](rows: _Gathered[T], row: T): Unit = rows._addRow(row)
+
+// Writing files with rows
+
+// 'first' is what the file starts with, and 'text' makes the text for some rows.
+fn _writeRows[T](path: String, rows: ChunkedDataset[T], first: String, isSafe: Boolean, text: _Batch[T] => String): Result[Unit, Error] = {
+  vl state = Array.fill(2, 0L)
+  vl draft = _file_draft(path, state)
+  if (_get(state, 0) != 0L) Err(_FileError("can't write '$path': $draft"))
+  else {
+    vl isDraft = _get(state, 1) == 0L
+    // Something like a pipe gets everything at once.
+    vl isAtOnce = _get(state, 1) == 1L
+    vl waiting = _Part(_room[String](8))
+    vl problem = _Part(_room[String](1))
+    if (first.nonEmpty) _push(waiting._items, first)
+    vl unread = rows._run(chunk => {
+      vl source = chunk._source()
+      vl run = source._run
+      mt block = 0
+      while (problem._items.size == 0 && block < source._blocks) {
+        vl from = block
+        vl count = if (source._blocks - from < 256) source._blocks - from else 256
+        vl made = _resultsOf(_inParallel(count, source._isSafe && isSafe, 100000L, false, () => _Part(_room[String](0)), (into, start, end) =>
+          for (i : start until end) run(from + i, batch => {
+            _push(into._items, text(batch))
+            true
+          })
+        ))
+        for (one : made) _push(waiting._items, one)
+        block += count
+        if (!isAtOnce) _writeWaiting(draft, waiting, problem)
+      }
+      problem._items.size == 0
+    })
+    if (unread.isEmpty) _writeWaiting(draft, waiting, problem)
+    if (isDraft) {
+      vl last = _file_finish(draft, unread.isEmpty && problem._items.size == 0)
+      if (last.nonEmpty) _push(problem._items, last)
+    }
+    if (unread.nonEmpty) Err(_FileError(unread))
+    else if (problem._items.size > 0) Err(_FileError("can't write '$path': ${_get(problem._items, 0)}"))
+    else Ok(())
+  }
+}
+
+fn _writeWaiting(path: String, texts: _Part[String], problem: _Part[String]): Unit = if (texts._items.size > 0 && problem._items.size == 0) {
+  vl found = _file_write_texts(path, texts._items)
+  texts._items = _room[String](256)
+  if (found.nonEmpty) _push(problem._items, found)
+}
+
+// 'write' puts the values of a row into a text. 'isAlone' says that there is only one
+// column, whose values can be missing.
+fn _writeCsv[T](
+  path: String,
+  delimiter: String = ",",
+  header: Boolean = true,
+  nullValue: String = "",
+  rows: ChunkedDataset[T],
+  names: Array[String],
+  isAlone: Boolean,
+  write: (Array[Byte], _Columns[T], Int) => Unit
+): Result[Unit, Error] = {
+  vl wrong =
+    if (nullValue.contains("\"") || nullValue.contains("\n") || nullValue.contains("\r") || nullValue.contains(delimiter) && delimiter.nonEmpty)
+      "the 'nullValue' can't have quotes, line breaks or the delimiter in it"
+    else if (isAlone && nullValue.isEmpty) "a missing value in the only column would be an empty line. Choose a 'nullValue'"
+    else _csvDelimiterProblem(delimiter)
+  if (wrong.nonEmpty) Err(_FileError(wrong))
+  else {
+    mt first = ""
+    if (header) {
+      vl writer = _fullBytes(_csv_writer_size())
+      _csv_put_start(writer, delimiter, nullValue)
+      for (name : names) _csv_put_text(writer, name, false)
+      _csv_put_row(writer)
+      first = _csv_put_done()
+      _csv_keep(writer, delimiter, nullValue)
+    }
+    _writeRows(path, rows, first, _isSafe(write), batch => _csvText(batch, delimiter, nullValue, write))
+  }
+}
+
+fn _csvText[T](batch: _Batch[T], delimiter: String, nullValue: String, write: (Array[Byte], _Columns[T], Int) => Unit): String = {
+  vl writer = _fullBytes(_csv_writer_size())
+  vl columns = batch._columns
+  _csv_put_start(writer, delimiter, nullValue)
+  for (i : 0 until batch._size) {
+    write(writer, columns, batch._at(i))
+    _csv_put_row(writer)
+  }
+  vl text = _csv_put_done()
+  _csv_keep(writer, delimiter, nullValue)
+  text
+}
+
+// Written in C, in 'csv.c' and 'io.c'.
+
+fn _csv_size(fields: Int): Int = _native
+fn _csv_open(reader: Array[Byte], bytes: Array[Byte], start: Int, end: Int, delimiter: String, nullValue: String, fields: Int): Unit = _native
+fn _csv_keep(bytes: Array[Byte], delimiter: String, nullValue: String): Unit = _native
+fn _csv_start(bytes: Array[Byte]): Int = _native
+fn _csv_split(bytes: Array[Byte], start: Int, isLast: Boolean, delimiter: String, size: Int, ends: Array[Int]): Int = _native
+fn _csv_next(reader: Array[Byte]): Int = _native
+fn _csv_line(reader: Array[Byte]): Long = _native
+fn _csv_next_line(reader: Array[Byte]): Long = _native
+fn _csv_position(reader: Array[Byte], bytes: Array[Byte]): Int = _native
+fn _csv_field_failed(reader: Array[Byte]): Int = _native
+fn _csv_field_fail(reader: Array[Byte], field: Int): Unit = _native
+fn _csv_field_is_null(reader: Array[Byte], field: Int): Boolean = _native
+fn _csv_field_text(reader: Array[Byte], field: Int): String = _native
+fn _csv_field_whole(reader: Array[Byte], field: Int, bits: Int): Long = _native
+fn _csv_field_decimal(reader: Array[Byte], field: Int): Double = _native
+fn _csv_field_single(reader: Array[Byte], field: Int): Float = _native
+fn _csv_field_boolean(reader: Array[Byte], field: Int): Boolean = _native
+fn _csv_field_character(reader: Array[Byte], field: Int): Char = _native
+fn _csv_writer_size(): Int = _native
+fn _csv_put_start(writer: Array[Byte], delimiter: String, nullValue: String): Unit = _native
+fn _csv_put_done(): String = _native
+fn _csv_put_text(writer: Array[Byte], value: String, canMiss: Boolean): Unit = _native
+fn _csv_put_whole(writer: Array[Byte], value: Long): Unit = _native
+fn _csv_put_decimal(writer: Array[Byte], value: Double): Unit = _native
+fn _csv_put_single(writer: Array[Byte], value: Float): Unit = _native
+fn _csv_put_boolean(writer: Array[Byte], value: Boolean): Unit = _native
+fn _csv_put_null(writer: Array[Byte]): Unit = _native
+fn _csv_put_row(writer: Array[Byte]): Unit = _native
+fn _file_open(path: String, inParts: Boolean, state: Array[Long]): String = _native
+fn _file_match(path: String, state: Array[Long]): Int = _native
+fn _file_matched(state: Array[Long], index: Int): String = _native
+fn _file_match_end(state: Array[Long]): Unit = _native
+fn _file_part(path: String, state: Array[Long], from: Array[Byte], start: Int, kept: Int, to: Array[Byte]): String = _native
+fn _file_bytes(to: Array[Byte]): Unit = _native
+fn _file_draft(path: String, state: Array[Long]): String = _native
+fn _file_finish(draft: String, isRight: Boolean): String = _native
+fn _file_write_texts(path: String, texts: Array[String]): String = _native
 
 fn _datasetOf[T](items: Array[T]): Dataset[T] = {
   vl size = items.size
@@ -3214,6 +3759,76 @@ fn _groupsWithThreads[K, T, A, R](
   _Gathered(results, size, size)
 }
 
+// The groups of a 'ChunkedDataset'. Each of them belongs to one part, as in
+// '_groupsWithThreads', and stays there from chunk to chunk.
+class _ChunkedGroups[K, T](_run: (Dataset[T] => Boolean) => String, _isSafe: Boolean, _keys: _Batch[T] => Array[K]) {
+  fn _aggregate[A, R](first: (_Columns[T], Int) => A, update: (A, _Columns[T], Int) => A, finish: (K, A) => R): Result[Dataset[R], Error] = {
+    vl keys = _keys
+    vl threads = if (_isSafe && _isSafe(first) && _isSafe(update)) _parallel_threads() else 1
+    vl count = if (threads > 1) threads * 2 else 1
+    vl all = _room[_KeptGroups[K, A]](count)
+    // While it is still empty. What it holds belongs to one thread at a time, so that needs no '_share'.
+    _share(all)
+    for (i : 0 until count) _put(all, i, _KeptGroups(_newTable[K, A](0), _room[Long](0)))
+    _resize(all, count)
+    vl rows = Array.fill(1, 0L)
+    vl run = _run
+    vl problem = run(chunk => {
+      vl source = chunk._source()
+      vl isSafe = threads > 1 && source._isSafe
+      vl batches = _resultsOf(_perPart(_Source(source._blocks, isSafe, source._run), () => _Part(_room[_Spread[K, T]](0)), (into, batch) =>
+        _push(into._items, _spreadKeys(batch, keys(batch), count))
+      ))
+      vl places = Array.fill(batches.size, 0L)
+      for (i : 0 until batches.size) {
+        _set(places, i, _get(rows, 0))
+        _set(rows, 0, _get(rows, 0) + _get(batches, i)._keys.size.toLong)
+      }
+      _inParallel(count, isSafe, -1L, false, () => _Count(0), (into, start, end) =>
+        for (part : start until end) _get(all, part)._add(part, batches, places, first, update)
+      )
+      true
+    })
+    if (problem.nonEmpty) Err(_FileError(problem)) else Ok(_inOrderOfRows(all, finish))
+  }
+}
+
+// '_firsts' has the number of the first row of each group.
+class _KeptGroups[K, A](vl _groups: _Table[K, A], mt _firsts: Array[Long]) {
+  fn _add[T](part: Int, batches: Array[_Spread[K, T]], places: Array[Long], first: (_Columns[T], Int) => A, update: (A, _Columns[T], Int) => A): Unit =
+    for (b : 0 until batches.size) {
+      vl batch = _get(batches, b)
+      if (batch._addTo(_groups, part, first, update) > 0)
+        for (j : batch._startOf(part) until _get(batch._ends, part)) {
+          vl i = _get(batch._order, j)
+          if (_get(batch._starts, i) >= 0) _push(_firsts, _get(places, b) + i.toLong)
+        }
+    }
+}
+
+// The groups come in the order of their first rows, which they already have in each part.
+fn _inOrderOfRows[K, A, R](parts: Array[_KeptGroups[K, A]], finish: (K, A) => R): Dataset[R] = {
+  mt size = 0
+  for (part : parts) size += part._firsts.size
+  vl results = _columns[R](size)
+  vl places = Array.fill(parts.size, 0)
+  vl nexts = Array.tabulate(parts.size) { i => _firstOf(_get(parts, i), 0) }
+  for (i : 0 until size) {
+    mt least = 0
+    for (part : 1 until nexts.size) if (_get(nexts, part) < _get(nexts, least)) least = part
+    vl part = _get(parts, least)
+    vl place = _get(places, least)
+    _putRow(results, i, finish(_get(part._groups._keys, place), _get(part._groups._values, place)))
+    _set(places, least, place + 1)
+    _set(nexts, least, _firstOf(part, place + 1))
+  }
+  _resizeColumns(results, size)
+  Dataset(() => _scan(results, size))
+}
+
+fn _firstOf[K, A](groups: _KeptGroups[K, A], place: Int): Long =
+  if (place < groups._firsts.size) _get(groups._firsts, place) else 9223372036854775807L
+
 // The rows of 'agg', without the keys that 'toMap' needs.
 fn _withoutKey[K, R](keyed: Dataset[(K, R)]): Dataset[R] =
   _step(keyed._source, true, (batch, next) => next(_Batch(_secondColumns(batch._columns), batch._rows, batch._start, batch._size, batch._isShared)))
@@ -3274,6 +3889,14 @@ class _Matches(mt _left: Array[Int], mt _right: Array[Int]) {
   }
 }
 
+// All rows on the right of a join, which don't change while the ones on the left go by.
+class _Right[U, K](vl _rows: _Chosen[U], vl _lookup: _Lookup[K])
+
+fn _rightOf[U, K](right: Dataset[U], key: (_Columns[U], Int) => K): _Right[U, K] = {
+  vl rows = _compact(_choose(right._source()))
+  _Right(rows, _lookup(rows, key))
+}
+
 fn _joined[T, U, K](
   left: Dataset[T],
   right: Dataset[U],
@@ -3282,39 +3905,63 @@ fn _joined[T, U, K](
   fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
 ): Dataset[(T, U)] = {
   vl source = left._source
-  vl other = right._source
   vl isSafe = _isSafe(leftKey) && _isSafe(fits) && _canShare[U]() && _canShare[K]()
   Dataset(() => {
-    vl others = _compact(_choose(other()))
-    vl lookup = _lookup(others, rightKey)
-    vl size = others._rows.size
-    vl from = source()
-    vl hasThreads = from._isSafe && isSafe && from._blocks > 8 && _parallel_threads() > 1
-    vl run = from._run
-    _Source(from._blocks, from._isSafe && isSafe, (block, next) => run(block, batch => {
-      vl matches = _Matches(_room[Int](batch._size), _room[Int](batch._size))
-      mt goesOn = true
-      vl columns = batch._columns
-      mt i = 0
-      while (goesOn && i < batch._size) {
-        vl row = batch._at(i)
-        mt other = lookup._find(leftKey(columns, row))
-        while (other >= 0) {
-          vl found = _get(others._rows, other)
-          if (fits(columns, row, others._columns, found)) matches._add(row, found)
-          other = _get(lookup._next, other)
-        }
-        i += 1
-        if (matches._left.size >= 1024 || i == batch._size && matches._left.size > 0) {
-          vl texts = if (hasThreads && size < matches._left.size / 2) _copyTexts(others._columns, size) else others._columns
-          vl pairs = _pairColumns(columns, matches._left, texts, matches._right)
-          if (!next(_Batch(pairs, _room[Int](0), 0, matches._left.size, false))) goesOn = false
-          matches._clear()
-        }
-      }
-      goesOn
-    }))
+    vl found = _rightOf(right, rightKey)
+    _joining(source(), found, isSafe, leftKey, fits)
   })
+}
+
+fn _joinedInChunks[T, U, K](
+  left: ChunkedDataset[T],
+  right: Dataset[U],
+  leftKey: (_Columns[T], Int) => K,
+  rightKey: (_Columns[U], Int) => K,
+  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+): ChunkedDataset[(T, U)] = {
+  vl run = left._run
+  vl isSafe = _isSafe(leftKey) && _isSafe(fits) && _canShare[U]() && _canShare[K]()
+  ChunkedDataset(next => {
+    vl found = _rightOf(right, rightKey)
+    run(chunk => next(Dataset(() => _joining(chunk._source(), found, isSafe, leftKey, fits))))
+  })
+}
+
+fn _joining[T, U, K](
+  from: _Source[T],
+  right: _Right[U, K],
+  isSafe: Boolean,
+  leftKey: (_Columns[T], Int) => K,
+  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+): _Source[(T, U)] = {
+  vl others = right._rows
+  vl lookup = right._lookup
+  vl size = others._rows.size
+  vl hasThreads = from._isSafe && isSafe && from._blocks > 8 && _parallel_threads() > 1
+  vl run = from._run
+  _Source(from._blocks, from._isSafe && isSafe, (block, next) => run(block, batch => {
+    vl matches = _Matches(_room[Int](batch._size), _room[Int](batch._size))
+    mt goesOn = true
+    vl columns = batch._columns
+    mt i = 0
+    while (goesOn && i < batch._size) {
+      vl row = batch._at(i)
+      mt other = lookup._find(leftKey(columns, row))
+      while (other >= 0) {
+        vl found = _get(others._rows, other)
+        if (fits(columns, row, others._columns, found)) matches._add(row, found)
+        other = _get(lookup._next, other)
+      }
+      i += 1
+      if (matches._left.size >= 1024 || i == batch._size && matches._left.size > 0) {
+        vl texts = if (hasThreads && size < matches._left.size / 2) _copyTexts(others._columns, size) else others._columns
+        vl pairs = _pairColumns(columns, matches._left, texts, matches._right)
+        if (!next(_Batch(pairs, _room[Int](0), 0, matches._left.size, false))) goesOn = false
+        matches._clear()
+      }
+    }
+    goesOn
+  }))
 }
 
 fn _leftJoined[T, U, K](
@@ -3325,51 +3972,75 @@ fn _leftJoined[T, U, K](
   fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
 ): Dataset[(T, U+)] = {
   vl source = left._source
-  vl other = right._source
   vl isSafe = _isSafe(leftKey) && _isSafe(fits) && _canShare[U]() && _canShare[K]()
   Dataset(() => {
-    vl others = _compact(_choose(other()))
-    vl lookup = _lookup(others, rightKey)
-    vl size = others._rows.size
-    vl from = source()
-    vl hasThreads = from._isSafe && isSafe && from._blocks > 8 && _parallel_threads() > 1
-    vl run = from._run
-    _Source(from._blocks, from._isSafe && isSafe, (block, next) => run(block, batch => {
-      vl matches = _Matches(_room[Int](batch._size), _room[Int](batch._size))
-      mt goesOn = true
-      vl columns = batch._columns
-      mt i = 0
-      while (goesOn && i < batch._size) {
-        vl row = batch._at(i)
-        mt other = lookup._find(leftKey(columns, row))
-        mt isAlone = true
-        while (other >= 0) {
-          vl found = _get(others._rows, other)
-          if (fits(columns, row, others._columns, found)) {
-            matches._add(row, found)
-            isAlone = false
-          }
-          other = _get(lookup._next, other)
-        }
-        if (isAlone) matches._add(row, -1)
-        i += 1
-        if (matches._left.size >= 1024 || i == batch._size) {
-          vl count = matches._left.size
-          vl texts = if (hasThreads && size < count / 2) _copyTexts(others._columns, size) else others._columns
-          vl found = _columns[U+](count)
-          for (j : 0 until count) {
-            vl other = _get(matches._right, j)
-            _putRow(found, j, if (other < 0) None else Some(_row(texts, other)))
-          }
-          _resizeColumns(found, count)
-          vl pairs = _pairColumns(columns, matches._left, found, Array.tabulate(count) { j => j })
-          if (!next(_Batch(pairs, _room[Int](0), 0, count, false))) goesOn = false
-          matches._clear()
-        }
-      }
-      goesOn
-    }))
+    vl found = _rightOf(right, rightKey)
+    _leftJoining(source(), found, isSafe, leftKey, fits)
   })
+}
+
+fn _leftJoinedInChunks[T, U, K](
+  left: ChunkedDataset[T],
+  right: Dataset[U],
+  leftKey: (_Columns[T], Int) => K,
+  rightKey: (_Columns[U], Int) => K,
+  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+): ChunkedDataset[(T, U+)] = {
+  vl run = left._run
+  vl isSafe = _isSafe(leftKey) && _isSafe(fits) && _canShare[U]() && _canShare[K]()
+  ChunkedDataset(next => {
+    vl found = _rightOf(right, rightKey)
+    run(chunk => next(Dataset(() => _leftJoining(chunk._source(), found, isSafe, leftKey, fits))))
+  })
+}
+
+fn _leftJoining[T, U, K](
+  from: _Source[T],
+  right: _Right[U, K],
+  isSafe: Boolean,
+  leftKey: (_Columns[T], Int) => K,
+  fits: (_Columns[T], Int, _Columns[U], Int) => Boolean
+): _Source[(T, U+)] = {
+  vl others = right._rows
+  vl lookup = right._lookup
+  vl size = others._rows.size
+  vl hasThreads = from._isSafe && isSafe && from._blocks > 8 && _parallel_threads() > 1
+  vl run = from._run
+  _Source(from._blocks, from._isSafe && isSafe, (block, next) => run(block, batch => {
+    vl matches = _Matches(_room[Int](batch._size), _room[Int](batch._size))
+    mt goesOn = true
+    vl columns = batch._columns
+    mt i = 0
+    while (goesOn && i < batch._size) {
+      vl row = batch._at(i)
+      mt other = lookup._find(leftKey(columns, row))
+      mt isAlone = true
+      while (other >= 0) {
+        vl found = _get(others._rows, other)
+        if (fits(columns, row, others._columns, found)) {
+          matches._add(row, found)
+          isAlone = false
+        }
+        other = _get(lookup._next, other)
+      }
+      if (isAlone) matches._add(row, -1)
+      i += 1
+      if (matches._left.size >= 1024 || i == batch._size) {
+        vl count = matches._left.size
+        vl texts = if (hasThreads && size < count / 2) _copyTexts(others._columns, size) else others._columns
+        vl found = _columns[U+](count)
+        for (j : 0 until count) {
+          vl other = _get(matches._right, j)
+          _putRow(found, j, if (other < 0) None else Some(_row(texts, other)))
+        }
+        _resizeColumns(found, count)
+        vl pairs = _pairColumns(columns, matches._left, found, Array.tabulate(count) { j => j })
+        if (!next(_Batch(pairs, _room[Int](0), 0, count, false))) goesOn = false
+        matches._clear()
+      }
+    }
+    goesOn
+  }))
 }
 
 // Windows

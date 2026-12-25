@@ -1,0 +1,728 @@
+// The package 'jez.json': paths as text. JSONPath is RFC 9535, and JSON Pointer is RFC 6901.
+
+// JSON Pointer
+
+// The keys and indexes of a pointer, or 'None' if the text is not one.
+fn _pointerParts(text: String): Array[String]+ =
+  if (text.isEmpty) Some(_room[String](0))
+  else if (!text.startsWith("/")) None
+  else {
+    vl parts = text.drop(1).split("/")._fresh
+    mt isRight = true
+    for (i : 0 until parts.size) {
+      vl part = _get(parts, i)
+      if (part.contains("~")) {
+        if (part.replace("~0", "").replace("~1", "").contains("~")) isRight = false
+        _set(parts, i, part.replace("~1", "/").replace("~0", "~"))
+      }
+    }
+    if (isRight) Some(parts) else None
+  }
+
+fn _pointerPart(key: String): String = key.replace("~", "~0").replace("/", "~1")
+
+// The index that a part of a pointer stands for, or -1.
+fn _indexIn(part: String): Int =
+  if (part.isEmpty || part.startsWith("-") || part.startsWith("+") || part.startsWith("0") && part != "0" || !_text_is_whole(part, 32)) -1
+  else _text_to_whole(part).toInt
+
+// The steps to the place of a pointer. What a part means depends on the value that it goes into.
+fn _pointerSteps(json: Json, parts: Array[String], count: Int): Array[_Step] = {
+  mt steps = _room[_Step](count)
+  mt place = json
+  for (i : 0 until count) {
+    vl part = _get(parts, i)
+    vl index = _indexIn(part)
+    place = place match {
+      case List(_) if index >= 0 => {
+        _push(steps, _Step.Item(index))
+        _itemOf(place, index)
+      }
+      case _ => {
+        _push(steps, _Step.Key(part))
+        _keyOf(place, part)
+      }
+    }
+  }
+  steps
+}
+
+fn _pointedAt(json: Json, pointer: String): Json = _pointerParts(pointer) match {
+  case None => Json.Missing(pointer)
+  case Some(parts) => {
+    vl steps = _pointerSteps(json, parts, parts.size)
+    mt place = json
+    mt count = 0
+    while (count < steps.size && !place._isMissing) {
+      place = _get(steps, count) match {
+        case Item(index) => _itemOf(place, index)
+        case Key(name) => _keyOf(place, name)
+        case _ => place
+      }
+      count += 1
+    }
+    if (place._isMissing) Json.Missing(_textOf(steps, count)) else place
+  }
+}
+
+// JSONPath
+
+enum _Selector {
+  case Name(name: String)
+  case All
+  case At(index: Long)
+  case Slice(start: Long+, end: Long+, step: Long)
+  case Filter(test: _Test)
+}
+
+record _Segment(_isDeep: Boolean, _selectors: Vector[_Selector])
+
+enum _Test {
+  case Or(tests: Vector[_Test])
+  case And(tests: Vector[_Test])
+  case Not(test: _Test)
+  case Exists(nodes: _Nodes)
+  // -2: '<', -1: '<=', 0: '==', 1: '>=', 2: '>', 3: '!='
+  case Compare(operator: Int, left: _Term, right: _Term)
+  case Matches(text: _Term, pattern: _Term, isWhole: Boolean, known: _Pattern+)
+}
+
+enum _Term {
+  case Known(value: Json)
+  case Found(nodes: _Nodes)
+  case Length(term: _Term)
+  case Count(nodes: _Nodes)
+}
+
+// A query that starts at the root or at the current value.
+record _Nodes(_isFromRoot: Boolean, _segments: Vector[_Segment], _hasSpaces: Boolean) {
+  fn _isSingle: Boolean = !_hasSpaces && _segments.forall(segment => !segment._isDeep && segment._selectors.size == 1 && (segment._selectors[0] match {
+    case Name(_) | At(_) => true
+    case _ => false
+  }))
+}
+
+// A value and how it was reached.
+class _Place(vl value: Json, vl before: _Place+, vl key: String, vl index: Int) {
+  fn text: String = {
+    mt steps = _room[String](4)
+    mt place = Some(this)
+    mt goesOn = true
+    while (goesOn) place match {
+      case Some(one) => {
+        if (one.before.nonEmpty) _push(steps, if (one.index >= 0) "[${one.index}]" else "[${_quotedKey(one.key)}]")
+        place = one.before
+      }
+      case None => goesOn = false
+    }
+    mt result = "\$"
+    for (i : 0 until steps.size) result += _get(steps, steps.size - 1 - i)
+    result
+  }
+}
+
+fn _quotedKey(key: String): String = {
+  mt result = "'"
+  for (c : key) result += (c.toInt match {
+    case 8 => "\\b"
+    case 9 => "\\t"
+    case 10 => "\\n"
+    case 12 => "\\f"
+    case 13 => "\\r"
+    case 39 => "\\'"
+    case 92 => "\\\\"
+    case code => if (code < 16) "\\u000${"0123456789abcdef"[code]}" else if (code < 32) "\\u001${"0123456789abcdef"[code - 16]}" else "$c"
+  })
+  result + "'"
+}
+
+record JsonQuery(_segments: Vector[_Segment], _text: String) {
+  object {
+    fn parse(text: String): Result[JsonQuery, JsonError] = {
+      vl reader = _QueryReader(_charactersOf(text))
+      vl segments = reader.query()
+      if (reader.problem.isEmpty) Ok(JsonQuery(segments, text))
+      else Err(JsonError(reader.problem, "", 1, reader.place + 1))
+    }
+  }
+
+  // All values that it finds.
+  fn valuesIn(json: Json): Vector[Json] = {
+    vl found = _foundBy(_segments, json, json)
+    found.toVector.map(place => place.value)
+  }
+
+  // The same with the path to each, such as "$['orders'][0]".
+  fn placesIn(json: Json): Vector[(String, Json)] = {
+    vl found = _foundBy(_segments, json, json)
+    found.toVector.map(place => (place.text, place.value))
+  }
+
+  fn toString: String = _text
+}
+
+// Finding
+
+fn _foundBy(segments: Vector[_Segment], root: Json, start: Json): MtVector[_Place] = {
+  mt places = MtVector(_only(_Place(start, None, "", -1)))
+  for (segment : segments) {
+    vl next = MtVector(_room[_Place](places.size))
+    for (place : places) if (segment._isDeep) _selectDeep(place, segment._selectors, root, next) else _select(place, segment._selectors, root, next)
+    places = next
+  }
+  places
+}
+
+fn _selectDeep(place: _Place, selectors: Vector[_Selector], root: Json, found: MtVector[_Place]): Unit = {
+  _select(place, selectors, root, found)
+  _eachChild(place, child => child.value match {
+    case List(_) | Object(_) => _selectDeep(child, selectors, root, found)
+    case _ => ()
+  })
+}
+
+fn _eachChild(place: _Place, use: _Place => Unit): Unit = place.value match {
+  case List(items) => for (i : 0 until items.size) use(_Place(_get(items._toArray, i), Some(place), "", i))
+  case Object(fields) => for ((key, value) : fields) use(_Place(value, Some(place), key, -1))
+  case _ => ()
+}
+
+fn _select(place: _Place, selectors: Vector[_Selector], root: Json, found: MtVector[_Place]): Unit = for (selector : selectors) selector match {
+  case Name(name) => {
+    vl value = _keyOf(place.value, name)
+    if (!value._isMissing) found.add(_Place(value, Some(place), name, -1))
+  }
+  case All => _eachChild(place, child => found.add(child))
+  case At(index) => place.value match {
+    case List(items) => {
+      vl position = if (index < 0L) index + items.size.toLong else index
+      if (position >= 0L && position < items.size.toLong) found.add(_Place(_get(items._toArray, position.toInt), Some(place), "", position.toInt))
+    }
+    case _ => ()
+  }
+  case Slice(start, end, step) => place.value match {
+    case List(items) => if (step != 0L) {
+      vl size = items.size.toLong
+      vl from = _bound(start.getOrElse(if (step > 0L) 0L else size - 1L), size, step)
+      vl to = end match {
+        case Some(value) => _bound(value, size, step)
+        case None => if (step > 0L) size else -1L
+      }
+      mt i = from
+      while (if (step > 0L) i < to else i > to) {
+        found.add(_Place(_get(items._toArray, i.toInt), Some(place), "", i.toInt))
+        i += step
+      }
+    }
+    case _ => ()
+  }
+  case Filter(test) => _eachChild(place, child => if (_holds(test, root, child.value)) found.add(child))
+}
+
+fn _bound(index: Long, size: Long, step: Long): Long = {
+  vl position = if (index < 0L) index + size else index
+  vl least = if (step > 0L) 0L else -1L
+  vl most = if (step > 0L) size else size - 1L
+  if (position < least) least else if (position > most) most else position
+}
+
+fn _holds(test: _Test, root: Json, current: Json): Boolean = test match {
+  case Or(tests) => tests.exists(one => _holds(one, root, current))
+  case And(tests) => tests.forall(one => _holds(one, root, current))
+  case Not(one) => !_holds(one, root, current)
+  case Exists(nodes) => _nodesOf(nodes, root, current).size > 0
+  case Compare(operator, left, right) => _compares(operator, _termOf(left, root, current), _termOf(right, root, current))
+  case Matches(term, pattern, isWhole, known) => _termOf(term, root, current) match {
+    case Text(text) => {
+      vl made = known match {
+        case Some(_) => known
+        case None => _termOf(pattern, root, current) match {
+          case Text(value) => _patternOf(value, false) match {
+            case Ok(one) => Some(one)
+            case Err(_) => None
+          }
+          case _ => None
+        }
+      }
+      made match {
+        case Some(one) => if (isWhole) one._fits(text) else one._isIn(text)
+        case None => false
+      }
+    }
+    case _ => false
+  }
+}
+
+fn _nodesOf(nodes: _Nodes, root: Json, current: Json): MtVector[_Place] =
+  _foundBy(nodes._segments, root, if (nodes._isFromRoot) root else current)
+
+fn _termOf(term: _Term, root: Json, current: Json): Json = term match {
+  case Known(value) => value
+  case Found(nodes) =>
+    if (nodes._isSingle) {
+      mt place = if (nodes._isFromRoot) root else current
+      for (segment : nodes._segments) place = segment._selectors[0] match {
+        case Name(name) => _keyOf(place, name)
+        case At(index) => place match {
+          case List(items) if index < 0L => if (index + items.size.toLong < 0L) Json.Missing("") else _itemOf(place, (index + items.size.toLong).toInt)
+          case _ => if (index > 2147483647L) Json.Missing("") else _itemOf(place, index.toInt)
+        }
+        case _ => place
+      }
+      place
+    } else {
+      vl found = _nodesOf(nodes, root, current)
+      if (found.size == 1) found[0].value else Json.Missing("")
+    }
+  case Count(nodes) => Json.Whole(_nodesOf(nodes, root, current).size.toLong)
+  case Length(inner) => _termOf(inner, root, current) match {
+    case Text(text) => Json.Whole(text.size.toLong)
+    case List(items) => Json.Whole(items.size.toLong)
+    case Object(fields) => Json.Whole(fields.size.toLong)
+    case _ => Json.Missing("")
+  }
+}
+
+fn _compares(operator: Int, left: Json, right: Json): Boolean = {
+  vl isEqual = if (left._isMissing || right._isMissing) left._isMissing && right._isMissing else _isSame(left, right)
+  if (operator == 0) isEqual
+  else if (operator == 3) !isEqual
+  else if (isEqual) operator == -1 || operator == 1
+  else {
+    vl order = (left, right) match {
+      case (Json.Text(x), Json.Text(y)) => if (x < y) -1 else 1
+      case _ => if (_isNumber(left) && _isNumber(right)) _compareNumbers(left, right) else 0
+    }
+    if (operator < 0) order < 0 else order > 0
+  }
+}
+
+// Reading a query
+
+class _QueryReader(characters: Array[Char]) {
+  mt at: Int = 0
+  mt problem: String = ""
+  mt place: Int = 0
+  // The standard has no spaces inside the '[]' of a query for a single value.
+  mt hasSpaces: Boolean = false
+
+  fn isDone: Boolean = at >= characters.size
+  fn codeAt(position: Int): Int = if (position < characters.size) _get(characters, position).toInt else -1
+  fn code: Int = codeAt(at)
+
+  fn fail(reason: String): Unit = {
+    if (problem.isEmpty) {
+      problem = reason
+      place = at
+    }
+    at = characters.size
+  }
+
+  fn skipSpaces(): Unit = while (code == 32 || code == 9 || code == 10 || code == 13) at += 1
+
+  fn take(c: Int): Boolean = {
+    vl isHere = code == c
+    if (isHere) at += 1
+    isHere
+  }
+
+  fn need(c: Int): Unit = if (!take(c)) fail("expected '${c.toChar}', found $shown")
+
+  fn shown: String = if (isDone) "the end" else "'${_get(characters, at)}'"
+
+  fn query(): Vector[_Segment] = {
+    if (!take(36)) fail("a query starts with '\$'")
+    vl result = segments()
+    if (!isDone) fail("expected '.' or '[', found $shown")
+    result
+  }
+
+  fn segments(): Vector[_Segment] = segmentsAt(0)
+
+  private fn segmentsAt(depth: Int): Vector[_Segment] = {
+    mt result = _room[_Segment](4)
+    mt goesOn = true
+    while (goesOn) {
+      vl start = at
+      skipSpaces()
+      if (code == 91) _push(result, _Segment(false, brackets(depth)))
+      else if (take(46)) {
+        if (take(46)) _push(result, _Segment(true, if (code == 91) brackets(depth) else Vector(_only(dotted()))))
+        else _push(result, _Segment(false, Vector(_only(dotted()))))
+      }
+      else {
+        // Spaces after the last segment don't belong to it.
+        at = if (problem.isEmpty) start else characters.size
+        goesOn = false
+      }
+    }
+    Vector(result)
+  }
+
+  fn isNameStart(c: Int): Boolean = c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || c >= 128
+  fn isDigit(c: Int): Boolean = c >= 48 && c <= 57
+
+  // What comes after a dot.
+  fn dotted(): _Selector =
+    if (take(42)) _Selector.All
+    else {
+      if (!isNameStart(code)) fail("expected a name or '*' after '.', found $shown")
+      mt name = ""
+      while (isNameStart(code) || isDigit(code)) {
+        name += "${_get(characters, at)}"
+        at += 1
+      }
+      _Selector.Name(name)
+    }
+
+  fn brackets(depth: Int): Vector[_Selector] = {
+    need(91)
+    mt result = _room[_Selector](1)
+    vl start = at
+    skipSpaces()
+    if (at > start) hasSpaces = true
+    _push(result, selector(depth))
+    vl end = at
+    skipSpaces()
+    if (at > end) hasSpaces = true
+    while (take(44)) {
+      skipSpaces()
+      _push(result, selector(depth))
+      skipSpaces()
+    }
+    need(93)
+    Vector(result)
+  }
+
+  fn selector(depth: Int): _Selector =
+    if (code == 34 || code == 39) _Selector.Name(text())
+    else if (take(42)) _Selector.All
+    else if (take(63)) {
+      skipSpaces()
+      _Selector.Filter(either(depth))
+    }
+    else if (code == 58 || code == 45 || isDigit(code)) {
+      vl first = if (code == 58) None else Some(whole())
+      vl after = at
+      skipSpaces()
+      if (!take(58)) {
+        at = if (problem.isEmpty) after else characters.size
+        _Selector.At(first.getOrElse(0L))
+      } else {
+        skipSpaces()
+        vl second = if (code == 45 || isDigit(code)) Some(whole()) else None
+        vl beforeStep = at
+        skipSpaces()
+        mt step = 1L
+        if (take(58)) {
+          vl afterColon = at
+          skipSpaces()
+          if (code == 45 || isDigit(code)) step = whole() else if (problem.isEmpty) at = afterColon
+        }
+        else if (problem.isEmpty) at = beforeStep
+        _Selector.Slice(first, second, step)
+      }
+    }
+    else {
+      fail("expected a name in quotes, an index, ':', '*' or '?', found $shown")
+      _Selector.All
+    }
+
+  // A whole number that JavaScript can hold exactly, too.
+  fn whole(): Long = {
+    vl start = at
+    vl isMinus = take(45)
+    vl first = at
+    mt result = 0L
+    while (isDigit(code)) {
+      if (result <= 9007199254740991L) result = result * 10L + (code - 48).toLong
+      at += 1
+    }
+    if (at == first) fail("expected a digit, found $shown")
+    else if (codeAt(first) == 48 && (at > first + 1 || isMinus)) {
+      at = start
+      fail("a whole number can't start with ${if (isMinus) "-0" else "0"}")
+    }
+    else if (result > 9007199254740991L) {
+      at = start
+      fail("this number is too large")
+    }
+    if (isMinus) 0L - result else result
+  }
+
+  fn text(): String = {
+    vl quote = code
+    at += 1
+    mt result = ""
+    while (!isDone && code != quote) {
+      if (code < 32) fail("a text can't have a control character in it")
+      else if (take(92)) result += escape(quote)
+      else {
+        result += "${_get(characters, at)}"
+        at += 1
+      }
+    }
+    if (!take(quote)) fail("a text has no end")
+    result
+  }
+
+  fn escape(quote: Int): String = {
+    vl c = code
+    if (c < 0) fail("a text has no end") else at += 1
+    if (c == quote || c == 92 || c == 47) "${c.toChar}"
+    else if (c == 98) "\b"
+    else if (c == 102) "\f"
+    else if (c == 110) "\n"
+    else if (c == 114) "\r"
+    else if (c == 116) "\t"
+    else if (c == 117) {
+      vl first = hex()
+      if (first >= 0xDC00 && first < 0xE000) fail("a Unicode surrogate needs its partner")
+      if (first >= 0xD800 && first < 0xDC00) {
+        if (code != 92 || codeAt(at + 1) != 117) fail("a Unicode surrogate needs its partner")
+        else at += 2
+        vl second = hex()
+        if (second < 0xDC00 || second >= 0xE000) fail("a Unicode surrogate needs its partner")
+        if (problem.isEmpty) "${(0x10000 + ((first - 0xD800) << 10) + second - 0xDC00).toChar}" else ""
+      }
+      else if (problem.isEmpty) "${first.toChar}" else ""
+    }
+    else {
+      if (problem.isEmpty) at -= 1
+      fail("expected a text escape after '\\'")
+      ""
+    }
+  }
+
+  fn hex(): Int = {
+    mt value = 0
+    for (_ : 0 until 4) {
+      vl c = code
+      vl digit = if (isDigit(c)) c - 48 else if ((c | 32) >= 97 && (c | 32) <= 102 && c > 0) (c | 32) - 87 else -1
+      if (digit < 0) fail("expected four hexadecimal digits after '\\u'") else at += 1
+      value = value * 16 + digit
+    }
+    value
+  }
+
+  // 'a || b'
+  fn either(depth: Int): _Test = {
+    if (depth > 100) fail("nested more than 100 deep")
+    mt tests = _only(both(depth + 1))
+    skipSpaces()
+    while (code == 124 && codeAt(at + 1) == 124) {
+      at += 2
+      skipSpaces()
+      _push(tests, both(depth + 1))
+      skipSpaces()
+    }
+    if (tests.size == 1) _get(tests, 0) else _Test.Or(Vector(tests))
+  }
+
+  fn both(depth: Int): _Test = {
+    mt tests = _only(basic(depth))
+    skipSpaces()
+    while (code == 38 && codeAt(at + 1) == 38) {
+      at += 2
+      skipSpaces()
+      _push(tests, basic(depth))
+      skipSpaces()
+    }
+    if (tests.size == 1) _get(tests, 0) else _Test.And(Vector(tests))
+  }
+
+  fn basic(depth: Int): _Test =
+    if (take(33)) {
+      skipSpaces()
+      vl start = at
+      if (code == 40) _Test.Not(basic(depth + 1))
+      else {
+        vl test = basic(depth + 1)
+        test match {
+          case Compare(_, _, _) => {
+            if (problem.isEmpty) at = start
+            fail("'!' before a comparison needs parentheses around it")
+          }
+          case Not(_) => {
+            if (problem.isEmpty) at = start
+            fail("expected a query or a function after '!', found $shown")
+          }
+          case _ => ()
+        }
+        _Test.Not(test)
+      }
+    }
+    else if (take(40)) {
+      skipSpaces()
+      vl test = either(depth + 1)
+      skipSpaces()
+      need(41)
+      test
+    }
+    else {
+      vl start = at
+      operand(depth) match {
+        case _Operand.Logical(test) => test
+        case _Operand.Value(term) => {
+          vl afterTerm = at
+          skipSpaces()
+          vl operator = operatorHere()
+          if (operator == -9) {
+            if (problem.isEmpty) at = afterTerm
+            term match {
+              case Found(nodes) if !isFunctionAt(start) => _Test.Exists(nodes)
+              case _ => {
+                if (problem.isEmpty) at = start
+                fail("this has to be compared with something")
+                _Test.And(Vector(_room[_Test](0)))
+              }
+            }
+          } else {
+            skipSpaces()
+            vl second = at
+            vl right = operand(depth) match {
+              case _Operand.Value(other) => other
+              case _Operand.Logical(_) => {
+                if (problem.isEmpty) at = second
+                fail("'match' and 'search' can't be compared")
+                _Term.Known(Json.Null)
+              }
+            }
+            checkSingle(term, start)
+            checkSingle(right, second)
+            _Test.Compare(operator, term, right)
+          }
+        }
+      }
+    }
+
+  fn isFunctionAt(position: Int): Boolean = codeAt(position) >= 97 && codeAt(position) <= 122
+
+  fn checkSingle(term: _Term, start: Int): Unit = term match {
+    case Found(nodes) if !isFunctionAt(start) && !nodes._isSingle => {
+      if (problem.isEmpty) at = start
+      fail("only a query for a single value can be compared")
+    }
+    case _ => ()
+  }
+
+  fn operatorHere(): Int = {
+    vl first = code
+    vl isLonger = codeAt(at + 1) == 61
+    vl found =
+      if (first == 61 && isLonger) 0
+      else if (first == 33 && isLonger) 3
+      else if (first == 60) (if (isLonger) -1 else -2)
+      else if (first == 62) (if (isLonger) 1 else 2)
+      else -9
+    if (found != -9) at += (if (isLonger) 2 else 1)
+    found
+  }
+
+  fn operand(depth: Int): _Operand = {
+    if (depth > 100) fail("nested more than 100 deep")
+    if (code == 64 || code == 36) _Operand.Value(_Term.Found(nodes(depth)))
+    else if (code == 34 || code == 39) _Operand.Value(_Term.Known(Json.Text(text())))
+    else if (code == 45 || isDigit(code)) _Operand.Value(_Term.Known(number()))
+    else if (isFunctionAt(at)) word(depth)
+    else {
+      fail("expected '@', '\$', a value or a function, found $shown")
+      _Operand.Value(_Term.Known(Json.Null))
+    }
+  }
+
+  fn nodes(depth: Int): _Nodes = {
+    vl isFromRoot = code == 36
+    if (!take(36) && !take(64)) fail("expected a query that starts with '@' or '\$', found $shown")
+    hasSpaces = false
+    vl segments = segmentsAt(depth + 1)
+    _Nodes(isFromRoot, segments, hasSpaces)
+  }
+
+  fn number(): Json = {
+    vl start = at
+    mt text = ""
+    while (isDigit(code) || code == 45 || code == 43 || code == 46 || code == 69 || code == 101) {
+      text += "${_get(characters, at)}"
+      at += 1
+    }
+    Json.parse(text) match {
+      case Ok(value) => value
+      case Err(error) => {
+        at = start
+        fail(error.reason)
+        Json.Null
+      }
+    }
+  }
+
+  fn word(depth: Int): _Operand = {
+    vl start = at
+    mt name = ""
+    while (code >= 97 && code <= 122 || code == 95 || isDigit(code)) {
+      name += "${_get(characters, at)}"
+      at += 1
+    }
+    if (!take(40)) name match {
+      case "true" => _Operand.Value(_Term.Known(Json.Bool(true)))
+      case "false" => _Operand.Value(_Term.Known(Json.Bool(false)))
+      case "null" => _Operand.Value(_Term.Known(Json.Null))
+      case _ => unknown(start, name)
+    }
+    else {
+      skipSpaces()
+      vl result = name match {
+        case "length" => _Operand.Value(_Term.Length(value(depth)))
+        case "count" => _Operand.Value(_Term.Count(nodes(depth)))
+        // One that finds several values has none, so this is only another type.
+        case "value" => _Operand.Value(_Term.Found(nodes(depth)))
+        case "match" | "search" => {
+          vl first = value(depth)
+          skipSpaces()
+          need(44)
+          skipSpaces()
+          vl second = value(depth)
+          vl known = second match {
+            case Known(Json.Text(text)) => _patternOf(text, false) match {
+              case Ok(pattern) => Some(pattern)
+              case Err(_) => None
+            }
+            case _ => None
+          }
+          _Operand.Logical(_Test.Matches(first, second, name == "match", known))
+        }
+        case _ => unknown(start, name)
+      }
+      skipSpaces()
+      need(41)
+      result
+    }
+  }
+
+  fn unknown(start: Int, name: String): _Operand = {
+    if (problem.isEmpty) at = start
+    fail("there is no function '$name', only length, count, value, match and search")
+    _Operand.Value(_Term.Known(Json.Null))
+  }
+
+  // An argument that has to be a single value.
+  fn value(depth: Int): _Term = {
+    vl start = at
+    operand(depth + 1) match {
+      case _Operand.Value(term) => {
+        checkSingle(term, start)
+        term
+      }
+      case _Operand.Logical(_) => {
+        if (problem.isEmpty) at = start
+        fail("'match' and 'search' give no value")
+        _Term.Known(Json.Null)
+      }
+    }
+  }
+}
+
+enum _Operand {
+  case Value(term: _Term)
+  case Logical(test: _Test)
+}

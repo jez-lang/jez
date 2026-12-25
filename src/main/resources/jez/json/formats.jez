@@ -1,0 +1,118 @@
+// The package 'jez.json': what 'format' means in a schema.
+
+record _FormatCheck(_pattern: _Pattern, _kind: Int)
+
+// 'None' for a format that is not checked.
+fn _formatOf(name: String): _FormatCheck+ = {
+  vl (pattern, kind) = name match {
+    case "date" => ("[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])", 1)
+    case "time" => ("(?:[01][0-9]|2[0-3]):[0-5][0-9]:(?:[0-5][0-9]|60)(?:\\.[0-9]+)?(?:[zZ]|[+\\-](?:[01][0-9]|2[0-3]):[0-5][0-9])", 2)
+    case "date-time" => ("[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])[tT](?:[01][0-9]|2[0-3]):[0-5][0-9]:(?:[0-5][0-9]|60)(?:\\.[0-9]+)?(?:[zZ]|[+\\-](?:[01][0-9]|2[0-3]):[0-5][0-9])", 3)
+    case "duration" => ("P(?:[0-9]+W|(?:[0-9]+D|[0-9]+M(?:[0-9]+D)?|[0-9]+Y(?:[0-9]+M(?:[0-9]+D)?)?)(?:T(?:[0-9]+H(?:[0-9]+M(?:[0-9]+S)?)?|[0-9]+M(?:[0-9]+S)?|[0-9]+S))?|T(?:[0-9]+H(?:[0-9]+M(?:[0-9]+S)?)?|[0-9]+M(?:[0-9]+S)?|[0-9]+S))", 0)
+    case "hostname" => ("[A-Za-z0-9](?:[A-Za-z0-9\\-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9\\-]{0,61}[A-Za-z0-9])?)*", 5)
+    case "email" => ("(?:[A-Za-z0-9!#\$%&'*+/=?\\^_`{|}~\\-]+(?:\\.[A-Za-z0-9!#\$%&'*+/=?\\^_`{|}~\\-]+)*|\"(?:[ !#-\\[\\]-~]|\\\\[ -~])*\")@(?:[A-Za-z0-9](?:[A-Za-z0-9\\-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9\\-]{0,61}[A-Za-z0-9])?)*|\\[[^\\]]+\\])", 4)
+    case "idn-email" => ("(?:[A-Za-z0-9!#\$%&'*+/=?\\^_`{|}~\\-\\u{80}-\\u{10FFFF}]+(?:\\.[A-Za-z0-9!#\$%&'*+/=?\\^_`{|}~\\-\\u{80}-\\u{10FFFF}]+)*|\"(?:[ !#-\\[\\]-~\\u{80}-\\u{10FFFF}]|\\\\[ -~])*\")@(?:[A-Za-z0-9\\u{80}-\\u{10FFFF}](?:[A-Za-z0-9\\-\\u{80}-\\u{10FFFF}]{0,61}[A-Za-z0-9\\u{80}-\\u{10FFFF}])?(?:\\.[A-Za-z0-9\\u{80}-\\u{10FFFF}](?:[A-Za-z0-9\\-\\u{80}-\\u{10FFFF}]{0,61}[A-Za-z0-9\\u{80}-\\u{10FFFF}])?)*|\\[[^\\]]+\\])", 4)
+    case "ipv4" => ("(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}", 0)
+    case "ipv6" => ("[0-9A-Fa-f:.]*", 6)
+    case "uri" => ("[A-Za-z][A-Za-z0-9+.\\-]*:(?://(?:(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:\\[[0-9A-Fa-f:.]*\\]|\\[[vV][0-9A-Fa-f]+\\.[A-Za-z0-9._~\\-!\$&'()*+,;=:]+\\]|(?:[A-Za-z0-9._~\\-!\$&'()*+,;=]|%[0-9A-Fa-f]{2})*)(?::[0-9]*)?(?:/(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|/(?:(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*)?|(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|)(?:\\?(?:(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})|[/?])*)?(?:#(?:(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})|[/?])*)?", 7)
+    case "uri-reference" => ("(?:[A-Za-z][A-Za-z0-9+.\\-]*:(?://(?:(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:\\[[0-9A-Fa-f:.]*\\]|\\[[vV][0-9A-Fa-f]+\\.[A-Za-z0-9._~\\-!\$&'()*+,;=:]+\\]|(?:[A-Za-z0-9._~\\-!\$&'()*+,;=]|%[0-9A-Fa-f]{2})*)(?::[0-9]*)?(?:/(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|/(?:(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*)?|(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|)|(?://(?:(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:\\[[0-9A-Fa-f:.]*\\]|\\[[vV][0-9A-Fa-f]+\\.[A-Za-z0-9._~\\-!\$&'()*+,;=:]+\\]|(?:[A-Za-z0-9._~\\-!\$&'()*+,;=]|%[0-9A-Fa-f]{2})*)(?::[0-9]*)?(?:/(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|/(?:(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*)?|(?:[A-Za-z0-9._~\\-!\$&'()*+,;=@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|))(?:\\?(?:(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})|[/?])*)?(?:#(?:(?:[A-Za-z0-9._~\\-!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})|[/?])*)?", 7)
+    case "iri" => ("[A-Za-z][A-Za-z0-9+.\\-]*:(?://(?:(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:\\[[0-9A-Fa-f:.]*\\]|\\[[vV][0-9A-Fa-f]+\\.[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:]+\\]|(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=]|%[0-9A-Fa-f]{2})*)(?::[0-9]*)?(?:/(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|/(?:(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*)?|(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|)(?:\\?(?:(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})|[/?\\u{E000}-\\u{F8FF}\\u{F0000}-\\u{10FFFD}])*)?(?:#(?:(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})|[/?])*)?", 7)
+    case "iri-reference" => ("(?:[A-Za-z][A-Za-z0-9+.\\-]*:(?://(?:(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:\\[[0-9A-Fa-f:.]*\\]|\\[[vV][0-9A-Fa-f]+\\.[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:]+\\]|(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=]|%[0-9A-Fa-f]{2})*)(?::[0-9]*)?(?:/(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|/(?:(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*)?|(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|)|(?://(?:(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:\\[[0-9A-Fa-f:.]*\\]|\\[[vV][0-9A-Fa-f]+\\.[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:]+\\]|(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=]|%[0-9A-Fa-f]{2})*)(?::[0-9]*)?(?:/(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|/(?:(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*)?|(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=@]|%[0-9A-Fa-f]{2})+(?:/(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*|))(?:\\?(?:(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})|[/?\\u{E000}-\\u{F8FF}\\u{F0000}-\\u{10FFFD}])*)?(?:#(?:(?:[A-Za-z0-9._~\\-\\u{A0}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFEF}\\u{10000}-\\u{EFFFD}!\$&'()*+,;=:@]|%[0-9A-Fa-f]{2})|[/?])*)?", 7)
+    case "uuid" => ("[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", 0)
+    case "json-pointer" => ("(?:/(?:[^~/]|~[01])*)*", 0)
+    case "relative-json-pointer" => ("(?:0|[1-9][0-9]*)(?:#|(?:/(?:[^~/]|~[01])*)*)", 0)
+    case "uri-template" => ("(?:[!#\$&-;=?@A-Z\\[\\]_a-z~\\u{A0}-\\u{D7FF}\\u{E000}-\\u{10FFFF}]|%[0-9A-Fa-f]{2}|\\{[+#./;?&=,!@|]?(?:[A-Za-z0-9_]|%[0-9A-Fa-f]{2})+(?:\\.(?:[A-Za-z0-9_]|%[0-9A-Fa-f]{2})+)*(?::[1-9][0-9]{0,3}|\\*)?(?:,(?:[A-Za-z0-9_]|%[0-9A-Fa-f]{2})+(?:\\.(?:[A-Za-z0-9_]|%[0-9A-Fa-f]{2})+)*(?::[1-9][0-9]{0,3}|\\*)?)*\\})*", 0)
+    case "regex" => ("", 8)
+    case _ => ("", -1)
+  }
+  if (kind < 0) None else _patternOf(pattern, true) match {
+    case Ok(made) => Some(_FormatCheck(made, kind))
+    case Err(problem) => {
+      _stop(problem)
+      None
+    }
+  }
+}
+
+fn _formatName(name: String): String = name match {
+  case "uuid" => "a UUID"
+  case "uri" | "iri" => "an address (URI)"
+  case "email" | "idn-email" => "an e-mail address"
+  case "ipv4" => "an IPv4 address"
+  case "ipv6" => "an IPv6 address"
+  case "regex" => "a pattern"
+  case "date-time" => "a date and time with an offset, such as \"2026-03-05T14:30:00Z\""
+  case "time" => "a time with an offset, such as \"14:30:00Z\""
+  case "date" => "a date, such as \"2026-03-05\""
+  case "duration" => "a duration, such as \"PT1H30M\""
+  case _ => "a text of the format '$name'"
+}
+
+fn _hasFormat(text: String, check: _FormatCheck): Boolean =
+  if (check._kind == 8) _isPattern(text)
+  else check._pattern._fits(text) && (check._kind match {
+    case 1 => _isDay(text)
+    case 2 => _isSecond(text)
+    case 3 => _isDay(text) && _isSecond(text.drop(11))
+    case 4 => text.indexOf("@[") match {
+      case Some(place) => _isInBrackets(text.drop(place + 2).take(text.size - place - 3))
+      case None => true
+    }
+    case 5 => text.size <= 253
+    case 6 => _isIpv6(text)
+    case 7 => text.indexOf("//[") match {
+      case Some(place) => _isInBrackets(text.drop(place + 3).split("]")[0])
+      case None => true
+    }
+    case _ => true
+  })
+
+fn _numberAt(text: String, start: Int, size: Int): Int = _text_to_whole(text.drop(start).take(size)).toInt
+
+fn _isDay(text: String): Boolean = {
+  vl year = _numberAt(text, 0, 4)
+  vl month = _numberAt(text, 5, 2)
+  vl day = _numberAt(text, 8, 2)
+  vl isLong = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+  day <= (if (month == 2) (if (isLong) 29 else 28) else if (month == 4 || month == 6 || month == 9 || month == 11) 30 else 31)
+}
+
+// The second 60 only exists at the end of a day in UTC.
+fn _isSecond(text: String): Boolean = _numberAt(text, 6, 2) < 60 || {
+  mt minutes = _numberAt(text, 0, 2) * 60 + _numberAt(text, 3, 2)
+  if (!text.endsWith("Z") && !text.endsWith("z")) {
+    vl start = text.size - 6
+    vl offset = _numberAt(text, start + 1, 2) * 60 + _numberAt(text, start + 4, 2)
+    minutes = if (text[start] == '+') minutes - offset else minutes + offset
+  }
+  (minutes + 2880) % 1440 == 1439
+}
+
+fn _isInBrackets(text: String): Boolean =
+  if (text.take(5).toLowerCase == "ipv6:") _isIpv6(text.drop(5))
+  else text.startsWith("v") || text.startsWith("V") || _isIpv6(text) || _isIpv4(text)
+
+fn _isIpv4(text: String): Boolean = {
+  vl parts = text.split(".")
+  parts.size == 4 && parts.forall(part => part.size > 0 && part.size <= 3 && _charactersOf(part).forall(c => c >= '0' && c <= '9') &&
+    (part.size == 1 || !part.startsWith("0")) && _text_to_whole(part) <= 255L)
+}
+
+fn _isIpv6(text: String): Boolean = {
+  // '::' stands for at least one group of zeros, and can only be there once.
+  vl halves = text.split("::")
+  fn groups(part: String, isLast: Boolean): Int =
+    if (part.isEmpty) 0
+    else {
+      vl all = part.split(":")
+      mt count = 0
+      for (i : 0 until all.size) {
+        vl one = all[i]
+        if (isLast && i == all.size - 1 && one.contains(".")) count += (if (_isIpv4(one)) 2 else 100)
+        else count += (if (one.size >= 1 && one.size <= 4 && _charactersOf(one).forall(c => _hexDigit(c.toInt) >= 0)) 1 else 100)
+      }
+      count
+    }
+  if (halves.size == 1) groups(text, true) == 8
+  else halves.size == 2 && groups(halves[0], false) + groups(halves[1], true) <= 7
+}

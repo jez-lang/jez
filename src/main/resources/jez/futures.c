@@ -185,11 +185,15 @@ void jez_run_task(void *task);  // in the compiler's code. It takes over the tas
 static void begin_work(Fiber *fiber);
 static void end_work(Fiber *fiber);
 
+static void delete_drafts(const void *writer);  // in 'io.c'
+
 static void run_fiber(void) {
   Worker *worker = own->worker;
   Fiber *fiber = worker->current;
   begin_work(fiber);
   jez_run_task(fiber->task);
+  // If it was cancelled while it wrote a file.
+  delete_drafts(fiber);
   end_work(fiber);
   end_fiber(worker);
   abort();
@@ -959,24 +963,6 @@ bool jez_lock_take(Array *array) {
   return true;
 }
 
-#ifdef JEZ_THREADS
-// If one thread adds data to a `Shared` and another one removes it, the memory
-// always goes the same way. So this gives long lists of free objects to all threads.
-static void give_free_objects(Own *mine) {
-  for (int64_t size_class = 1; size_class <= 16; size_class++) {
-    void **last = mine->free_lists[size_class];
-    for (int64_t count = 65536 / (size_class * 16); last != NULL && count > 1; count--) last = *last;
-    if (last == NULL || *last == NULL) continue;
-    void **rest = *last;
-    *last = NULL;
-    pthread_mutex_lock(&returned_lock);
-    rest[1] = returned_lists[size_class];
-    returned_lists[size_class] = rest;
-    pthread_mutex_unlock(&returned_lock);
-  }
-}
-#endif
-
 void jez_lock_give(Array *array) {
   Lock *lock = lock_in(array);
   Own *mine = own;
@@ -984,9 +970,6 @@ void jez_lock_give(Array *array) {
   atomic_store_explicit(&lock->owner, NULL, memory_order_relaxed);
 #ifdef JEZ_THREADS
   pthread_mutex_unlock(&lock->mutex);
-  if (++mine->uses < 4096) return;
-  mine->uses = 0;
-  give_free_objects(mine);
 #endif
 }
 

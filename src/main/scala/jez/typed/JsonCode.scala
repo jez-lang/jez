@@ -100,6 +100,31 @@ final class JsonCode(keyOf: Type => String):
           written
     inOrder(fields)
 
+  // Between a `Json` and other types
+
+  def make(tpe: Type, value: Expr): Expr = tpe.known match
+    case Type.String                                   => call("_jsonText", value)
+    case Type.Boolean                                  => call("_jsonBoolean", value)
+    case Type.Byte | Type.Short | Type.Int | Type.Long => call("_jsonWhole", Expr.Convert(value, Type.Long)(nowhere))
+    case data: Type.Data if isJson(data)               => call("_jsonItself", value)
+    case other                                         => callOf("_throughText", List(other), value)
+
+  /** `None` if there is no short way, or if the value doesn't fit. */
+  def take(tpe: Type, json: Expr): Expr = tpe.known match
+    case Type.String                                   => call("_takeText", json)
+    case Type.Boolean                                  => call("_takeBoolean", json)
+    case Type.Double                                   => call("_takeDouble", json)
+    case Type.Byte | Type.Short | Type.Int | Type.Long =>
+      ifPresent(call("_takeWhole", json, number(tpe.known.bits)), Type.Long)(found => some(Expr.Convert(found, tpe.known)(nowhere)))(none(tpe.known))
+    case data: Type.Data if isJson(data)               => some(json)
+    case Type.Data(DataType.Option, List(inner)) if !isOption(inner) =>
+      Expr.If(call("_isNull", json), some(none(inner)), ifPresent(take(inner, json), inner)(found => some(some(found)))(none(tpe)))
+    case other => none(other)
+
+  def absent(tpe: Type): Expr = tpe.known match
+    case Type.Data(DataType.Option, List(inner)) => some(none(inner))
+    case other                                   => none(other)
+
   // Reading
 
   /** Reads a value. `reader` is a variable. */
@@ -153,7 +178,7 @@ final class JsonCode(keyOf: Type => String):
 
   /** Reads a type of the library that has a text of its own, such as `Date`. */
   private def parsed(data: Type.Data, text: Expr, reader: Expr): Expr =
-    val parse = data.definition.companion("parse")
+    val parse = parserOf(data)
     val result = Expr.Call(parse, Nil, None, List(Argument(parse.parameters.head, text)), isExact = false)(nowhere)
     val value = Variable("value", data, mutable = false)
     val List(ok, err) = DataType.Result.cases: @unchecked
@@ -273,44 +298,44 @@ private[jez] object JsonCode:
   private val stateType = Type.array(Type.Byte)
   val path: List[String] = List("jez", "json")
 
-  private def callOf(name: String, typeArgs: List[Type], args: Expr*): Expr =
+  def callOf(name: String, typeArgs: List[Type], args: Expr*): Expr =
     val function = Library.standard.function(path, name)
     Expr.Call(function, typeArgs, None, function.parameters.zip(args).map(Argument(_, _)), isExact = false)(nowhere)
 
-  private def call(name: String, args: Expr*): Expr = callOf(name, Nil, args*)
-  private def raw(text: String): Expr = call("_json_put_raw", Expr.Text(text))
+  def call(name: String, args: Expr*): Expr = callOf(name, Nil, args*)
+  private[typed] def raw(text: String): Expr = call("_json_put_raw", Expr.Text(text))
   private def number(value: Int): Expr = Expr.WholeNumber(value, Type.Int)
-  private def textOf(value: Expr): Expr = Expr.Format(List(PrintPiece.Value(value)))
+  private[typed] def textOf(value: Expr): Expr = Expr.Format(List(PrintPiece.Value(value)))
 
-  private def inOrder(parts: List[Expr]): Expr = parts match
+  private[typed] def inOrder(parts: List[Expr]): Expr = parts match
     case Nil       => Expr.UnitValue
     case List(one) => one
     case several   => Expr.Block(several.init.map(Statement.Run(_)), several.last)
 
-  private def oneOf(patterns: List[Pattern]): Pattern = patterns match
+  private[typed] def oneOf(patterns: List[Pattern]): Pattern = patterns match
     case List(one) => one
     case several   => Pattern.OneOf(several)
 
-  private def some(value: Expr): Expr =
+  private[typed] def some(value: Expr): Expr =
     val present = DataType.Option.cases.head
     Expr.Create(present, List(value.tpe), List(Argument(present.parameters.head, value)))
 
   /** `None` for an optional of this type. */
-  private def none(tpe: Type): Expr = Expr.Create(DataType.Option.cases.last, List(tpe), Nil)
+  private[typed] def none(tpe: Type): Expr = Expr.Create(DataType.Option.cases.last, List(tpe), Nil)
 
-  private def ifPresent(value: Expr, tpe: Type)(present: Expr => Expr)(absent: Expr): Expr =
+  private[typed] def ifPresent(value: Expr, tpe: Type)(present: Expr => Expr)(absent: Expr): Expr =
     val found = Variable("found", tpe, mutable = false)
     Expr.Match(value, List(
       Branch(Pattern.Fits(DataType.Option.cases.head, List(Pattern.Bind(found, Pattern.Anything))), None, present(Expr.Read(found))),
       Branch(Pattern.Anything, None, absent)
     ))
 
-  private def isOption(tpe: Type): Boolean = tpe.known match
+  private[typed] def isOption(tpe: Type): Boolean = tpe.known match
     case Type.Data(DataType.Option, _) => true
     case _                             => false
 
   /** A text in JSON. */
-  private def quoted(text: String): String =
+  private[typed] def quoted(text: String): String =
     val escaped = text.map {
       case '"'          => "\\\""
       case '\\'         => "\\\\"
@@ -319,24 +344,32 @@ private[jez] object JsonCode:
     }
     escaped.mkString("\"", "", "\"")
 
-  def isJson(data: Type.Data): Boolean = data.definition.isLibrary && data.definition.name == "Json" && data.definition.origin == path.mkString(".")
+  def isJson(data: Type.Data): Boolean = isOwn(data, "Json")
+
+  /** Whether it is the type of this package with this name. */
+  def isOwn(tpe: Type, name: String): Boolean = tpe.known match
+    case data: Type.Data => data.definition.isLibrary && data.definition.name == name && data.definition.origin == path.mkString(".")
+    case _               => false
 
   /** Whether it is a type of the library that is written as a text, such as `Date`. */
-  private def hasOwnText(data: Type.Data): Boolean =
+  private[typed] def hasOwnText(data: Type.Data): Boolean =
     data.definition.isLibrary && data.definition.isImported && data.definition.isRecord && data.args.isEmpty
       && data.definition.companion.get("parse").exists(_.parameters.headOption.exists(_.variable.tpe.known == Type.String))
 
-  private def hasOnlyNames(definition: DataType): Boolean =
+  /** The function that makes a value of its text. */
+  private[typed] def parserOf(data: Type.Data): Signature = data.definition.companion.getOrElse("_parse", data.definition.companion("parse"))
+
+  private[typed] def hasOnlyNames(definition: DataType): Boolean =
     definition.isEnum && !(definition eq DataType.Option) && definition.cases.forall(_.params.isEmpty)
 
-  private def isCollection(data: Type.Data): Boolean = (data.definition eq DataType.Array) || data.definition.isCollection
+  private[typed] def isCollection(data: Type.Data): Boolean = (data.definition eq DataType.Array) || data.definition.isCollection
 
-  private def elementOf(data: Type.Data): Type = data match
+  private[typed] def elementOf(data: Type.Data): Type = data match
     case Type.Data(DataType.Array, List(element)) => element
     case _                                        => Members.as(data, DataType.Collection).get.args.head
 
   /** The types of the keys and the values, for a collection that is an object in JSON. */
-  private def entryOf(data: Type.Data): Option[(Type, Type)] =
+  private[typed] def entryOf(data: Type.Data): Option[(Type, Type)] =
     val isMap = List(DataType.Map, DataType.MtMap, DataType.SortedMap).exists(_ eq data.definition)
       || data.definition.isImported && Set("OrderedMap", "BiMap", "Counter")(data.definition.name)
     if !isMap then None
@@ -380,7 +413,7 @@ private[jez] object JsonCode:
         else if definition eq DataType.Option then look(data.args.head, path)
         else if isCollection(data) then
           val canRead = !definition.isImported || definition.companion.get("from").exists(_.parameters.length == 1)
-          val isUnfit = Set("Dataset", "MtPriorityQueue", "Range", "BiMap", "Counter")(definition.name) || !canRead
+          val isUnfit = Set("Dataset", "ChunkedDataset", "MtPriorityQueue", "Range", "BiMap", "Counter")(definition.name) || !canRead
           if definition.isTrait then at(path, tpe, "is a trait")
           else if reads && definition.isLibrary && isUnfit then at(path, tpe, "isn't made from JSON directly. Read a Vector or a Map first")
           else entryOf(data) match
@@ -398,6 +431,6 @@ private[jez] object JsonCode:
 
     look(tpe, "")
 
-  private def article(tpe: Type): String =
+  private[typed] def article(tpe: Type): String =
     val name = tpe.show
     if "AEIOU".contains(name.head) then s"an $name" else s"a $name"

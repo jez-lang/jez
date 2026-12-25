@@ -147,6 +147,7 @@ object Emitter:
       "declare noalias nonnull ptr @jez_refill(i64) cold",
       "declare void @jez_grow_dead() cold",
       "declare void @jez_return(ptr, i64)",
+      "declare void @jez_set_aside(i64) cold",
       "declare i32 @jez_run(ptr)"
     )
     (checked ++ toWhole ++ runtime).mkString("", "\n", "\n")
@@ -270,8 +271,8 @@ object Emitter:
        |""".stripMargin
 
   /** The start of what `runtime.c` calls `Own`: the free lists, and then where the dead objects start, where they end, and where their room ends, with gaps between them. */
-  private val ownType = s"%jez_own = type { [${largestClass + 1} x ptr], ptr, ptr, ptr, ptr, ptr }"
-  private[llvm] val (deadStart, deadTop, deadEnd) = (1, 3, 5)
+  private val ownType = s"%jez_own = type { [${largestClass + 1} x ptr], ptr, ptr, ptr, ptr, ptr, [${largestClass + 1} x i32] }"
+  private[llvm] val (deadStart, deadTop, deadEnd, freed) = (1, 3, 5, 6)
 
   /** A line that puts the address of the thread's data into `%own`, for `ownField`. */
   private[llvm] def ownData(threads: Threads): String =
@@ -331,8 +332,25 @@ object Emitter:
        |  %first = load ptr, ptr %list
        |  store ptr %first, ptr %data
        |  store ptr %data, ptr %list
-       |  ret void
+       |${if threads.isOne then "" else countFreed(threads)}  ret void
        |}
+       |""".stripMargin
+
+  /** Counts a freed object, so that `jez_set_aside` can give long lists to other threads. */
+  private def countFreed(threads: Threads): String =
+    s"""  %all_freed = ${ownField(threads, freed)}
+       |  %freed = getelementptr inbounds i32, ptr %all_freed, i64 %class
+       |  %before = load i32, ptr %freed
+       |  %count = add i32 %before, 1
+       |  store i32 %count, ptr %freed
+       |  %most = udiv i64 16384, %class
+       |  %least = trunc i64 %most to i32
+       |  %is_short = icmp slt i32 %count, %least
+       |  br i1 %is_short, label %done, label %aside, !prof !16
+       |aside:
+       |  call void @jez_set_aside(i64 %class)
+       |  br label %done
+       |done:
        |""".stripMargin
 
   /** The prefix keeps program functions apart from `main` and the C library. */

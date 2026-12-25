@@ -298,10 +298,23 @@ enum Operation:
   /** Copies rows to places that have none. With 5 arguments the rows lie next to each other, with 6 an array has their indexes. */
   case CopyRows
 
+  /** The same for neighboring rows, which are gone from where they were. */
+  case MoveRows
+
   /** Turns a value of the type into JSON, or reads one, or the key of an object. `JsonCode` makes the code for it. */
   case WriteJson(tpe: Type)
   case ReadJson(tpe: Type)
   case ReadJsonKey(tpe: Type)
+
+  /** Makes a `Json` from a value, or a value from one if there is a short way. */
+  case MakeJson(tpe: Type)
+  case TakeJson(tpe: Type)
+
+  /** What a missing key stands for. `None` if it is an error. */
+  case AbsentJson(tpe: Type)
+
+  /** The JSON Schema of a type, as a text. */
+  case SchemaJson(tpe: Type)
 
 enum ArithmeticOp:
   case Add, Subtract, Multiply, Divide, Remainder

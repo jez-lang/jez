@@ -1,0 +1,101 @@
+// Files with a value in JSON on each line.
+
+fn _readJsonl[T](path: String, strict: Boolean = false, ignoreInvalidRows: Boolean = false, add: (Array[Byte], _Gathered[T]) => Unit): Result[Dataset[T], Error] = {
+  vl isSafe = _canShare[T]() && _isSafe(add)
+  _allRows(next => _jsonRows(path, strict, ignoreInvalidRows, add, false, false, isSafe, next))
+}
+
+fn _readJsonlInChunks[T](path: String, strict: Boolean = false, ignoreInvalidRows: Boolean = false, add: (Array[Byte], _Gathered[T]) => Unit): Result[ChunkedDataset[T], Error] = {
+  vl isSafe = _canShare[T]() && _isSafe(add)
+  _inChunks(
+    _jsonRows(path, strict, ignoreInvalidRows, add, true, true, isSafe, _ => false),
+    next => _jsonRows(path, strict, ignoreInvalidRows, add, true, false, isSafe, next)
+  )
+}
+
+fn _jsonRows[T](
+  path: String,
+  strict: Boolean,
+  ignoreInvalidRows: Boolean,
+  add: (Array[Byte], _Gathered[T]) => Unit,
+  inChunks: Boolean,
+  isTest: Boolean,
+  isSafe: Boolean,
+  next: Array[_Gathered[T]] => Boolean
+): String = _readFiles(
+  path,
+  inChunks,
+  isTest,
+  isSafe,
+  (bytes, from, isLast, ends) => _json_split(bytes, from, isLast, 131072, ends),
+  (_, group) => _FileStart(group._start, 0L, 0, _room[Int](0), ""),
+  (group, first, end, _, into) => _readLines(group, if (first == 0) group._start else _get(group._ends, first - 1), _get(group._ends, end - 1), strict, ignoreInvalidRows, add, into),
+  next
+)
+
+// 'add' reads the value of a line and adds it, unless something is wrong.
+fn _readLines[T](
+  group: _FileGroup,
+  start: Int,
+  end: Int,
+  strict: Boolean,
+  ignoreInvalidRows: Boolean,
+  add: (Array[Byte], _Gathered[T]) => Unit,
+  into: _FilePart[T]
+): Unit = {
+  vl bytes = group._bytes
+  vl reader = _fullBytes(_json_size())
+  vl areTexts = _json_are_texts(bytes, start, end)
+  vl rows = into._rows
+  mt from = start
+  mt lines = 0L
+  while (from < end) {
+    vl to = _json_open_line(reader, bytes, from, end, 128, strict)
+    lines += 1L
+    if (!_json_is_blank(reader)) {
+      mt error = ""
+      if (!areTexts && !_json_are_texts(bytes, from, to)) error = "this line is not a text in UTF-8"
+      else {
+        add(reader, rows)
+        if (_json_failed(reader)) {
+          vl path = _json_path(reader)
+          error = "${if (path.isEmpty) "" else "$path: "}${_json_reason(reader)} (column ${_json_column(reader)})"
+        }
+      }
+      if (error.nonEmpty && !ignoreInvalidRows) {
+        into._error = error
+        from = end
+      }
+    }
+    if (from < end) from = to + 1
+  }
+  into._lines += lines
+  // The reader has the address of the bytes, which must live until here.
+  _json_keep_bytes(bytes)
+}
+
+fn _addJsonRow[T](reader: Array[Byte], rows: _Gathered[T]): Unit = {
+  vl value = _readJson[T](reader)
+  if (_json_finish(reader)) value match {
+    case Some(row) => rows._addRow(row)
+    case None      => ()
+  }
+}
+
+// 'write' puts a row into a text.
+fn _writeJsonl[T](path: String, rows: ChunkedDataset[T], write: (_Columns[T], Int) => Unit): Result[Unit, Error] =
+  _writeRows(path, rows, "", _isSafe(write), batch => {
+    vl columns = batch._columns
+    _json_start()
+    for (i : 0 until batch._size) {
+      write(columns, batch._at(i))
+      _json_put_raw("\n")
+    }
+    _json_done()
+  })
+
+fn _json_split(bytes: Array[Byte], from: Int, isLast: Boolean, size: Int, ends: Array[Int]): Int = _native
+fn _json_are_texts(bytes: Array[Byte], from: Int, to: Int): Boolean = _native
+fn _json_open_line(reader: Array[Byte], bytes: Array[Byte], from: Int, to: Int, depth: Int, strict: Boolean): Int = _native
+fn _json_is_blank(reader: Array[Byte]): Boolean = _native
+fn _json_keep_bytes(bytes: Array[Byte]): Unit = _native

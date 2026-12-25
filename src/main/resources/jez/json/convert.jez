@@ -17,16 +17,11 @@ extension[T: _Written] (value: T) {
     if (pretty) _json_pretty(text) else text
   }
 
-  fn toJsonValue: Json = {
-    _json_start()
-    _writeJson[T](value, true)
-    // This text is right, except that a 'Json' in it can have a key twice.
-    Json.parse(_json_done(), lastWins = true, limits = JsonLimits(depth = 2147483647)).getOrElse(Json.Null)
-  }
+  fn toJsonValue: Json = _makeJson[T](value)
 }
 
 // Reads a value that is the whole text.
-fn _readAll[T: _Readable](text: String, strict: Boolean, lastWins: Boolean, limits: JsonLimits): Result[T, JsonError] =
+fn _readAll[T](text: String, strict: Boolean, lastWins: Boolean, limits: JsonLimits): Result[T, JsonError] =
   _tooLong(text, limits) match {
     case Some(error) => Err(error)
     case None => {

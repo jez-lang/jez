@@ -19,7 +19,9 @@ class DocsSuite extends ProgramChecks:
   private val folder = Path.of("docs/src/content/docs")
 
   private val pages: List[Path] =
-    Using.resource(Files.walk(folder))(_.iterator.asScala.filter(_.toString.matches(".*\\.mdx?")).toList.sorted)
+    // With `JEZ_DOCS=json`, only pages whose path has that in it, to save time.
+    val wanted = sys.env.getOrElse("JEZ_DOCS", "")
+    Using.resource(Files.walk(folder))(_.iterator.asScala.filter(_.toString.matches(".*\\.mdx?")).toList.sorted).filter(_.toString.contains(wanted))
 
   for page <- pages do
     val blocks = codeBlocks(Files.readString(page))

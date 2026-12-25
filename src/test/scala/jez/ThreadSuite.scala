@@ -132,3 +132,64 @@ class ThreadSuite extends munit.FunSuite:
     assert(errors.contains("data race"), errors)
     assertNotEquals(status, 0)
   }
+
+  /** Returns the output and the most memory that the program had at once, in megabytes. */
+  private def runMeasured(source: String): (String, Long) =
+    val folder = Files.createTempDirectory("jez-threads")
+    val (measure, executable, output) = (folder.resolve("measure.c"), folder.resolve("program"), folder.resolve("output"))
+    try
+      Files.writeString(
+        measure,
+        """#include <stdio.h>
+          |#include <sys/resource.h>
+          |__attribute__((destructor)) static void show_most_memory(void) {
+          |  struct rusage usage;
+          |  getrusage(RUSAGE_SELF, &usage);
+          |#ifdef __APPLE__
+          |  usage.ru_maxrss /= 1024;
+          |#endif
+          |  fprintf(stderr, "%ld", usage.ru_maxrss / 1024);
+          |}
+          |""".stripMargin
+      )
+      val errors = folder.resolve("errors")
+      val compiler = Compiler(options = List(measure.toString), threads = Threads.Several)
+      compiler.compile("test.jez", source, BuildMode.Release, executable, Packages.none).left.foreach(problems => fail("\n" + problems))
+      val status = ProcessBuilder(executable.toString).redirectOutput(output.toFile).redirectError(errors.toFile).start().waitFor()
+      assertEquals(status, 0, Files.readString(errors))
+      (Files.readString(output), Files.readString(errors).toLong)
+    finally
+      Files.list(folder).forEach(Files.delete(_))
+      Files.delete(folder)
+
+  // Each of these creates more than 1 GB in one thread and frees it in another one.
+  for (name, body, result) <- List(
+      ("texts of parallel work", """for (i : 0 until 200) n += numbers.parallel.map(x => "number $x").size""", "40000000"),
+      ("records of parallel work", "for (i : 0 until 200) n += numbers.parallel.map(x => Node(x, None)).size", "40000000"),
+      (
+        "a Shared that one thread fills and another one empties",
+        """vl shared = Shared(Box(Vector[String]()))
+          |  for (i : 0 until 200) {
+          |    vl filling = Future(shared.use { box => box.texts = (0 until 200000).toVector.map(x => "number $x") })
+          |    filling.await()
+          |    n += shared.use { box => { vl size = box.texts.size; box.texts = Vector[String](); size } }
+          |  }""".stripMargin,
+        "40000000"
+      )
+    )
+  do
+    test(s"memory stays the same: $name") {
+      val source =
+        s"""class Node(vl number: Int, vl next: Node+)
+           |class Box(mt texts: Vector[String])
+           |fn main(): Unit = {
+           |  vl numbers = (0 until 200000).toVector
+           |  mt n = 0
+           |  $body
+           |  print(n)
+           |}
+           |""".stripMargin
+      val (output, megabytes) = runMeasured(source)
+      assertEquals(output, result + "\n")
+      assert(megabytes < 200, s"$megabytes MB")
+    }

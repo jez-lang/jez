@@ -35,7 +35,7 @@ Err(can't read 'missing.txt': No such file or directory)
 
 ## Reading
 
-`read()` gives the whole text. The file has to be in UTF-8. To read a table, use [`Dataset.readCsv`](/jez/library/datasets/).
+`read()` gives the whole text. The file has to be in UTF-8. To read or write a table, use [`Dataset.readCsv` and `writeCsv`](/jez/library/datasets/#csv-files).
 
 `readBytes()` accepts any file, such as an image, and gives its [`Bytes`](/jez/library/strings/#bytes).
 

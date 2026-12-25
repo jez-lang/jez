@@ -19,7 +19,7 @@
 #include <unistd.h>
 
 // What each thread has for itself. The compiler's code uses the fields up to
-// `dead_end`, so `Emitter.scala` has to know their order. The others are explained
+// `freed`, so `Emitter.scala` has to know their order. The others are explained
 // below, where they are used.
 //
 // The gaps make programs up to 80% faster. Without them, clang reads two of the
@@ -27,9 +27,11 @@
 typedef struct {
   void *free_lists[17];
   void **dead_start, *gap_1, **dead_top, *gap_2, **dead_end;
+  int32_t freed[17];  // how many objects came into each list since `jez_set_aside`
   char *chunk;
   size_t chunk_left;
   void *returned[17];
+  void *set_aside[17];
   int32_t returned_count[17];
   bool is_capturing;
   char *captured;
@@ -40,7 +42,6 @@ typedef struct {
   size_t line_capacity, line_length;
   struct Worker *worker;  // in `futures.c`
   int32_t locks;          // how many `Shared`s it uses at the moment
-  int32_t uses;           // since the last look at `free_lists`
 } Own;
 
 // Only a program with JEZ_THREADS has several threads. On Macs, a variable of a
@@ -205,6 +206,12 @@ void jez_release(void *data) {
 // more free memory, and the other one always needs new. So such objects are
 // collected in `returned`, and full lists of them go to `returned_lists`, where all
 // threads can take them. The second word of an object there links whole lists.
+//
+// The same can happen to objects that belong to one thread at a time, such as the
+// results of parallel work, which helpers create and the caller frees. So a thread
+// counts what it frees. After 256 KB, it sets the list aside, and gives the one that
+// it set aside before to all threads. A thread that frees and creates objects in
+// turn gets its own list back each time, without a lock.
 #ifdef JEZ_THREADS
 static pthread_mutex_t returned_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *_Atomic returned_lists[17];
@@ -222,10 +229,28 @@ void jez_return(void *data, int64_t size_class) {
   mine->returned_count[size_class] = 0;
 }
 
+void jez_set_aside(int64_t size_class) {
+  Own *mine = own;
+  void **before = mine->set_aside[size_class];
+  mine->set_aside[size_class] = mine->free_lists[size_class];
+  mine->free_lists[size_class] = NULL;
+  mine->freed[size_class] = 0;
+  if (before == NULL) return;
+  pthread_mutex_lock(&returned_lock);
+  before[1] = returned_lists[size_class];
+  returned_lists[size_class] = before;
+  pthread_mutex_unlock(&returned_lock);
+}
+
 // Returns a list of objects, or NULL.
 static void *take_returned(int64_t size_class) {
   Own *mine = own;
-  void *list = mine->returned[size_class];
+  void *list = mine->set_aside[size_class];
+  if (list != NULL) {
+    mine->set_aside[size_class] = NULL;
+    return list;
+  }
+  list = mine->returned[size_class];
   if (list != NULL) {
     mine->returned[size_class] = NULL;
     mine->returned_count[size_class] = 0;
@@ -341,6 +366,9 @@ void jez_release_sized(void *data, int64_t size) {
     Own *mine = own;
     *(void **)data = mine->free_lists[size_class];
     mine->free_lists[size_class] = data;
+#ifdef JEZ_THREADS
+    if (++mine->freed[size_class] >= 16384 / size_class) jez_set_aside(size_class);
+#endif
     return;
   }
   jez_release(data);

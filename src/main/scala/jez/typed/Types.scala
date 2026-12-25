@@ -254,6 +254,10 @@ object DataType:
   /** The result of `groupBy`. */
   val Grouped: DataType = library("_Grouped", DataKind.Class, "K" -> Exact, "T" -> Exact)
 
+  /** The same for rows that come in chunks, because all of them may not fit in memory. */
+  val ChunkedDataset: DataType = library("ChunkedDataset", DataKind.Class, "T" -> Exact)
+  val ChunkedGroups: DataType = library("_ChunkedGroups", DataKind.Class, "K" -> Exact, "T" -> Exact)
+
   /** Work that runs at the same time as the rest of the program. */
   val Future: DataType = library("Future", DataKind.Class, "T" -> Out)
 
@@ -277,7 +281,7 @@ object DataType:
   val Decimal: DataType = library("_Decimal", DataKind.Trait)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, Future, Shared, Channel, Text, Character, Whole, Bytes, Number, Integer, Decimal
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, ChunkedDataset, ChunkedGroups, Future, Shared, Channel, Text, Character, Whole, Bytes, Number, Integer, Decimal
   )
 
   private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, SortedMap, SortedSet, Items, Text, Character, Whole, Bytes)

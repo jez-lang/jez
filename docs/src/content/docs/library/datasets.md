@@ -77,7 +77,7 @@ fn main(): Unit = {
 Dataset((shop 0, 140004.0), (shop 1, 139997.0), (shop 2, 139999.0))
 ```
 
-Some work always uses one core: `take` and `headOption`, which often need only the first rows, `toMap` after `groupBy`, the calculation of windows, and reading a CSV file. If several rows have a mistake that stops the program, the message can be about any of them.
+Some work always uses one core: `take` and `headOption`, which often need only the first rows, `toMap` after `groupBy`, and the calculation of windows. If several rows have a mistake that stops the program, the message can be about any of them.
 
 ## Groups
 
@@ -104,6 +104,8 @@ Dataset((Andrzej, 23, 2))
 
 The functions in `agg` are `count()`, `sum`, `min`, `max`, `avg`, `countDistinct`, `first` and `last`. Several results make a tuple, and `as` gives a result a name for the next steps. It works in `map` too. Groups come in no promised order.
 
+Without `groupBy`, `agg` makes one row from all rows, as in `people.agg(count(), max(age))`. If there are no rows, it makes none.
+
 ## Sorting
 
 `sorted` takes one or more columns, and `desc` turns the order of one around. Equal rows keep their order.
@@ -119,6 +121,21 @@ fn main(): Unit = {
 
 ```text title="Output"
 Dataset(23, 22, 21)
+```
+
+`top` gives the first rows of such an order. It does the same as `sorted` and `take`, but only keeps the rows that it needs:
+
+```jez
+record Person(name: String, age: Int)
+
+fn main(): Unit = {
+  vl people = Dataset(Person("Ann", 30), Person("Bob", 25), Person("Eve", 41))
+  print(people.top(2, desc(age)).map(name))
+}
+```
+
+```text title="Output"
+Dataset(Eve, Ann)
 ```
 
 ## Joins
@@ -170,7 +187,7 @@ Dataset((Ann, 12), (Bob, 1), (Eve, 7))
 
 ## CSV files
 
-`readCsv` reads a file into a `Dataset` of records. It can fail, so it gives a [`Result`](/jez/language/errors/).
+`readCsv` reads a file into a `Dataset` of records. All cores work on a large one. It takes a path or a [`File`](/jez/library/files/). It can fail, so it gives a [`Result`](/jez/language/errors/).
 
 ```jez
 record Person(name: String, age: Int, city: String+)
@@ -192,7 +209,132 @@ can't read 'people.csv': No such file or directory
 | `nullValue` | `""` | The text that stands for a missing value |
 | `ignoreInvalidRows` | `false` | Leave out rows that don't fit the record, instead of giving an `Err` |
 
+The fields can be numbers, `Boolean`, `Char`, `String`, types of [`jez.time`](/jez/library/time/) such as `Date`, enums without fields, and optional ones of these.
+
 A missing value is `None` in an optional field such as `String+`. A `String` field keeps the text as it is, and any other field makes the row invalid. Text in quotes is never a missing value. Empty lines and columns without a field are skipped.
+
+`writeCsv` writes a dataset, and gives a `Result` too:
+
+```jez
+import jez.io.*
+import jez.time.Date
+
+enum Kind { case Tea, Pot }
+record Sale(id: Int, kind: Kind, price: Double, day: Date, note: String+)
+
+fn main(): Result[Unit, Error] = {
+  vl sales = List(
+    Sale(1, Kind.Tea, 4.5, Date(2026, 12, 23), None),
+    Sale(2, Kind.Pot, 30, Date(2026, 12, 24), Some("blue, large")),
+    Sale(3, Kind.Tea, 5.5, Date(2026, 12, 24), None)
+  ).toDataset
+  sales.writeCsv("sales.csv")?
+  printch(File("sales.csv").read()?)
+  sales.groupBy(kind).agg(kind, sum(price) as total).writeCsv("totals.csv")?
+  printch(File("totals.csv").read()?)
+  print(Dataset.readCsv[Sale]("sales.csv")?.filter(day == Date(2026, 12, 24)).size)
+  Ok(())
+}
+```
+
+```text title="Output"
+id,kind,price,day,note
+1,Tea,4.5,2026-12-23,
+2,Pot,30.0,2026-12-24,"blue, large"
+3,Tea,5.5,2026-12-24,
+kind,total
+Tea,10.0
+Pot,30.0
+2
+```
+
+It has the arguments `delimiter`, `header` and `nullValue`, with the same defaults. The columns have the names of the fields, or those from `map` and `agg`. A column of a tuple without a name is called `column1` and so on. After a `join`, the fields of both records become columns. Values get quotes where reading needs them, so `readCsv` with the same arguments gives the same rows.
+
+The file only gets its name once all of it is written. If something goes wrong, a file that was there before stays as it was.
+
+## JSON files
+
+`readJsonl` and `writeJsonl` are for files with a value in [JSON](/jez/library/json/) on each line, as many logs and exports have them. A row can be anything that `Json.read` can read, so records can have lists and other records in them:
+
+```jez
+import jez.io.*
+
+record Visit(page: String, tags: List[String], user: String+)
+
+fn main(): Result[Unit, Error] = {
+  vl visits = Dataset(Visit("/home", List("new"), None), Visit("/shop", Nil, Some("ann")))
+  visits.writeJsonl("visits.jsonl")?
+  printch(File("visits.jsonl").read()?)
+  visits.map((page, tags.size as count)).writeJsonl("counts.jsonl")?
+  printch(File("counts.jsonl").read()?)
+  print(Dataset.readJsonl[Visit]("visits.jsonl")?.filter(user.nonEmpty))
+  Ok(())
+}
+```
+
+```text title="Output"
+{"page":"/home","tags":["new"]}
+{"page":"/shop","tags":[],"user":"ann"}
+{"page":"/home","count":1}
+{"page":"/shop","count":0}
+Dataset(Visit(/shop, List(), Some(ann)))
+```
+
+`readJsonl` has the arguments `ignoreInvalidRows`, as above, and `strict`, which makes an unknown key a mistake. Empty lines are skipped. `Dataset.readJsonl[Json]` takes rows of any form. When `writeJsonl` gets tuples, it writes objects with the names of the columns.
+
+## Files that don't fit in memory
+
+With `inChunks = true`, `readCsv` and `readJsonl` give a `ChunkedDataset`. It reads about 16 MB at a time, and forgets the rows once all steps are done with them. All cores work on each chunk.
+
+```jez
+record Sale(id: Int, shop: String, price: Double)
+
+fn main(): Result[Unit, Error] = {
+  Dataset(Sale(1, "North", 4.5), Sale(2, "South", 30), Sale(3, "North", 5.5)).writeCsv("sales.csv")?
+  vl sales = Dataset.readCsv[Sale]("sales.csv", inChunks = true)?
+  print(sales.groupBy(shop).agg(shop, sum(price) as total)?.sorted(desc(total)))
+  print(sales.top(1, desc(price))?)
+  sales.filter(price > 5).writeJsonl("large.jsonl")?
+  print(sales.size?)
+  Ok(())
+}
+```
+
+```text title="Output"
+Dataset((South, 30.0), (North, 10.0))
+Dataset(Sale(2, South, 30.0))
+3
+```
+
+| These work in chunks | They give |
+| --- | --- |
+| `filter`, `where`, `map`, `take`, and `join` or `leftJoin` with an ordinary `Dataset` on the right | A `ChunkedDataset`. Nothing is read yet. |
+| `agg`, also after `groupBy`, `top` and `collect()` | A `Result` with an ordinary `Dataset` |
+| `size` and `foreach` | A `Result`, with a `Long` for `size` |
+| `writeCsv` and `writeJsonl` | A `Result` |
+
+The results are the same as in memory, also their order and the last digit of a sum. Everything that gives a `Result` reads the file again, and an `Err` says in which file and line something is wrong. Only a file on a disk can be read in chunks, not a pipe.
+
+The groups of `agg` stay in memory, and so do the different values of `countDistinct`. `sorted`, windows and methods such as `toVector` need all rows, so the compiler rejects them. Use `top`, or `collect()` if the rows that are left fit in memory.
+
+## Several files
+
+A `*` in the path stands for any characters in the name of a file or folder. All files that fit become one dataset, in the order of their names. This works with and without `inChunks`:
+
+```jez
+record Sale(id: Int, price: Double)
+
+fn main(): Result[Unit, Error] = {
+  Dataset(Sale(1, 4.5), Sale(2, 30)).writeCsv("sales-2025.csv")?
+  Dataset(Sale(3, 5.5)).writeCsv("sales-2026.csv")?
+  print(Dataset.readCsv[Sale]("sales-*.csv")?.map(id))
+  Ok(())
+}
+```
+
+```text title="Output"
+Dataset(1, 2, 3)
+```
 
 ## Other methods
 

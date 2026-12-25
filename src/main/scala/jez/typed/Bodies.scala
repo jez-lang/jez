@@ -197,6 +197,7 @@ private final class Bodies(
   private[typed] def check(expr: syntax.Expr, expected: Type, scope: Scope): Expr =
     val isOpen = expected.known.isInstanceOf[Type.Open]
     expr match
+      case _: (syntax.Expr.Lambda | syntax.Expr.ShortLambda) if JsonCode.isOwn(expected, "JsonPath") => jsonPath(expr, scope)
       case syntax.Expr.If(condition, thenBranch, Some(elseBranch)) if !isOpen =>
         Expr.If(
           check(condition, Type.Boolean, scope),
@@ -369,7 +370,7 @@ private final class Bodies(
               val own = Type.Data(definition, unknown :: args.tail)
               for result <- ending.result do inference.same(result, own): Unit
               if ending.result.isEmpty then ending.result = Some(own)
-            endingWith(value, definition, args, ending.result.get, pass.span)
+            datasets.keepNames(value, endingWith(value, definition, args, ending.result.get, pass.span))
       case other =>
         invalid(s"'?' needs a value that can be missing or an error, such as Int+ or Result[Int, String], but this is ${other.show}", pass.expr.span)
 
@@ -699,7 +700,8 @@ private final class Bodies(
           .orElse(Option.when(name == "toString")(Meaning.Value(text(receiver, target))))
           .orElse(withMethods(receiver).flatMap(member(_, name, expr.span, scope)))
           .orElse(extended(receiver, name, expr.span).map((method, value) => Meaning.Function(method, Some(value), isExact = false)))
-          .getOrElse(Meaning.Value(invalid(s"${receiver.tpe.show} has no member '$name'", expr.span)))
+          .orElse(Option.when(steps.canStep(receiver) && !name.startsWith("_"))(Meaning.Value(steps.key(receiver, Expr.Text(name)))))
+          .getOrElse(Meaning.Value(invalid(Datasets.needsAll(receiver.tpe, name).getOrElse(s"${receiver.tpe.show} has no member '$name'"), expr.span)))
 
     case _ => Meaning.Value(infer(expr, None, scope))
 
@@ -829,6 +831,7 @@ private final class Bodies(
       case Type.Char                          => name == "toInt"
       case Type.Data(DataType.Array, _)       => name == "size"
       case Type.Data(DataType.Dataset, _)     => Datasets.operations(name)
+      case Type.Data(DataType.ChunkedDataset, _) => Datasets.chunkedOperations(name)
       case known                              => known.isNumeric && conversions.contains(name) || known.isSmall && name == "toUnsigned"
     def inData = Members.dataOf(tpe).orElse(methodsOf(tpe).map(_.self)).exists { data =>
       !isHidden(data.definition, name) && hasMember(data, name) && !(name == "copy" && data.definition.isLibrary)
@@ -900,7 +903,12 @@ private final class Bodies(
       val tpe = typer.fieldType(definition, field, span).replace(definition.typeParams.zip(args).toMap)
       Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadObject(receiver, field, tpe))
     }
-    val isOperation = (definition eq DataType.Dataset) && Datasets.operations(name) || (definition eq DataType.Grouped) && Set("agg", "toMap")(name)
+    val isOperation = definition match
+      case DataType.Dataset        => Datasets.operations(name)
+      case DataType.Grouped        => Set("agg", "toMap")(name)
+      case DataType.ChunkedDataset => Datasets.chunkedOperations(name) || name == "sorted"
+      case DataType.ChunkedGroups  => name == "agg"
+      case _                       => false
     if isOperation && !typer.isLibrary then Some(Meaning.OnDataset(receiver, name))
     else if (definition eq DataType.Array) && name == "size" then Some(Meaning.Value(Expr.Size(receiver)))
     else if isHidden(definition, name) then None
@@ -1011,6 +1019,7 @@ private final class Bodies(
         (brackets.index, receiver.tpe.known) match
           case (_, Type.Unknown)                            => Expr.Invalid
           case (None, _)                                    => invalid("this takes no type arguments", brackets.span)
+          case (Some(index), _) if steps.canStep(receiver)  => jsonStep(receiver, index, brackets.span, scope)
           case (Some(slice: syntax.Expr.Slice), _)          => this.slice(receiver, slice, brackets.span, scope)
           case (Some(index), Type.String)                   => Expr.Element(receiver, check(index, Type.Int, scope), Type.Char)(brackets.span)
           case (Some(index), Type.Data(definition, args)) if definition.isTuple =>
@@ -1037,7 +1046,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_readJsonKey") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1067,9 +1076,9 @@ private final class Bodies(
     val name = nameOf(target)
     val known = target match
       case syntax.Expr.Name(name) if scope.rows.isDefined && typeArgs.isEmpty => datasets.functionCall(name, call.args, call.span, scope)
-      case syntax.Expr.Select(syntax.Expr.Name(typeName @ DataType.Dataset.name), "readCsv")
+      case syntax.Expr.Select(syntax.Expr.Name(typeName @ DataType.Dataset.name), "readCsv" | "readJsonl")
           if isTypeName(typeName, scope) && types(typeName).isLibrary && !typer.isLibrary =>
-        Some(datasets.readCsv(typeArgs, call, hint, scope))
+        Some(datasets.readFile(name, typeArgs, call, hint, scope))
       case syntax.Expr.Select(syntax.Expr.Call(syntax.Expr.Name(function), args), "over")
           if (Datasets.aggregates(function) || Datasets.windowOnly(function)) && isFree(function, scope) =>
         call.args match
@@ -1090,6 +1099,10 @@ private final class Bodies(
     def called(value: Expr): Option[Expr] = value.tpe.known match
       case Type.Function(inputs, result) => Some(callValue(value, inputs, result, call.args, call.span, scope))
       case _                             => None
+    val isJsonObject = target match
+      case syntax.Expr.Name("Json") => !scope.names.contains("Json") && types.get("Json").exists(data => JsonCode.isOwn(data.self, "Json"))
+      case _                        => false
+    if isJsonObject && !typer.isLibrary then return jsonObject(call, scope)
     val found = meaning(target, hint, scope) match
       // `sorted` can also get what to sort by, and whether to reverse the order, and `join` what to put in between.
       case Meaning.Function(function, Some(receiver), _) if function.isLibrary && function.owner.isDefined && Set("sorted", "join")(name) =>
@@ -1106,7 +1119,13 @@ private final class Bodies(
       case other => other
     found match
       case Meaning.Function(function, receiver, isExact) if function.params.isDefined =>
-        invoke(function, receiver, isExact, typeArgs, Some(call.args), call.span, hint, scope)
+        // In `json.where(_.done == yes)`, the parameter is a `Json` if nothing says something else.
+        val types = typeArgs.orElse(Option.when(receiver.exists(steps.canStep) && (name == "where" || name == "update") && call.args.lastOption.exists(_.value match
+          case _: syntax.Expr.ShortLambda           => true
+          case syntax.Expr.Lambda(List(param), _) => param.tpe.isEmpty
+          case _                                    => false
+        ))(List(steps.json)))
+        invoke(function, receiver, isExact, types, Some(call.args), call.span, hint, scope)
       case Meaning.Function(function, receiver, isExact) if function.result.known.isInstanceOf[Type.Function] =>
         called(invoke(function, receiver, isExact, typeArgs, None, target.span, None, scope)).get
       case Meaning.Create(dataCase) if dataCase.params.isDefined =>
@@ -1127,6 +1146,7 @@ private final class Bodies(
       case Meaning.Value(value) =>
         def report(value: Expr): Unit =
           val what = value match
+            case _ if steps.isPlace(value) => s"Json has no method '$name'"
             case _: Expr.Convert | _: Expr.Size | _: Expr.Format => s"'$name' is called without parentheses"
             case _: Expr.Read | _: Expr.Field | _: Expr.ReadObject => s"'$name' is a value, not a function"
             case _ => "this is a value, not a function"
@@ -1288,6 +1308,7 @@ private final class Bodies(
       case "_putRow"  => Some { val columns = value(0); made(Operation.PutRow, Type.Unit, columns, checked(1, Type.Int), checked(2, rowOf(columns))) }
       case "_resizeColumns" => Some(made(Operation.ResizeColumns, Type.Unit, value(0), checked(1, Type.Int)))
       case "_copyRows"      => Some(made(Operation.CopyRows, Type.Unit, args.indices.map(value)*))
+      case "_moveRows"      => Some(made(Operation.MoveRows, Type.Unit, args.indices.map(value)*))
       case "_copyTexts" => Some { val columns = value(0); made(Operation.CopyTexts, columns.tpe, columns, checked(1, Type.Int)) }
       case "_secondColumns" =>
         Some { val columns = value(0); made(Operation.SecondColumns, Type.Data(DataType.Columns, List(rowOf(columns).asInstanceOf[Type.Data].args.last)), columns) }
@@ -1314,6 +1335,10 @@ private final class Bodies(
       case "_stopAt" => Some(made(Operation.StopAt, Type.Unit, checked(0, Type.Int), checked(1, Type.Int)))
       case "_writeJson"   => Some(made(Operation.WriteJson(typeArgs.get.head), Type.Unit, value(0), checked(1, Type.Boolean)))
       case "_readJson"    => Some(made(Operation.ReadJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
+      case "_makeJson"    => Some(made(Operation.MakeJson(typeArgs.get.head), types("Json").self, value(0)))
+      case "_takeJson"    => Some(made(Operation.TakeJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
+      case "_absentJson"  => Some(made(Operation.AbsentJson(typeArgs.get.head), Type.option(typeArgs.get.head)))
+      case "_schemaJson"  => Some(made(Operation.SchemaJson(typeArgs.get.head), Type.String))
       case "_readJsonKey" => Some(made(Operation.ReadJsonKey(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_fail"   => Some(made(Operation.Fail, typeArgs.map(_.head).orElse(hint).get, checked(0, Type.String)))
       case "_toChar" => Some(made(Operation.ToChar, Type.Char, checked(0, Type.Int)))
@@ -1345,9 +1370,12 @@ private final class Bodies(
   /** Reports a value that can't be written as text. */
   private def isPrintable(value: Expr, span: Span): Boolean =
     if value.tpe.known == Type.Unit then errors.report("this has no value to print", span)
-    val holdsFunction = Members.holdsFunction(value.tpe)
+    // The path of `JsonPlaces` can hold one, but only what is there gets printed.
+    val holdsFunction = Members.holdsFunction(value.tpe) && !JsonCode.isOwn(value.tpe, "JsonPlaces")
+    val isChunked = Datasets.isChunked(value.tpe)
     if holdsFunction then errors.report("a function can't be printed", span)
-    value.tpe.known != Type.Unit && !holdsFunction
+    if isChunked then errors.report("a ChunkedDataset can't be printed. Use 'collect()' first, or 'take(n).collect()' for the first rows", span)
+    value.tpe.known != Type.Unit && !holdsFunction && !isChunked
 
   // Loops
 
@@ -1530,7 +1558,81 @@ private final class Bodies(
       checkLibraryCall(function, replacements, span)
       checkPattern(function, args.getOrElse(Nil))
     val call = Expr.Call(function, typeArgs, receiver, typedArgs, isExact)(span)
-    if function.isLibrary && !typer.isLibrary then lazily(merged(call)) else call
+    if !function.isLibrary || typer.isLibrary then call
+    else if receiver.exists(steps.canStep) then steps.called(call)
+    else lazily(merged(call))
+
+  // Places in a `Json`
+
+  private val steps = JsonSteps(named, typer.isLibrary)
+
+  /** What stands in the brackets after a `Json`. */
+  private def jsonStep(receiver: Expr, index: syntax.Expr, span: Span, scope: Scope): Expr = index match
+    case slice: syntax.Expr.Slice =>
+      val positions = Variable("positions", Type.Data(DataType.Vector, List(Type.Int)), mutable = false)
+      val chosen = this.slice(Expr.Read(positions), slice, span, scope)
+      if isUnknown(chosen) then Expr.Invalid else steps.part(receiver, Expr.Lambda(List(positions), chosen))
+    case _ =>
+      val value = infer(index, None, scope)
+      value.tpe.known match
+        case Type.Unknown => Expr.Invalid
+        case Type.String  => steps.key(receiver, value)
+        case Type.Int     => steps.item(receiver, value)
+        case other        => invalid(s"the index of a Json is a String or an Int, not ${other.show}", index.span)
+
+  /** A path such as `_.user.tags[0]`. */
+  private def jsonPath(expr: syntax.Expr, scope: Scope): Expr =
+    val start = Variable("json", types.get("Json").fold(steps.json)(_.self), mutable = false)
+    val body = expr match
+      case syntax.Expr.ShortLambda(1, body) => Some(infer(body, None, scope.copy(placeholders = List(start))))
+      case syntax.Expr.Lambda(List(param), body) =>
+        Some(infer(body, None, scope.copy(names = scope.names ++ param.name.map(_ -> Entry.Defined(start)))))
+      case _ => None
+    if body.exists(isUnknown) then Expr.Invalid
+    else body.flatMap(steps.path(_, start)).getOrElse(invalid("a path has only keys, '[...]', 'each' and 'where', as in '_.user.tags[0]'", expr.span))
+
+  /** The variable or field with a `Json` that an assignment changes, for a target such as `json.user.age`. */
+  private def jsonRoot(target: syntax.Expr, scope: Scope): Option[syntax.Expr] =
+    def isPlain(expr: syntax.Expr): Boolean = expr match
+      case syntax.Expr.Name(name)        => !isTypeName(name, scope)
+      case syntax.Expr.This()            => true
+      case syntax.Expr.Select(target, _) => isPlain(target)
+      case _                             => false
+    def outer(expr: syntax.Expr): Option[syntax.Expr] = expr match
+      case syntax.Expr.Select(inner, _)            => Some(inner)
+      case syntax.Expr.Brackets(inner, Some(_), _) => Some(inner)
+      case _                                       => None
+    if typer.isLibrary || !JsonSteps.isImported(types) then None
+    // The shortest one, because all that comes after it are keys.
+    else Iterator.unfold(outer(target))(_.map(inner => inner -> outer(inner))).toList.reverse.find(inner => isPlain(inner) && JsonCode.isOwn(infer(inner, None, scope).tpe, "Json"))
+
+  /** `json.user.age = 5` is short for `json = json.set(_.user.age, 5)`. */
+  private def assignJson(assign: syntax.Expr.Assign, root: syntax.Expr, scope: Scope): Expr =
+    given Span = assign.target.span
+    val start = syntax.Expr.Name(hidden)
+    def from(expr: syntax.Expr): syntax.Expr = expr match
+      case found if found eq root                          => start
+      case syntax.Expr.Select(target, name)                => syntax.Expr.Select(from(target), name)(using expr.span)
+      case syntax.Expr.Brackets(target, index, typeArgs) => syntax.Expr.Brackets(from(target), index, typeArgs)(using expr.span)
+      case other                                           => other
+    val path = syntax.Expr.Lambda(List(syntax.LambdaParam(Some(hidden), None)), from(assign.target))
+    val value = newValue(assign, assign.target)
+    val args = List(path, value).map(value => syntax.Argument(None, value, spread = false)(using value.span))
+    this.assign(syntax.Expr.Assign(root, None, syntax.Expr.Call(syntax.Expr.Select(root, "set"), args)(using assign.span))(using assign.span), scope)
+
+  /** `Json("id" -> 1, "tags" -> List("a", "b"))`. The values can have different types. */
+  private def jsonObject(call: syntax.Expr.Call, scope: Scope): Expr =
+    val pairs = call.args.map {
+      case syntax.Argument(None, syntax.Expr.Infix(key, "->", value), false) =>
+        val name = check(key, Type.String, scope)
+        val typed = infer(value, None, scope)
+        for problem <- JsonCode.message(steps.written, typed.tpe) do errors.report(problem, value.span)
+        Option.when(!isUnknown(name) && !isUnknown(typed))(name -> typed)
+      case arg =>
+        errors.report("'Json' takes pairs, as in 'Json(\"id\" -> 1)'. Other values have 'toJsonValue'", arg.span)
+        None
+    }
+    if pairs.exists(_.isEmpty) then Expr.Invalid else steps.objectOf(pairs.flatten)
 
   /** Makes `getOrElse` and `orElse` evaluate their argument only when they need it. */
   private def lazily(call: Expr): Expr = call match
@@ -2000,6 +2102,9 @@ private final class Bodies(
     val errorsBefore = errors.count
     val typedCases = cases.map { one =>
       val (pattern, inner) = patternScope(one.pattern, matched.tpe, mutable = false, scope)
+      pattern match
+        case Pattern.Fits(_, List(Pattern.Bind(variable, _))) => datasets.keepNames(matched, Expr.Read(variable)): Unit
+        case _                                                => ()
       (pattern, one.condition.map(check(_, Type.Boolean, inner)), one.body -> inner)
     }
     if errors.count == errorsBefore && !isUnknown(matched) then checkCoverage(typedCases.map(c => (c._1, c._2.isDefined)), cases, matched.tpe, span)
@@ -2135,7 +2240,9 @@ private final class Bodies(
 
   // Blocks and variables
 
-  private def assign(assign: syntax.Expr.Assign, scope: Scope): Expr = assign.target match
+  private def assign(assign: syntax.Expr.Assign, scope: Scope): Expr = jsonRoot(assign.target, scope).fold(assignPlace(assign, scope))(assignJson(assign, _, scope))
+
+  private def assignPlace(assign: syntax.Expr.Assign, scope: Scope): Expr = assign.target match
     case target @ syntax.Expr.Name(name) if scope.names.contains(name) =>
       variable(name, target.span, scope.names(name)) match
         case None => wrongTarget(assign, scope)

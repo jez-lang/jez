@@ -40,7 +40,10 @@ private object Datasets:
   /** Code that uses a row. */
   final case class OnRow(row: Variable, body: Expr)
 
-  val operations: Set[String] = Set("filter", "where", "map", "groupBy", "sorted", "join", "leftJoin", "collect", "take", "toMap")
+  val operations: Set[String] = Set("filter", "where", "map", "groupBy", "sorted", "join", "leftJoin", "collect", "take", "top", "agg", "toMap", "writeCsv", "writeJsonl")
+
+  /** The operations that go through the rows once. */
+  val chunkedOperations: Set[String] = operations - "sorted" - "toMap"
   val aggregates: Set[String] = Set("count", "sum", "min", "max", "avg", "countDistinct", "first", "last")
   val windowOnly: Set[String] = Set("rowNumber", "rank", "lag", "lead")
 
@@ -48,6 +51,25 @@ private object Datasets:
   val visible: Set[String] = operations ++ Set(
     "size", "isEmpty", "nonEmpty", "head", "headOption", "foreach", "toVector", "toList", "toArray", "toSet", "toDataset"
   )
+
+  def isChunked(tpe: Type): Boolean = tpe.known match
+    case Type.Data(DataType.ChunkedDataset | DataType.ChunkedGroups, _)       => true
+    case Type.Data(DataType.Option | DataType.Result, List(value, _*)) => isChunked(value)
+    case _                                                                    => false
+
+  /** Says what to use in place of a member that needs all rows. */
+  def needsAll(tpe: Type, name: String): Option[String] =
+    def instead(what: String) = Some(s"'$name' needs all rows at once, which a ChunkedDataset doesn't have. $what")
+    tpe.known match
+      case Type.Data(DataType.ChunkedGroups, _) if name == "toMap" => instead("Use 'agg', or 'collect()' before 'groupBy'")
+      case Type.Data(DataType.ChunkedDataset, _) if !chunkedOperations(name) =>
+        name match
+          case "sorted"                                                                  => instead("Use 'top(n, ...)', or 'collect()' first")
+          case "head" | "headOption" | "isEmpty" | "nonEmpty"                            => instead("Use 'take(1).collect()' first")
+          case "toMap" | "parallel"                                                      => instead("Use 'collect()' first")
+          case _ if visible(name) || Members.method(DataType.Dataset.self, name).isDefined && !name.startsWith("_") => instead("Use 'collect()' first, or 'take(n).collect()' for the first rows")
+          case _ => None
+      case _ => None
 
   /** The parts of `Window.partitionBy(...).orderBy(...)`, or nothing if this is something else. */
   def window(expr: syntax.Expr): Option[(List[syntax.Argument], List[syntax.Argument])] = expr match
@@ -95,6 +117,12 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
             known.put(variable, found)
             (Nil, value)
       case _ => (Nil, value)
+
+  /** Lets the value inside of a `Result` have the names that are known for the `Result`. */
+  def keepNames(from: Expr, to: Expr): Expr =
+    if to != Expr.Invalid then
+      Option(known.get(origin(from))).filter(_.keyed.isEmpty).foreach(known.put(origin(to), _))
+    to
 
   // Names
 
@@ -206,6 +234,11 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
   // Operations
 
   def operation(data: Expr, name: String, written: List[syntax.Argument], span: Span, hint: Option[Type], scope: Scope): Expr =
+    val definition = data.tpe.known.asInstanceOf[Type.Data].definition
+    val missing = needsAll(data.tpe, name)
+    if missing.isDefined then return bodies.invalid(missing.get, span)
+    if name == "writeCsv" then return writeCsv(data, written, span, scope)
+    if name == "writeJsonl" then return writeJsonl(data, written, span, scope)
     val named = Set("reverse")
     for arg <- written do
       if arg.spread then errors.report("only a parameter with '*' takes an argument with '*'", arg.span)
@@ -215,7 +248,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       case List(arg) if written.length == 1 => use(arg)
       case _                                => wrongCount(name, "1 argument", written, span)
     if name != "sorted" && written.exists(_.name.isDefined) then Expr.Invalid
-    else if data.tpe.known.asInstanceOf[Type.Data].definition eq DataType.Grouped then
+    else if (definition eq DataType.Grouped) || (definition eq DataType.ChunkedGroups) then
       name match
         case "agg" => aggregate(data, args, span, scope)
         case _     => none(name, args, span)(method(data, "toMap", Nil, Nil, span))
@@ -230,6 +263,17 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         case "collect" => none(name, args, span)(overRows(data)((rows, _, _) => method(rows, "collect", Nil, Nil, span)))
         case "toMap"   => none(name, args, span)(toMap(data, span))
         case "map"     => one(map(data, _, hint, span, scope))
+        case "agg"     => aggregate(oneGroup(data, span), args, span, scope)
+        case "top" =>
+          written match
+            case count :: keys if keys.nonEmpty =>
+              val size = bodies.check(count.value, Type.Int, scope)
+              overRows(data) { (rows, names, prefix) =>
+                ordered(keys, elementOf(rows), names, prefix, "top", scope) match
+                  case Some((key, isBefore)) if size != Expr.Invalid => method(rows, "_topWith", List(key.body.tpe), List(size, function(key), isBefore), span)
+                  case _                                             => Expr.Invalid
+              }
+            case _ => bodies.invalid("'top' takes how many rows, and what to sort them by, as in 'top(10, desc(price))'", span)
         case "groupBy" => groupBy(data, args, span, scope)
         case "join" | "leftJoin" =>
           args match
@@ -369,7 +413,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
   private def map(data: Expr, arg: syntax.Expr, hint: Option[Type], span: Span, scope: Scope): Expr =
     val element = elementOf(data)
     val names = namesOf(data, element)
-    val needed = hint.map(_.known).collect { case Type.Data(DataType.Dataset, List(result)) if !result.known.isInstanceOf[Type.Open] => result }
+    val needed = hint.map(_.known).collect { case Type.Data(DataType.Dataset | DataType.ChunkedDataset, List(result)) if !result.known.isInstanceOf[Type.Open] => result }
     val windows = Windows(element, names, scope)
     val inner = scope.copy(rows = Some(RowScope.InMap(windows)))
     val (code, resultNames) =
@@ -389,9 +433,11 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     else if result.known == Type.Unit then bodies.invalid("this has no value to collect", arg.span)
     else
       val value =
-        if windows.results.isEmpty then method(data, "_map", List(result), List(function(code)), span)
+        if windows.results.nonEmpty && isChunked(data.tpe) then
+          bodies.invalid("a window needs all rows at once, which a ChunkedDataset doesn't have. Use 'groupBy', or 'collect()' first", arg.span)
+        else if windows.results.isEmpty then method(data, "_map", List(result), List(function(code)), span)
         else withWindows(data, windows, code, span)
-      withNames(value, resultNames, None)
+      if value == Expr.Invalid then value else withNames(value, resultNames, None)
 
   private def checkSize(count: Int, span: Span): Unit =
     if count > DataType.largestTuple then errors.report(s"a tuple can't have more than ${DataType.largestTuple} values", span)
@@ -413,6 +459,13 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         val result = method(data, "_groupedBy", List(key.body.tpe), List(function(key)), span)
         groups.put(result, (names, keyNames))
         result
+
+  /** All rows as one group, for `agg` without `groupBy`. */
+  private def oneGroup(data: Expr, span: Span): Expr =
+    val key = OnRow(Variable("row", elementOf(data), mutable = false), Expr.Bool(true))
+    val result = method(data, "_groupedBy", List(Type.Boolean), List(function(key)), span)
+    groups.put(result, (namesOf(data, elementOf(data)), Nil))
+    result
 
   private def aggregate(data: Expr, args: List[syntax.Expr], span: Span, scope: Scope): Expr =
     val Type.Data(_, List(keyType, element)) = data.tpe.known: @unchecked
@@ -437,7 +490,8 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       val (first, update, finish) = folding(aggregates, result, List(key))
       val state = first.asInstanceOf[Expr.Lambda].body.tpe
       val keyed = method(data, "_aggregate", List(state, result.tpe), List(first, update, finish), span)
-      withNames(withoutKey(keyed), Some(itemNames(parts.map(_._2).zip(values.map(_.tpe)))), Some(keyed))
+      val names = Some(itemNames(parts.map(_._2).zip(values.map(_.tpe))))
+      if isChunked(data.tpe) then withNames(keyed, names, None) else withNames(withoutKey(keyed), names, Some(keyed))
 
   /** The functions that start the states, add a row to them, and make the result, which also gets `before`. */
   private def folding(aggregates: Aggregates, result: Expr, before: List[Variable]): (Expr, Expr, Expr) =
@@ -516,65 +570,235 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
 
   // Files
 
-  /** Types `Dataset.readCsv[T](...)`. */
-  def readCsv(typeArgs: Option[List[Type]], call: syntax.Expr.Call, hint: Option[Type], scope: Scope): Expr =
-    val function = Library.standard.function("_readCsv")
-    val options = function.parameters.takeWhile(_.name != "names")
-    val written = bodies.arguments("readCsv", options, options.map(_.variable.tpe), call.args, Some("readCsv"), call.span, scope)
-    val fromHint = hint.map(_.known).collect { case Type.Data(DataType.Result, List(data, _)) => data.known }.collect {
-      case Type.Data(DataType.Dataset, List(element)) if !element.known.isInstanceOf[Type.Open] => List(element)
+  /** The types whose values have one text, so that they can stand in a column of a file. */
+  private def hasColumn(tpe: Type): Boolean = tpe.known match
+    case Type.Data(DataType.Option, List(value)) => !JsonCode.isOption(value) && hasColumn(value)
+    case data: Type.Data                         => JsonCode.hasOwnText(data) || JsonCode.hasOnlyNames(data.definition)
+    case Type.Unknown                            => true
+    case simple                                  => simple.isNumber || simple.isSmall || simple == Type.Boolean || simple == Type.Char || simple == Type.String
+
+  private val columnTypes = "numbers, Boolean, Char, String, types of jez.time, enums without fields and optional ones of these"
+
+  /** The options in a call of `readCsv` or `writeCsv`. A `File` can stand for its path. */
+  private def fileOptions(function: Signature, name: String, last: String, written: List[syntax.Argument], span: Span, scope: Scope): List[Argument] =
+    val options = function.parameters.takeWhile(_.name != last)
+    val args = written.zipWithIndex.map { (arg, index) =>
+      val isPath = !arg.spread && arg.name.fold(index == 0)(_ == "path")
+      val isFile = isPath && (arg.value match
+        case _: (syntax.Expr.Name | syntax.Expr.Call | syntax.Expr.Select) =>
+          bodies.infer(arg.value, None, scope).tpe.known match
+            case Type.Data(definition, _) => definition.isLibrary && definition.name == "File" && definition.origin == "jez.io"
+            case _                        => false
+        case _ => false
+      )
+      if isFile then arg.copy(value = syntax.Expr.Select(arg.value, "path")(using arg.value.span))(using arg.span) else arg
     }
+    bodies.arguments(name, options, options.map(_.variable.tpe), args, Some(name), span, scope)
+
+  private def texts(values: List[String]): Expr = Expr.MakeArray(Type.String, values.map(Expr.Text(_)))
+
+  /** Calls a function with the options that the program gave, and with what the compiler knows. */
+  private def callWith(function: Signature, element: Type, written: List[Argument], others: List[Expr], span: Span): Expr =
+    Expr.Call(function, List(element), None, written ++ function.parameters.takeRight(others.length).zip(others).map(Argument(_, _)), isExact = false)(span)
+
+  /** Types `Dataset.readCsv[T](...)` and `Dataset.readJsonl[T](...)`. */
+  def readFile(name: String, typeArgs: Option[List[Type]], call: syntax.Expr.Call, hint: Option[Type], scope: Scope): Expr =
+    // The type of the result depends on this, so it has to be known here.
+    val (choice, others) = call.args.partition(_.name.contains("inChunks"))
+    val inChunks = choice.map(_.value) match
+      case Nil                           => false
+      case List(syntax.Expr.Bool(value)) => value
+      case value :: _ =>
+        errors.report("'inChunks' has to be written as 'true' or 'false', once", value.span)
+        false
+    val fromHint = hint.map(_.known).collect { case Type.Data(DataType.Result, List(data, _)) => data.known }.collect {
+      case Type.Data(DataType.Dataset | DataType.ChunkedDataset, List(element)) if !element.known.isInstanceOf[Type.Open] => List(element)
+    }
+    val example = if name == "readCsv" then "Dataset.readCsv[Person](\"people.csv\")" else "Dataset.readJsonl[Event](\"events.jsonl\")"
     typeArgs.orElse(fromHint) match
-      case Some(List(element)) if isRecord(element) =>
+      case Some(List(element)) if element.known == Type.Unknown => Expr.Invalid
+      case Some(List(element)) => if name == "readCsv" then readCsv(element, others, inChunks, call, scope) else readJsonl(element, others, inChunks, call, scope)
+      case Some(several)       => bodies.invalid(s"'$name' takes 1 type argument, not ${several.length}", call.span)
+      case None                => bodies.invalid(s"'$name' needs the type of the rows, as in '$example'", call.span)
+
+  private def readJsonl(element: Type, args: List[syntax.Argument], inChunks: Boolean, call: syntax.Expr.Call, scope: Scope): Expr =
+    val function = Library.standard.function(JsonCode.path, if inChunks then "_readJsonlInChunks" else "_readJsonl")
+    val written = fileOptions(function, "readJsonl", "add", args, call.span, scope)
+    checkJson(element, "_Readable", call.span)
+    if written.exists(_.value == Expr.Invalid) then Expr.Invalid
+    else
+      val add = Library.standard.function(JsonCode.path, "_addJsonRow")
+      val reader = Variable("reader", Type.array(Type.Byte), mutable = false)
+      val rows = Variable("rows", add.parameters.last.variable.tpe.replace(Map(add.typeParams.head -> element)), mutable = false)
+      callWith(function, element, written, List(Expr.Lambda(List(reader, rows), this.call(add, None, List(element), List(Expr.Read(reader), Expr.Read(rows)), call.span))), call.span)
+
+  private def checkJson(tpe: Type, requirement: String, span: Span): Unit = typer.whenKnown {
+    for message <- JsonCode.message(Library.standard.requirement(JsonCode.path, requirement), tpe) do errors.report(message, span)
+  }
+
+  /** Types `data.writeJsonl(...)`. Columns become the keys of an object, and a row that is one value stands for itself. */
+  private def writeJsonl(data: Expr, args: List[syntax.Argument], span: Span, scope: Scope): Expr =
+    val function = Library.standard.function(JsonCode.path, "_writeJsonl")
+    val written = fileOptions(function, "writeJsonl", "rows", args, span, scope)
+    val row = Variable("row", elementOf(data), mutable = false)
+    val start = Expr.Read(row)
+    checkJson(start.tpe, "_Written", span)
+    def write(value: Expr) = Expr.Builtin(Operation.WriteJson(value.tpe), List(value, Expr.Bool(false)), Type.Unit)
+    val isTuple = start.tpe.known match
+      case Type.Data(definition, _) => definition.isTuple
+      case _                        => false
+    val columns = if isTuple then columnsToWrite(data, start)((value, isNamed) => isNamed || !isRecord(value.tpe)) else Nil
+    val areDifferent = checkNames(columns, span)
+    if !areDifferent || written.exists(_.value == Expr.Invalid) then Expr.Invalid
+    else
+      val body =
+        if !isTuple then write(start)
+        else
+          val fields = columns.map { (name, value) =>
+            def field(value: Expr) = JsonCode.inOrder(List(JsonCode.call("_json_put_comma"), JsonCode.raw(s"${JsonCode.quoted(name)}:"), write(value)))
+            value.tpe.known match
+              case Type.Data(DataType.Option, List(inner)) => JsonCode.ifPresent(value, inner)(field)(Expr.UnitValue)
+              case _                                       => field(value)
+          }
+          JsonCode.inOrder((JsonCode.raw("{") :: fields) :+ JsonCode.raw("}"))
+      callWith(function, elementOf(data), written, List(inChunks(data, span), this.function(OnRow(row, body))), span)
+
+  /** The names and values of the columns of a row. `isColumn` says whether a value is one, or a record whose fields are. */
+  private def columnsToWrite(data: Expr, row: Expr)(isColumn: (Expr, Boolean) => Boolean): List[(String, Expr)] =
+    // What `map` and `agg` called the columns. The fields of records have their own names.
+    val known = namesOf(data, elementOf(data)).map(_.swap).toMap
+    def under(value: Expr, path: List[Int]): List[(String, Expr)] = value.tpe.known match
+      case Type.Data(definition, _) if isRecord(value.tpe) && !isColumn(value, known.contains(path)) =>
+        definition.cases.head.parameters.zipWithIndex.filterNot(_._1.naming.isSkipped).map((field, index) => field.naming.name -> at(value, List(index)))
+      case _ => List(known.getOrElse(path, path.headOption.fold("value")(index => s"column${index + 1}")) -> value)
+    row.tpe.known match
+      case Type.Data(definition, args) if definition.isTuple => args.indices.toList.flatMap(index => under(at(row, List(index)), List(index)))
+      case _                                                 => under(row, Nil)
+
+  /** Whether all columns have different names. */
+  private def checkNames(columns: List[(String, Expr)], span: Span): Boolean =
+    val twice = columns.map(_._1).diff(columns.map(_._1).distinct).distinct
+    for name <- twice do errors.report(s"several columns are called '$name'. Choose the columns with 'map', as in 'map((a, b as c))'", span)
+    twice.isEmpty
+
+  /** Data for a function that takes a `ChunkedDataset`. */
+  private def inChunks(data: Expr, span: Span): Expr = if isChunked(data.tpe) then data else helper("_asChunk", List(elementOf(data)), List(data), span)
+
+  private def readCsv(element: Type, others: List[syntax.Argument], inChunks: Boolean, call: syntax.Expr.Call, scope: Scope): Expr =
+    val function = Library.standard.function(if inChunks then "_readCsvInChunks" else "_readCsv")
+    val written = fileOptions(function, "readCsv", "names", others, call.span, scope)
+    element match
+      case element if isRecord(element) =>
         val Type.Data(definition, args) = element.known: @unchecked
         val record = definition.cases.head
-        val places = Variable("places", Type.array(Type.Int), mutable = false)
         // A field with '@skip' gets its default value.
         val read = record.parameters.zip(record.fieldTypes(args)).filterNot(_._1.naming.isSkipped)
-        val fields = read.zipWithIndex.map { case ((field, tpe), index) =>
-          val place = Expr.Builtin(Operation.Get, List(Expr.Read(places), Expr.WholeNumber(index, Type.Int)), Type.Int)
-          field -> readField(tpe, place, call.span)
-        }
-        for case (field, None) <- fields do
-          errors.report(s"'readCsv' can't read the field '${field.name}' of ${element.show}. It can read numbers, Boolean, Char, String and optional ones of these", call.span)
-        if fields.exists(_._2.isEmpty) || read.isEmpty || written.exists(_.value == Expr.Invalid) then Expr.Invalid
+        for (field, tpe) <- read if !hasColumn(tpe) do
+          errors.report(s"'readCsv' can't read the field '${field.name}' of ${element.show}. It can read $columnTypes", call.span)
+        if !read.forall((_, tpe) => hasColumn(tpe)) || read.isEmpty || written.exists(_.value == Expr.Invalid) then Expr.Invalid
         else
-          def texts(values: List[String]) = Expr.MakeArray(Type.String, values.map(Expr.Text(_)))
           def described(tpe: Type): String = tpe.known match
             case Type.Data(DataType.Option, List(value)) => described(value)
-            case Type.Int                                => "an Int"
-            case other                                   => s"a ${other.show}"
-          val make = Expr.Lambda(List(places), Expr.Create(record, args, fields.map((field, value) => Argument(field, value.get))))
+            case other                                   => JsonCode.article(other)
           val names = read.map(_._1.naming)
           val aliases = Expr.MakeArray(Type.array(Type.String), names.map(one => texts(one.aliases)))
-          val others = List(texts(names.map(_.name)), aliases, texts(read.map((_, tpe) => described(tpe))), make)
-          Expr.Call(function, List(element), None, written ++ function.parameters.drop(options.length).zip(others).map(Argument(_, _)), isExact = false)(call.span)
-      case Some(List(element)) =>
-        if element.known == Type.Unknown then Expr.Invalid else bodies.invalid(s"'readCsv' needs a record for the rows, but ${element.show} isn't one", call.span)
-      case Some(several) => bodies.invalid(s"'readCsv' takes 1 type argument, not ${several.length}", call.span)
-      case None          => bodies.invalid("'readCsv' needs the type of the rows, as in 'Dataset.readCsv[Person](\"people.csv\")'", call.span)
+          callWith(function, element, written, List(texts(names.map(_.name)), aliases, texts(read.map((_, tpe) => described(tpe))), adding(element, record, args, read, call.span)), call.span)
+      case _ => bodies.invalid(s"'readCsv' needs a record for the rows, but ${element.show} isn't one", call.span)
 
-  /** Reads a value of the current row, or returns nothing if the type can't be in a file. */
-  private def readField(tpe: Type, place: Expr, span: Span): Option[Expr] =
-    def read(name: String, more: Expr*) = helper(name, Nil, place :: more.toList, span)
-    def bits(count: Int) = Expr.WholeNumber(count, Type.Int)
+  /** The function that makes a record of the current row and adds it, if all values fit. */
+  private def adding(element: Type, record: DataCase, args: List[Type], read: List[(Parameter, Type)], span: Span): Expr =
+    val add = Library.standard.function("_addCsvRow")
+    val reader = Variable("reader", Type.array(Type.Byte), mutable = false)
+    val places = Variable("places", Type.array(Type.Int), mutable = false)
+    val rows = Variable("rows", add.parameters.head.variable.tpe.replace(Map(add.typeParams.head -> element)), mutable = false)
+    val fields = read.zipWithIndex.map { case ((field, tpe), index) =>
+      val place = Expr.Builtin(Operation.Get, List(Expr.Read(places), Expr.WholeNumber(index, Type.Int)), Type.Int)
+      val value = readField(tpe, Expr.Read(reader), place, span)
+      // Some values are optionals here, which are empty if the text doesn't fit.
+      (field, tpe, Variable(field.name, value.tpe, mutable = false), value, needsCheck(tpe))
+    }
+    def complete(rest: List[(Parameter, Type, Variable, Expr, Boolean)], values: List[Argument]): Expr = rest match
+      case Nil => helper("_addCsvRow", List(element), List(Expr.Read(rows), Expr.Create(record, args, values.reverse)), span)
+      case (field, _, variable, _, false) :: others  => complete(others, Argument(field, Expr.Read(variable)) :: values)
+      case (field, tpe, variable, _, true) :: others => JsonCode.ifPresent(Expr.Read(variable), tpe)(found => complete(others, Argument(field, found) :: values))(Expr.UnitValue)
+    val isRight = Expr.Builtin(Operation.Less, List(helper("_csv_field_failed", Nil, List(Expr.Read(reader)), span), Expr.WholeNumber(0, Type.Int)), Type.Boolean)
+    val body = Expr.Block(fields.map((_, _, variable, value, _) => Statement.Define(variable, value)), Expr.If(isRight, complete(fields, Nil), Expr.UnitValue))
+    Expr.Lambda(List(reader, places, rows), body)
+
+  private def needsCheck(tpe: Type): Boolean = tpe.known match
+    case Type.Data(DataType.Option, List(value)) => needsCheck(value)
+    case _: Type.Data                            => true
+    case _                                       => false
+
+  /** Reads a value of the current row. It is in an optional if it `needsCheck`. */
+  private def readField(tpe: Type, reader: Expr, place: Expr, span: Span): Expr =
+    import JsonCode.{ifPresent, some}
+    def none(tpe: Type) = JsonCode.none(tpe)
+    def read(name: String, more: Expr*) = helper(s"_csv_field_$name", Nil, reader :: place :: more.toList, span)
+    def whole(tpe: Type) = Expr.Convert(read("whole", Expr.WholeNumber(tpe.bits, Type.Int)), tpe)(span)
     tpe.known match
-      case Type.String  => Some(read("_csv_text"))
-      case Type.Byte    => Some(Expr.Convert(read("_csv_whole", bits(8)), Type.Byte)(span))
-      case Type.Short   => Some(Expr.Convert(read("_csv_whole", bits(16)), Type.Short)(span))
-      case Type.Int     => Some(Expr.Convert(read("_csv_whole", bits(32)), Type.Int)(span))
-      case Type.Long    => Some(read("_csv_whole", bits(64)))
-      case Type.Double  => Some(read("_csv_decimal"))
-      case Type.Float   => Some(read("_csv_single"))
-      case Type.Boolean => Some(read("_csv_boolean"))
-      case Type.Char    => Some(read("_csv_character"))
-      case Type.Data(DataType.Option, List(value)) if value.known != Type.Unknown && !value.known.isInstanceOf[Type.Data] =>
-        readField(value, place, span).map { found =>
-          val List(some, none) = DataType.Option.cases: @unchecked
-          val present = Expr.Create(some, List(value), List(Argument(some.parameters.head, found)))
-          Expr.If(read("_csv_is_null"), Expr.Create(none, List(value), Nil), present)
-        }
-      case _ => None
+      case Type.String                                   => read("text")
+      case small @ (Type.Byte | Type.Short | Type.Int) => whole(small)
+      case Type.Long                                     => read("whole", Expr.WholeNumber(64, Type.Int))
+      case Type.Double                                   => read("decimal")
+      case Type.Float                                    => read("single")
+      case Type.Boolean                                  => read("boolean")
+      case Type.Char                                     => read("character")
+      case Type.Data(DataType.Option, List(value)) =>
+        val found = readField(value, reader, place, span)
+        if needsCheck(value) then Expr.If(read("is_null"), some(none(value)), ifPresent(found, value)(found => some(some(found)))(none(tpe)))
+        else Expr.If(read("is_null"), none(value), some(found))
+      case data: Type.Data =>
+        val failed = Expr.Block(List(Statement.Run(read("fail"))), none(data))
+        if JsonCode.hasOnlyNames(data.definition) then
+          Expr.Match(read("text"), data.definition.cases.map { one =>
+            Branch(JsonCode.oneOf((one.naming.name :: one.naming.aliases).map(name => Pattern.Is(Expr.Text(name)))), None, some(Expr.Create(one, data.args, Nil)))
+          } :+ Branch(Pattern.Anything, None, failed))
+        else
+          val parse = JsonCode.parserOf(data)
+          val result = Expr.Call(parse, Nil, None, List(Argument(parse.parameters.head, read("text"))), isExact = false)(span)
+          val value = Variable("value", data, mutable = false)
+          val List(ok, err) = DataType.Result.cases: @unchecked
+          Expr.Match(result, List(
+            Branch(Pattern.Fits(ok, List(Pattern.Bind(value, Pattern.Anything))), None, some(Expr.Read(value))),
+            Branch(Pattern.Fits(err, List(Pattern.Anything)), None, failed)
+          ))
+      case other => throw IllegalArgumentException(s"$other can't be in a file")
+
+  /** Types `data.writeCsv(...)`. */
+  private def writeCsv(data: Expr, args: List[syntax.Argument], span: Span, scope: Scope): Expr =
+    val function = Library.standard.function("_writeCsv")
+    val written = fileOptions(function, "writeCsv", "rows", args, span, scope)
+    val row = Variable("row", elementOf(data), mutable = false)
+    val start = Expr.Read(row)
+    val columns = columnsToWrite(data, start)((value, _) => hasColumn(value.tpe))
+    for (name, value) <- columns if !hasColumn(value.tpe) do
+      errors.report(s"'writeCsv' can't write the column '$name', because it is ${JsonCode.article(value.tpe)}. It can write $columnTypes. Choose the columns with 'map'", span)
+    val areDifferent = checkNames(columns, span)
+    if columns.isEmpty then bodies.invalid("there are no columns to write", span)
+    else if !areDifferent || !columns.forall((_, value) => hasColumn(value.tpe)) || written.exists(_.value == Expr.Invalid) then Expr.Invalid
+    else
+      val writer = Variable("writer", Type.array(Type.Byte), mutable = false)
+      val body = JsonCode.inOrder(columns.map((_, value) => writeField(value, Expr.Read(writer), isOptional = false, span)))
+      val isAlone = columns match
+        case List((_, value)) => JsonCode.isOption(value.tpe)
+        case _                => false
+      callWith(function, elementOf(data), written, List(inChunks(data, span), texts(columns.map(_._1)), Expr.Bool(isAlone), this.function(OnRow(row, body), List(writer))), span)
+
+  private def writeField(value: Expr, writer: Expr, isOptional: Boolean, span: Span): Expr =
+    def write(name: String, value: Expr) = helper(s"_csv_put_$name", Nil, List(writer, value), span)
+    def text(value: Expr, canMiss: Boolean = true) = helper("_csv_put_text", Nil, List(writer, value, Expr.Bool(canMiss)), span)
+    value.tpe.known match
+      case Type.String                                   => text(value, canMiss = isOptional)
+      case Type.Byte | Type.Short | Type.Int | Type.Long => write("whole", Expr.Convert(value, Type.Long)(span))
+      case Type.Double                                   => write("decimal", value)
+      case Type.Float                                    => write("single", value)
+      case Type.Boolean                                  => write("boolean", value)
+      case Type.Data(DataType.Option, List(inner)) =>
+        JsonCode.ifPresent(value, inner)(writeField(_, writer, isOptional = true, span))(helper("_csv_put_null", Nil, List(writer), span))
+      case Type.Data(definition, _) if JsonCode.hasOnlyNames(definition) =>
+        text(Expr.Match(value, definition.cases.map(one => Branch(Pattern.Fits(one, Nil), None, Expr.Text(one.naming.name)))))
+      case _ => text(JsonCode.textOf(value))
 
   // Windows
 
@@ -694,10 +918,13 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
             val functions = List(function(key1), function(key2), test)
             if all.contains(Expr.Invalid) then Expr.Invalid
             else
-              val made = helper(if isLeft then "_leftJoined" else "_joined", List(first, second, key1.body.tpe), data :: right :: functions, span)
+              val name = (if isLeft then "_leftJoined" else "_joined") + (if isChunked(data.tpe) then "InChunks" else "")
+              val made = helper(name, List(first, second, key1.body.tpe), data :: right :: functions, span)
               withNames(made, Some(under(0, namesOf(data, first)) ++ (if isLeft then Nil else under(1, namesOf(right, second)))), None)
           case Expr.Invalid => Expr.Invalid
           case _            => bodies.invalid("a join needs its condition here, as in '_.id == _.personId'", condition.span)
+      case found if isChunked(found) =>
+        bodies.invalid("the right side of a join has to fit in memory. Change the sides, or use 'collect()' first", other.span)
       case found => bodies.invalid(s"expected a Dataset, found ${found.show}", other.span)
 
   private def conditions(test: Expr): List[Expr] = test match

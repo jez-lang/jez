@@ -1,6 +1,6 @@
 # Plan: JSON, YAML, HOCON, Avro and files larger than memory
 
-Packages of the standard library: `jez.json`, `jez.yaml`, `jez.hocon` and `jez.avro`. `Dataset` reads and writes them where it makes sense, also in chunks. `jez.http` comes after this plan and should find everything that it needs here. Stages 0 to 2 are done: a prototype, what the language needs first, and `jez.json` for reading and writing.
+Packages of the standard library: `jez.json`, `jez.yaml`, `jez.hocon` and `jez.avro`. `Dataset` reads and writes them where it makes sense, also in chunks. `jez.http` comes after this plan and should find everything that it needs here. Stages 0 to 6 are done: a prototype, what the language needs first, `jez.json`, CSV on all cores, JSONL, files larger than memory, and the expert methods for JSON.
 
 ## Decisions
 
@@ -51,7 +51,7 @@ vl own  = Json("id" -> 1, "tags" -> List("a", "b"))
 ### Reaching in
 
 ```
-json.user.address.city.as[String]?       // Err: user.address.city is missing
+json.user.address.city.as[String]?       // Err: user.address.city: this is missing
 json.user.age.as[Int+]?                  // None if it is missing or null
 json.orders.each.price.as[Double]?       // a Vector
 json.find("price")                       // at any depth
@@ -132,7 +132,7 @@ sales.map((shop, price * 2 as double)).writeJsonl("out.jsonl")?
 | `writeCsv`, `writeJsonl`, `writeAvro` | `head`, `print`, `toVector`: `take(n)` or `collect()` first |
 | `collect()`, which gives an ordinary `Dataset` | |
 
-- Several chunks are in memory at a time, one or two for each core. One thread reads and finds where rows end, the others take the chunks apart and do the steps.
+- One chunk of 16 MB is in memory at a time, and the bytes of the next one. All cores take it apart, and then do the steps.
 - **The results are the same as in memory,** also the last digit of a decimal sum. Groups already belong to one thread that sees the rows in order, so this carries over.
 - Groups stay in memory. With as many groups as rows, they don't fit either. The documentation says so, and `countDistinct` is the common case. `approxCountDistinct` from [later.md](later.md) is the answer to it.
 - An error stops the work, and the `Err` has the file and the line. `ignoreInvalidRows` works as before. A file from `write...` gets its final name only at the end, so half a file never looks finished.
@@ -205,10 +205,10 @@ Each stage is usable on its own and ends with all tests in both modes, documenta
 | 0 (done) | A prototype of reading and writing JSON, straight into records. Compare with simdjson, Jackson and Node on files like the usual ones (twitter, canada, citm). | Numbers decide between C and jez for the scanner, and how `Json` is stored |
 | 1 (done) | `Byte`, `Bytes`, annotations, `copy` with paths | They work in all places of the language, and wrong uses have clear messages |
 | 2 (done) | `jez.json`: parse, write, the new way to read and print decimals for the whole language, records, enums, `jez.time`, errors with paths | JSONTestSuite passes, and random values survive the way there and back |
-| 3 | Dots, brackets, and changes to `Json` | Every row of the tables above has a test, and changing in place doesn't copy |
-| 4 | Reader for chunks, below `File` and CSV. CSV on all cores, with the types of `jez.time`. `writeCsv`. | Same results as before, not slower for small files |
-| 5 | JSONL, `ChunkedDataset`, `top` | A file of 20 GB runs in 1 GB of memory, and gives the same as in memory for smaller ones |
-| 6 | Expert methods: schemas, Pointer, JSONPath, patches, `JsonReader`, `JsonWriter` | The official test suites of JSON Schema and JSONPath pass |
+| 3 (done) | Dots, brackets, and changes to `Json` | Every row of the tables above has a test, and changing in place doesn't copy |
+| 4 (done) | Reader for chunks, below `File` and CSV. CSV on all cores, with the types of `jez.time`. `writeCsv`. | Same results as before, not slower for small files |
+| 5 (done) | JSONL, `ChunkedDataset`, `top` | A file of 20 GB runs in 1 GB of memory, and gives the same as in memory for smaller ones |
+| 6 (done) | Expert methods: schemas, Pointer, JSONPath, patches, `JsonReader`, `JsonWriter` | The official test suites of JSON Schema and JSONPath pass |
 | 7 | `jez.yaml` | The YAML test suite passes, apart from what the documentation names |
 | 8 | `jez.hocon` | The examples of the specification pass, compared with Lightbend's library |
 | 9 | `jez.avro` with data files | Files go back and forth with the Java library, also with changed schemas |
@@ -229,11 +229,11 @@ HTTP only needs stages 1 to 3, and gains from 6. It could start after stage 3 if
 - The scanner is `json.c`. `JsonCode.scala` makes a function that writes and one that reads for each record, enum and tuple, like those for `print`. The parts for simple types and collections are in `json/convert.jez`. YAML and the others can use the same description of a type.
 - What a type parameter requires (`_Written`, `_Readable`) is checked by looking at the type, so the message names the field that has no form in JSON. Inside a generic function, the check happens for each type that it is called with.
 - Reading makes an optional for each field, so no field ever has a value that isn't valid. One text has all names of a record. The code of a name is its place and its length, which makes the usual case, the next field, one comparison of 8 bytes at a time.
-- `as` and `toJsonValue` go through a text. That is simple and right, but twice the work. Stage 3 should look at whether a direct way is worth it.
+- `as` and `toJsonValue` go through a text, except for `Json`, `String`, `Boolean`, whole numbers and `Double`. That is simple and right, but twice the work for records.
 - `Json` prints as JSON. `toJson` and `as[User]` work without parentheses, by a rule in `Bodies.scala` for these library functions.
 - The linker now leaves out the C functions that a program doesn't use. A small program went from 163 KB to 53 KB.
 - JSONTestSuite (version 1ef36fa, 318 files): all 188 invalid files are refused, and 93 of the 95 valid ones are read. The other two have a key twice, which is an error on purpose, and `lastWins = true` reads them. Of the 35 files where a reader may choose, numbers beyond a `Double` are kept, and broken UTF-8, half surrogates, a byte order mark and 500 levels are refused.
-- Not built: `Dataset` as a target of reading (stage 5), `Json.Missing` and `Json("id" -> 1)` (stage 3), `Json.read` from `Bytes`, `toJsonBytes`, and `Json.readAll` with all errors (before HTTP).
+- Not built: `Dataset` as a target of reading (stage 5), `Json.read` from `Bytes`, `toJsonBytes`, and `Json.readAll` with all errors (before HTTP).
 - Decimals are printed with Schubfach and read with Eisel and Lemire's way in the whole language. The texts are the same as before. Numbers with 16 or 17 digits print about 70 times as fast. A `Float` in a CSV file was rounded twice, which is fixed.
 
 MB per second for the three files of stage 0, on the same computer:
@@ -245,6 +245,67 @@ MB per second for the three files of stage 0, on the same computer:
 | Into a `Json` | 938 | 476 | 1493 |
 
 The prototype read tweets at 1635. It didn't check each value for a failure, and had no optionals on the way.
+
+## Built in stage 3
+
+- `JsonSteps.scala` makes the code for a chain, and `json/paths.jez` does the work. A chain that finds something makes no path. Only a missing place walks a second time, to say where it was.
+- A path is a function such as `_.user.tags[i]`, so its parts can't be mixed up with the names of variables. It can also be kept: `vl path: JsonPath = _.user.age`.
+- `each`, `where` and slices give `JsonPlaces`, which has `as`, `toVector`, `each` and `where`. Slices are written `[1:3]`, as everywhere in jez.
+- Each list and object on the way is taken out of its place and put back, so nothing needs a copy. A change takes about 40 ns, also in a list with a million elements.
+- A change that can't be, such as a key in a number, stops the program, like an index that is too large. Only `update` and `remove` accept that a place is missing.
+- `update` with a function for another type than the one that is there stops the program too. A function that takes a `Json` can look first.
+
+## Built in stage 4
+
+- `io.c` reads parts of a file. Each call opens and closes it, so nothing has to be cleaned up if the work is cancelled. It notices if another file has taken its place. `File` still reads everything at once, now without growing its memory on the way.
+- `readCsv` reads groups of 16 MB, and cuts each into slices of 128 KB between two rows. All cores take slices apart, and one of them reads the next group in the meantime. In chunks, the same groups are handed out one after another.
+- Cutting looks at 64 bytes at a time and counts quotes. Only if a quote opens in the middle of a field, it falls back to a slower way. Both gave the same rows as reading without slices for 1.3 million random texts.
+- Columns can also have the types of `jez.time` and enums without fields. The usual forms of dates and times have a short way in C, also for JSON.
+- `writeCsv` works on all cores too, and replaces a file only once the new one is complete. It gives names to all columns, also after `map`, `agg` and `join`.
+- What the library prints for a type such as `Date` no longer counts as output of its own, so steps with `"$date"` run on all cores as well.
+- Pipes and files up to 256 KB are read at once. A pipe can have at most 2 GB.
+
+A file with 4 million rows and 213 MB, in milliseconds, on an M4 Pro:
+
+| | before | one thread | all cores |
+| --- | --- | --- | --- |
+| Read | 727 | 551 | 134 |
+| Read, with a `Date` | | 555 | 118 |
+| Read, with quotes (244 MB) | 749 | 709 | 194 |
+| Write | | 480 | 108 |
+
+A file with 50 rows takes 15 microseconds, as before.
+
+## Built in stage 5
+
+- A `ChunkedDataset` is a function that hands out one ordinary `Dataset` after another. `filter`, `map` and joins do their work on each of them with the code that was there, so the results can't differ.
+- Groups of `agg` stay with one part from chunk to chunk, and each part sees its rows in order. The groups also remember the number of their first row, for the order of the result.
+- `top(n, price)` starts with the lowest price, like `sorted(price).take(n)`. The highest ones are `top(n, desc(price))`.
+- `agg` works without `groupBy` too, for both kinds. Without rows it gives no row, because `max` would have no value.
+- What is known about names stays with a `Result`: after `agg(shop, sum(price) as total)?`, `total` is still a column.
+- `writeJsonl` makes objects from tuples, with the names of the columns.
+- Rows are given to other threads before these free them. Otherwise the memory stayed with one thread, and reading 5 GB needed 8 GB.
+- A file that isn't complete is deleted if its `Future` is cancelled or the program stops with an error.
+- Not built: chunks from a pipe. They come with sources that are no files, for HTTP.
+
+On an M4 Pro, for 4 million rows in 213 MB. The last row is the same file 98 times, read with `*`:
+
+| | in memory | in chunks |
+| --- | --- | --- |
+| Filter and groups with 5 results | 450 ms, 1065 MB | 370 ms, 195 MB |
+| Join and groups | 250 ms, 1271 MB | 290 ms, 144 MB |
+| CSV to JSONL | | 630 ms, 145 MB |
+| Filter and groups, 21 GB | | 24 s, 236 MB |
+
+## Built in stage 6
+
+- `json.at(pointer)`, `json.query(path)` and `JsonQuery`, `a.diff(b)`, `json.patch(changes)`, `json.canonical`, `JsonSchema`, `Json.schemaOf[T]`, `JsonReader` and `JsonWriter`. The sources are `json/queries.jez`, `patches.jez`, `values.jez`, `schemas.jez`, `formats.jez`, `patterns.jez`, `streams.jez` and `tools.c`, and `JsonSchemas.scala` for `schemaOf`.
+- The official test suites, run by hand on macOS: all 753 cases of JSONPath, all 108 of JSON Patch, and all required ones of JSON Schema for draft 2020-12. Of the optional ones, these fail: names with `xn--` in `hostname`, `idn-hostname`, one `idn-email`, references to schemas of older drafts, and look-around and back-references in patterns.
+- A schema becomes a flat list of nodes, so that it can refer to itself and can be shared between Futures. `dependencies` of older drafts works too, because many schemas still have it.
+- Patterns are a small engine of their own that takes linear time. JSONPath uses it too, where `^` and `$` stand for themselves.
+- `noneOf` in `schemas.jez` picks the form that a value was probably meant to have, so that a mistake in a case of an enum gives its own message, not only "fits none of the forms".
+- Speed (M-series Mac): checking 8 MB of records takes 45 ms, or 64 ms with reasons. Reading a file of 82 MB piece by piece takes 0.25 s and 5 MB of memory, also with `skip`.
+- Two values with the same keys in another order are not equal (decided in stage 3), so `a.patch(a.diff(b)) == b` only holds apart from the order of keys.
 
 ## Open
 

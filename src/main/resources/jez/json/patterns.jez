@@ -1,0 +1,385 @@
+// The package 'jez.json': patterns for texts, as JavaScript has them with the flag 'u'.
+// Schemas and queries use them. 'tools.c' follows the instructions that are made here.
+
+record _Pattern(_code: Vector[Int]) {
+  fn _isIn(text: String): Boolean = _json_matches(_code._toArray, text, false)
+  fn _fits(text: String): Boolean = _json_matches(_code._toArray, text, true)
+}
+
+// For the rules of JavaScript, '.' stands for no line break of Unicode. For JSONPath, it only leaves out two.
+fn _patternOf(text: String, isScript: Boolean): Result[_Pattern, String] = {
+  vl reader = _PatternReader(_charactersOf(text), isScript)
+  vl code = reader.choice(0)
+  if (reader.problem.isEmpty && !reader.isDone) reader.fail("there is a ')' without a '('")
+  code.add(0)
+  if (reader.problem.nonEmpty) Err(reader.problem) else Ok(_Pattern(Vector(code._items)))
+}
+
+fn _isPattern(text: String): Boolean = _patternOf(text, true).isOk
+
+// The instructions are numbers, see 'tools.c'.
+fn _codeOf(first: Int, second: Int): MtVector[Int] = {
+  vl code = MtVector(_only(first))
+  code.add(second)
+  code
+}
+
+fn _addCode(to: MtVector[Int], code: MtVector[Int]): Unit = for (one : code) to.add(one)
+
+fn _splitTo(one: Int, other: Int): MtVector[Int] = {
+  vl code = _codeOf(3, one)
+  code.add(other)
+  code
+}
+
+class _PatternReader(characters: Array[Char], isScript: Boolean) {
+  mt at: Int = 0
+  mt problem: String = ""
+
+  fn isDone: Boolean = at >= characters.size
+  fn isNext(c: Char): Boolean = at < characters.size && _get(characters, at) == c
+  fn isNextAt(position: Int, c: Char): Boolean = position < characters.size && _get(characters, position) == c
+
+  fn take(c: Char): Boolean = {
+    vl isHere = isNext(c)
+    if (isHere) at += 1
+    isHere
+  }
+
+  fn any(): Int =
+    if (isDone) {
+      fail("it ends too early")
+      0
+    } else {
+      at += 1
+      _get(characters, at - 1).toInt
+    }
+
+  // The rest of the pattern is not read after a mistake.
+  fn fail(reason: String): Unit = {
+    if (problem.isEmpty) problem = reason
+    at = characters.size
+  }
+
+  // 'a|b'
+  fn choice(depth: Int): MtVector[Int] = {
+    mt code = sequence(depth)
+    while (take('|')) {
+      vl other = sequence(depth)
+      vl both = _splitTo(3, code.size + 5)
+      _addCode(both, code)
+      _addCode(both, _codeOf(4, other.size + 2))
+      _addCode(both, other)
+      code = both
+      if (code.size > 20000) fail("it is too large")
+    }
+    code
+  }
+
+  fn sequence(depth: Int): MtVector[Int] = {
+    vl code = MtVector(_room[Int](8))
+    while (!isDone && !isNext('|') && !isNext(')')) {
+      _addCode(code, repeated(depth))
+      if (code.size > 20000) fail("it is too large")
+    }
+    code
+  }
+
+  fn repeated(depth: Int): MtVector[Int] = {
+    vl start = at
+    vl one = part(depth)
+    vl canRepeat = one.size != 1 && !(one.size == 2 && _get(one._items, 0) == 8)
+    mt least = 1
+    mt most = 1
+    if (take('*')) {
+      least = 0
+      most = -1
+    }
+    else if (take('+')) most = -1
+    else if (take('?')) least = 0
+    else if (take('{')) {
+      least = count()
+      most = if (take(',')) (if (isNext('}')) -1 else count()) else least
+      if (!take('}')) fail("a '{' needs a number of times and a '}'")
+      if (most >= 0 && most < least) fail("the numbers in '{}' are the wrong way round")
+    }
+    if (least == 1 && most == 1) one
+    else {
+      if (!canRepeat) fail("there is nothing to repeat")
+      // Whether it takes as little as possible doesn't matter here.
+      take('?')
+      if (isNext('*') || isNext('+') || isNext('?') || isNext('{')) fail("there is nothing to repeat")
+      vl copies = if (most < 0) least + 1 else most
+      if (copies.toLong * (one.size + 5).toLong > 20000L) {
+        fail("it is too large")
+        one
+      } else times(one, least, most)
+    }
+  }
+
+  fn times(one: MtVector[Int], least: Int, most: Int): MtVector[Int] = {
+    vl code = MtVector(_room[Int](one.size + 5))
+    for (_ : 0 until least) _addCode(code, one)
+    if (most < 0) {
+      _addCode(code, _splitTo(3, one.size + 5))
+      _addCode(code, one)
+      _addCode(code, _codeOf(4, 0 - one.size - 3))
+    }
+    else for (i : least until most) {
+      _addCode(code, _splitTo(3, (most - i) * (one.size + 3)))
+      _addCode(code, one)
+    }
+    code
+  }
+
+  fn count(): Int = {
+    mt result = 0
+    vl start = at
+    while (at < characters.size && _get(characters, at) >= '0' && _get(characters, at) <= '9') {
+      if (result < 100000) result = result * 10 + _get(characters, at).toInt - 48
+      at += 1
+    }
+    if (at == start) fail("a '{' needs a number of times and a '}'")
+    result
+  }
+
+  fn part(depth: Int): MtVector[Int] = {
+    vl c = any()
+    if (c == 40) group(depth)
+    else if (c == 91) set()
+    else if (c == 46) _codeOf(2, if (isScript) 1 else 0)
+    // In the patterns of JSONPath, these two only stand for themselves.
+    else if (c == 94 && isScript) MtVector(_only(6))
+    else if (c == 36 && isScript) MtVector(_only(7))
+    else if (c == 92) {
+      if (take('b')) _codeOf(8, 1)
+      else if (take('B')) _codeOf(8, 0)
+      else {
+        vl pairs = MtVector(_room[Int](2))
+        vl one = escape(pairs, false)
+        if (one >= 0) _codeOf(1, one) else setOf(pairs, false)
+      }
+    }
+    else {
+      if (c == 42 || c == 43 || c == 63) fail("there is nothing to repeat")
+      if (c == 123 || c == 125 || c == 93) fail("a '${c.toChar}' needs a '\\' before it")
+      _codeOf(1, c)
+    }
+  }
+
+  fn group(depth: Int): MtVector[Int] = {
+    if (depth >= 100) fail("it has more than 100 groups inside each other")
+    if (take('?') && !take(':')) {
+      if (isNext('<') && !isNextAt(at + 1, '=') && !isNextAt(at + 1, '!')) {
+        while (!isDone && !isNext('>')) at += 1
+        if (!take('>')) fail("the name of a group has no end")
+      }
+      else fail("looking ahead or back with '(?' isn't supported")
+    }
+    vl code = choice(depth + 1)
+    if (!take(')')) fail("a '(' has no ')'")
+    code
+  }
+
+  fn setOf(pairs: MtVector[Int], isNot: Boolean): MtVector[Int] = {
+    vl code = _codeOf(5, if (isNot) 1 else 0)
+    code.add(pairs.size / 2)
+    _addCode(code, pairs)
+    code
+  }
+
+  fn set(): MtVector[Int] = {
+    vl isNot = take('^')
+    vl pairs = MtVector(_room[Int](8))
+    while (!isDone && !isNext(']')) {
+      vl first = member(pairs)
+      if (isNext('-') && !isNextAt(at + 1, ']')) {
+        at += 1
+        vl last = member(pairs)
+        if (first < 0 || last < 0) fail("a '-' in '[]' needs a character on both sides")
+        else if (last < first) fail("the range in '[]' is the wrong way round")
+        addRange(pairs, first, last)
+      }
+      else if (first >= 0) addRange(pairs, first, first)
+    }
+    if (!take(']')) fail("a '[' has no ']'")
+    if (pairs.size > 20000) fail("it is too large")
+    setOf(pairs, isNot)
+  }
+
+  // A character in brackets, or -1 if it is a kind of them, which is added.
+  fn member(pairs: MtVector[Int]): Int = {
+    vl c = any()
+    if (c == 92) escape(pairs, true) else c
+  }
+
+  fn addRange(pairs: MtVector[Int], first: Int, last: Int): Unit = {
+    pairs.add(first)
+    pairs.add(last)
+  }
+
+  // What comes after a '\': a character, or -1 for a kind of them, which is added.
+  fn escape(pairs: MtVector[Int], isInSet: Boolean): Int = {
+    vl c = any()
+    if (c == 100) {
+      addRange(pairs, 48, 57)
+      -1
+    }
+    else if (c == 68) {
+      addRange(pairs, 0, 47)
+      addRange(pairs, 58, 0x10FFFF)
+      -1
+    }
+    else if (c == 119) {
+      addRange(pairs, 48, 57)
+      addRange(pairs, 65, 90)
+      addRange(pairs, 95, 95)
+      addRange(pairs, 97, 122)
+      -1
+    }
+    else if (c == 87) {
+      addRange(pairs, 0, 47)
+      addRange(pairs, 58, 64)
+      addRange(pairs, 91, 94)
+      addRange(pairs, 96, 96)
+      addRange(pairs, 123, 0x10FFFF)
+      -1
+    }
+    else if (c == 115) {
+      addRange(pairs, 9, 13)
+      addRange(pairs, 0xFEFF, 0xFEFF)
+      addRange(pairs, -1, 7 << 22)
+      -1
+    }
+    else if (c == 83) {
+      // All that '\s' leaves out: the characters around those that it names, without the spaces of Unicode.
+      addRange(pairs, 0, 8)
+      addRange(pairs, 14, 31)
+      addRange(pairs, 33, 159)
+      addRange(pairs, 161, 0x167F)
+      addRange(pairs, 0x1681, 0x1FFF)
+      addRange(pairs, 0x200B, 0x2027)
+      addRange(pairs, 0x202A, 0x202E)
+      addRange(pairs, 0x2030, 0x205E)
+      addRange(pairs, 0x2060, 0x2FFF)
+      addRange(pairs, 0x3001, 0xFEFE)
+      addRange(pairs, 0xFF00, 0x10FFFF)
+      -1
+    }
+    else if (c == 112 || c == 80) {
+      vl mask = category()
+      addRange(pairs, -1, if (c == 80) mask ^ 0x3FFFFFFF else mask)
+      -1
+    }
+    else if (c == 116) 9
+    else if (c == 110) 10
+    else if (c == 118) 11
+    else if (c == 102) 12
+    else if (c == 114) 13
+    else if (c == 98 && isInSet) 8
+    else if (c == 48 && (isDone || !_get(characters, at).isDigit)) 0
+    else if (c == 99) {
+      vl letter = any()
+      if ((letter | 32) < 97 || (letter | 32) > 122) fail("a '\\c' needs a letter")
+      letter & 31
+    }
+    else if (c == 120) hex(2)
+    else if (c == 117) {
+      if (take('{')) {
+        mt value = 0
+        vl start = at
+        while (!isDone && !isNext('}')) value = if (value > 0x10FFFF) value else value * 16 + digit()
+        if (at == start || !take('}') || value > 0x10FFFF) fail("a '\\u{' needs the number of a character and a '}'")
+        value
+      } else {
+        vl first = hex(4)
+        if (first >= 0xD800 && first < 0xDC00 && isNext('\\') && isNextAt(at + 1, 'u')) {
+          at += 2
+          vl second = hex(4)
+          if (second < 0xDC00 || second > 0xDFFF) fail("a Unicode surrogate needs its partner")
+          0x10000 + ((first - 0xD800) << 10) + second - 0xDC00
+        } else first
+      }
+    }
+    else {
+      if (c >= 128 || !"^\$\\.*+?()[]{}|/-".contains("${c.toChar}")) fail(if (c >= 49 && c <= 57) "a number after '\\' isn't supported" else "'\\${if (problem.isEmpty) "${c.toChar}" else ""}' has no meaning")
+      c
+    }
+  }
+
+  fn digit(): Int = {
+    vl c = any()
+    if (c >= 48 && c <= 57) c - 48
+    else if ((c | 32) >= 97 && (c | 32) <= 102) (c | 32) - 87
+    else {
+      fail("a hexadecimal digit is missing")
+      0
+    }
+  }
+
+  fn hex(size: Int): Int = {
+    mt value = 0
+    for (_ : 0 until size) value = value * 16 + digit()
+    value
+  }
+
+  // '{Lu}' or '{Letter}', as a mask.
+  fn category(): Int = {
+    if (!take('{')) fail("a '\\p' needs a name in '{}'")
+    mt name = ""
+    while (!isDone && !isNext('}')) {
+      name += "${_get(characters, at)}"
+      at += 1
+    }
+    if (!take('}')) fail("a '\\p' needs a name in '{}'")
+    vl mask = _categoriesOf(if (name.startsWith("General_Category=")) name.drop(17) else if (name.startsWith("gc=")) name.drop(3) else name)
+    if (mask == 0) fail("'\\p{$name}' isn't supported, only the general categories of characters")
+    mask
+  }
+}
+
+fn _categoriesOf(name: String): Int = name match {
+  case "Any" => 0x3FFFFFFF
+  case "Assigned" => 0x1FFFFFFF
+  case "L" | "Letter" => 31
+  case "LC" | "Cased_Letter" => 7
+  case "Lu" | "Uppercase_Letter" => 1
+  case "Ll" | "Lowercase_Letter" => 2
+  case "Lt" | "Titlecase_Letter" => 4
+  case "Lm" | "Modifier_Letter" => 8
+  case "Lo" | "Other_Letter" => 16
+  case "M" | "Mark" | "Combining_Mark" => 7 << 5
+  case "Mn" | "Nonspacing_Mark" => 1 << 5
+  case "Mc" | "Spacing_Mark" => 1 << 6
+  case "Me" | "Enclosing_Mark" => 1 << 7
+  case "N" | "Number" => 7 << 8
+  case "Nd" | "Decimal_Number" | "digit" => 1 << 8
+  case "Nl" | "Letter_Number" => 1 << 9
+  case "No" | "Other_Number" => 1 << 10
+  case "P" | "Punctuation" | "punct" => 127 << 11
+  case "Pc" | "Connector_Punctuation" => 1 << 11
+  case "Pd" | "Dash_Punctuation" => 1 << 12
+  case "Ps" | "Open_Punctuation" => 1 << 13
+  case "Pe" | "Close_Punctuation" => 1 << 14
+  case "Pi" | "Initial_Punctuation" => 1 << 15
+  case "Pf" | "Final_Punctuation" => 1 << 16
+  case "Po" | "Other_Punctuation" => 1 << 17
+  case "S" | "Symbol" => 15 << 18
+  case "Sm" | "Math_Symbol" => 1 << 18
+  case "Sc" | "Currency_Symbol" => 1 << 19
+  case "Sk" | "Modifier_Symbol" => 1 << 20
+  case "So" | "Other_Symbol" => 1 << 21
+  case "Z" | "Separator" => 7 << 22
+  case "Zs" | "Space_Separator" => 1 << 22
+  case "Zl" | "Line_Separator" => 1 << 23
+  case "Zp" | "Paragraph_Separator" => 1 << 24
+  case "C" | "Other" => 31 << 25
+  case "Cc" | "Control" | "cntrl" => 1 << 25
+  case "Cf" | "Format" => 1 << 26
+  case "Cs" | "Surrogate" => 1 << 27
+  case "Co" | "Private_Use" => 1 << 28
+  case "Cn" | "Unassigned" => 1 << 29
+  case _ => 0
+}
+
+fn _json_matches(program: Array[Int], text: String, isWhole: Boolean): Boolean = _native

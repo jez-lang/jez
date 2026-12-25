@@ -1,0 +1,242 @@
+// The package 'jez.json': JSON Patch, RFC 6902.
+
+// Doing the changes
+
+fn _patched(json: Json, patch: Json): Result[Json, JsonError] = patch match {
+  case List(changes) => {
+    mt result = json
+    mt problem = ""
+    mt i = 0
+    while (i < changes.size && problem.isEmpty) {
+      _patchedOnce(result, _get(changes._toArray, i)) match {
+        case Ok(changed) => result = changed
+        case Err(reason) => problem = reason
+      }
+      if (problem.isEmpty) i += 1
+    }
+    if (problem.isEmpty) Ok(result) else Err(JsonError(problem, "[$i]", 0, 0))
+  }
+  case _ => Err(JsonError("a JSON Patch is a list, but this is ${_kindOf(patch)}", "", 0, 0))
+}
+
+fn _patchedOnce(json: Json, change: Json): Result[Json, String] = {
+  vl operation = _takeText(_keyOf(change, "op")).getOrElse("")
+  vl path = _pointerIn(change, "path")
+  vl value = _keyOf(change, "value")
+  operation match {
+    case "add" => if (value._isMissing) Err("'value' is missing") else _added(json, path?, value)
+    case "remove" => _removed(json, path?)
+    case "replace" => {
+      vl parts = path?
+      if (value._isMissing) Err("'value' is missing")
+      else {
+        _existing(json, parts)?
+        Ok(_change(json, JsonPath(_pointerSteps(json, parts, parts.size)), _Work.Put(_ => value, false)))
+      }
+    }
+    case "move" => {
+      vl from = _pointerIn(change, "from")?
+      vl to = path?
+      vl moved = _existing(json, from)?
+      if (_isInside(to, from)) (if (to.size == from.size) Ok(json) else Err("a value can't move into itself"))
+      else _added(_removed(json, from)?, to, moved)
+    }
+    case "copy" => {
+      vl from = _pointerIn(change, "from")?
+      vl copied = _existing(json, from)?
+      _added(json, path?, copied)
+    }
+    case "test" =>
+      if (value._isMissing) Err("'value' is missing")
+      else {
+        vl parts = path?
+        vl found = _existing(json, parts)?
+        if (_isSame(found, value)) Ok(json) else Err("'${_pointerOf(parts)}' has another value")
+      }
+    case "" => Err("'op' is missing")
+    case _ => Err("there is no operation '$operation', only add, remove, replace, move, copy and test")
+  }
+}
+
+fn _pointerIn(change: Json, key: String): Result[Array[String], String] = _keyOf(change, key) match {
+  case Text(text) => _pointerParts(text) match {
+    case Some(parts) => Ok(parts)
+    case None => Err("'$text' is not a JSON Pointer")
+  }
+  case _ => Err("'$key' is missing")
+}
+
+fn _pointerOf(parts: Array[String]): String = {
+  mt text = ""
+  for (part : parts) text += "/${_pointerPart(part)}"
+  text
+}
+
+fn _isInside(place: Array[String], around: Array[String]): Boolean = {
+  mt i = 0
+  while (i < around.size && i < place.size && _get(around, i) == _get(place, i)) i += 1
+  i == around.size
+}
+
+fn _existing(json: Json, parts: Array[String]): Result[Json, String] = {
+  vl steps = _pointerSteps(json, parts, parts.size)
+  mt place = json
+  for (step : steps) place = step match {
+    case Item(index) => _itemOf(place, index)
+    case Key(name) => _keyOf(place, name)
+    case _ => place
+  }
+  if (place._isMissing) Err("'${_pointerOf(parts)}' is missing") else Ok(place)
+}
+
+fn _removed(json: Json, parts: Array[String]): Result[Json, String] = {
+  _existing(json, parts)?
+  if (parts.size == 0) Err("the whole value can't be removed")
+  else Ok(_change(json, JsonPath(_pointerSteps(json, parts, parts.size)), _Work.Drop))
+}
+
+fn _added(json: Json, parts: Array[String], value: Json): Result[Json, String] =
+  if (parts.size == 0) Ok(value)
+  else {
+    vl last = _get(parts, parts.size - 1)
+    vl around = _copy(parts)
+    // '_resize' alone would keep the text in memory for good.
+    vl removed = _take(around, parts.size - 1)
+    _resize(around, parts.size - 1)
+    mt steps = _pointerSteps(json, parts, parts.size - 1)
+    _existing(json, around)? match {
+      case List(items) => {
+        vl index = if (last == "-") items.size else _indexIn(last)
+        if (index < 0) Err("'$last' is not an index")
+        else if (index > items.size) Err("'${_pointerOf(around)}' has ${items.size} elements, so nothing can be added at $index")
+        else {
+          _push(steps, _Step.Item(index))
+          Ok(_change(json, JsonPath(steps), _Work.Insert(value)))
+        }
+      }
+      case Object(_) => {
+        _push(steps, _Step.Key(last))
+        Ok(_change(json, JsonPath(steps), _Work.Put(_ => value, true)))
+      }
+      case other => Err("'${_pointerOf(around)}' is ${_kindOf(other)}, so nothing can be added to it")
+    }
+  }
+
+// Finding the changes
+
+fn _differences(from: Json, to: Json): Json = {
+  vl changes = MtVector(_room[Json](4))
+  _addDifferences(from, to, "", changes)
+  Json.List(changes.toVector)
+}
+
+fn _addChange(changes: MtVector[Json], operation: String, path: String, value: Json+): Unit = {
+  mt fields = _only(("op", Json.Text(operation)))
+  _push(fields, ("path", Json.Text(path)))
+  value match {
+    case Some(json) => _push(fields, ("value", json))
+    case None => ()
+  }
+  changes.add(Json.Object(Vector(fields)))
+}
+
+fn _addDifferences(from: Json, to: Json, path: String, changes: MtVector[Json]): Unit = (from, to) match {
+  case (Json.Object(old), Json.Object(new)) => {
+    vl before = _Fields(old._toArray)
+    vl after = _Fields(new._toArray)
+    for (i : 0 until old.size) {
+      vl (key, value) = _get(old._toArray, i)
+      vl place = after.placeOf(key, i)
+      vl own = "$path/${_pointerPart(key)}"
+      if (place < 0) _addChange(changes, "remove", own, None)
+      else _addDifferences(value, _get(new._toArray, place)[1], own, changes)
+    }
+    for (i : 0 until new.size) {
+      vl (key, value) = _get(new._toArray, i)
+      if (before.placeOf(key, i) < 0) _addChange(changes, "add", "$path/${_pointerPart(key)}", Some(value))
+    }
+  }
+  case (Json.List(old), Json.List(new)) => _addListDifferences(old._toArray, new._toArray, path, changes)
+  case _ => if (!_isSame(from, to)) _addChange(changes, "replace", path, Some(to))
+}
+
+// Elements that are in both lists stay. Between them, those at the same place are compared,
+// and the rest is removed or added.
+fn _addListDifferences(old: Array[Json], new: Array[Json], path: String, changes: MtVector[Json]): Unit = {
+  mt start = 0
+  while (start < old.size && start < new.size && _isSame(_get(old, start), _get(new, start))) start += 1
+  mt oldEnd = old.size
+  mt newEnd = new.size
+  while (oldEnd > start && newEnd > start && _isSame(_get(old, oldEnd - 1), _get(new, newEnd - 1))) {
+    oldEnd -= 1
+    newEnd -= 1
+  }
+  vl kept = _keptItems(old, new, start, oldEnd, newEnd)
+  // Where the list is that the changes so far have made.
+  mt at = start
+  mt i = start
+  mt k = start
+  for (pair : 0 to kept.size / 2) {
+    vl nextOld = if (pair * 2 < kept.size) _get(kept, pair * 2) else oldEnd
+    vl nextNew = if (pair * 2 < kept.size) _get(kept, pair * 2 + 1) else newEnd
+    while (i < nextOld && k < nextNew) {
+      _addDifferences(_get(old, i), _get(new, k), "$path/$at", changes)
+      i += 1
+      k += 1
+      at += 1
+    }
+    while (i < nextOld) {
+      _addChange(changes, "remove", "$path/$at", None)
+      i += 1
+    }
+    while (k < nextNew) {
+      _addChange(changes, "add", "$path/$at", Some(_get(new, k)))
+      k += 1
+      at += 1
+    }
+    i += 1
+    k += 1
+    at += 1
+  }
+}
+
+// The positions of a longest row of elements that both lists have in the same order, in pairs.
+// Two long parts that are different would take too much time and memory, so they share nothing.
+fn _keptItems(old: Array[Json], new: Array[Json], start: Int, oldEnd: Int, newEnd: Int): Array[Int] = {
+  vl height = oldEnd - start
+  vl width = newEnd - start
+  mt kept = _room[Int](0)
+  if (height > 0 && width > 0 && height.toLong * width.toLong <= 4000000L) {
+    vl oldHashes = Array.tabulate(height) { i => _hashOf(_get(old, start + i)) }
+    vl newHashes = Array.tabulate(width) { i => _hashOf(_get(new, start + i)) }
+    // The size of the longest row from here on.
+    vl sizes = Array.fill((height + 1) * (width + 1), 0)
+    for (y : 0 until height) {
+      vl i = height - 1 - y
+      for (x : 0 until width) {
+        vl k = width - 1 - x
+        vl here = i * (width + 1) + k
+        vl below = _get(sizes, here + width + 1)
+        vl right = _get(sizes, here + 1)
+        _set(sizes, here, if (_get(oldHashes, i) == _get(newHashes, k)) _get(sizes, here + width + 2) + 1 else if (below > right) below else right)
+      }
+    }
+    mt i = 0
+    mt k = 0
+    while (i < height && k < width) {
+      vl here = i * (width + 1) + k
+      if (_get(oldHashes, i) == _get(newHashes, k)) {
+        // Different elements can have the same hash.
+        if (_isSame(_get(old, start + i), _get(new, start + k))) {
+          _push(kept, start + i)
+          _push(kept, start + k)
+        }
+        i += 1
+        k += 1
+      }
+      else if (_get(sizes, here + width + 1) >= _get(sizes, here + 1)) i += 1
+      else k += 1
+    }
+  }
+  kept
+}

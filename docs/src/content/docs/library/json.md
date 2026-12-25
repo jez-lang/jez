@@ -157,6 +157,8 @@ Err(the key 'items' is missing (line 1, column 9))
 Err(size: the key 'size' isn't expected here (line 1, column 23))
 ```
 
+A file with a value on each line becomes a `Dataset` with [`Dataset.readJsonl`](/jez/library/datasets/#json-files).
+
 ### Text from strangers
 
 Reading never goes deeper than 128 levels of lists and objects. `JsonLimits` changes that, and can also limit the size of the text:
@@ -190,6 +192,7 @@ Err([0][0]: nested more than 2 deep (line 1, column 3))
 | `Text(value)` | A `String` |
 | `List(items)` | A `Vector[Json]` |
 | `Object(fields)` | A `Vector[(String, Json)]`, in the order of the text |
+| `Missing(path)` | Nothing. A key that isn't there gives this, as shown below. |
 
 ```jez
 import jez.json.*
@@ -212,6 +215,140 @@ Something else: true
 ```
 
 `print` writes a `Json` as JSON. `5.0` and `5e0` are decimals, and so is `-0`.
+
+### Reaching in
+
+Dots and brackets go to the values of keys and to elements:
+
+```jez
+import jez.json.*
+
+fn main(): Result[Unit, JsonError] = {
+  vl json = Json.parse("{\"user\": {\"name\": \"Ann\", \"unit-price\": 2}, \"tags\": [\"a\", \"b\"]}")?
+  print(json.user.name)
+  print(json.tags[1])
+  print(json.user["unit-price"])
+  print(json.user.name.as[String])
+  print(json.user.address.city.as[String].mapErr(_.message))
+  print(json.user.address.as[String+])
+  Ok(())
+}
+```
+
+```text title="Output"
+"Ann"
+"b"
+2
+Ok(Ann)
+Err(user.address: this is missing)
+Ok(None)
+```
+
+A place that isn't there gives `Json.Missing`, and so does every step after it. The program never stops because of that, and the error in the end names the first place that was missing. With an optional type, `as` gives `None` for it.
+
+A key that is also the name of a method needs brackets: `json["set"]`. The methods are `as`, `each`, `where`, `find`, `set`, `update`, `remove`, `insert`, `append`, `merge`, `at`, `query`, `diff`, `patch`, `canonical`, `toJson`, `toJsonValue` and `toString`.
+
+`each` stands for all elements of a list or all values of an object, `where` for those that a function wants, and `[1:3]` for a part of a list. `find` looks for a key at any depth.
+
+```jez
+import jez.json.*
+
+record Item(name: String, price: Double)
+
+fn main(): Unit = {
+  vl order = Json("items" -> Vector(Item("Tea", 4.5), Item("Pot", 30)), "total" -> Json("price" -> 34.5))
+  print(order.items.each.name.as[String])
+  print(order.items.where((item: Item) => item.price > 10).name)
+  print(order.items.where(_.name == Json.Text("Tea")).price)
+  print(order.items[:1].name.toVector.size)
+  print(order.items.each.price.as[Int].mapErr(_.message))
+  print(order.find("price"))
+}
+```
+
+```text title="Output"
+Ok(Vector(Tea, Pot))
+["Pot"]
+[4.5]
+1
+Err(items[0].price: expected a whole number, found 4.5)
+Vector(4.5, 30.0, 34.5)
+```
+
+Several places have the type `JsonPlaces`. `as` gives all of them in a `Vector`, or the first error. `toVector` gives those that are there.
+
+### Making and changing
+
+`Json("id" -> 1)` makes an object. The values can have different types.
+
+A `Json` never changes. Its methods give a new one, and take the path to a place as `_.user.name`:
+
+```jez
+import jez.json.*
+
+fn main(): Unit = {
+  vl json = Json("user" -> Json("name" -> "Ann", "age" -> 30), "tags" -> List("a", "b"))
+  print(json.set(_.user.address.city, "Gdynia").user)
+  print(json.update(_.user.age, (age: Int) => age + 1).user)
+  print(json.remove(_.user.age).user)
+  print(json.insert(_.tags[0], "first").tags)
+  print(json.append(_.tags, "last").tags)
+  print(json.set(_.tags.each, "x").tags)
+  print(json.merge(Json("user" -> Json("age" -> Json.Null), "new" -> true)))
+}
+```
+
+```text title="Output"
+{"name":"Ann","age":30,"address":{"city":"Gdynia"}}
+{"name":"Ann","age":31}
+{"name":"Ann"}
+["first","a","b"]
+["a","b","last"]
+["x","x"]
+{"user":{"name":"Ann"},"tags":["a","b"],"new":true}
+```
+
+| Method | What it does |
+| --- | --- |
+| `set(path, value)` | Puts a value there. Objects on the way that are missing are made. |
+| `update(path, f)` | Changes what is there. `f` takes the type that its parameter says, or a `Json`. Nothing happens if the place is missing. |
+| `remove(path)` | Takes out a key or an element. Nothing happens if it is missing. |
+| `insert(path, value)` | Puts a value into a list, before the element with that index |
+| `append(path, value)` | Adds a value to the end of a list, which is made if it is missing |
+| `merge(other)` | Puts the keys of another object into this one, also in objects inside it. `null` takes a key out. This is JSON Merge Patch, for `PATCH` requests. |
+
+With an `mt`, an assignment is a shorter way to write `set`:
+
+```jez
+import jez.json.*
+
+fn main(): Unit = {
+  mt json = Json("user" -> Json("name" -> "Ann"), "tags" -> List("a", "b"))
+  json.user.age = 31
+  json.tags[0] = "first"
+  print(json)
+}
+```
+
+```text title="Output"
+{"user":{"name":"Ann","age":31},"tags":["first","b"]}
+```
+
+If nothing else uses the old value, all these change it in place, so a change in a large `Json` takes no longer than in a small one.
+
+A change that makes no sense stops the program, like an index that is too large:
+
+```jez
+import jez.json.*
+
+fn main(): Unit = print(Json("id" -> 1).set(_.id.name, "x"))
+```
+
+```text title="The program stops"
+test.jez:3:25: 'id' is a number, so it has no key 'name'
+```
+
+### From a Json to a record
 
 `json.as[User]` turns a `Json` into another type, and `user.toJsonValue` goes the other way. A `Json` can also be a field of a record, for a part that has no fixed form:
 
@@ -240,3 +377,175 @@ Ok(Move(1, 2))
 Err(expected a list, found an object)
 true
 ```
+
+## Schemas
+
+A schema says what a JSON has to look like. `JsonSchema` checks a `Json` against one that is written in [JSON Schema](https://json-schema.org), draft 2020-12, and `validate` gives everything that doesn't fit:
+
+```jez
+import jez.json.*
+
+fn main(): Result[Unit, JsonError] = {
+  vl schema = JsonSchema.parse("""{
+    "type": "object",
+    "properties": {
+      "name": {"type": "string", "minLength": 2},
+      "tags": {"type": "array", "items": {"enum": ["new", "sale"]}}
+    },
+    "required": ["name", "price"]
+  }""")?
+  vl json = Json("name" -> "T", "tags" -> List("new", "old"))
+  for (error : schema.validate(json)) print(error.message)
+  print(schema.isValid(Json("name" -> "Tea", "price" -> 4.5)))
+  Ok(())
+}
+```
+
+```text title="Output"
+price: this is missing
+name: 1 character is too few, at least 2 are needed
+tags[1]: expected "new" or "sale", found "old"
+true
+```
+
+`isValid` only answers yes or no, and is faster. Make a schema once and use it as often as you like, also in several Futures.
+
+`Json.schemaOf` makes the schema of a type, for example for the description of a service:
+
+```jez
+import jez.json.*
+
+enum Size { case Small, Large }
+record Item(name: String, size: Size, note: String+, count: Byte = 1)
+
+fn main(): Unit = print(Json.schemaOf[Item])
+```
+
+```text title="Output"
+{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string"},"size":{"$ref":"#/$defs/Size"},"note":{"type":["string","null"]},"count":{"type":"integer","minimum":-128,"maximum":127}},"required":["name","size"],"$defs":{"Size":{"enum":["Small","Large"]}}}
+```
+
+- `format` is only checked with `JsonSchema.parse(text, formats = true)`. That covers `date`, `time`, `date-time`, `duration`, `email`, `hostname`, `ipv4`, `ipv6`, `uri`, `iri`, both `-reference` forms, `uri-template`, `uuid`, `json-pointer`, `relative-json-pointer` and `regex`. `idn-hostname` is never checked, nor is what is encoded in a name with `xn--`.
+- Nothing is loaded from the network. Other schemas that `$ref` names are given by their address: `JsonSchema.parse(text, schemas = Map("https://example.com/item" -> item))`.
+- Patterns take time in proportion to the text, whatever they look like. In return, they can't look ahead or back, and have no references to groups.
+- Other drafts give an error.
+
+## Places as text
+
+`at` takes a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901), and `query` a [JSONPath](https://www.rfc-editor.org/rfc/rfc9535). They are for places that only come while the program runs, for example from a setting. In a program, [dots and brackets](#reaching-in) are simpler.
+
+```jez
+import jez.json.*
+
+fn main(): Result[Unit, JsonError] = {
+  vl json = Json.parse("""{"items": [{"name": "Tea", "price": 4.5}, {"name": "Pot", "price": 30}]}""")?
+  print(json.at("/items/1/name"))
+  print(json.at("/items/7/name").as[String+])
+  print(json.query("\$.items[?@.price > 10].name"))
+  print(json.query("\$..price"))
+  print(json.query("\$.items[").mapErr(_.message))
+  vl names = JsonQuery.parse("\$.items[*].name")?
+  for ((place, name) : names.placesIn(json)) print("$place: $name")
+  Ok(())
+}
+```
+
+```text title="Output"
+"Pot"
+Ok(None)
+Ok(Vector("Pot"))
+Ok(Vector(4.5, 30))
+Err(expected a name in quotes, an index, ':', '*' or '?', found the end (line 1, column 9))
+$['items'][0]['name']: "Tea"
+$['items'][1]['name']: "Pot"
+```
+
+`JsonQuery.parse` reads a query once for many values. `valuesIn` gives the values, `placesIn` also where each one is.
+
+## Comparing and patching
+
+`a.diff(b)` gives the changes from one value to another as a [JSON Patch](https://www.rfc-editor.org/rfc/rfc6902), and `patch` applies one. If one of the changes doesn't work, none of them happens:
+
+```jez
+import jez.json.*
+
+fn main(): Result[Unit, JsonError] = {
+  vl old = Json("name" -> "Tea", "price" -> 4.5, "tags" -> List("new", "hot"))
+  vl changes = old.diff(Json("name" -> "Tea", "price" -> 5, "tags" -> List("hot")))
+  print(changes)
+  print(old.patch(changes)?)
+  print(old.patch(Json.parse("""[{"op": "remove", "path": "/size"}]""")?).mapErr(_.message))
+  Ok(())
+}
+```
+
+```text title="Output"
+[{"op":"replace","path":"/price","value":5},{"op":"remove","path":"/tags/0"}]
+{"name":"Tea","price":5,"tags":["hot"]}
+Err([0]: '/size' is missing)
+```
+
+`merge` is the simpler [JSON Merge Patch](https://www.rfc-editor.org/rfc/rfc7386). New keys come last, so the result of a patch can have its keys in another order.
+
+`canonical` writes a value in the only form that [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) allows, with sorted keys and without spaces. Two values that mean the same give the same text, which can be signed or hashed. Its numbers are those of JavaScript, so a whole number above 2<sup>53</sup> loses digits.
+
+## Piece by piece
+
+`JsonReader` goes through a text or a file without keeping all of it. `each` gives the values at a path to a function, one after another:
+
+```jez
+import jez.json.*
+
+record Order(id: Int, price: Double)
+
+fn main(): Result[Unit, Error] = {
+  vl writer = JsonWriter.file("orders.json")?
+  writer.beginObject()
+  writer.field("shop", "Tea & Co")
+  writer.key("orders")
+  writer.beginList()
+  for (i : 1 to 3) writer.value(Order(i, i.toDouble * 1.5))
+  writer.end()
+  writer.end()
+  writer.close()?
+
+  JsonReader.file("orders.json")?.each[Order](_.orders.each, order => print(order))?
+  Ok(())
+}
+```
+
+```text title="Output"
+Order(1, 1.5)
+Order(2, 3.0)
+Order(3, 4.5)
+```
+
+`JsonWriter` is the other direction. The file only gets its name with `close`, which also returns the first error, so nobody sees half a file. `JsonWriter.inMemory()` keeps the text for `writer.text`, and `JsonWriter.to` gives it to a function in pieces. `JsonReader.from` takes a function that returns the next `Bytes`, and empty ones at the end.
+
+For full control, `next` gives one part after another. `read` takes a whole value instead, and `skip` leaves one out:
+
+```jez
+import jez.json.*
+
+fn main(): Result[Unit, JsonError] = {
+  vl reader = JsonReader.of("""{"skipped": [1, 2], "point": [3, 4], "last": true}""")
+  reader.next()?
+  while (reader.hasNext) reader.next()? match {
+    case Some(JsonPart.Key("point")) => print(reader.read[Vector[Int]]()?)
+    case Some(JsonPart.Key(name)) => {
+      print("without $name")
+      reader.skip()?
+    }
+    case _ => ()
+  }
+  Ok(())
+}
+```
+
+```text title="Output"
+without skipped
+Vector(3, 4)
+without last
+```
+
+`skip` only looks at brackets and quotes, so a mistake in what it leaves out stays unnoticed.
