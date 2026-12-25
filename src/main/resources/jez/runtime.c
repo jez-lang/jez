@@ -488,15 +488,20 @@ void jez_begin_text(void) {
   mine->captured_start = mine->captured_length;
 }
 
+// Goes back to the text around the one that is finished.
+static inline void leave_text(Own *mine) {
+  mine->captured_length = mine->captured_start - sizeof mine->captured_start;
+  memcpy(&mine->captured_start, mine->captured + mine->captured_length, sizeof mine->captured_start);
+  mine->is_capturing = mine->captured_start > 0;
+}
+
 Text *jez_end_text(void) {
   Own *mine = own;
   const char *bytes = mine->captured + mine->captured_start;
   size_t length = mine->captured_length - mine->captured_start;
   Text *text = new_text((int64_t)length, count_characters(bytes, length));
   memcpy(text->bytes, bytes, length);
-  mine->captured_length = mine->captured_start - sizeof mine->captured_start;
-  memcpy(&mine->captured_start, mine->captured + mine->captured_length, sizeof mine->captured_start);
-  mine->is_capturing = mine->captured_start > 0;
+  leave_text(mine);
   return text;
 }
 
@@ -508,9 +513,7 @@ void jez_begin_line(void) { jez_begin_text(); }
 void jez_end_line(void) {
   Own *mine = own;
   size_t start = mine->captured_start, length = mine->captured_length - start;
-  mine->captured_length = start - sizeof start;
-  memcpy(&mine->captured_start, mine->captured + mine->captured_length, sizeof start);
-  mine->is_capturing = mine->captured_start > 0;
+  leave_text(mine);
   // Inside a text, the line goes there, a few bytes before where it is now.
   if (mine->is_capturing) {
     memmove(mine->captured + mine->captured_length, mine->captured + start, length);

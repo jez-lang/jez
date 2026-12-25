@@ -17,27 +17,102 @@ extension[T: _Written] (value: T) {
     if (pretty) _json_pretty(text) else text
   }
 
+  // The same as the bytes of 'toJson', but without a text in between.
+  fn toJsonBytes(nulls: Bool = false): Bytes = {
+    _json_start()
+    _writeJson[T](value, nulls)
+    vl bytes = _fullBytes(_json_written())
+    _json_done_bytes(bytes)
+    Vector(bytes)
+  }
+
   fn toJsonValue: Json = _makeJson[T](value)
 }
 
 // Reads a value that is the whole text.
 fn _readAll[T](text: String, strict: Bool, lastWins: Bool, limits: JsonLimits, special: Bool = false): Result[T, JsonError] =
-  _tooLong(text, limits) match {
+  _tooLong(_text_bytes(text), limits) match {
     case Some(error) => Err(error)
     case None => {
       vl reader = _fullBytes(_json_size())
       _json_open(reader, text, limits.depth, strict, lastWins)
       if (special) _json_allow_special(reader)
-      vl value = _readJson[T](reader)
-      vl result = if (_json_finish(reader)) value match {
-        case Some(found) => Ok(found)
-        case None        => Err(_jsonError(reader))
-      } else Err(_jsonError(reader))
+      vl result = _readOpened[T](reader)
       // The reader has the address of the text, which must live until here.
       _json_keep_input(text)
       result
     }
   }
+
+fn _readOpened[T](reader: Array[Byte]): Result[T, JsonError] = {
+  vl value = _readJson[T](reader)
+  if (_json_finish(reader)) value match {
+    case Some(found) => Ok(found)
+    case None        => Err(_jsonError(reader))
+  } else Err(_jsonError(reader))
+}
+
+// Checking
+//
+// '_checkJson' stands for code that goes through a text like '_readJson', but goes on
+// after a value that is wrong. The text is JSON for sure, so each value has an end.
+
+fn _allMistakes[T](text: String, strict: Bool, lastWins: Bool, limits: JsonLimits, first: JsonError): Vector[JsonError] =
+  if (_tooLong(_text_bytes(text), limits).nonEmpty) Vector(_only(first))
+  else {
+    vl reader = _fullBytes(_json_size())
+    _json_open(reader, text, limits.depth, strict, lastWins)
+    _json_skip(reader)
+    vl mistakes = if (!_json_finish(reader)) Vector(_only(_jsonError(reader))) else {
+      vl errors = MtVector(_room[JsonError](4))
+      _json_open(reader, text, limits.depth, strict, lastWins)
+      _checkJson[T](reader, errors)
+      if (errors.isEmpty) Vector(_only(first)) else errors.toVector
+    }
+    _json_keep_input(text)
+    mistakes
+  }
+
+// Remembers a mistake, and goes on where the reader is. After 100 of them, the reader stays where it is.
+fn _collect(reader: Array[Byte], errors: MtVector[JsonError]): Unit =
+  if (_json_failed(reader) && errors.size < 100) {
+    errors.add(_jsonError(reader))
+    if (errors.size < 100) _json_clear(reader)
+  }
+
+// The same, and goes on after the value that starts at 'mark'.
+fn _collectAt(reader: Array[Byte], errors: MtVector[JsonError], mark: Long): Unit =
+  if (_json_failed(reader)) {
+    _collect(reader, errors)
+    if (!_json_failed(reader)) _json_skip_from(reader, mark)
+  }
+
+fn _collectTwice(reader: Array[Byte], errors: MtVector[JsonError]): Unit = {
+  _json_twice(reader)
+  _collect(reader, errors)
+}
+
+fn _collectMissing(reader: Array[Byte], errors: MtVector[JsonError], name: String): Unit = {
+  _json_missing(reader, name)
+  _collect(reader, errors)
+}
+
+fn _checkItems[T](reader: Array[Byte], errors: MtVector[JsonError]): Unit = {
+  _json_begin(reader, 91)
+  while (_json_item(reader)) _checkJson[T](reader, errors)
+}
+
+fn _checkMap[K, V](reader: Array[Byte], errors: MtVector[JsonError]): Unit = {
+  vl seen = _newTable[K, Bool](0)
+  _json_begin(reader, 123)
+  while (_json_has_key(reader)) {
+    _readJsonKey[K](reader) match {
+      case Some(key) => if (seen._find(key) >= 0) _collectTwice(reader, errors) else seen._put(key, true)
+      case None      => _collect(reader, errors)
+    }
+    _checkJson[V](reader, errors)
+  }
+}
 
 // Writing
 
@@ -225,6 +300,9 @@ fn _fitting[T](items: Array[T]): Array[T] = if (items.size < 8 && items.size > 0
 // Written in C, in 'json.c'.
 
 fn _json_put_comma(): Unit = _native
+fn _json_mark(reader: Array[Byte]): Long = _native
+fn _json_skip_from(reader: Array[Byte], mark: Long): Unit = _native
+fn _json_clear(reader: Array[Byte]): Unit = _native
 fn _json_tag(reader: Array[Byte], key: String): String = _native
 fn _json_unknown(reader: Array[Byte]): Unit = _native
 fn _json_twice(reader: Array[Byte]): Unit = _native

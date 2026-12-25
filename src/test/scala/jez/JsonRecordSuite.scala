@@ -52,6 +52,130 @@ class JsonRecordSuite extends ProgramChecks:
   )
 
   testProgram(
+    "all mistakes of a text",
+    """import jez.json.*
+      |import jez.time.*
+      |enum Shape {
+      |  case Circle(r: Double)
+      |  case Square(side: Int, at: (Int, Int)+)
+      |}
+      |enum Color { case Red, Green }
+      |record Item(name: String, price: Double, tags: Vector[String] = Vector())
+      |record Order(id: Int, @name("Items") items: List[Item], note: String+, day: Date, color: Color, shapes: Vector[Shape], prices: Map[Int, Float], pair: (Int, String), body: Bytes, any: Json)
+      |record Tree(value: Byte, children: Vector[Tree])
+      |fn show[T](result: Result[T, Vector[JsonError]]): Unit = result match {
+      |  case Ok(value)   => print(value)
+      |  case Err(errors) => for (error : errors) print(error.message)
+      |}
+      |fn main(): Unit = {
+      |  show(Json.validate[Order]("{\"id\": \"1\", \"Items\": [{\"name\": 2, \"price\": [1, {\"a\": 2}]}, 5, {\"name\": \"x\"}, {\"name\": \"y\", \"price\": 1, \"tags\": [\"a\", 1, null]}], \"note\": 7,\n\"day\": \"2026-02-30\", \"color\": \"Blue\", \"shapes\": [{\"type\": \"Circle\", \"r\": \"x\"}, {\"type\": \"Line\", \"x\": 1}, {}, {\"type\": 3}, {\"type\": \"Square\", \"side\": 1.5, \"at\": [1]}],\n\"prices\": {\"1\": 1, \"x\": 1, \"1\": true}, \"pair\": [1, 2, 3], \"body\": \"?\", \"id\": 1}"))
+      |  show(Json.validate[Order]("{\"id\": 1}"))
+      |  show(Json.validate[Order]("7"))
+      |  show(Json.validate[Item]("{\"name\": 1, \"price\": }"))
+      |  show(Json.validate[Item]("{\"name\": \"a\", \"price\": 1.5, \"x\": 1}"))
+      |  show(Json.validate[Item]("{\"name\": \"a\", \"x\": {\"y\": [1]}, \"price\": \"\", \"z\": 1}", strict = true))
+      |  show(Json.validate[Item]("{\"name\": 1, \"name\": \"b\", \"price\": 2}", lastWins = true))
+      |  show(Json.validate[Tree]("{\"value\": 300, \"children\": [{\"value\": true, \"children\": [{\"value\": -1, \"children\": []}, {}]}]}"))
+      |  show(Json.validate[Vector[Vector[Int]]]("[[1, [2]], [\"a\"], {}, [3]]", limits = JsonLimits(depth = 3)))
+      |  show(Json.validate[Vector[Vector[Int]]]("[[1, [2]], [\"a\"], {}, [3]]", limits = JsonLimits(depth = 2)))
+      |  show(Json.validate[Vector[Int]]("[1]", limits = JsonLimits(bytes = 2)))
+      |  print(Json.validate[Vector[Int]]((0 until 1000).map(_ => "a").toVector.toJson).mapErr(_.size))
+      |  print(Json.validate[(Int, Int)]("[1, \"a\", 2]").mapErr(_.map(_.message)))
+      |  print(Json.validate[(Int, Int, Int)]("[\"a\"]").mapErr(_.map(_.message)))
+      |}""".stripMargin
+  )(
+    "id: expected a whole number, found \"1\" (line 1, column 8)",
+    "Items[0].name: expected a text, found 2 (line 1, column 32)",
+    "Items[0].price: expected a number, found a list (line 1, column 44)",
+    "Items[1]: expected an object, found 5 (line 1, column 60)",
+    "Items[2]: the key 'price' is missing (line 1, column 75)",
+    "Items[3].tags[1]: expected a text, found 1 (line 1, column 118)",
+    "Items[3].tags[2]: expected a text, found null (line 1, column 121)",
+    "note: expected a text, found 7 (line 1, column 138)",
+    "day: this is not a Date: 2026-02-30 (line 2, column 8)",
+    "color: expected \"Red\" or \"Green\", found \"Blue\" (line 2, column 31)",
+    "shapes[0].r: expected a number, found \"x\" (line 2, column 74)",
+    "shapes[1].type: expected \"Circle\" or \"Square\", found \"Line\" (line 2, column 89)",
+    "shapes[2]: the key 'type' is missing (line 2, column 107)",
+    "shapes[3].type: expected a text, found 3 (line 2, column 119)",
+    "shapes[4].side: expected a whole number, found 1.5 (line 2, column 150)",
+    "shapes[4].at: expected a list with 2 values, but it has fewer (line 2, column 163)",
+    "prices.x: expected a whole number of 32 bits as the key, found \"x\" (line 3, column 20)",
+    "prices[\"1\"]: the key '1' is there twice (line 3, column 28)",
+    "prices[\"1\"]: expected a number, found true (line 3, column 33)",
+    "pair[1]: expected a text, found 2 (line 3, column 52)",
+    "pair[1]: expected a list with 2 values, but it has more (line 3, column 52)",
+    "body: expected bytes as a text in Base64 (line 3, column 67)",
+    "id: the key 'id' is there twice (line 3, column 72)",
+    "the key 'any' is missing (line 3, column 79)",
+    "the key 'Items' is missing (line 1, column 9)",
+    "the key 'day' is missing (line 1, column 9)",
+    "the key 'color' is missing (line 1, column 9)",
+    "the key 'shapes' is missing (line 1, column 9)",
+    "the key 'prices' is missing (line 1, column 9)",
+    "the key 'pair' is missing (line 1, column 9)",
+    "the key 'body' is missing (line 1, column 9)",
+    "the key 'any' is missing (line 1, column 9)",
+    "expected an object, found 7 (line 1, column 1)",
+    "price: expected a number, found '}' (line 1, column 22)",
+    "Item(a, 1.5, Vector())",
+    "x: the key 'x' isn't expected here (line 1, column 15)",
+    "price: expected a number, found \"\" (line 1, column 41)",
+    "z: the key 'z' isn't expected here (line 1, column 45)",
+    "name: expected a text, found 1 (line 1, column 10)",
+    "value: 300 doesn't fit in 8 bits without a sign (line 1, column 11)",
+    "children[0].value: expected a whole number, found true (line 1, column 39)",
+    "children[0].children[0].value: -1 doesn't fit in 8 bits without a sign (line 1, column 68)",
+    "children[0].children[1]: the key 'value' is missing (line 1, column 90)",
+    "children[0].children[1]: the key 'children' is missing (line 1, column 90)",
+    "[0][1]: expected a whole number, found a list (line 1, column 6)",
+    "[1][0]: expected a whole number, found \"a\" (line 1, column 13)",
+    "[2]: expected a list, found an object (line 1, column 19)",
+    "[0][1]: nested more than 2 deep (line 1, column 6)",
+    "the text has 3 bytes, and 2 are allowed (line 1, column 1)",
+    "Err(100)",
+    "Err(Vector([1]: expected a whole number, found \"a\" (line 1, column 5), [1]: expected a list with 2 values, but it has more (line 1, column 5)))",
+    "Err(Vector([0]: expected a whole number, found \"a\" (line 1, column 2), expected a list with 3 values, but it has fewer (line 1, column 5)))"
+  )
+
+  testProgram(
+    "bytes instead of texts",
+    """import jez.json.*
+      |record User(name: String, age: Int+, scores: Vector[Double])
+      |fn main(): Unit = {
+      |  vl user = User("Zoë \"x\"", None, Vector(1.5, 2))
+      |  vl bytes = user.toJsonBytes
+      |  print("${bytes == user.toJson.toBytes} ${bytes.size}")
+      |  print(user.toJsonBytes(nulls = true).toText)
+      |  print(Json.readBytes[User](bytes) == Ok(user))
+      |  print(Json.parseBytes(bytes).map(_.name))
+      |  print(Json.readBytes[User](bytes.drop(1)).mapErr(_.message))
+      |  print(Json.readBytes[User](bytes.take(12)).mapErr(_.message))
+      |  print(Json.readBytes[User](Vector()).mapErr(_.message))
+      |  print(Json.readBytes[Int](Vector(0xEF, 0xBB, 0xBF, 0x31)).mapErr(_.message))
+      |  print(Json.readBytes[String]("\"abcdef\"".toBytes, limits = JsonLimits(bytes = 5)).mapErr(_.message))
+      |  print(Json.readBytes[Vector[Int]]("[1, true]".toBytes).mapErr(_.message))
+      |  print(Json.readBytes[User]("{\"name\":\"a\",\"scores\":[],\"x\":1}".toBytes, strict = true).mapErr(_.message))
+      |  // A text that is put together while another one is written.
+      |  vl inner = "b".toJsonBytes.size
+      |  print("${"a $inner".toJsonBytes.toText} ${Json.Null.toJsonBytes}")
+      |}""".stripMargin
+  )(
+    "true 40",
+    "Ok({\"name\":\"Zoë \\\"x\\\"\",\"age\":null,\"scores\":[1.5,2.0]})",
+    "true",
+    "Ok(\"Zoë \\\"x\\\"\")",
+    "Err(expected an object, found a text (line 1, column 1))",
+    "Err(these bytes are not text in UTF-8 (line 1, column 1))",
+    "Err(the text ends in the middle of a value (line 1, column 1))",
+    "Err(JSON can't start with a byte order mark (line 1, column 1))",
+    "Err(the text has 8 bytes, and 5 are allowed (line 1, column 1))",
+    "Err([1]: expected a whole number, found true (line 1, column 5))",
+    "Err(x: the key 'x' isn't expected here (line 1, column 25))",
+    "Ok(\"a 3\") Vector(110, 117, 108, 108)"
+  )
+
+  testProgram(
     "every type that converts, and mistakes in the text",
     """import jez.json.*
       |import jez.time.*

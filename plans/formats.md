@@ -145,9 +145,9 @@ JSONL has the same arguments as far as they fit, for both kinds: `Dataset.readJs
 
 | Need | Answer here |
 | --- | --- |
-| A body is bytes, not text | `Bytes`, and `Json.read[User](bytes)` that also checks the encoding |
+| A body is bytes, not text | `Bytes`, and `Json.readBytes[User](bytes)` that also checks the encoding |
 | Fast answers | `toJsonBytes` writes straight into the buffer of the answer |
-| Wrong requests | `JsonError(path, line, column, kind)`, so a `400` can say what is wrong. `Json.readAll` gives all errors, not only the first. |
+| Wrong requests | `JsonError(path, line, column, kind)`, so a `400` can say what is wrong. `Json.validate` gives all errors, not only the first. |
 | Hostile requests | Limits for depth and size, keys twice are an error, and no work that grows faster than the text |
 | `PATCH` | `merge`, `patch`, and `String++` to tell missing from `null` |
 | Endless answers | `JsonReader` and JSONL over any source of chunks, not only files |
@@ -233,7 +233,8 @@ HTTP only needs stages 1 to 3, and gains from 6. It could start after stage 3 if
 - `Json` prints as JSON. `toJson` and `as[User]` work without parentheses, by a rule in `Bodies.scala` for these library functions.
 - The linker now leaves out the C functions that a program doesn't use. A small program went from 163 KB to 53 KB.
 - JSONTestSuite (version 1ef36fa, 318 files): all 188 invalid files are refused, and 93 of the 95 valid ones are read. The other two have a key twice, which is an error on purpose, and `lastWins = true` reads them. Of the 35 files where a reader may choose, numbers beyond a `Double` are kept, and broken UTF-8, half surrogates, a byte order mark and 500 levels are refused.
-- Not built: `Dataset` as a target of reading (stage 5), `Json.read` from `Bytes`, `toJsonBytes`, and `Json.readAll` with all errors (before HTTP).
+- Built later, before HTTP: `Json.readBytes`, `Json.parseBytes`, `toJsonBytes`, and `Json.validate`, which gives all errors. It has another name than `Yaml.readAll`, because that reads all documents.
+- Not built: `Dataset` as a target of reading (stage 5).
 - Decimals are printed with Schubfach and read with Eisel and Lemire's way in the whole language. The texts are the same as before. Numbers with 16 or 17 digits print about 70 times as fast. A `Float` in a CSV file was rounded twice, which is fixed.
 
 MB per second for the three files of stage 0, on the same computer:

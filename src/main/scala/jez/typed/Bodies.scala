@@ -1107,7 +1107,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaAvro") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaAvro") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1402,6 +1402,7 @@ private final class Bodies(
       case "_stopAt" => Some(made(Operation.StopAt, Type.Unit, checked(0, Type.Int), checked(1, Type.Int)))
       case "_writeJson"   => Some(made(Operation.WriteJson(typeArgs.get.head), Type.Unit, value(0), checked(1, Type.Bool)))
       case "_readJson"    => Some(made(Operation.ReadJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
+      case "_checkJson"   => Some(made(Operation.CheckJson(typeArgs.get.head), Type.Unit, value(0), value(1)))
       case "_makeJson"    => Some(made(Operation.MakeJson(typeArgs.get.head), types("Json").self, value(0)))
       case "_takeJson"    => Some(made(Operation.TakeJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_absentJson"  => Some(made(Operation.AbsentJson(typeArgs.get.head), Type.option(typeArgs.get.head)))

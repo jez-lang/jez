@@ -1575,6 +1575,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Operation.ToChar => expr(arg(0))
       case Operation.WriteJson(tpe)   => expr(json.write(actual(tpe), arg(0), arg(1)))
       case Operation.ReadJson(tpe)    => expr(json.read(actual(tpe), arg(0)))
+      case Operation.CheckJson(tpe)   => expr(json.check(actual(tpe), arg(0), arg(1)))
       case Operation.ReadJsonKey(tpe) => expr(json.readKey(actual(tpe), arg(0)))
       case Operation.MakeJson(tpe)    => expr(json.make(actual(tpe), arg(0)))
       case Operation.TakeJson(tpe)    => expr(json.take(actual(tpe), arg(0)))

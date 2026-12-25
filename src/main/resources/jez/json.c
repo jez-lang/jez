@@ -915,6 +915,20 @@ Text *jez_json_last_digits(Array *reader) {
   return r->problem ? json_empty() : text_of(r->number_start, r->number_end - r->number_start);
 }
 
+// For bytes, which don't have to be a text.
+void jez_json_open_bytes(Array *reader, const Array *bytes, int32_t depth, bool strict, bool last_wins) {
+  JsonReader *r = json_reader(reader);
+  const char *start = (const char *)(bytes + 1);
+  json_open(r, start, start + bytes->length, depth, strict, last_wins);
+  if (bytes->length >= 3 && memcmp(start, "\xef\xbb\xbf", 3) == 0) json_problem(r, JSON_BOM, start);
+  else if (!is_utf8((const unsigned char *)start, bytes->length)) {
+    static const char reason[] = "these bytes are not text in UTF-8";
+    memcpy(r->reason, reason, sizeof reason - 1);
+    r->reason_length = sizeof reason - 1;
+    json_problem(r, JSON_CUSTOM, start);
+  }
+}
+
 typedef struct {
   const char *key;
   int32_t index;
@@ -1007,6 +1021,23 @@ void jez_json_skip(Array *reader) {
   json_walk(r, &walk, NULL);
   json_walk_end(&walk);
   if (!r->problem) r->last = start;
+}
+
+// Where the reader is, for `jez_json_skip_from`.
+int64_t jez_json_mark(Array *reader) {
+  JsonReader *r = json_reader(reader);
+  return (int64_t)(r->at - r->start) << 32 | r->depth;
+}
+
+void jez_json_clear(Array *reader) { json_reader(reader)->problem = JSON_OK; }
+
+// Goes on behind the value that starts at the mark, after a mistake in it.
+void jez_json_skip_from(Array *reader, int64_t mark) {
+  JsonReader *r = json_reader(reader);
+  r->at = r->start + (mark >> 32);
+  r->depth = (int32_t)mark;
+  r->fresh = false;
+  jez_json_skip(reader);
 }
 
 bool jez_json_finish(Array *reader) {
@@ -1417,6 +1448,20 @@ bool jez_json_is_exact(void) { return json_is_exact; }
 Text *jez_json_done(void) {
   json_is_exact = false;
   return jez_end_text();
+}
+
+// The number of bytes that were written, for the array that `jez_json_done_bytes` fills.
+int32_t jez_json_written(void) {
+  size_t length = own->captured_length - own->captured_start;
+  if (length > INT32_MAX) jez_stop("a text is too long", 18);
+  return (int32_t)length;
+}
+
+void jez_json_done_bytes(Array *to) {
+  json_is_exact = false;
+  Own *mine = own;
+  memcpy(to + 1, mine->captured + mine->captured_start, (size_t)to->length);
+  leave_text(mine);
 }
 
 // Where the mistake is, as a number of bytes.

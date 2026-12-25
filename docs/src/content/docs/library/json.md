@@ -158,6 +158,47 @@ Err(the key 'items' is missing (line 1, column 9))
 Err(size: the key 'size' isn't expected here (line 1, column 23))
 ```
 
+### All mistakes at once
+
+`Json.validate` reads like `Json.read`, but goes on after a mistake. It gives all of them, up to 100, for example to answer a wrong request. If the text is not JSON at all, it gives that one mistake.
+
+```jez
+import jez.json.*
+
+record User(name: String, age: Int, email: String)
+
+fn main(): Unit =
+  Json.validate[User]("{\"name\": 5, \"age\": \"old\"}") match {
+    case Ok(user)    => print(user)
+    case Err(errors) => for (error : errors) print(error.message)
+  }
+```
+
+```text title="Output"
+name: expected a text, found 5 (line 1, column 10)
+age: expected a whole number, found "old" (line 1, column 20)
+the key 'email' is missing (line 1, column 25)
+```
+
+### Bytes
+
+`Json.readBytes` and `Json.parseBytes` take `Bytes`, such as the body of a request, and check that they are text in UTF-8. `toJsonBytes` is the other direction. Both save the text in between.
+
+```jez
+import jez.json.*
+
+fn main(): Unit = {
+  vl bytes = Map("a" -> 1).toJsonBytes
+  print(bytes)
+  print(Json.readBytes[Map[String, Int]](bytes))
+}
+```
+
+```text title="Output"
+Vector(123, 34, 97, 34, 58, 49, 125)
+Ok(Map(a -> 1))
+```
+
 A file with a value on each line becomes a `Dataset` with [`Dataset.readJsonl`](/jez/library/datasets/#json-files).
 
 ### Text from strangers

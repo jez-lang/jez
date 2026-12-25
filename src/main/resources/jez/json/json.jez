@@ -14,7 +14,7 @@ enum Json {
 
   object {
     fn parse(text: String, lastWins: Bool = false, limits: JsonLimits = JsonLimits()): Result[Json, JsonError] = {
-      _tooLong(text, limits) match {
+      _tooLong(_text_bytes(text), limits) match {
         case Some(error) => Err(error)
         case None => {
           vl reader = _fullBytes(_json_size())
@@ -35,6 +35,35 @@ enum Json {
       lastWins: Bool = false,
       limits: JsonLimits = JsonLimits()
     ): Result[T, JsonError] = _readAll[T](text, strict, lastWins, limits)
+
+    // The same for bytes, which have to be a text in UTF-8.
+    fn parseBytes(bytes: Bytes, lastWins: Bool = false, limits: JsonLimits = JsonLimits()): Result[Json, JsonError] =
+      Json.readBytes[Json](bytes, false, lastWins, limits)
+
+    fn readBytes[T: _Readable](
+      bytes: Bytes,
+      strict: Bool = false,
+      lastWins: Bool = false,
+      limits: JsonLimits = JsonLimits()
+    ): Result[T, JsonError] = _tooLong(bytes.size, limits) match {
+      case Some(error) => Err(error)
+      case None => {
+        vl array = bytes._toArray
+        vl reader = _fullBytes(_json_size())
+        _json_open_bytes(reader, array, limits.depth, strict, lastWins)
+        vl result = _readOpened[T](reader)
+        _json_keep_bytes(array)
+        result
+      }
+    }
+
+    // Reads a value like 'read', but gives all mistakes and not only the first one, up to 100.
+    fn validate[T: _Readable](
+      text: String,
+      strict: Bool = false,
+      lastWins: Bool = false,
+      limits: JsonLimits = JsonLimits()
+    ): Result[T, Vector[JsonError]] = Json.read[T](text, strict, lastWins, limits).mapErr(first => _allMistakes[T](text, strict, lastWins, limits, first))
 
     // The schema for the JSON of a type.
     fn schemaOf[T: _Readable]: Json = Json.parse(_schemaJson[T]()).getOrElse(Json.Null)
@@ -138,10 +167,8 @@ record JsonError(reason: String, path: String, line: Int, column: Int) extends E
   }
 }
 
-fn _tooLong(text: String, limits: JsonLimits): JsonError+ = {
-  vl bytes = _text_bytes(text)
+fn _tooLong(bytes: Int, limits: JsonLimits): JsonError+ =
   if (bytes > limits.bytes) Some(JsonError("the text has $bytes bytes, and ${limits.bytes} are allowed", "", 1, 1)) else None
-}
 
 fn _jsonError(r: Array[Byte]): JsonError =
   JsonError(_json_reason(r), _json_path(r), _json_line(r), _json_column(r))
@@ -215,6 +242,7 @@ private fn _readObject(r: Array[Byte], seen: Array[String]): Json = {
 
 fn _json_size(): Int = _native
 fn _json_open(r: Array[Byte], text: String, depth: Int, strict: Bool, lastWins: Bool): Unit = _native
+fn _json_open_bytes(r: Array[Byte], bytes: Array[Byte], depth: Int, strict: Bool, lastWins: Bool): Unit = _native
 fn _json_peek(r: Array[Byte]): Int = _native
 fn _json_begin(r: Array[Byte], opening: Int): Bool = _native
 fn _json_item(r: Array[Byte]): Bool = _native
@@ -259,6 +287,8 @@ fn _json_allow_lenient(r: Array[Byte]): Unit = _native
 fn _json_is_lenient(r: Array[Byte]): Bool = _native
 fn _json_length(text: String, isPeriod: Bool): String = _native
 fn _json_done(): String = _native
+fn _json_written(): Int = _native
+fn _json_done_bytes(to: Array[Byte]): Unit = _native
 fn _json_item_capacity(items: Array[Json]): Int = _native
 fn _json_field_capacity(fields: Array[(String, Json)]): Int = _native
 fn _json_keep_input(text: String): Unit = _native

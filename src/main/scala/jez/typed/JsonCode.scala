@@ -16,6 +16,7 @@ final class JsonCode(keyOf: Type => String):
 
   private val writers = mutable.Map.empty[String, Signature]
   private val readers = mutable.Map.empty[String, Signature]
+  private val checkers = mutable.Map.empty[String, Signature]
   private val namers = mutable.Map.empty[String, Signature]
 
   // Writing
@@ -194,11 +195,11 @@ final class JsonCode(keyOf: Type => String):
     val reader = Variable("reader", stateType, mutable = false)
     val text = Variable("text", Type.String, mutable = false)
     function(s"${keyOf(data)} with a name in JSON", List(reader, text), Type.option(data)) {
-      byName(data, Expr.Read(text), Expr.Read(reader))(one => some(Expr.Create(one, data.args, Nil)))
+      byName(data, Expr.Read(text), Expr.Read(reader), none(data))(one => some(Expr.Create(one, data.args, Nil)))
     }
   })
 
-  private def byName(data: Type.Data, text: Expr, reader: Expr)(body: DataCase => Expr): Expr =
+  private def byName(data: Type.Data, text: Expr, reader: Expr, unknownName: Expr)(body: DataCase => Expr): Expr =
     val cases = data.definition.cases
     val expected = cases.map(one => s"\"${one.naming.name}\"") match
       case List(one)                       => one
@@ -207,7 +208,7 @@ final class JsonCode(keyOf: Type => String):
     val unknown = Expr.Format(List(PrintPiece.Characters(s"expected $expected, found \""), PrintPiece.Value(text), PrintPiece.Characters("\"")))
     Expr.Match(text, cases.map { one =>
       Branch(oneOf((one.naming.name :: one.naming.aliases).map(name => Pattern.Is(Expr.Text(name)))), None, body(one))
-    } :+ Branch(Pattern.Anything, None, Expr.Block(List(Statement.Run(call("_json_fail", reader, unknown))), none(data))))
+    } :+ Branch(Pattern.Anything, None, Expr.Block(List(Statement.Run(call("_json_fail", reader, unknown))), unknownName)))
 
   private def readerFor(data: Type.Data): Signature = readers.getOrElseUpdate(keyOf(data), {
     val definition = data.definition
@@ -219,7 +220,7 @@ final class JsonCode(keyOf: Type => String):
       else
         // The key that tells the cases apart doesn't have to come first.
         ifPresent(call("_readTag", reader, Expr.Text(definition.tag)), Type.String) { tag =>
-          byName(data, tag, reader)(one => readFields(data, one, List(definition.tag), reader))
+          byName(data, tag, reader, none(data))(one => readFields(data, one, List(definition.tag), reader))
         }(none(data))
     }
   })
@@ -235,11 +236,21 @@ final class JsonCode(keyOf: Type => String):
 
   /** Reads an object with the fields of a record or a case. `others` are keys that are expected but not needed. */
   private def readFields(data: Type.Data, dataCase: DataCase, others: List[String], reader: Expr): Expr =
-    val fields = dataCase.parameters.zip(dataCase.fieldTypes(data.args)).filterNot(_._1.naming.isSkipped)
-      .map((parameter, tpe) => (parameter, Variable(parameter.name, Type.option(tpe), mutable = true), tpe))
+    val fields = fieldsOf(data, dataCase).map((parameter, tpe) => (parameter, Variable(parameter.name, Type.option(tpe), mutable = true), tpe))
+    val object_ = eachField(fields.map(_._1), others, reader, call("_json_unknown", reader)) { index =>
+      val (_, variable, tpe) = fields(index)
+      List(ifPresent(Expr.Read(variable), tpe)(_ => call("_json_twice", reader))(Expr.UnitValue), Expr.Assign(variable, read(tpe, reader)))
+    }
+    val defined = fields.map((_, variable, tpe) => Statement.Define(variable, none(tpe)))
+    Expr.Block(defined :+ Statement.Run(object_), create(data, dataCase, fields, reader))
 
+  private def fieldsOf(data: Type.Data, dataCase: DataCase): List[(Parameter, Type)] =
+    dataCase.parameters.zip(dataCase.fieldTypes(data.args)).filterNot(_._1.naming.isSkipped)
+
+  /** Goes through the keys of an object. `body` is what happens at the value of the field with this index. */
+  private def eachField(fields: List[Parameter], others: List[String], reader: Expr, unknown: Expr)(body: Int => List[Expr]): Expr =
     // One text has all names, each on a line of its own. `json.c` says how the number for a name is made.
-    val names = fields.map((parameter, _, _) => parameter.naming.name :: parameter.naming.aliases) ++ others.map(List(_))
+    val names = fields.map(parameter => parameter.naming.name :: parameter.naming.aliases) ++ others.map(List(_))
     val sizes = names.flatten.map(_.getBytes(UTF_8).length)
     val codes = names.flatten.zip(sizes).zip(sizes.scanLeft(0)(_ + _ + 1)).map { case ((name, size), start) =>
       start * 256 + (if size >= 255 || name.exists(c => c == '"' || c == '\\') then 255 else size)
@@ -252,17 +263,12 @@ final class JsonCode(keyOf: Type => String):
     def branch(index: Int, body: List[Expr]): Branch =
       val follows = Expr.Assign(next, number(codesOf((index + 1) % codesOf.length).head))
       Branch(oneOf(codesOf(index).map(code => Pattern.Is(number(code)))), None, inOrder(body :+ follows))
-    val branches = fields.zipWithIndex.map { case ((_, variable, tpe), index) =>
-      val twice = ifPresent(Expr.Read(variable), tpe)(_ => call("_json_twice", reader))(Expr.UnitValue)
-      branch(index, List(twice, Expr.Assign(variable, read(tpe, reader))))
-    } ++ others.indices.map(index => branch(fields.length + index, List(call("_json_skip", reader))))
-    val chosen = Expr.Match(Expr.Read(key), branches :+ Branch(Pattern.Anything, None, call("_json_unknown", reader)))
+    val branches = fields.indices.toList.map(index => branch(index, body(index))) ++ others.indices.map(index => branch(fields.length + index, List(call("_json_skip", reader))))
+    val chosen = Expr.Match(Expr.Read(key), branches :+ Branch(Pattern.Anything, None, unknown))
 
     def nextKey = call("_json_field", reader, text, Expr.Read(next))
     val loop = Expr.While(Expr.Compare(CompareOp.NotEqual, Expr.Read(key), number(-1)), inOrder(List(chosen, Expr.Assign(key, nextKey))))
-    val object_ = Expr.If(call("_json_begin", reader, number('{')), Expr.Block(List(Statement.Define(next, number(codesOf.headOption.fold(255)(_.head))), Statement.Define(key, nextKey)), loop), Expr.UnitValue)
-    val defined = fields.map((_, variable, tpe) => Statement.Define(variable, none(tpe)))
-    Expr.Block(defined :+ Statement.Run(object_), create(data, dataCase, fields, reader))
+    Expr.If(call("_json_begin", reader, number('{')), Expr.Block(List(Statement.Define(next, number(codesOf.headOption.fold(255)(_.head))), Statement.Define(key, nextKey)), loop), Expr.UnitValue)
 
   /** Creates the data if nothing failed and all fields that it needs are there. */
   private def create(data: Type.Data, dataCase: DataCase, fields: List[(Parameter, Variable, Type)], reader: Expr): Expr =
@@ -283,6 +289,54 @@ final class JsonCode(keyOf: Type => String):
             val missing = Expr.Block(List(Statement.Run(call("_json_missing", reader, Expr.Text(parameter.naming.name)))), none(data))
             ifPresent(Expr.Read(variable), tpe)(found => complete(others, Argument(parameter, found) :: args))(missing)
     Expr.If(call("_json_failed", reader), none(data), complete(fields, Nil))
+
+  // Checking
+
+  /** Goes through a value and adds all mistakes to `errors`. After one, it goes on behind the value that is wrong. */
+  def check(tpe: Type, reader: Expr, errors: Expr): Expr = tpe.known match
+    case Type.Data(DataType.Option, List(inner)) => Expr.If(call("_json_null", reader), Expr.UnitValue, check(inner, reader, errors))
+    case other => goingOn(reader, errors)(other match
+      case data: Type.Data if data != Type.bytes && !data.isExact && !isJson(data) && !hasOwnText(data) && !hasOnlyNames(data.definition) =>
+        if !isCollection(data) then callOwn(checkerFor(data), reader, errors)
+        else entryOf(data) match
+          case Some((key, value)) => callOf("_checkMap", List(key, value), reader, errors)
+          case None               => callOf("_checkItems", List(elementOf(data)), reader, errors)
+      case _ => read(other, reader)
+    )
+
+  /** What goes through a value, and behind it after a mistake. */
+  private def goingOn(reader: Expr, errors: Expr)(body: Expr): Expr =
+    val mark = Variable("mark", Type.Long, mutable = false)
+    Expr.Block(List(Statement.Define(mark, call("_json_mark", reader)), Statement.Run(body)), call("_collectAt", reader, errors, Expr.Read(mark)))
+
+  private def checkerFor(data: Type.Data): Signature = checkers.getOrElseUpdate(keyOf(data), {
+    val definition = data.definition
+    val variable = Variable("reader", stateType, mutable = false)
+    val list = Variable("errors", Library.standard.function(path, "_collect").parameters(1).variable.tpe, mutable = false)
+    val (reader, errors) = (Expr.Read(variable), Expr.Read(list))
+    function(s"${keyOf(data)} checked in JSON", List(variable, list), Type.Unit) {
+      if definition.isTuple then
+        val size = number(data.args.length)
+        val parts = data.args.map(tpe => Expr.If(call("_hasItem", reader, size), check(tpe, reader, errors), Expr.UnitValue))
+        inOrder((call("_json_begin", reader, number('[')) :: parts) :+ call("_endItems", reader, size))
+      else if definition.isRecord then checkFields(data, definition.cases.head, Nil, reader, errors)
+      else
+        ifPresent(call("_readTag", reader, Expr.Text(definition.tag)), Type.String) { tag =>
+          byName(data, tag, reader, Expr.UnitValue)(one => checkFields(data, one, List(definition.tag), reader, errors))
+        }(Expr.UnitValue)
+    }
+  })
+
+  private def checkFields(data: Type.Data, dataCase: DataCase, others: List[String], reader: Expr, errors: Expr): Expr =
+    val fields = fieldsOf(data, dataCase).map((parameter, tpe) => (parameter, Variable(parameter.name, Type.Bool, mutable = true), tpe))
+    val object_ = eachField(fields.map(_._1), others, reader, goingOn(reader, errors)(call("_json_unknown", reader))) { index =>
+      val (_, isThere, tpe) = fields(index)
+      List(Expr.If(Expr.Read(isThere), call("_collectTwice", reader, errors), Expr.UnitValue), Expr.Assign(isThere, Expr.Bool(true)), check(tpe, reader, errors))
+    }
+    val missing = for (parameter, isThere, tpe) <- fields if !parameter.hasDefault && !isOption(tpe) yield
+      Expr.If(Expr.Read(isThere), Expr.UnitValue, call("_collectMissing", reader, errors, Expr.Text(parameter.naming.name)))
+    val defined = fields.map((_, isThere, _) => Statement.Define(isThere, Expr.Bool(false)))
+    Expr.Block(defined :+ Statement.Run(object_), Expr.If(call("_json_failed", reader), Expr.UnitValue, inOrder(missing)))
 
   // Small parts of code
 

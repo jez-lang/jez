@@ -310,6 +310,7 @@ enum Operation:
   /** Turns a value of the type into JSON, or reads one, or the key of an object. `JsonCode` makes the code for it. */
   case WriteJson(tpe: Type)
   case ReadJson(tpe: Type)
+  case CheckJson(tpe: Type)
   case ReadJsonKey(tpe: Type)
 
   /** Makes a `Json` from a value, or a value from one if there is a short way. */
