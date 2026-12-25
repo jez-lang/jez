@@ -1,0 +1,14 @@
+id = "jez"
+name = "jez"
+version = "0.1.0"
+schema_version = 1
+authors = ["The jez authors"]
+description = "Colors, outline and indentation for the jez programming language"
+repository = "https://github.com/jez-lang/jez"
+
+# Zed downloads this commit and builds the grammar from it. After a change to
+# the grammar is on `main`, its commit has to stand here.
+[grammars.jez]
+repository = "https://github.com/jez-lang/jez"
+rev = "fab7e1dbc12249216df0636b57256be985f20bfc"
+path = "editors/tree-sitter-jez"
