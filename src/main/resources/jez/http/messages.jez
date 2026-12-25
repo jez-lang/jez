@@ -1,12 +1,26 @@
 // A part of the package 'jez.http': what requests and answers are made of. The
 // functions without code are in 'messages.c'.
 
+import jez.json.{Json, _Readable, _Written, toJsonBytes}
 import jez.time.*
 
 // 'status' is what a server answers to this, such as 400 for a request that is
 // wrong. It is 502 for a wrong answer of a server, 408 or 504 if the time is up,
-// and 0 if the connection itself has failed.
-record HttpError(status: Int, message: String) extends Error
+// and 0 if the connection itself has failed. If a server has answered with an
+// error, that is the 'response'.
+record HttpError(status: Int, message: String, response: Response+ = None) extends Error {
+  // For the client of a server, as JSON (RFC 9457).
+  fn toResponse: Response = {
+    vl code = if (status >= 400 && status <= 599) status else 500
+    mt fields = _room[(String, Json)](3)
+    _push(fields, ("title", Json.Text(_http_status_text(code))))
+    _push(fields, ("status", Json.Whole(code.toLong)))
+    _push(fields, ("detail", Json.Text(message)))
+    Response(code, Headers._create("Content-Type" -> "application/problem+json"), Json.Object(Vector(fields)).toJsonBytes)
+  }
+  fn _write(name: String): Unit = printch("HttpError($status, $message)")
+}
+
 
 // The headers of a message in their order. Small and capital letters are the same
 // in names, and a name can be there several times.
@@ -76,26 +90,83 @@ private fn _header(name: String, value: String): (String, String) = {
 }
 
 // 'target' is the address without the host, such as '/users?name=Anna'.
-record Request(method: String, target: String, headers: Headers = Headers._create(), body: Bytes = Vector(_room[Byte](0))) {
-  // The part before the '?', still with '%' for special characters.
-  fn path: String = target.indexOf("?") match {
-    case Some(index) => target.take(index)
-    case None        => target
+// 'params' has the parts of the path that a route of a 'Server' has a name for.
+record Request(
+  method: String,
+  target: String,
+  headers: Headers = Headers._create(),
+  body: Bytes = Vector(_room[Byte](0)),
+  params: Map[String, String] = Map(_newTable[String, String](0))
+) {
+  // The part before the '?' and behind the host, still with '%' for special characters.
+  fn path: String = {
+    vl address = target.indexOf("?") match {
+      case Some(index) => target.take(index)
+      case None        => target
+    }
+    if (address.startsWith("/")) address
+    else address.indexOf("://") match {
+      case None => address
+      case Some(index) =>
+        vl rest = address.drop(index + 3)
+        rest.indexOf("/") match {
+          case Some(start) => rest.drop(start)
+          case None        => "/"
+        }
+    }
   }
-  fn query: String = target.indexOf("?") match {
+  // All behind the '?', as it was sent.
+  fn queryText: String = target.indexOf("?") match {
     case Some(index) => target.drop(index + 1)
     case None        => ""
   }
+  fn queries: Vector[(String, String)] = {
+    vl text = queryText
+    if (text.isEmpty) Vector(_room[(String, String)](0)) else for (part : text.split("&") if !part.isEmpty) yield part.indexOf("=") match {
+      case Some(index) => (_http_decode(part.take(index), true), _http_decode(part.drop(index + 1), true))
+      case None        => (_http_decode(part, true), "")
+    }
+  }
+  // The first value with this name.
+  fn query(name: String): String+ = queries.find(pair => pair[0] == name).map(pair => pair[1])
+
   fn text: Result[String, Error] = body.toText
+
+  // The body from JSON. The error has all mistakes. A page of a stranger can make a
+  // browser send a body here, but not with this 'Content-Type', so it has to be there.
+  fn json[T: _Readable](strict: Bool = false): Result[T, HttpError] = {
+    vl kind = headers.get("Content-Type").getOrElse("").split(";")[0].trim.toLowerCase
+    if (kind != "application/json" && !(kind.startsWith("application/") && kind.endsWith("+json"))) Err(HttpError(415, "the body needs the 'Content-Type' application/json"))
+    else body.toText match {
+      case Err(_)   => Err(HttpError(400, "the body is not a text in UTF-8"))
+      case Ok(text) => Json.validate[T](text, strict).mapErr(errors => HttpError(400, errors.map(e => e.message).join("\n")))
+    }
+  }
 }
 
 record Response(status: Int, headers: Headers = Headers._create(), body: Bytes = Vector(_room[Byte](0))) {
   // From 200 to 299.
   fn isSuccess: Bool = status >= 200 && status < 300
   fn text: Result[String, Error] = body.toText
+  fn json[T: _Readable](strict: Bool = false): Result[T, HttpError] =
+    Json.readBytes[T](body, strict).mapErr(e => HttpError(502, "the answer is wrong: ${e.message}", Some(this)))
 
   object {
+    fn ofJson[T: _Written](value: T, status: Int = 200): Response = Response(status, Headers._create("Content-Type" -> "application/json"), value.toJsonBytes)
     fn ofText(text: String, status: Int = 200): Response = Response(status, Headers._create("Content-Type" -> "text/plain; charset=utf-8"), text.toBytes)
+  }
+}
+
+// A complete address. 'host' is how the address says it, and 'name' is what to connect to.
+record Url(host: String, name: String, port: Int, target: String) {
+  fn origin: String = "${name.toLowerCase}:$port"
+
+  object {
+    // For a part of a path or a query: writes all special characters with '%'.
+    fn encode(text: String): String = _http_encode(text)
+    fn decode(text: String): String = _http_decode(text, false)
+    // 'Url.query("name" -> "Anna")' is 'name=Anna'.
+    fn query(pairs: (String, String)*): String = pairs.map(pair => "${_http_encode(pair[0])}=${_http_encode(pair[1])}").join("&")
   }
 }
 
@@ -124,6 +195,9 @@ fn _http_text(from: Array[Byte], start: Int, end: Int): String = _native
 fn _http_is_token(text: String): Bool = _native
 fn _http_value(text: String): String = _native
 fn _http_target(text: String): String = _native
+fn _http_encode(text: String): String = _native
+fn _http_decode(text: String, isQuery: Bool): String = _native
+fn _http_can_decode(text: String): Bool = _native
 fn _http_same_name(a: String, b: String): Bool = _native
 fn _http_date(): String = _native
 fn _http_status_text(status: Int): String = _native

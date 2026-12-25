@@ -22,6 +22,20 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   private mt _isInParts = false
   private mt _dropsParts = false
 
+  // For a client: how long all of this can take from now on.
+  private mt _watch = Stopwatch()
+  private mt _total: Duration+ = None
+  fn _allow(total: Duration): Unit = {
+    _watch = Stopwatch()
+    _total = Some(total)
+  }
+  fn _limited(limit: Duration): Duration = _total match {
+    case Some(total) =>
+      vl left = total - _watch.elapsed
+      if (left < limit) left else limit
+    case None => limit
+  }
+
   // Whether another message can follow on this connection.
   fn isOpen: Bool = _goesOn
 
@@ -262,7 +276,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
       if (found == 0) {
         vl isNew = _at == _end
         vl before = _at
-        vl left = if (isNew && isRequest) limits.idle else if (isNew) connection.timeout else limits.headTime - watch.elapsed
+        vl left = if (isNew && isRequest) limits.idle else if (isNew) _limited(connection.timeout) else _limited(limits.headTime - watch.elapsed)
         _readMore(left) match {
           case Ok(true) =>
             searched += _at - before
@@ -310,7 +324,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
     mt size = 0L
     while (_left != 0L) {
       if (_at == _end) {
-        _readMore(limits.bodyTime - watch.elapsed) match {
+        _readMore(_limited(limits.bodyTime - watch.elapsed)) match {
           case Ok(true) => ()
           case Ok(false) =>
             _goesOn = false
@@ -369,7 +383,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
 }
 
 // 'Err' that ends the function with a '?'.
-private fn _quit[T](error: HttpError): Result[T, HttpError] = Err(error)
+fn _quit[T](error: HttpError): Result[T, HttpError] = Err(error)
 
 private vl _noBody = 0L
 private vl _inChunks = -1L

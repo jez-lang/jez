@@ -31,8 +31,8 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Avro](/jez/library/avro/) | Schemas from types, `Dataset.readAvro`, `writeAvro`, changed schemas, `toAvro`, messages with a fingerprint | The schema registry and remote calls, which need HTTP |
 | [Concurrency](/jez/library/concurrency/) | `Future`, `await`, time limits, cancelling, `sleep`, `Shared`, `Channel`, `xs.parallel` | |
 | [Network](/jez/library/network/) | `jez.net`: connections over TCP, listeners, time limits | TLS |
-| [HTTP](/jez/library/http/) | `jez.http`: messages of HTTP/1.1 on a connection, chunks, limits | Servers with routes, clients for addresses, https, HTTP/2 |
+| [HTTP](/jez/library/http/) | `jez.http`: `Server` with a function for each path, `Client`, JSON, limits, HTTP/1.1 | Annotations for routes, https, files, HTTP/2 |
 | [Dates and time](/jez/library/time/) | `jez.time` | |
 | [Random numbers and math](/jez/library/random-math/) | `jez.math`, `jez.math.precise`, `jez.math.vector`, `jez.random` | |
 
-HTTP comes next, as a package of the standard library.
+More of HTTP comes next.

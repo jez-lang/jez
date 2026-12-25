@@ -118,7 +118,7 @@ class ImportSuite extends ProgramChecks:
       assertEquals(outcome.errors.linesIterator.next(), "a/x.jez:3:3: division by zero")
   }
 
-  testErrors("wrong imports", "import b.c\nimport a.g\nimport a.{p, f}\nimport a.main\nimport a.P.Q\nimport a.b\nimport jez.http.*\nimport a.g as _\nfn main(): Unit = ()")(
+  testErrors("wrong imports", "import b.c\nimport a.g\nimport a.{p, f}\nimport a.main\nimport a.P.Q\nimport a.b\nimport jez.nothing.*\nimport a.g as _\nfn main(): Unit = ()")(
     "a/x.jez" -> "fn f(): Int = 1\nprivate fn p(): Int = 1\nrecord P(n: Int)\nfn main(): Unit = ()",
     "a/b/x.jez" -> "fn f(): Int = 1"
   )(
@@ -128,7 +128,7 @@ class ImportSuite extends ProgramChecks:
     "test.jez:4:10: 'main' can't be imported",
     "test.jez:5:1: an import from 'a.P', which is not a package, can't be compiled yet",
     "test.jez:6:10: an import of the package 'a.b' can't be compiled yet",
-    "test.jez:7:1: the package 'jez.http' can't be compiled yet",
+    "test.jez:7:1: the package 'jez.nothing' can't be compiled yet",
     "test.jez:8:10: the package 'a' has no 'g'"
   )
 

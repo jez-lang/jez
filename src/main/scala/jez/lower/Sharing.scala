@@ -43,7 +43,10 @@ private final class Sharing(
             }.orElse(Option.when(isObserved(data))(s"there are weak references to ${tpe.show}"))
               .orElse(if definition.isLibrary then fieldTypes.iterator.flatMap(find(_, true)).nextOption() else first(fieldTypes))
           // The compiler knows what the collections of the library hold.
-          case Type.Data(definition, args) if definition.isLibrary => first(args)
+          case Type.Data(definition, args) if definition.isLibrary && !definition.isImported => first(args)
+          // Records of the library's packages can hold functions of the program.
+          case Type.Data(definition, args) if definition.isLibrary =>
+            first(args).orElse(definition.cases.iterator.flatMap(_.fieldTypes(args)).flatMap(find(_, true)).nextOption())
           case Type.Data(definition, args) => first(definition.cases.flatMap(_.fieldTypes(args)))
           case _ => None
     find(use.tpe, use.isInLibrary)

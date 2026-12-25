@@ -1,0 +1,240 @@
+// A part of the package 'jez.http': servers with a function for each path.
+
+import jez.net.*
+import jez.time.*
+
+// Answers requests. By default, only programs on this computer can connect.
+// 'host = "0.0.0.0"' takes them from everywhere, and port 0 is any free one.
+// 'connections' is how many can be open at once.
+class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: HttpLimits = HttpLimits(), vl connections: Int = 10000) {
+  vl _state = Shared._create(_ServerState())
+
+  // In a path, '{id}' stands for any one part, and '{rest*}' at the end for all parts that are left.
+  fn get(path: String, answer: Request => Response): Unit = route("GET", path, answer)
+  fn post(path: String, answer: Request => Response): Unit = route("POST", path, answer)
+  fn put(path: String, answer: Request => Response): Unit = route("PUT", path, answer)
+  fn patch(path: String, answer: Request => Response): Unit = route("PATCH", path, answer)
+  fn delete(path: String, answer: Request => Response): Unit = route("DELETE", path, answer)
+
+  // The order of routes doesn't matter. A written part goes before '{id}', and that before '{rest*}'.
+  fn route(method: String, path: String, answer: Request => Response): Unit = {
+    if (!_http_is_token(method)) _stop("'$method' is not a method of HTTP")
+    vl added = _Route(method, path, _partsOf(path), answer)
+    vl problem = _state.use { s =>
+      if (s.isRunning) "the server already runs, so '$path' comes too late"
+      else {
+        vl same = s.root._at(added.parts, 0).routes.find(r => r.method == method)
+        same match {
+          case Some(other) => "$method $path is there twice${if (other.path == path) "" else ", also as ${other.path}"}"
+          case None =>
+            s.root = s.root._with(added, 0)
+            ""
+        }
+      }
+    }
+    if (!problem.isEmpty) _stop(problem)
+  }
+
+  // Takes the port, and gives back the address. 'run' does this too if it hasn't happened yet.
+  fn open(): Result[Address, NetError] = _state.use { s => s.listener } match {
+    case Some(listener) => Ok(listener.address)
+    case None =>
+      vl listener = Listener.open(port, host)?
+      _state.use { s => s.listener = Some(listener) }
+      Ok(listener.address)
+  }
+
+  // Answers requests until something calls 'stop'.
+  fn run(): Result[Unit, NetError] = {
+    open()?
+    vl root = _state.use { s =>
+      s.isRunning = true
+      s.root
+    }
+    vl state = _state
+    vl most = connections
+    vl allowed = limits
+    vl listener = _state.use { s => s.listener }
+    if (!_state.use { s => s.isStopped }) listener match {
+      case Some(l) => l.serve(connection => _answerAll(connection, root, state, most, allowed))
+      case None    => ()
+    }
+    Ok(())
+  }
+
+  // Ends 'run', and all connections with it.
+  fn stop(): Unit = _state.use { s =>
+    s.isStopped = true
+    s.listener
+  } match {
+    case Some(listener) => listener.close()
+    case None           => ()
+  }
+
+  // What the server answers to a request, without a connection. This is useful for tests.
+  fn answer(request: Request): Response = _state.use { s => s.root }._answer(request)
+}
+
+class _ServerState {
+  mt root: _Node = _Node(Map(_newTable[String, _Node](0)), None, None, Vector(_room[_Route](0)))
+  mt listener: Listener+ = None
+  mt isRunning = false
+  mt isStopped = false
+  mt count = 0
+}
+
+private fn _answerAll(connection: Connection, root: _Node, state: Shared[_ServerState], most: Int, limits: HttpLimits): Unit = {
+  vl count = state.use { s =>
+    s.count += 1
+    s.count
+  }
+  if (count > most) {
+    connection.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    connection.close()
+  } else {
+    vl http = HttpConnection(connection, limits)
+    mt goesOn = true
+    while (goesOn) http.readRequest() match {
+      case Ok(Some(request)) => goesOn = http.write(root._answer(request)).isOk && http.isOpen
+      case Ok(None)          => goesOn = false
+      case Err(e) =>
+        http.reject(e)
+        goesOn = false
+    }
+    http.close()
+  }
+  state.use { s => s.count -= 1 }
+}
+
+// 'parts' are those of the path. '{' starts one with a name.
+record _Route(method: String, path: String, parts: Vector[String], answer: Request => Response)
+
+// All routes whose paths start in the same way: those that go on with a written
+// part, with '{id}' or with '{rest*}', and those that end here.
+record _Node(written: Map[String, _Node], named: _Node+, rest: _Node+, routes: Vector[_Route]) {
+  fn _with(route: _Route, at: Int): _Node =
+    if (at == route.parts.size) _Node(written, named, rest, routes.append(route))
+    else {
+      vl part = route.parts[at]
+      if (part.endsWith("*}")) _Node(written, named, Some(rest.getOrElse(_nothing)._with(route, at + 1)), routes)
+      else if (part.startsWith("{")) _Node(written, Some(named.getOrElse(_nothing)._with(route, at + 1)), rest, routes)
+      else _Node(written.updated(part, written.get(part).getOrElse(_nothing)._with(route, at + 1)), named, rest, routes)
+    }
+
+  // The place of a path with the same shape.
+  fn _at(parts: Vector[String], at: Int): _Node =
+    if (at == parts.size) this
+    else {
+      vl part = parts[at]
+      (if (part.endsWith("*}")) rest else if (part.startsWith("{")) named else written.get(part)) match {
+        case Some(node) => node._at(parts, at + 1)
+        case None       => _nothing
+      }
+    }
+
+  fn _find(method: String, parts: Vector[String], at: Int): _Route+ =
+    if (at == parts.size) routes.find(r => r.method == method)
+    else {
+      vl part = parts[at]
+      mt found: _Route+ = None
+      written.get(part) match {
+        case Some(node) => found = node._find(method, parts, at + 1)
+        case None       => ()
+      }
+      if (found.isEmpty && !part.isEmpty) named match {
+        case Some(node) => found = node._find(method, parts, at + 1)
+        case None       => ()
+      }
+      if (found.isEmpty) rest match {
+        case Some(node) => found = node.routes.find(r => r.method == method)
+        case None       => ()
+      }
+      found
+    }
+
+  // The methods that this path has.
+  fn _methods(parts: Vector[String], at: Int): Vector[String] =
+    if (at == parts.size) routes.map(r => r.method)
+    else {
+      vl part = parts[at]
+      vl a = written.get(part).map(n => n._methods(parts, at + 1)).getOrElse(Vector(_room[String](0)))
+      vl b = if (part.isEmpty) Vector(_room[String](0)) else named.map(n => n._methods(parts, at + 1)).getOrElse(Vector(_room[String](0)))
+      a + b + rest.map(n => n.routes.map(r => r.method)).getOrElse(Vector(_room[String](0)))
+    }
+
+  fn _answer(request: Request): Response = {
+    vl path = request.path
+    if (path == "*" && request.method == "OPTIONS") Response(204)
+    else _readParts(path) match {
+      case None => HttpError(400, "the path is wrong").toResponse
+      case Some(parts) =>
+        mt found = _find(request.method, parts, 0)
+        if (found.isEmpty && request.method == "HEAD") found = _find("GET", parts, 0)
+        found match {
+          case Some(route) => _call(route, request, parts)
+          case None =>
+            vl methods = _methods(parts, 0)
+            if (methods.isEmpty) HttpError(404, "there is nothing at this address").toResponse
+            else {
+              vl all = (methods + (if (methods.contains("GET")) "HEAD OPTIONS" else "OPTIONS").split(" ")).toSet.toVector.sorted.join(", ")
+              if (request.method == "OPTIONS") Response(204, Headers._create("Allow" -> all))
+              else {
+                vl response = HttpError(405, "this address only knows $all").toResponse
+                Response(405, response.headers.add("Allow", all), response.body)
+              }
+            }
+        }
+    }
+  }
+}
+
+private vl _nothing = _Node(Map(_newTable[String, _Node](0)), None, None, Vector(_room[_Route](0)))
+
+private fn _call(route: _Route, request: Request, parts: Vector[String]): Response = {
+  mt params = MtMap(_newTable[String, String](0))
+  mt isWrong = false
+  for (i : 0 until route.parts.size) {
+    vl part = route.parts[i]
+    if (part.endsWith("*}")) {
+      vl rest = parts.drop(i)
+      // It would look like two parts.
+      if (rest.exists(p => p.contains("/"))) isWrong = true
+      params[part.drop(1).take(part.size - 3)] = rest.join("/")
+    } else if (part.startsWith("{")) params[part.drop(1).take(part.size - 2)] = parts[i]
+  }
+  if (isWrong) HttpError(400, "the path is wrong").toResponse
+  else if (params.isEmpty) route.answer(request)
+  else route.answer(Request(request.method, request.target, request.headers, request.body, params.toMap))
+}
+
+// The parts between '/'. '.' and '..' could lead out of a folder, so they are wrong.
+private fn _readParts(path: String): Vector[String]+ =
+  if (!path.startsWith("/")) None
+  else {
+    vl raw = path.drop(1).split("/")
+    if (!raw.forall(p => _http_can_decode(p))) None
+    else {
+      vl parts = if (path.contains("%")) raw.map(p => _http_decode(p, false)) else raw
+      if (parts.exists(p => p == "." || p == "..")) None else Some(parts)
+    }
+  }
+
+// The parts of the path of a route.
+private fn _partsOf(path: String): Vector[String] = {
+  if (!path.startsWith("/")) _stop("the path '$path' has to start with '/'")
+  vl parts = path.drop(1).split("/")
+  mt names = MtSet(_newTable[String, Unit](0))
+  for (i : 0 until parts.size) {
+    vl part = parts[i]
+    if (part.startsWith("{") && part.endsWith("}")) {
+      vl isRest = part.endsWith("*}")
+      vl name = part.drop(1).take(part.size - (if (isRest) 3 else 2))
+      if (name.isEmpty || name.contains("{") || name.contains("}") || name.contains("*")) _stop("'$part' in the path '$path' needs a name")
+      if (isRest && i < parts.size - 1) _stop("'$part' can only be the last part of the path '$path'")
+      if (names.contains(name)) _stop("the path '$path' has '$name' twice")
+      names.add(name)
+    } else if (part.contains("{") || part.contains("}")) _stop("'$part' in the path '$path' can only be a name in '{}' or a text, not both")
+    else if (part.contains("?") || part.contains("#") || part.contains("%")) _stop("the path '$path' can't have '?', '#' or '%'")
+  }
+  parts
+}

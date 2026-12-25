@@ -1,6 +1,6 @@
 # Plan: jez.http
 
-A server and a client for HTTP, on the `Future`s and the JSON that jez has. Stages 0 to 2 are done.
+A server and a client for HTTP, on the `Future`s and the JSON that jez has. Stages 0 to 3 are done.
 
 ## Decisions
 
@@ -161,6 +161,23 @@ Checked on 2026-12-25, only on the Mac:
 - 85 correct and wrong messages have a fixed answer in `HttpSuite`, whole and byte by byte. ThreadSanitizer found no races, and nothing leaks when the work is cancelled.
 - 93,000 to 100,000 requests per second with 32 and 256 connections. 2,000 open connections needed 49 MB.
 
+## What stage 3 built
+
+`jez.http` has `Server`, `Client` and `Url`. The page `library/http` of the docs describes them. Both are in jez, on top of `HttpConnection`.
+
+- **A route is a function from `Request` to `Response`.** Those with other parameters and results come with stage 4, because the compiler has to make the code for them.
+- **Routes are a tree,** so their number and order don't matter for the speed and the result.
+- **The compiler checks routes like a `Future`.** Before, it didn't look into records of library packages, so a function in one of them could have hidden changeable data.
+- **JSON needs its `Content-Type`,** or the answer is 415. This keeps pages of strangers from sending it with somebody's browser.
+- **A client keeps connections,** not more than 100 and not longer than 30 seconds. Before it uses one again, it looks whether the server has closed it.
+- **`stop` ends requests that aren't answered yet.** A clean end is part of stage 6.
+
+Checked on 2026-12-25, only on the Mac:
+
+- `curl` and the client get the same answers from a server, also for wrong paths. `ServerSuite` has the routes, redirects, closed connections and time limits. ThreadSanitizer found no races with 8 `Future`s on one client, and nothing leaks when the work is cancelled.
+- 121,000 requests per second with 64 connections and 52 routes, for a path without a route. The client was on the same computer.
+- A client on its own made 24,000 requests with JSON per second one after the other, and 82,000 with 64 `Future`s at once.
+
 ## Stages
 
 | Stage | Content | Done when |
@@ -168,7 +185,7 @@ Checked on 2026-12-25, only on the Mac:
 | 0, done | Prototype in C: many connections on `Future`s, OpenSSL loaded while the program runs | The numbers with and without TLS are known, and HTTP/2 can be agreed on |
 | 1, done | `jez.net`: connections, listeners, names of hosts, time limits, cancelling | 10,000 open connections, no races, on both systems |
 | 2, done | HTTP/1.1: reading and writing messages, bodies in chunks, limits | Agrees with other servers on hostile messages too |
-| 3 | `Server` with functions for paths, and `Client`, both without TLS | They talk to each other and to `curl` |
+| 3, done | `Server` with functions for paths, and `Client`, both without TLS | They talk to each other and to `curl` |
 | 4 | Annotations on classes, methods and parameters, `Controller` | The example above runs |
 | 5 | https for both | Certificates are checked, also wrong, old and foreign ones |
 | 6 | Steps around each request (logs, sign-in, CORS), files, gzip, cookies, forms, server-sent events, JSONL bodies, a clean end, OpenAPI | |

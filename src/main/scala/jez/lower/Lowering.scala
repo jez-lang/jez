@@ -140,6 +140,9 @@ object Lowering:
     case ForShared extends Isolation("the start of a Shared")
     case InUse extends Isolation("a 'use' of a Shared")
     case InParallel extends Isolation("the work of 'parallel'")
+    // The library would find these mistakes too, but only in its own code.
+    case InRoute extends Isolation("a route of a Server")
+    case InServe extends Isolation("the work of a Listener")
 
   /** The steps of a chain, as `this` of a method that goes through their results. */
   private final case class Chain(source: Source, steps: List[Step]):
@@ -807,13 +810,15 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val isolation = function.owner.filter(_ => function.isLibrary).flatMap { owner =>
       if owner.isFuture && function.name == "_create" then Some(Isolation.InFuture)
       else if (owner eq DataType.Collection) && function.name.startsWith("_parallel") then Some(Isolation.InParallel)
+      else if owner.isImported && !isInLibrary && owner.name == "Server" then Some(Isolation.InRoute)
+      else if owner.isImported && !isInLibrary && owner.name == "Listener" then Some(Isolation.InServe)
       else if !owner.isShared then None
       else if function.name == "_create" then Some(Isolation.ForShared)
       else Option.when(function.name == "use")(Isolation.InUse)
     }
     if function.isLibrary && function.name == "_create" && function.owner.exists(_.isChannel) then sent += types.head -> call.span
     // In a lambda, the checks see where a function value comes from.
-    val args = if isolation.exists(kind => kind == Isolation.InUse || kind == Isolation.InParallel) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
+    val args = if isolation.exists(kind => kind != Isolation.InFuture && kind != Isolation.ForShared) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
     val known = if function.isLibrary then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
     val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
     for kind <- isolation; (_, work) <- known do
@@ -1914,7 +1919,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       throw Mistake(SourceError(s"'parallel' can't work with ${element.show}, because $reason", span))
     for (tpe, span) <- sent; reason <- sharing.problem(Use("", tpe, isInLibrary = false)) do
       throw Mistake(SourceError(s"a Channel can't take ${tpe.show}, because $reason", span))
-    for Isolated(kind, work, result, span) <- isolated do
+    for Isolated(kind, work, result, span) <- isolated.sortBy(found => found.kind != Isolation.InRoute && found.kind != Isolation.InServe) do
       def fail(what: String, reason: String): Nothing = throw Mistake(SourceError(s"${kind.subject} can't $what, because $reason", span))
       for use <- work.uses; reason <- sharing.problem(use) do fail(s"use '${use.name}'", reason)
       for tpe <- result; reason <- sharing.problem(Use("", tpe, isInLibrary = false)) do fail(s"give back ${tpe.show}", reason)

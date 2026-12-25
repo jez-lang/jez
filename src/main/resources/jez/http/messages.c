@@ -429,6 +429,68 @@ Text *jez_http_target(const Text *text) {
   return result;
 }
 
+static bool is_plain(unsigned char c) { return (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z') || c == '-' || c == '.' || c == '_' || c == '~'; }
+
+// Writes all but letters, digits and '-._~' with '%', so that it can be a part of an address.
+Text *jez_http_encode(const Text *text) {
+  int64_t others = 0;
+  for (int32_t i = 0; i < text->length; i++) others += !is_plain((unsigned char)text->bytes[i]);
+  int64_t size = text->length + 2 * others;
+  Text *result = new_text(size, size);
+  char *to = result->bytes;
+  for (int32_t i = 0; i < text->length; i++) {
+    unsigned char c = (unsigned char)text->bytes[i];
+    if (is_plain(c)) *to++ = (char)c;
+    else {
+      *to++ = '%';
+      *to++ = "0123456789ABCDEF"[c >> 4];
+      *to++ = "0123456789ABCDEF"[c & 15];
+    }
+  }
+  return result;
+}
+
+// Writes the bytes that a text with '%' stands for, which are never more, and returns how many.
+static int32_t decode(const Text *text, bool is_query, char *bytes) {
+  const unsigned char *from = (const unsigned char *)text->bytes;
+  char *to = bytes;
+  for (int32_t i = 0; i < text->length; i++) {
+    int high = from[i] == '%' && i + 2 < text->length ? hex_digit((char)from[i + 1]) : -1;
+    int low = high >= 0 ? hex_digit((char)from[i + 2]) : -1;
+    if (low >= 0) {
+      *to++ = (char)(high << 4 | low);
+      i += 2;
+    } else *to++ = is_query && from[i] == '+' ? ' ' : (char)from[i];
+  }
+  return (int32_t)(to - bytes);
+}
+
+// Reads what is written with '%', and in a query also '+' for a space. If the
+// result would not be a text, everything stays as it is.
+Text *jez_http_decode(const Text *text, bool is_query) {
+  char *bytes = malloc((size_t)text->length + 1);
+  if (bytes == NULL) out_of_memory();
+  int32_t size = decode(text, is_query, bytes);
+  bool is_text = is_utf8((const unsigned char *)bytes, size);
+  Text *result = is_text ? text_of(bytes, size) : text_of(text->bytes, text->length);
+  free(bytes);
+  return result;
+}
+
+// Whether each '%' in a part of a path has two digits, and all of it is a text without control characters.
+bool jez_http_can_decode(const Text *text) {
+  const unsigned char *from = (const unsigned char *)text->bytes;
+  for (int32_t i = 0; i < text->length; i++)
+    if (from[i] == '%' && (i + 2 >= text->length || hex_digit((char)from[i + 1]) < 0 || hex_digit((char)from[i + 2]) < 0)) return false;
+  char *bytes = malloc((size_t)text->length + 1);
+  if (bytes == NULL) out_of_memory();
+  int32_t size = decode(text, false, bytes);
+  bool result = is_utf8((const unsigned char *)bytes, size);
+  for (int32_t i = 0; i < size; i++) result &= (unsigned char)bytes[i] >= ' ' && bytes[i] != 0x7F;
+  free(bytes);
+  return result;
+}
+
 bool jez_http_same_name(const Text *a, const Text *b) { return a->length == b->length && strncasecmp(a->bytes, b->bytes, (size_t)a->length) == 0; }
 
 // The time for 'Date', such as 'Sun, 06 Nov 1994 08:49:37 GMT'.

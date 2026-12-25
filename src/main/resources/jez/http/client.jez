@@ -1,0 +1,229 @@
+// A part of the package 'jez.http': clients that ask servers.
+
+import jez.json.{_Readable, _Written, toJsonBytes}
+import jez.net.*
+import jez.time.*
+
+// Sends requests to addresses behind 'base', or anywhere if they are complete. It
+// keeps connections open and uses them again, also for several 'Future's at once.
+// 'timeout' is for all of a request, and 'headers' go to 'base' with each one.
+class Client(
+  vl base: String = "",
+  vl timeout: Duration = 30.seconds,
+  vl headers: Headers = Headers._create(),
+  vl limits: HttpLimits = HttpLimits(),
+  vl redirects: Int = 10
+) {
+  vl _idle = Shared._create(MtVector(_room[_Idle](0)))
+
+  // These give an error for an answer with a status from 400 on.
+  fn get(path: String, query: Vector[(String, String)] = Vector(_room[(String, String)](0)), headers: Headers = Headers._create()): Result[Response, HttpError] =
+    _ask(Request("GET", _withQuery(path, query), headers))
+  fn delete(path: String, query: Vector[(String, String)] = Vector(_room[(String, String)](0)), headers: Headers = Headers._create()): Result[Response, HttpError] =
+    _ask(Request("DELETE", _withQuery(path, query), headers))
+  // The body is sent as JSON. 'send' takes any other.
+  fn post[T: _Written](path: String, body: T, headers: Headers = Headers._create()): Result[Response, HttpError] = _ask(_jsonRequest("POST", path, body, headers))
+  fn put[T: _Written](path: String, body: T, headers: Headers = Headers._create()): Result[Response, HttpError] = _ask(_jsonRequest("PUT", path, body, headers))
+  fn patch[T: _Written](path: String, body: T, headers: Headers = Headers._create()): Result[Response, HttpError] = _ask(_jsonRequest("PATCH", path, body, headers))
+
+  fn _ask(request: Request): Result[Response, HttpError] = {
+    vl response = send(request)?
+    if (response.status < 400) Ok(response)
+    else Err(HttpError(response.status, "${request.method} ${request.target}: ${response.status} ${_http_status_text(response.status)}", Some(response)))
+  }
+
+  // Sends any request. Only a request without an answer gives an error here. It follows
+  // redirects, unless 'redirects' is 0.
+  fn send(request: Request): Result[Response, HttpError] = {
+    vl watch = Stopwatch()
+    mt address = _readUrl(_joined(base, request.target))?
+    vl home = if (base.isEmpty) "" else _readUrl(base)?.origin
+    mt next = request
+    mt left = redirects
+    mt result: Response+ = None
+    while (result.isEmpty) {
+      vl response = _exchange(address, next, address.origin == home, watch)?
+      vl status = response.status
+      vl isMoved = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+      response.headers.get("Location") match {
+        case Some(location) if isMoved && redirects > 0 =>
+          if (left == 0) _quit[Unit](HttpError(502, "there are more than $redirects redirects", Some(response)))?
+          left -= 1
+          vl target = _readUrl(_resolved(address, location))?
+          // What proves who the user is isn't for others.
+          if (target.origin != address.origin) next = Request(next.method, next.target, next.headers.removed("Authorization").removed("Cookie").removed("Host"), next.body)
+          if (status == 303 && next.method != "HEAD" || status < 303 && next.method == "POST")
+            next = Request("GET", next.target, next.headers.removed("Content-Type"))
+          address = target
+        case _ => result = Some(response)
+      }
+    }
+    result match {
+      case Some(response) => Ok(response)
+      case None           => _fail("")
+    }
+  }
+
+  // Sends one request, on a connection that is open already if there is one.
+  fn _exchange(address: Url, request: Request, isHome: Bool, watch: Stopwatch): Result[Response, HttpError] = {
+    mt all = request.headers
+    if (isHome) for (pair : headers if !request.headers.contains(pair[0])) all = all.add(pair[0], pair[1])
+    if (!all.contains("Host")) all = all.add("Host", address.host)
+    if (!all.contains("User-Agent")) all = all.add("User-Agent", "jez")
+    vl complete = Request(request.method, address.target, all, request.body)
+    mt result: Result[Response, HttpError]+ = None
+    _takeIdle(address.origin) match {
+      case Some(connection) =>
+        vl answer = _exchangeOn(connection, address, complete, watch)
+        // The server can close a connection at the moment when a request starts. Then it
+        // hasn't seen it, or it doesn't matter if it gets this one twice.
+        vl canRepeat = "GET HEAD PUT DELETE OPTIONS".split(" ").contains(request.method)
+        if (answer.isOk || !canRepeat || answer.mapErr(e => e.status) != Err(0)) result = Some(answer)
+      case None => ()
+    }
+    result match {
+      case Some(answer) => answer
+      case None =>
+        vl left = timeout - watch.elapsed
+        if (left <= Duration.zero) Err(_tooLate)
+        else Connection.open(address.name, address.port, left) match {
+          case Ok(connection) => _exchangeOn(connection.within(timeout), address, complete, watch)
+          case Err(e)         => Err(HttpError(0, e.message))
+        }
+    }
+  }
+
+  fn _exchangeOn(connection: Connection, address: Url, request: Request, watch: Stopwatch): Result[Response, HttpError] = {
+    vl left = timeout - watch.elapsed
+    if (left <= Duration.zero) _quit[Unit](_tooLate)?
+    vl http = HttpConnection(connection.within(left), HttpLimits(limits.headSize, limits.headerCount, limits.bodySize, limits.idle, timeout, timeout))
+    http._allow(left)
+    // A server can answer before it has read everything, for example that the body is too large.
+    vl sent = http.send(request)
+    vl response = http.readResponse()
+    if (sent.isOk && response.isOk && http.isOpen) _keepIdle(address.origin, connection)
+    if (sent.isOk || response.isOk) response else Err(sent.mapErr(e => e) match {
+      case Err(e) => e
+      case Ok(_)  => _tooLate
+    })
+  }
+
+  // An open connection to this server that nothing uses, if it still works.
+  fn _takeIdle(origin: String): Connection+ = {
+    mt result: Connection+ = None
+    mt goesOn = true
+    while (goesOn) {
+      vl taken = _idle.use { all =>
+        while (!all.isEmpty && all[0].since.elapsed > 30.seconds) all.removeAt(0)
+        // The one that was used last.
+        mt i = all.size - 1
+        while (i >= 0 && all[i].origin != origin) i -= 1
+        if (i < 0) None else Some(all.removeAt(i).connection)
+      }
+      taken match {
+        case None => goesOn = false
+        case Some(connection) =>
+          // If something arrives without a request, even the end, it is of no use.
+          connection.within(Duration.zero).readBytes() match {
+            case Err(e) if e.problem == NetProblem.TimedOut =>
+              result = Some(connection)
+              goesOn = false
+            case _ => connection.close()
+          }
+      }
+    }
+    result
+  }
+
+  fn _keepIdle(origin: String, connection: Connection): Unit = _idle.use { all =>
+    all.add(_Idle(origin, connection, Stopwatch()))
+    if (all.size > 100) all.removeAt(0)
+    ()
+  }
+}
+
+extension (result: Result[Response, HttpError]) {
+  // 'client.get("/users/7").json[User]()'
+  fn json[T: _Readable](strict: Bool = false): Result[T, HttpError] = result match {
+    case Ok(response) => response.json[T](strict)
+    case Err(e)       => Err(e)
+  }
+}
+
+record _Idle(origin: String, connection: Connection, since: Stopwatch)
+
+private vl _tooLate = HttpError(504, "the answer took too long")
+
+private fn _jsonRequest[T: _Written](method: String, path: String, body: T, headers: Headers): Request =
+  Request(method, path, if (headers.contains("Content-Type")) headers else headers.add("Content-Type", "application/json"), body.toJsonBytes)
+
+private fn _withQuery(path: String, query: Vector[(String, String)]): String =
+  if (query.isEmpty) path else "$path${if (path.contains("?")) "&" else "?"}${Url.query(query*)}"
+
+// Addresses
+
+private fn _isComplete(address: String): Bool = {
+  vl start = address.take(8).toLowerCase
+  start.startsWith("http://") || start.startsWith("https://")
+}
+
+private fn _joined(base: String, path: String): String =
+  if (base.isEmpty || _isComplete(path)) path
+  else {
+    vl start = if (base.endsWith("/")) base.take(base.size - 1) else base
+    if (path.isEmpty || path.startsWith("/") || path.startsWith("?")) start + path else "$start/$path"
+  }
+
+// Where a 'Location' leads.
+private fn _resolved(from: Url, location: String): String =
+  if (_isComplete(location)) location
+  else if (location.startsWith("//")) "http:$location"
+  else {
+    vl path = Request("GET", from.target).path
+    vl start = "http://${from.host}"
+    if (location.startsWith("/")) start + location
+    else if (location.startsWith("?") || location.isEmpty) start + path + location
+    else {
+      vl parts = path.split("/")
+      "$start${parts.take(parts.size - 1).join("/")}/$location"
+    }
+  }
+
+private fn _readUrl(address: String): Result[Url, HttpError] = {
+  vl wrong = HttpError(0, "'$address' is not an address such as http://example.com/path")
+  if (address.take(8).toLowerCase == "https://") _quit[Unit](HttpError(0, "can't connect to $address, because https isn't built yet"))?
+  if (!_isComplete(address)) _quit[Unit](wrong)?
+  vl all = address.drop(7)
+  vl shown = all.indexOf("#") match {
+    case Some(index) => all.take(index)
+    case None        => all
+  }
+  mt end = shown.size
+  shown.indexOf("/") match {
+    case Some(index) => end = index
+    case None        => ()
+  }
+  shown.indexOf("?") match {
+    case Some(index) if index < end => end = index
+    case _                          => ()
+  }
+  vl host = shown.take(end)
+  vl rest = shown.drop(end)
+  vl isLong = host.startsWith("[")
+  vl split = host.indexOf(if (isLong) "]" else ":")
+  if (isLong && split.isEmpty) _quit[Unit](wrong)?
+  vl name = split match {
+    case Some(index) => if (isLong) host.take(index).drop(1) else host.take(index)
+    case None        => host
+  }
+  vl behind = split match {
+    case Some(index) => host.drop(if (isLong) index + 1 else index)
+    case None        => ""
+  }
+  vl port = if (behind.isEmpty || behind == ":") Some(80) else if (behind.startsWith(":")) behind.drop(1).toInt else None
+  if (name.isEmpty || host.contains("@") || host.contains(" ") || host.contains("\\")) _quit[Unit](wrong)?
+  port match {
+    case Some(p) if p > 0 && p < 65536 => Ok(Url(host, name, p, if (rest.startsWith("/")) rest else "/$rest"))
+    case _                             => Err(wrong)
+  }
+}

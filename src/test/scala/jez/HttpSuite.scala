@@ -23,7 +23,7 @@ class HttpSuite extends WorkerChecks:
        |  while (goesOn) http.readRequest() match {
        |    case Ok(Some(r)) =>
        |      if (r.path == "/stop") listener.close()
-       |      vl shown = "${r.method} ${r.path} ${r.query} [${r.headers.map(h => "${h[0]}=${h[1]}").join("|")}] ${r.body.toText.getOrElse("?")};"
+       |      vl shown = "${r.method} ${r.path} ${r.queryText} [${r.headers.map(h => "${h[0]}=${h[1]}").join("|")}] ${r.body.toText.getOrElse("?")};"
        |      goesOn = (r.path match {
        |        case "/parts" =>
        |          http.startParts(Response(200))
@@ -103,7 +103,7 @@ class HttpSuite extends WorkerChecks:
       ("an empty line before", "\r\n" + get(""), List(plain)),
       ("two empty lines before", "\r\n\r\n" + get(""), first),
       ("a query", s"GET /a%20b?c=d?e HTTP/1.1\r\n$host\r\n", List("GET /a%20b c=d?e [Host=a] ;")),
-      ("a full address", "GET http://a/b HTTP/1.1\r\nHost: A\r\n\r\n", List("GET http://a/b  [Host=A] ;")),
+      ("a full address", "GET http://a/b HTTP/1.1\r\nHost: A\r\n\r\n", List("GET /b  [Host=A] ;")),
       ("spaces around a value", get("X: \t b c \t\r\n"), List("GET /  [Host=a|X=b c] ;")),
       ("a value without UTF-8", get("X: \u00e9\r\n"), List("GET /  [Host=a|X=\u00c3\u00a9] ;")),
       ("a body", post("Content-Length: 5\r\n\r\nhello") + get(""), List("POST /  [Host=a|Content-Length=5] hello;", plain)),
