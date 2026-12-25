@@ -34,6 +34,7 @@ final class JsonCode(keyOf: Type => String):
     case Type.Data(DataType.Option, List(inner)) =>
       ifPresent(value, inner)(found => write(inner, found, nulls, place))(raw("null"))
     case tpe if tpe == Type.bytes                       => call("_writeBytes", value)
+    case exact if exact.isExact                         => call("_json_put_raw", textOf(value))
     case data: Type.Data if isJson(data)                => call("_writeJsonValue", value)
     case data: Type.Data if hasOwnText(data)            => call("_json_put_text", textOf(value))
     case data: Type.Data                                => callOwn(writer(data), value, nulls)
@@ -143,6 +144,7 @@ final class JsonCode(keyOf: Type => String):
       // With 'String++', only a missing field is None, and 'null' is Some(None).
       if isOption(inner) then present else Expr.If(call("_json_null", reader), some(none(inner)), present)
     case tpe if tpe == Type.bytes            => call("_readBytes", reader)
+    case exact if exact.isExact              => call("_readExact", reader)
     case data: Type.Data if isJson(data)     => call("_readJsonValue", reader)
     case data: Type.Data if hasOwnText(data) => ifPresent(call("_readText", reader), Type.String)(parsed(data, _, reader))(none(data))
     case data: Type.Data if hasOnlyNames(data.definition) => ifPresent(call("_readText", reader), Type.String)(text => callOwn(namer(data), reader, text))(none(data))
@@ -355,7 +357,7 @@ private[jez] object JsonCode:
 
   /** Whether it is a type of the library that is written as a text, such as `Date`. */
   private[typed] def hasOwnText(data: Type.Data): Boolean =
-    data.definition.isLibrary && data.definition.isImported && data.definition.isRecord && data.args.isEmpty
+    data.definition.isLibrary && (data.definition.isImported || data.isExact) && data.definition.isRecord && data.args.isEmpty
       && data.definition.companion.get("parse").exists(_.parameters.headOption.exists(_.variable.tpe.known == Type.String))
 
   /** The function that makes a value of its text. */

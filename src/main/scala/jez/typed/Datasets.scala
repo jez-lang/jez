@@ -538,7 +538,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       else
         val code = onRow(args.head.value, element, aggregates.names, None, aggregates.scope.copy(rows = None))
         val tpe = code.body.tpe.known
-        def added(code: OnRow) = state("sum", code)(before => code.copy(body = Expr.Arithmetic(ArithmeticOp.Add, before, code.body)(span)))
+        def added(code: OnRow) = state("sum", code)(before => code.copy(body = bodies.calculated("+", before, code.body, span)))
         def choosing(isBefore: (Expr, Expr) => Expr) = state(name, code) { before =>
           val value = Variable("value", tpe, mutable = false)
           val choice = Expr.If(isBefore(Expr.Read(value), before), Expr.Read(value), before)
@@ -551,13 +551,14 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         else
           name match
             case "sum" | "avg" if tpe.isSmall                 => wrong("only stores numbers. Add '.toInt' to it")
-            case "sum" | "avg" if !tpe.isNumber               => wrong("is not a number")
+            case "sum" | "avg" if !tpe.isNumber && !tpe.isExact             => wrong("is not a number")
             case "min" | "max" if !bodies.isOrdered(tpe)      => wrong(s"doesn't extend Ordered[${tpe.show}]")
             case "sum"                                        => added(code)
             case "min"                                        => choosing(less)
             case "max"                                        => choosing((value, before) => less(before, value))
             case "first"                                      => state(name, code)(constant)
             case "last"                                       => state(name, code)(_ => code)
+            case "avg" if tpe.isExact => bodies.calculated("/", added(code), counted, span)
             case "avg" =>
               val total = added(if tpe == Type.Double then code else code.copy(body = Expr.Convert(code.body, Type.Double)(span)))
               Expr.Arithmetic(ArithmeticOp.Divide, total, Expr.Convert(counted, Type.Double)(span))(span)
@@ -577,7 +578,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     case Type.Unknown                            => true
     case simple                                  => simple.isNumber || simple.isSmall || simple == Type.Boolean || simple == Type.Char || simple == Type.String
 
-  private val columnTypes = "numbers, Boolean, Char, String, types of jez.time, enums without fields and optional ones of these"
+  private val columnTypes = "numbers, Decimal, Boolean, Char, String, types of jez.time, enums without fields and optional ones of these"
 
   /** The options in a call of `readCsv` or `writeCsv`. A `File` can stand for its path. */
   private def fileOptions(function: Signature, name: String, last: String, written: List[syntax.Argument], span: Span, scope: Scope): List[Argument] =

@@ -535,7 +535,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     atEnd += { () =>
       for (param, arg) <- params.zip(args); written <- param.requirement if arg.known != Type.Unknown do
         val needed = written.replace(replacements)
-        def numbers(fits: Boolean, needed: String): Option[String] = Option.when(!fits)(s"this needs $needed, not ${arg.show}")
+        def numbers(fits: Boolean, needed: String): Option[String] = Option.when(!fits)(s"this needs $needed, not ${arg.show}${if arg.isExact then ", which has methods of its own, such as 'x.abs'" else ""}")
         val isBasic = (written.definition eq DataType.Ordered) && arg.isOrdered
         val isRequired = arg.known match
           case Type.Param(param) => param.requirement.exists(_.definition eq written.definition)

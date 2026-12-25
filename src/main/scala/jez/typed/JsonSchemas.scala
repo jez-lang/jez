@@ -31,7 +31,7 @@ private[jez] object JsonSchemas:
         val limit = 1L << (whole.bits - 1)
         s"""{"type":"integer","minimum":${-limit},"maximum":${limit - 1}}"""
       case Type.Long                               => """{"type":"integer"}"""
-      case Type.Double | Type.Float                => """{"type":"number"}"""
+      case Type.Double | Type.Float | Type.exact   => """{"type":"number"}"""
       case Type.Data(DataType.Option, List(inner)) => orNull(schema(inner))
       case tpe if tpe == Type.bytes                => """{"type":"string","contentEncoding":"base64"}"""
       case data: Type.Data if isJson(data)         => "{}"

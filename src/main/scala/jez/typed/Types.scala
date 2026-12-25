@@ -28,6 +28,9 @@ sealed abstract class Type:
 
   final def isDecimal: Boolean = isNumber && !isWhole
 
+  /** Whether this is `Decimal`. Its values are records, so what works on the basic types needs a method for it. */
+  final def isExact: Boolean = known == Type.exact
+
   /** Whether this is a type of numbers, which can be converted to the others. */
   final def isNumeric: Boolean = isNumber || isSmall
 
@@ -75,6 +78,9 @@ object Type:
 
   /** `Bytes` is only another name for this. */
   def bytes: Type = Data(DataType.Vector, List(Byte))
+
+  /** `Decimal`, for exact numbers with a fraction. */
+  val exact: Type.Data = Data(DataType.Exact, Nil)
 
   def array(element: Type): Type = Data(DataType.Array, List(element))
   val range: Type = Data(DataType.Range, Nil)
@@ -201,28 +207,28 @@ final class DataType(
 
 /** The types of the library that the compiler knows. Their members are in `library.jez`. */
 object DataType:
-  import jez.syntax.Variance.{Exact, In, Out}
+  import jez.syntax.Variance.{In, Out, Exact as Fixed}
 
   private def library(name: String, kind: DataKind, params: (String, jez.syntax.Variance)*): DataType =
     DataType(name, params.map(TypeParam(_, _)).toList, kind, isLibrary = true)
 
-  val Array: DataType = library("Array", DataKind.Array, "T" -> Exact)
+  val Array: DataType = library("Array", DataKind.Array, "T" -> Fixed)
   val Range: DataType = library("Range", DataKind.Record)
   val Option: DataType = library("Option", DataKind.Enum, "T" -> Out)
   val Result: DataType = library("Result", DataKind.Enum, "T" -> Out, "E" -> Out)
   val Ordered: DataType = library("Ordered", DataKind.Trait, "T" -> In)
   val List: DataType = library("List", DataKind.Enum, "T" -> Out)
   val Vector: DataType = library("Vector", DataKind.Record, "T" -> Out)
-  val Map: DataType = library("Map", DataKind.Record, "K" -> Exact, "V" -> Out)
-  val Set: DataType = library("Set", DataKind.Record, "T" -> Exact)
-  val MtList: DataType = library("MtList", DataKind.Class, "T" -> Exact)
-  val MtVector: DataType = library("MtVector", DataKind.Class, "T" -> Exact)
-  val MtMap: DataType = library("MtMap", DataKind.Record, "K" -> Exact, "V" -> Exact)
-  val MtSet: DataType = library("MtSet", DataKind.Record, "T" -> Exact)
+  val Map: DataType = library("Map", DataKind.Record, "K" -> Fixed, "V" -> Out)
+  val Set: DataType = library("Set", DataKind.Record, "T" -> Fixed)
+  val MtList: DataType = library("MtList", DataKind.Class, "T" -> Fixed)
+  val MtVector: DataType = library("MtVector", DataKind.Class, "T" -> Fixed)
+  val MtMap: DataType = library("MtMap", DataKind.Record, "K" -> Fixed, "V" -> Fixed)
+  val MtSet: DataType = library("MtSet", DataKind.Record, "T" -> Fixed)
 
-  val SortedMap: DataType = library("SortedMap", DataKind.Record, "K" -> Exact, "V" -> Out)
-  val SortedSet: DataType = library("SortedSet", DataKind.Record, "T" -> Exact)
-  val MtPriorityQueue: DataType = library("MtPriorityQueue", DataKind.Class, "T" -> Exact)
+  val SortedMap: DataType = library("SortedMap", DataKind.Record, "K" -> Fixed, "V" -> Out)
+  val SortedSet: DataType = library("SortedSet", DataKind.Record, "T" -> Fixed)
+  val MtPriorityQueue: DataType = library("MtPriorityQueue", DataKind.Class, "T" -> Fixed)
 
   // The names of those that only the library itself can name start with `_`.
 
@@ -231,41 +237,41 @@ object DataType:
 
   /** What a collection extends to say more about itself. `library.jez` explains them. */
   val Unordered: DataType = library("_Unordered", DataKind.Trait)
-  val Keyed: DataType = library("_Keyed", DataKind.Trait, "K" -> Exact)
-  val Sorted: DataType = library("_Sorted", DataKind.Trait, "K" -> Exact)
+  val Keyed: DataType = library("_Keyed", DataKind.Trait, "K" -> Fixed)
+  val Sorted: DataType = library("_Sorted", DataKind.Trait, "K" -> Fixed)
   val Changeable: DataType = library("_Changeable", DataKind.Trait)
 
   /** Stands for any kind of collection in a parameter. */
   val Items: DataType = library("_Items", DataKind.Record, "T" -> Out)
 
   /** What the entries of a map or a set are stored in. */
-  val Table: DataType = library("_Table", DataKind.Class, "K" -> Exact, "V" -> Exact)
-  val Node: DataType = library("_Node", DataKind.Class, "T" -> Exact)
+  val Table: DataType = library("_Table", DataKind.Class, "K" -> Fixed, "V" -> Fixed)
+  val Node: DataType = library("_Node", DataKind.Class, "T" -> Fixed)
 
   /** A part of a priority queue. */
-  val Bucket: DataType = library("_Bucket", DataKind.Class, "T" -> Exact)
+  val Bucket: DataType = library("_Bucket", DataKind.Class, "T" -> Fixed)
 
   /** Rows that are stored by column, in a chain of steps that runs only when it is needed. */
-  val Dataset: DataType = library("Dataset", DataKind.Class, "T" -> Exact)
+  val Dataset: DataType = library("Dataset", DataKind.Class, "T" -> Fixed)
 
   /** An array for each field of the rows. */
-  val Columns: DataType = library("_Columns", DataKind.Record, "T" -> Exact)
+  val Columns: DataType = library("_Columns", DataKind.Record, "T" -> Fixed)
 
   /** The result of `groupBy`. */
-  val Grouped: DataType = library("_Grouped", DataKind.Class, "K" -> Exact, "T" -> Exact)
+  val Grouped: DataType = library("_Grouped", DataKind.Class, "K" -> Fixed, "T" -> Fixed)
 
   /** The same for rows that come in chunks, because all of them may not fit in memory. */
-  val ChunkedDataset: DataType = library("ChunkedDataset", DataKind.Class, "T" -> Exact)
-  val ChunkedGroups: DataType = library("_ChunkedGroups", DataKind.Class, "K" -> Exact, "T" -> Exact)
+  val ChunkedDataset: DataType = library("ChunkedDataset", DataKind.Class, "T" -> Fixed)
+  val ChunkedGroups: DataType = library("_ChunkedGroups", DataKind.Class, "K" -> Fixed, "T" -> Fixed)
 
   /** Work that runs at the same time as the rest of the program. */
   val Future: DataType = library("Future", DataKind.Class, "T" -> Out)
 
   /** Changeable data that only one thread at a time can use. */
-  val Shared: DataType = library("Shared", DataKind.Class, "T" -> Exact)
+  val Shared: DataType = library("Shared", DataKind.Class, "T" -> Fixed)
 
   /** Takes values from some threads to others. */
-  val Channel: DataType = library("Channel", DataKind.Class, "T" -> Exact)
+  val Channel: DataType = library("Channel", DataKind.Class, "T" -> Fixed)
 
   /** The methods of basic types. */
   val Text: DataType = library("_Text", DataKind.Record)
@@ -275,13 +281,16 @@ object DataType:
   /** The methods of a `Vector[Byte]`, which is also called `Bytes`. */
   val Bytes: DataType = library("_Bytes", DataKind.Record)
 
+  /** `Decimal`. The name without "Exact" belongs to the trait of `Float` and `Double`. */
+  val Exact: DataType = library("Decimal", DataKind.Record)
+
   /** The traits that stand for basic types in 'jez.math'. */
   val Number: DataType = library("_Number", DataKind.Trait)
   val Integer: DataType = library("_Integer", DataKind.Trait)
   val Decimal: DataType = library("_Decimal", DataKind.Trait)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, ChunkedDataset, ChunkedGroups, Future, Shared, Channel, Text, Character, Whole, Bytes, Number, Integer, Decimal
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, ChunkedDataset, ChunkedGroups, Future, Shared, Channel, Text, Character, Whole, Bytes, Exact, Number, Integer, Decimal
   )
 
   private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, SortedMap, SortedSet, Items, Text, Character, Whole, Bytes)

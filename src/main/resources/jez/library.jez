@@ -2334,6 +2334,173 @@ record SortedSet[T](_tree: _Tree[T, Unit]) extends _Collection[T], _Sorted[T] {
   }
 }
 
+// Exact numbers
+
+// How to round a number that lies between two others. The first three go to the closer one, and differ if both are
+// as close: to the one with an even digit, away from 0, or towards 0. The others always go away from 0, towards 0, up or down.
+enum Rounding {
+  case HalfEven
+  case HalfUp
+  case HalfDown
+  case Up
+  case Down
+  case Ceiling
+  case Floor
+
+  fn _number: Int = this match {
+    case HalfEven => 0
+    case HalfUp   => 1
+    case HalfDown => 2
+    case Up       => 3
+    case Down     => 4
+    case Ceiling  => 5
+    case Floor    => 6
+  }
+}
+
+// A number of up to 38 digits, of which '_scale' stand behind the point. '_high' and '_low' are the digits as a whole
+// number of 128 bits. What a program writes as 'Decimal("0.10")' becomes such a record when it is compiled.
+record Decimal(_high: Long, _low: Long, _scale: Int) extends Ordered[Decimal] {
+  fn _isSmall: Boolean = _high == _low >> 63
+
+  fn +(other: Decimal): Decimal = {
+    vl sum = _low + other._low
+    if (_scale == other._scale && _isSmall && other._isSmall && ((_low ^ sum) & (other._low ^ sum)) >= 0L) Decimal(sum >> 63, sum, _scale)
+    else _exactChecked(_decimal_add(_high, _low, _scale, other._high, other._low, other._scale))
+  }
+
+  fn -(other: Decimal): Decimal = this + -other
+
+  fn -(): Decimal = if (_low == 0L) Decimal(0L - _high, 0L, _scale) else Decimal(-1L - _high, 0L - _low, _scale)
+
+  fn *(other: Decimal): Decimal =
+    if (_scale + other._scale <= 38 && _isSmall && other._isSmall && _convert[Long](_convert[Int](_low)) == _low && _convert[Long](_convert[Int](other._low)) == other._low) {
+      vl product = _low * other._low
+      Decimal(product >> 63, product, _scale + other._scale)
+    } else _exactChecked(_decimal_multiply(_high, _low, _scale, other._high, other._low, other._scale))
+
+  // Exact if the result has an end, and rounded to 38 digits otherwise.
+  fn /(other: Decimal): Decimal = {
+    if (other.isZero) _stop("division by zero")
+    _exactChecked(_decimal_divide(_high, _low, _scale, other._high, other._low, other._scale))
+  }
+
+  // Has the sign of this number, as for whole numbers.
+  fn %(other: Decimal): Decimal = {
+    if (other.isZero) _stop("division by zero")
+    _decimal_rest(_high, _low, _scale, other._high, other._low, other._scale)
+    _exactResult()
+  }
+
+  // Divides and rounds in one step, to a number of digits behind the point.
+  fn divide(other: Decimal, scale: Int, rounding: Rounding = Rounding.HalfEven): Decimal = {
+    if (other.isZero) _stop("division by zero")
+    if (scale < 0 || scale > 38) _stop("a Decimal can have 0 to 38 digits behind the point, not $scale")
+    _exactChecked(_decimal_divide_to(_high, _low, _scale, other._high, other._low, other._scale, scale, rounding._number))
+  }
+
+  // The result has exactly this many digits behind the point. -2 rounds to hundreds.
+  fn round(scale: Int = 0, rounding: Rounding = Rounding.HalfEven): Decimal = {
+    if (scale > 38) _stop("a Decimal can have 0 to 38 digits behind the point, not $scale")
+    if (scale == _scale) this else _exactChecked(_decimal_round(_high, _low, _scale, scale, rounding._number))
+  }
+
+  fn pow(exponent: Int): Decimal = {
+    if (exponent < 0) _stop("'pow' needs an exponent of 0 or more, but got $exponent")
+    mt result = Decimal(0L, 1L, 0)
+    mt square = this
+    mt left = exponent
+    while (left > 0) {
+      if (left % 2 == 1) result = result * square
+      left /= 2
+      if (left > 0) square = square * square
+    }
+    result
+  }
+
+  // '1.0' and '1.00' are equal, and have the same hash.
+  fn compare(other: Decimal): Int =
+    if (_scale == other._scale && _isSmall && other._isSmall) { if (_low < other._low) -1 else if (_low > other._low) 1 else 0 }
+    else _decimal_compare(_high, _low, _scale, other._high, other._low, other._scale)
+  fn ==(other: Decimal): Boolean = compare(other) == 0
+  fn _hash: Int = {
+    vl short = trimmed
+    (_hash(short._low) * 31 + _hash(short._high)) * 31 + short._scale
+  }
+
+  // How many digits stand behind the point.
+  fn scale: Int = _scale
+  // Without the zeros at the end of the fraction.
+  fn trimmed: Decimal = {
+    if (_scale == 0) this
+    else {
+      _decimal_trim(_high, _low, _scale)
+      _exactResult()
+    }
+  }
+  fn abs: Decimal = if (_high < 0L) -this else this
+  // -1, 0 or 1.
+  fn sign: Int = if (_high < 0L) -1 else if (isZero) 0 else 1
+  fn isZero: Boolean = _high == 0L && _low == 0L
+  fn isNegative: Boolean = _high < 0L
+  // Whether there is nothing but zeros behind the point.
+  fn isWhole: Boolean = trimmed._scale == 0
+
+  // These drop the fraction.
+  fn toLong: Long = {
+    vl whole = round(0, Rounding.Down)
+    if (!whole._isSmall) _stop("${this} doesn't fit in a Long")
+    whole._low
+  }
+  fn toInt: Int = {
+    vl whole = round(0, Rounding.Down)
+    vl result = _convert[Int](whole._low)
+    if (!whole._isSmall || _convert[Long](result) != whole._low) _stop("${this} doesn't fit in an Int")
+    result
+  }
+  // The closest one.
+  fn toDouble: Double = _text_to_decimal(_text)
+
+  fn _text: String = _decimal_text(_high, _low, _scale)
+  fn _write(name: String): Unit = printch(_text)
+
+  object {
+    fn parse(text: String): Result[Decimal, Error] = {
+      vl problem = _decimal_read(text)
+      if (problem == 0) Ok(_exactResult())
+      else Err(_DecimalError(if (problem == 1) "'$text' is not a number" else "'$text' needs more than 38 digits"))
+    }
+  }
+}
+
+record _DecimalError(message: String) extends Error
+
+fn _exactOf(value: Long): Decimal = Decimal(value >> 63, value, 0)
+fn _exactFrom(text: String): Decimal = {
+  vl problem = _decimal_read(text)
+  if (problem != 0) _stop(if (problem == 1) "$text can't be a Decimal" else "$text needs more than the 38 digits of a Decimal")
+  _exactResult()
+}
+fn _exactResult(): Decimal = Decimal(_decimal_high(), _decimal_low(), _decimal_scale())
+fn _exactChecked(isRight: Boolean): Decimal = {
+  if (!isRight) _stop("the result has more than the 38 digits of a Decimal")
+  _exactResult()
+}
+
+fn _decimal_high(): Long = _native
+fn _decimal_low(): Long = _native
+fn _decimal_scale(): Int = _native
+fn _decimal_add(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Boolean = _native
+fn _decimal_multiply(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Boolean = _native
+fn _decimal_divide(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Boolean = _native
+fn _decimal_divide_to(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int, to: Int, rounding: Int): Boolean = _native
+fn _decimal_rest(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Unit = _native
+fn _decimal_compare(high: Long, low: Long, scale: Int, otherHigh: Long, otherLow: Long, otherScale: Int): Int = _native
+fn _decimal_round(high: Long, low: Long, scale: Int, to: Int, rounding: Int): Boolean = _native
+fn _decimal_trim(high: Long, low: Long, scale: Int): Unit = _native
+fn _decimal_text(high: Long, low: Long, scale: Int): String = _native
+fn _decimal_read(text: String): Int = _native
+
 // Methods of basic types
 
 record _Text(_text: String) {
@@ -2363,6 +2530,7 @@ record _Text(_text: String) {
   fn toInt: Int+ = if (_text_is_whole(_text, 32)) Some(_text_to_whole(_text).toInt) else None
   fn toLong: Long+ = if (_text_is_whole(_text, 64)) Some(_text_to_whole(_text)) else None
   fn toDouble: Double+ = if (_text_is_decimal(_text)) Some(_text_to_decimal(_text)) else None
+  fn toDecimal: Decimal+ = if (_decimal_read(_text) == 0) Some(_exactResult()) else None
 
   fn map[B](f: Char => B): _SameText[B] = for (c : _text) yield f(c)
   fn filter(f: Char => Boolean): String = for (c : _text if f(c)) yield c

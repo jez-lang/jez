@@ -215,7 +215,7 @@ private final class Bodies(
     else convert(typed, expected).getOrElse {
       val hint = source match
         case syntax.Expr.If(_, _, None)                         => ". An 'if' without 'else' has no value"
-        case _ if tpe.isNumeric && expected.isNumeric           => s". Convert it with '.to${expected.show}'"
+        case _ if (tpe.isNumeric || tpe.isExact) && (expected.isNumeric || expected.isExact) => s". Convert it with '.to${expected.show}'"
         case _                                                  => ""
       val what = expected.known match
         case Type.Data(DataType.Items, List(element)) =>
@@ -569,7 +569,7 @@ private final class Bodies(
       parts.map((expr, scope) => infer(expr, Some(common), scope))
     else
       val others = parts.zip(written).map { case ((expr, scope), isWritten) => Option.when(!isWritten)(widened(infer(expr, hint, scope), widens)) }
-      val needed = others.flatten.map(_.tpe).find(_.isNumeric).orElse(hint)
+      val needed = others.flatten.map(_.tpe).find(tpe => tpe.isNumeric || tpe.isExact).orElse(hint)
       parts.zip(others).map { case ((expr, scope), typed) => typed.getOrElse(infer(expr, needed, scope)) }
 
   /** With `calculates`, a `Byte` or `Short` becomes an `Int`. */
@@ -578,11 +578,11 @@ private final class Bodies(
 
   private def writtenType(numbers: List[syntax.Expr], hint: Option[Type]): Type =
     val decimal = numbers.exists(hasDecimal)
-    hint.map(_.known).filter(t => t.isNumeric && !(decimal && !t.isDecimal)).getOrElse(if decimal then Type.Double else Type.Int)
+    hint.map(_.known).filter(t => t.isExact || t.isNumeric && !(decimal && !t.isDecimal)).getOrElse(if decimal then Type.Double else Type.Int)
 
   private def wholeNumber(number: syntax.Expr.WholeNumber, hint: Option[Type]): Expr =
     val syntax.Expr.WholeNumber(value, hex, long) = number
-    val tpe = if long then Type.Long else hint.map(_.known).filter(_.isNumeric).getOrElse(Type.Int)
+    val tpe = if long then Type.Long else hint.map(_.known).filter(tpe => tpe.isNumeric || tpe.isExact).getOrElse(Type.Int)
     // As in Scala, hexadecimal digits give the bits, so 0xFFFFFFFF is the Int -1.
     def fitting(size: Int): Option[Long] =
       if value.bitLength < size then Some(value.toLong)
@@ -590,6 +590,7 @@ private final class Bodies(
       else None
     tpe match
       case Type.Float | Type.Double => decimal(BigDecimal(value), tpe, number.span)
+      case tpe if tpe.isExact       => exactly(value.toString, number.span)
       case _ =>
         fitting(tpe.bits) match
           case Some(fits) => Expr.WholeNumber(fits, tpe)
@@ -597,7 +598,66 @@ private final class Bodies(
             val advice = if tpe == Type.Int && fitting(64).isDefined then s". Write an 'L' after it to make it a Long" else ""
             invalid(s"this number doesn't fit in ${tpe.show}$advice", number.span)
 
+  // Exact numbers
+
+  /** A `Decimal` that the program writes as a text. */
+  private def exactly(text: String, span: Span): Expr = ExactNumbers.read(text) match
+    case Left(problem) => invalid(problem, span)
+    case Right((size, scale)) =>
+      val made = DataType.Exact.cases.head
+      val values = List(Expr.WholeNumber((size >> 64).toLong, Type.Long), Expr.WholeNumber(size.toLong, Type.Long), Expr.WholeNumber(scale, Type.Int))
+      Expr.Create(made, Nil, made.parameters.zip(values).map(Argument(_, _)))
+
+  /** Turns a whole number into a `Decimal`. Other types stay as they are. */
+  private def toExact(value: Expr, span: Span): Expr =
+    if value.tpe.isWhole || value.tpe.isSmall then
+      val function = Library.standard.function("_exactOf")
+      Expr.Call(function, Nil, None, List(Argument(function.parameters.head, Expr.Convert(value, Type.Long)(span))), isExact = false)(span)
+    else value
+
+  /** `Decimal(...)`. */
+  private def exactNumber(call: syntax.Expr.Call, scope: Scope): Expr = call.args match
+    case List(syntax.Argument(None, value, false)) =>
+      value match
+        case syntax.Expr.Text(List(TextPiece.Characters(text))) => exactly(text, value.span)
+        case _ =>
+          val typed = infer(value, None, scope)
+          def written = value match
+            case number: syntax.Expr.DecimalNumber => s"Write it as a text, as in Decimal(\"${number.value.bigDecimal.toPlainString}\")"
+            case _                                 => "Convert it with '.toDecimal'"
+          if isUnknown(typed) then typed
+          else if typed.tpe.isExact || typed.tpe.isWhole || typed.tpe.isSmall then toExact(typed, call.span)
+          else if typed.tpe.isDecimal then invalid(s"a ${typed.tpe.show} is not exact. $written", value.span)
+          else if typed.tpe.known == Type.String then
+            invalid("this needs a text that is written here. Convert others with '.toDecimal', which gives None if they are not a number", value.span)
+          else invalid(s"a Decimal can't be made from ${typed.tpe.show}", value.span)
+    case args =>
+      ignoreArguments(args, scope)
+      invalid("'Decimal' takes one number, as in Decimal(\"0.10\")", call.span)
+
+  /** `value.toDecimal`. A `Double` gives the number that it prints. */
+  private def asExact(value: Expr, source: syntax.Expr, span: Span): Expr =
+    if !value.tpe.isDecimal then toExact(value, span)
+    else
+      val function = Library.standard.function("_exactFrom")
+      Expr.Call(function, Nil, None, List(Argument(function.parameters.head, text(value, source))), isExact = false)(span)
+
+  /** An operator that has a `Decimal` on one side. A whole number on the other one becomes a `Decimal` too. */
+  private def onExact(symbol: String, left: Expr, right: Expr, span: Span): Expr =
+    val (first, second) = (toExact(left, span), toExact(right, span))
+    if isUnknown(left) || isUnknown(right) then Expr.Invalid
+    else if !first.tpe.isExact || !second.tpe.isExact then differentOperands(symbol, left.tpe, right.tpe, span)
+    else if comparisons.contains(symbol) then Expr.Compare(comparisons(symbol), first, second)
+    else if methodOf(Type.exact, symbol).isEmpty then wrongOperand(symbol, Type.exact, span)
+    else callMethod(first, symbol, List(second), span)
+
+  /** Calculates with values that have the same type, or a `Decimal` and a whole number. */
+  private[typed] def calculated(symbol: String, left: Expr, right: Expr, span: Span): Expr =
+    if left.tpe.isExact || right.tpe.isExact then onExact(symbol, left, right, span) else Expr.Arithmetic(arithmetic(symbol), left, right)(span)
+
   private def decimalNumber(number: syntax.Expr.DecimalNumber, hint: Option[Type]): Expr =
+    if hint.exists(_.isExact) && number.precision.isEmpty then
+      return invalid(s"this number is not exact. Write Decimal(\"${number.value.bigDecimal.toPlainString}\")", number.span)
     val tpe = number.precision match
       case Some(syntax.Precision.Single) => Type.Float
       case Some(syntax.Precision.Double) => Type.Double
@@ -661,7 +721,7 @@ private final class Bodies(
     case syntax.Expr.Select(target @ syntax.Expr.Name(typeName), name) if isTypeName(typeName, scope) =>
       val data = types(typeName)
       val dataCase = if data.isEnum then data.findCase(name) else None
-      def values = Option.when(name == "values" && data.isEnum && !(data.isLibrary && !data.isImported))(Meaning.Value(valuesOf(data, expr.span)))
+      def values = Option.when(name == "values" && data.isEnum && (!data.isLibrary || data.isImported || JsonCode.hasOnlyNames(data)))(Meaning.Value(valuesOf(data, expr.span)))
       dataCase.map(Meaning.Create(_)).orElse(data.companion.get(name).filter(_ => !isHidden(data, name)).map(Meaning.Function(_, None, isExact = false))).orElse(values).getOrElse {
         Meaning.Value(invalid(s"'$typeName' has no '$name'", expr.span))
       }
@@ -687,7 +747,8 @@ private final class Bodies(
         Meaning.Value(invalid("'parallel' needs an operation after it, such as in 'xs.parallel.map(f)'", expr.span))
       else
         val conversion =
-          if receiver.tpe.isNumeric then conversions.get(name)
+          if receiver.tpe.isNumeric && name == "toDecimal" then return Meaning.Value(asExact(receiver, target, expr.span))
+          else if receiver.tpe.isNumeric then conversions.get(name)
           else if receiver.tpe.known == Type.Char && name == "toInt" then Some(Type.Int)
           else None
         def unsigned = Option.when(receiver.tpe.isSmall && name == "toUnsigned") {
@@ -832,7 +893,7 @@ private final class Bodies(
       case Type.Data(DataType.Array, _)       => name == "size"
       case Type.Data(DataType.Dataset, _)     => Datasets.operations(name)
       case Type.Data(DataType.ChunkedDataset, _) => Datasets.chunkedOperations(name)
-      case known                              => known.isNumeric && conversions.contains(name) || known.isSmall && name == "toUnsigned"
+      case known                              => known.isNumeric && (conversions.contains(name) || name == "toDecimal") || known.isSmall && name == "toUnsigned"
     def inData = Members.dataOf(tpe).orElse(methodsOf(tpe).map(_.self)).exists { data =>
       !isHidden(data.definition, name) && hasMember(data, name) && !(name == "copy" && data.definition.isLibrary)
     }
@@ -1103,6 +1164,10 @@ private final class Bodies(
       case syntax.Expr.Name("Json") => !scope.names.contains("Json") && types.get("Json").exists(data => JsonCode.isOwn(data.self, "Json"))
       case _                        => false
     if isJsonObject && !typer.isLibrary then return jsonObject(call, scope)
+    val isExactNumber = target match
+      case syntax.Expr.Name(name) => name == DataType.Exact.name && isTypeName(name, scope) && (types(name) eq DataType.Exact)
+      case _                      => false
+    if isExactNumber && !typer.isLibrary && !hint.exists(caseOf(_, name).isDefined) then return exactNumber(call, scope)
     val found = meaning(target, hint, scope) match
       // `sorted` can also get what to sort by, and whether to reverse the order, and `join` what to put in between.
       case Meaning.Function(function, Some(receiver), _) if function.isLibrary && function.owner.isDefined && Set("sorted", "join")(name) =>
@@ -1700,7 +1765,7 @@ private final class Bodies(
           case "sorted" | DataType.MtPriorityQueue.name | "min" | "max" | "minOption" | "maxOption" | "toSortedSet" if !isOrdered(tpe) =>
             wrong(s"${tpe.show} doesn't extend Ordered[${tpe.show}]")
           case "sum" if tpe.isSmall => wrong(s"a sum of ${tpe.show} hardly ever fits in a ${tpe.show}. Use 'map(_.toInt)' first")
-          case "sum" if !tpe.isNumber => wrong(s"${tpe.show} is not a number")
+          case "sum" if !tpe.isNumber && !tpe.isExact => wrong(s"${tpe.show} is not a number")
           case "toMap" | "toSortedMap" if !Members.dataOf(tpe).exists(_.definition eq DataType.tuple(2)) => wrong(s"${tpe.show} is not a pair")
           case "distinct"                                                                => typer.checkKey(tpe, span)
           case "contains" | "indexOf" if Members.holdsFunction(tpe)                      => errors.report("functions can't be compared", span)
@@ -1958,6 +2023,8 @@ private final class Bodies(
       if op.isShift then arithmeticOn(op, infix, widened(infer(left, hint, scope)), widened(infer(right, None, scope)))
       else
         operands(symbol, left, right, hint, scope, widens = true) match
+          case Left(data) if data.tpe.isExact => onExact(symbol, data, infer(right, Some(Type.exact), scope), infix.span)
+          case Right((leftValue, rightValue)) if leftValue.tpe.isExact || rightValue.tpe.isExact => onExact(symbol, leftValue, rightValue, infix.span)
           case Left(data)                     => operator(symbol, data, Some(right), infix.span, scope)
           case Right((leftValue, rightValue)) if op == ArithmeticOp.Add && List(leftValue, rightValue).exists(_.tpe.known == Type.String) =>
             joined(leftValue, rightValue, infix.span)
@@ -1967,6 +2034,7 @@ private final class Bodies(
       if op == CompareOp.Equal || op == CompareOp.NotEqual then
         val List(leftValue, rightValue) = equalOperands(left, right, scope): @unchecked
         if isUnknown(leftValue) || isUnknown(rightValue) then Expr.Invalid
+        else if leftValue.tpe.isExact || rightValue.tpe.isExact then onExact(symbol, leftValue, rightValue, infix.span)
         else if leftValue.tpe.known == Type.Unit then wrongOperand(symbol, Type.Unit, infix.span)
         else if Members.holdsFunction(leftValue.tpe) then invalid("functions can't be compared", infix.span)
         else
@@ -1975,6 +2043,8 @@ private final class Bodies(
             .getOrElse(differentOperands(symbol, leftValue.tpe, rightValue.tpe, infix.span))
       else
         operands(symbol, left, right, None, scope) match
+          case Left(data) if data.tpe.isExact => onExact(symbol, data, infer(right, Some(Type.exact), scope), infix.span)
+          case Right((leftValue, rightValue)) if leftValue.tpe.isExact || rightValue.tpe.isExact => onExact(symbol, leftValue, rightValue, infix.span)
           case Left(data) if methodOf(data.tpe, symbol).isEmpty && extendsOrdered(data.tpe) => Expr.Compare(op, data, check(right, data.tpe, scope))
           case Left(data) => operator(symbol, data, Some(right), infix.span, scope)
           case Right((leftValue, rightValue)) =>
@@ -1992,11 +2062,12 @@ private final class Bodies(
   /** `value between low and high`. All three are evaluated once, from left to right. */
   private def between(between: syntax.Expr.Between, scope: Scope): Expr =
     val syntax.Expr.Between(value, low, high) = between
-    val parts = together(List(value, low.value, high.value).map(_ -> scope), None)
+    val found = together(List(value, low.value, high.value).map(_ -> scope), None)
+    val parts = if found.exists(_.tpe.isExact) then found.map(toExact(_, between.span)) else found
     val tpe = parts.head.tpe
     if parts.exists(isUnknown) then Expr.Invalid
     else
-      parts.find(!_.tpe.isNumeric).map(wrong => wrongOperand("between", wrong.tpe, between.span))
+      parts.find(part => !part.tpe.isNumeric && !part.tpe.isExact).map(wrong => wrongOperand("between", wrong.tpe, between.span))
         .orElse(parts.find(_.tpe.known != tpe.known).map(other => differentOperands("between", tpe, other.tpe, between.span)))
         .getOrElse {
           val (setups, reads) = parts.map(named).unzip
@@ -2087,7 +2158,9 @@ private final class Bodies(
         case None => None
 
   private def differentOperands(operator: String, left: Type, right: Type, span: Span): Expr =
-    val advice = if left.isNumeric && right.isNumeric then s". Convert one of them, for example with '${if left.isSmall || right.isSmall then ".toInt" else ".toDouble"}'" else ""
+    val advice =
+      if List(left, right).exists(_.isExact) && List(left, right).exists(_.isDecimal) then s". Convert the ${if left.isExact then right.show else left.show} with '.toDecimal'"
+      else if left.isNumeric && right.isNumeric then s". Convert one of them, for example with '${if left.isSmall || right.isSmall then ".toInt" else ".toDouble"}'" else ""
     invalid(s"'$operator' needs the same type on both sides, but has ${left.show} and ${right.show}$advice", span)
 
   // Matching

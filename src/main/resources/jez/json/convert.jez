@@ -113,6 +113,18 @@ fn _readFloat(reader: Array[Byte]): Float+ = {
   if (_json_failed(reader)) None else Some(value)
 }
 
+fn _readExact(reader: Array[Byte]): Decimal+ = {
+  vl text = _json_exact(reader)
+  if (_json_failed(reader)) None
+  else Decimal.parse(text) match {
+    case Ok(value) => Some(value)
+    case Err(error) => {
+      _json_fail(reader, "$text doesn't fit in a Decimal, which has 38 digits")
+      None
+    }
+  }
+}
+
 fn _readJsonValue(reader: Array[Byte]): Json+ = {
   // Keys that are there several times share a text. Only a value with parts can have any.
   vl first = _json_peek(reader)

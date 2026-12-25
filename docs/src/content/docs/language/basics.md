@@ -95,7 +95,7 @@ good
 
 ## Numbers
 
-The number types are the same as in Scala. `Int` has 32 bits and `Long` has 64. `Float` and `Double` are for decimals. `Byte` and `Short` have 8 and 16 bits, and are described [below](#small-numbers).
+The number types are the same as in Scala. `Int` has 32 bits and `Long` has 64. `Float` and `Double` are for decimals. For amounts of money and other exact numbers, there is [`Decimal`](/jez/library/decimal/). `Byte` and `Short` have 8 and 16 bits, and are described [below](#small-numbers).
 
 | Written | Type |
 | --- | --- |

@@ -227,6 +227,7 @@ fn _json_boolean(r: Array[Byte]): Boolean = _native
 fn _json_text(r: Array[Byte]): String = _native
 fn _json_whole(r: Array[Byte], bits: Int): Long = _native
 fn _json_decimal(r: Array[Byte]): Double = _native
+fn _json_exact(r: Array[Byte]): String = _native
 fn _json_single(r: Array[Byte]): Float = _native
 fn _json_number(r: Array[Byte]): Int = _native
 fn _json_last_whole(r: Array[Byte]): Long = _native

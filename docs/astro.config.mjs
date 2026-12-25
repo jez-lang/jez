@@ -43,6 +43,7 @@ export default defineConfig({
           items: [
             'library/arrays',
             'library/strings',
+            'library/decimal',
             'library/collections',
             'library/more-collections',
             'library/graphs',

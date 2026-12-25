@@ -1261,7 +1261,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         later(answers => parts.forall(answers.canShare))
       case Operation.Hash => hash(actual(arg(0).tpe), expr(arg(0)))
       case Operation.HasRank(tpe) => Core.BoolConst(hasRank(actual(tpe)))
-      case Operation.IsDecimal(tpe) => Core.BoolConst(actual(tpe).isDecimal)
+      // The order of a sum can also matter for a `Decimal`, if it has too many digits.
+      case Operation.IsDecimal(tpe) => Core.BoolConst(actual(tpe).isDecimal || actual(tpe).isExact)
       case Operation.IsFloat(tpe)   => Core.BoolConst(actual(tpe) == Type.Float)
       case Operation.TooBig(tpe) =>
         if mode == BuildMode.Release then Core.UnitConst
@@ -1272,6 +1273,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         actual(builtin.tpe) match
           case Type.Float  => Core.Float32Const(0)
           case Type.Double => Core.Float64Const(0)
+          case tpe if tpe.isExact => callLibrary("_exactOf", Nil, Core.IntConst(0))
           case tpe         => whole(0, tpe)
       case Operation.Stop   => Core.Call(Runtime.stop, List(Core.Local(placeParam), expr(arg(0))))
       case Operation.StopAt => Core.Call(Runtime.stopAtIndex, List(Core.Local(placeParam), expr(arg(0)), expr(arg(1))))
@@ -1367,7 +1369,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   /** Adds numbers for a function of the library, and stops the program where that was called. */
   private def adding(tpe: Type, left: Core, right: Core): Core =
-    if !tpe.isWhole then Core.Binary(BinaryOp.DecimalAdd, left, right)
+    if tpe.isExact then callFunction(DataType.Exact.methods("+"), Nil, List(left, right))
+    else if !tpe.isWhole then Core.Binary(BinaryOp.DecimalAdd, left, right)
     else if mode == BuildMode.Release then Core.Binary(BinaryOp.WrappingAdd, left, right)
     else
       once(left) { left =>
@@ -1858,7 +1861,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Type.Float           => Core.Call(Runtime.hashDecimal, List(Core.Convert(value, core.Type.Float64)))
       case data @ Type.Data(definition, _) =>
         if definition.isChangeable then throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because its content can change")
-        else if definition.isCollection then callMethod(data, "_hash", value)
+        else if definition.isCollection || (definition eq DataType.Exact) then callMethod(data, "_hash", value)
         else if definition.methods.contains("==") then
           throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because it has its own '=='")
         else if definition.isClass then at(value)(place => mixed(Core.AddressOf(place)))

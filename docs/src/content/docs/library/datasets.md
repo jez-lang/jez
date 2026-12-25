@@ -209,7 +209,7 @@ can't read 'people.csv': No such file or directory
 | `nullValue` | `""` | The text that stands for a missing value |
 | `ignoreInvalidRows` | `false` | Leave out rows that don't fit the record, instead of giving an `Err` |
 
-The fields can be numbers, `Boolean`, `Char`, `String`, types of [`jez.time`](/jez/library/time/) such as `Date`, enums without fields, and optional ones of these.
+The fields can be numbers, also [`Decimal`](/jez/library/decimal/), `Boolean`, `Char`, `String`, types of [`jez.time`](/jez/library/time/) such as `Date`, enums without fields, and optional ones of these.
 
 A missing value is `None` in an optional field such as `String+`. A `String` field keeps the text as it is, and any other field makes the row invalid. Text in quotes is never a missing value. Empty lines and columns without a field are skipped.
 

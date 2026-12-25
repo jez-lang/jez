@@ -65,6 +65,7 @@ fn main(): Unit = {
 | Numbers, `Boolean` | A number, `true` or `false` |
 | `String`, `Char` | A text |
 | `Bytes` | A text in Base64 |
+| [`Decimal`](/jez/library/decimal/) | A number with all of its digits: `0.10` |
 | Types of `jez.time`, such as `Date` and `Duration` | A text, as `print` writes it: `"2026-03-05"`, `"PT1H30M"` |
 | `Int+` | The value, or `null` |
 | A record | An object |

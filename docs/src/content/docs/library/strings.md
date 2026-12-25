@@ -118,7 +118,7 @@ włóż
 
 ## Methods
 
-**On strings:** `toUpperCase`, `toLowerCase`, `trim`, `split`, `contains`, `startsWith`, `endsWith`, `indexOf`, `replace`, `take`, `drop`, `isEmpty`, `nonEmpty`, `map`, `filter`, `toInt`, `toLong` and `toDouble`.
+**On strings:** `toUpperCase`, `toLowerCase`, `trim`, `split`, `contains`, `startsWith`, `endsWith`, `indexOf`, `replace`, `take`, `drop`, `isEmpty`, `nonEmpty`, `map`, `filter`, `toInt`, `toLong`, `toDouble` and [`toDecimal`](/jez/library/decimal/).
 
 - `split(",")` gives a `Vector`.
 - `"42".toInt` gives an `Int+`, because the text may not be a number.

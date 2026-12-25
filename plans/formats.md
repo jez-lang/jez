@@ -1,6 +1,6 @@
 # Plan: JSON, YAML, HOCON, Avro and files larger than memory
 
-Packages of the standard library: `jez.json`, `jez.yaml`, `jez.hocon` and `jez.avro`. `Dataset` reads and writes them where it makes sense, also in chunks. `jez.http` comes after this plan and should find everything that it needs here. Stages 0 to 8 are done: a prototype, what the language needs first, `jez.json`, CSV on all cores, JSONL, files larger than memory, the expert methods for JSON, `jez.yaml`, and `jez.hocon`.
+Packages of the standard library: `jez.json`, `jez.yaml`, `jez.hocon` and `jez.avro`. `Dataset` reads and writes them where it makes sense, also in chunks. `jez.http` comes after this plan and should find everything that it needs here. Stages 0 to 8 are done: a prototype, what the language needs first, `jez.json`, CSV on all cores, JSONL, files larger than memory, the expert methods for JSON, `jez.yaml`, and `jez.hocon`. `Decimal` is done too.
 
 ## Decisions
 
@@ -328,8 +328,18 @@ On an M4 Pro, for 4 million rows in 213 MB. The last row is the same file 98 tim
 - 30,000 changes of texts, compared with the same change to the JSON: one `remove` is counted as different, where an older list for the same key shows again. 5,000 random values through `toHocon` came back the same from both readers. 2.2 million damaged texts gave no memory errors.
 - Speed (M-series Mac): a file of 8.5 MB with 100,000 references is read in 0.2 s.
 
+## Built before stage 9: Decimal
+
+- Decided on 2026-12-25: 38 digits in 128 bits, `/` rounds to them with half to even, `Decimal("0.10")` instead of a new ending for numbers, and built in without an import.
+- It is a record in `library.jez` of two `Long` and the number of digits behind the point. Small numbers are calculated there, others in `exact.c` with 256 bits in between. `ExactNumbers.scala` reads the texts that a program writes.
+- The compiler turns a whole number next to a `Decimal` into one. A `Double` needs `toDecimal`, so nothing inexact gets in unseen.
+- `1.0` and `1.00` are equal and have the same hash, but keep their digits. `Json.parse` doesn't keep zeros at the end, because its numbers are a `Double` where that is enough.
+- Only the digits behind the point are ever rounded. If those before it don't fit, the program stops, also in a release build.
+- Compared by hand on macOS with Java's `BigDecimal`: 193,415 random calculations, roundings and conversions, none different. 300 of the 6,585 that have no result were tried, and all stopped. 60,000 texts were read like a model in Python reads them.
+- Speed (M-series Mac), for each number in a sum: 2 ns to add, 16 ns to multiply and round, 19 ns to multiply with 23 digits, 140 ns to divide without an end.
+
 ## Open
 
-- **Exact decimals.** jez has no `Decimal`, so an amount such as `0.10` becomes a `Double`. Avro has a type for exact decimals, and many APIs send money as numbers. `Json` keeps the digits of a number that a `Double` can't hold, so nothing is lost before `as[Double]`. Recommended: a `Decimal` before stage 9, or earlier if a program needs it.
+- **Money as text.** Many APIs send `"amount": "0.10"`. A `Decimal` field refuses that, like all numbers in JSON. An annotation could allow it.
 - **Dots on `Json` are a special case** in the compiler. Programs can't make types of their own that work like this, and the plan is to keep it so.
 - **Groups larger than memory** would need temporary files. Left out until a program needs it.

@@ -805,6 +805,21 @@ double jez_json_decimal(Array *reader) {
   return 0;
 }
 
+// The digits of a number, for a 'Decimal'.
+Text *jez_json_exact(Array *reader) {
+  JsonReader *r = json_reader(reader);
+  if (r->problem) return json_empty();
+  r->at = json_spaces(r->at, r->end);
+  JsonNumber number;
+  double value;
+  if (json_special_number(r, &value)) {
+    r->at = r->last;
+    json_expected(r, JSON_NUMBER, r->at);
+  }
+  if (r->problem || !json_read_number(r, &number)) return json_empty();
+  return text_of(r->number_start, r->number_end - r->number_start);
+}
+
 float jez_json_single(Array *reader) {
   JsonReader *r = json_reader(reader);
   if (r->problem) return 0;
