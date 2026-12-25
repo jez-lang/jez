@@ -136,7 +136,7 @@ main {
 
 ## Changing a file
 
-`HoconDocument` keeps the comments, the order, the layout, references and includes of a text. `set` and `remove` take a path as in [`Json`](/jez/library/json/#changing), and give a new document. `has` tells whether the text itself sets a place.
+`HoconDocument` keeps the comments, the order, the layout, references and includes of a text. `set` and `remove` take a path as in [`Json`](/jez/library/json/#making-and-changing), and give a new document. `has` tells whether the text itself sets a place.
 
 ```jez
 import jez.hocon.*

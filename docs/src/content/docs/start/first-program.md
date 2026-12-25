@@ -12,7 +12,7 @@ There is no ready-made download yet, so you build the compiler from its source c
 - `clang` on your `PATH`
 
 ```sh
-git clone https://github.com/miloszszymczak/jez
+git clone https://github.com/jez-lang/jez
 cd jez
 sbt install
 ```

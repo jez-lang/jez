@@ -8,15 +8,15 @@ const grammar = JSON.parse(readFileSync(new URL('./src/jez.tmLanguage.json', imp
 
 export default defineConfig({
   // GitHub Pages serves the site from here, so links in the pages start with `/jez/`.
-  site: 'https://miloszszymczak.github.io',
+  site: 'https://jez-lang.github.io',
   base: '/jez',
   redirects: { '/library/time-random-math': '/jez/library/random-math/' },
   integrations: [
     starlight({
       title: 'jez',
       description: 'The documentation of the jez programming language.',
-      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/miloszszymczak/jez' }],
-      editLink: { baseUrl: 'https://github.com/miloszszymczak/jez/edit/main/docs/' },
+      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/jez-lang/jez' }],
+      editLink: { baseUrl: 'https://github.com/jez-lang/jez/edit/main/docs/' },
       expressiveCode: { shiki: { langs: [grammar] } },
       plugins: [linksValidator()],
       sidebar: [

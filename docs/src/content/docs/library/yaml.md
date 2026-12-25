@@ -124,7 +124,7 @@ For several documents, join them with `---` between them: `values.map(_.toYaml()
 
 ## Changing a file
 
-`YamlDocument` keeps the comments, the order and the layout of a text. `set`, `update`, `remove`, `insert` and `append` take the same paths as those of [`Json`](/jez/library/json/#changing), and give a new document. Only the lines that have to change do.
+`YamlDocument` keeps the comments, the order and the layout of a text. `set`, `update`, `remove`, `insert` and `append` take the same paths as those of [`Json`](/jez/library/json/#making-and-changing), and give a new document. Only the lines that have to change do.
 
 ```jez
 import jez.json.JsonError
