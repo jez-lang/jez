@@ -367,21 +367,57 @@ object Emitter:
 
 /** How data is laid out in LLVM.
   *
-  * Data in place is an LLVM struct. If there are several cases, it starts with
-  * the case's index, and fields of different cases share a slot if their types
-  * allow it. Slots that the current case doesn't use hold a value without
-  * references, so that counting doesn't have to look at the case.
+  * Data in place is an LLVM struct. Fields of different cases share a slot if
+  * their types allow it. Slots that the current case doesn't use hold a value
+  * without references, so that counting doesn't have to look at the case. If
+  * there are several cases, the struct also has the case's index. It doesn't need
+  * one if only one case has fields, and one of these has values that never
+  * occur. Those stand for the other cases then. So an optional string takes no
+  * more than a string.
   *
   * Boxed data is an address of a struct with the reference count, the case's
   * number and the fields. The number is unique in the program. Observed data
-  * also has the address of its link at the end, once there is a weak reference
-  * to it. That is an object with the address of the data, or null when the data
-  * is freed. A weak reference is a reference to the link.
+  * also has the address of its link, once there is a weak reference to it. That
+  * is an object with the address of the data, or null when the data is freed. A
+  * weak reference is a reference to the link.
+  *
+  * What needs the largest alignment comes first in both, so that there are no gaps.
   */
 private final class Layouts(program: Program, threads: Threads):
   import Emitter.escaped
 
-  final case class InPlace(slots: List[Type], slotOf: List[List[Int]], hasIndex: Boolean)
+  /** Values that a type never uses. They are at `path` inside it, where `used` and all larger numbers never
+    * occur. That is a whole number of the type `whole`, or a reference, for which `plainAddress` gives the number.
+    */
+  final case class Spare(path: List[Int], whole: Option[Type], used: Int):
+    def tpe: String = whole.fold("ptr")(typeName)
+
+    def value(number: Int): String = whole match
+      case None      => plainAddress(used + number)
+      case Some(tpe) => wholeConstant(used + number, tpe)
+
+    /** What is left if `count` more numbers are in use, unless there are too few. */
+    def using(count: Int): Option[Spare] =
+      val fits = whole match
+        case Some(Type.Int8)  => used + count <= 0x100
+        case Some(Type.Int16) => used + count <= 0x10000
+        case _                => true
+      Option.when(fits)(copy(used = used + count))
+
+  /** How data in place tells which case it has. */
+  enum Choice:
+    case One
+    case Index(tpe: Type)
+
+    /** All cases but `full` have no fields, and are numbers of `spare` in the order of their indexes. */
+    case ByValue(full: Int, spare: Spare)
+
+  /** `order` has the slots in the order of memory, with `indexSlot` for the case's index. */
+  final case class InPlace(slots: List[Type], slotOf: List[List[Int]], choice: Choice, order: List[Int], spare: Option[Spare]):
+    private val positions = order.zipWithIndex.toMap
+    def positionOf(slot: Int): Int = positions(slot)
+
+  private val indexSlot = -1
 
   private val inPlace = mutable.Map.empty[String, InPlace]
 
@@ -430,8 +466,61 @@ private final class Layouts(program: Program, threads: Threads):
         slot
       }
     }
-    InPlace(slots.toList, slotOf, hasIndex = layout.cases.length > 1)
+    def arranged(index: Option[Type]): List[Int] =
+      val members = index.map(tpe => indexSlot -> sizeOf(tpe)).toList ++ slots.indices.map(slot => slot -> sizeOf(slots(slot)))
+      members.sortBy(-_._2._2).map(_._1)
+    def spareIn(slot: Int, order: List[Int]): Option[Spare] =
+      spareOf(slots(slot)).map(spare => spare.copy(path = order.indexOf(slot) :: spare.path))
+
+    val count = layout.cases.length
+    val plain = arranged(None)
+    val byValue = layout.cases.indices.filter(layout.cases(_).exists(sizeOf(_)._1 > 0)).toList match
+      case List(full) if count > 1 =>
+        slotOf(full).flatMap(spareIn(_, plain)).flatMap(spare => spare.using(count - 1).map(left => Choice.ByValue(full, spare) -> left)).headOption
+      case _ => None
+    byValue match
+      case Some((choice, left)) => InPlace(slots.toList, slotOf, choice, plain, Some(left))
+      case None if count <= 1   => InPlace(slots.toList, slotOf, Choice.One, plain, slots.indices.flatMap(spareIn(_, plain)).headOption)
+      case None =>
+        val possible = List(Type.Int8, Type.Int16, Type.Int32).drop(if count <= 0x100 then 0 else if count <= 0x10000 then 1 else 2)
+        def size(index: Type) = structSize((index :: slots.toList).map(sizeOf).sortBy(-_._2))._1
+        // The processor works faster with 32 bits, so the index takes them if they would only be a gap.
+        val index = possible.filter(size(_) == size(possible.head)).last
+        val order = arranged(Some(index))
+        InPlace(slots.toList, slotOf, Choice.Index(index), order, Some(Spare(List(order.indexOf(indexSlot)), Some(index), count)))
   })
+
+  /** LLVM reads small whole numbers with a sign. */
+  def wholeConstant(value: Int, tpe: Type): String = tpe match
+    case Type.Int8  => value.toByte.toString
+    case Type.Int16 => value.toShort.toString
+    case _          => value.toString
+
+  private def spareOf(tpe: Type): Option[Spare] = tpe match
+    case Type.Array(_) | Type.Text | Type.Weak(_) => Some(Spare(Nil, None, 0))
+    case Type.Data(_) =>
+      val data = layout(tpe)
+      if data.boxed then Some(Spare(Nil, None, data.cases.lastIndexWhere(_.isEmpty) + 1)) else inPlace(data).spare
+    case _ => None
+
+  /** The members of the struct for data in place, in the order of memory. */
+  private def members(shape: InPlace): List[Type] = shape.order.map { slot =>
+    shape.choice match
+      case Choice.Index(tpe) if slot == indexSlot => tpe
+      case _                                      => shape.slots(slot)
+  }
+
+  def indexPosition(shape: InPlace): Int = shape.positionOf(indexSlot)
+
+  /** For each field of boxed data, and then for its link, the position in the struct. */
+  private def boxPositions(layout: Layout, caseIndex: Int): List[Int] =
+    val alignments = layout.cases(caseIndex).map(sizeOf(_)._2) ++ Option.when(layout.isObserved)(8)
+    val order = alignments.indices.sortBy(-alignments(_))
+    alignments.indices.map(order.indexOf(_) + 2).toList
+
+  private val boxPositionsOf = mutable.Map.empty[(String, Int), List[Int]]
+  def boxPosition(layout: Layout, caseIndex: Int, field: Int): Int =
+    boxPositionsOf.getOrElseUpdate((layout.name, caseIndex), boxPositions(layout, caseIndex))(field)
 
   /** The size and the alignment in bytes, which are the same on all 64-bit systems that jez runs on. */
   def sizeOf(tpe: Type): (Int, Int) = tpe match
@@ -445,8 +534,7 @@ private final class Layouts(program: Program, threads: Threads):
       val data = layout(tpe)
       if data.boxed then (8, 8)
       else
-        val InPlace(slots, _, hasIndex) = inPlace(data)
-        structSize((if hasIndex then List((4, 4)) else Nil) ++ slots.map(sizeOf))
+        structSize(members(inPlace(data)).map(sizeOf))
 
   private def structSize(fields: List[(Int, Int)]): (Int, Int) =
     def roundUp(size: Int, alignment: Int) = (size + alignment - 1) / alignment * alignment
@@ -456,7 +544,8 @@ private final class Layouts(program: Program, threads: Threads):
 
   /** The bytes that a case takes on the heap. */
   def boxSize(layout: Layout, caseIndex: Int): Int =
-    structSize((4, 4) :: (4, 4) :: layout.cases(caseIndex).map(sizeOf) ++ Option.when(layout.isObserved)((8, 8)))._1.max(16)
+    val fields = layout.cases(caseIndex).map(sizeOf) ++ Option.when(layout.isObserved)((8, 8))
+    structSize((4, 4) :: (4, 4) :: fields.sortBy(-_._2))._1.max(16)
 
   /** A constant of this type that holds no references. */
   def blank(tpe: Type): String = tpe match
@@ -464,9 +553,7 @@ private final class Layouts(program: Program, threads: Threads):
       val data = layout(tpe)
       if data.boxed then plainAddress(0)
       else
-        val InPlace(slots, _, hasIndex) = inPlace(data)
-        val fields = slots.map(slot => s"${typeName(slot)} ${blank(slot)}")
-        (if hasIndex then "i32 0" :: fields else fields).mkString("{ ", ", ", " }")
+        members(inPlace(data)).map(member => s"${typeName(member)} ${blank(member)}").mkString("{ ", ", ", " }")
     case Type.Array(_) | Type.Text | Type.Weak(_) => plainAddress(0)
     case _                         => "zeroinitializer"
 
@@ -478,12 +565,11 @@ private final class Layouts(program: Program, threads: Threads):
       if layout.boxed then
         layout.cases.zipWithIndex.collect {
           case (fields, index) if fields.nonEmpty =>
-            s"${boxName(layout, index)} = type { ${("i32" :: "i32" :: fields.map(typeName) ++ Option.when(layout.isObserved)("ptr")).mkString(", ")} }\n"
+            val types = (fields.map(typeName) ++ Option.when(layout.isObserved)("ptr")).zipWithIndex.sortBy((_, field) => boxPosition(layout, index, field)).map(_._1)
+            s"${boxName(layout, index)} = type { ${("i32" :: "i32" :: types).mkString(", ")} }\n"
         }
       else
-        val InPlace(slots, _, hasIndex) = inPlace(layout)
-        val fields = slots.map(typeName)
-        List(s"${typeName(Type.Data(layout.name))} = type { ${(if hasIndex then "i32" :: fields else fields).mkString(", ")} }\n")
+        List(s"${typeName(Type.Data(layout.name))} = type { ${members(inPlace(layout)).map(typeName).mkString(", ")} }\n")
     }.mkString + s"%jez_link = type { i32, i32, ptr }\n@jez_link_to_nothing = internal global %jez_link { i32 ${threads.constantReferences}, i32 $linkNumber, ptr null }, align 16\n"
 
 /** The constant texts of a program, each stored once. */
@@ -913,18 +999,23 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
           line(s"store $value, ptr ${register(tpe, s"getelementptr inbounds $box, ptr ${data.text}, i32 0, i32 $position").text}")
         store(s"i32 ${threads.oneReference}", 0)
         store(s"i32 ${layouts.number(layout, caseIndex)}", 1)
-        for (value, index) <- fields.zipWithIndex do store(value.typed, index + 2)
-        if layout.isObserved then store("ptr null", fields.length + 2)
+        for (value, index) <- fields.zipWithIndex do store(value.typed, layouts.boxPosition(layout, caseIndex, index))
+        if layout.isObserved then store("ptr null", layouts.boxPosition(layout, caseIndex, fields.length))
         data
     else
       val shape = layouts.inPlace(layout)
-      val offset = if shape.hasIndex then 1 else 0
-      val start =
-        if !shape.hasIndex then Value(layouts.blank(tpe), tpe)
-        else register(tpe, s"insertvalue ${typeName(tpe)} ${layouts.blank(tpe)}, i32 $caseIndex, 0")
+      val blank = Value(layouts.blank(tpe), tpe)
+      val start = shape.choice match
+        case layouts.Choice.One          => blank
+        case layouts.Choice.Index(index) =>
+          register(tpe, s"insertvalue ${blank.typed}, ${typeName(index)} ${layouts.wholeConstant(caseIndex, index)}, ${layouts.indexPosition(shape)}")
+        case layouts.Choice.ByValue(full, _) if caseIndex == full => blank
+        case layouts.Choice.ByValue(full, spare) =>
+          val number = if caseIndex < full then caseIndex else caseIndex - 1
+          register(tpe, s"insertvalue ${blank.typed}, ${spare.tpe} ${spare.value(number)}, ${spare.path.mkString(", ")}")
       fields.zip(shape.slotOf(caseIndex)).foldLeft(start) { case (data, (value, slot)) =>
         // A box in this slot can have another type, but not another LLVM type.
-        register(tpe, s"insertvalue ${data.typed}, ${value.typed}, ${slot + offset}")
+        register(tpe, s"insertvalue ${data.typed}, ${value.typed}, ${shape.positionOf(slot)}")
       }
 
   private def allocate(size: Int): String =
@@ -1032,7 +1123,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     if layout.boxed then loadField(data.text, layout, caseIndex, index)
     else
       val shape = layouts.inPlace(layout)
-      register(tpe, s"extractvalue ${data.typed}, ${shape.slotOf(caseIndex)(index) + (if shape.hasIndex then 1 else 0)}")
+      register(tpe, s"extractvalue ${data.typed}, ${shape.positionOf(shape.slotOf(caseIndex)(index))}")
 
   private def loadField(address: String, layout: Layout, caseIndex: Int, index: Int): Value =
     val tpe = layout.cases(caseIndex)(index)
@@ -1040,13 +1131,13 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
 
   private def fieldAddress(address: String, layout: Layout, caseIndex: Int, index: Int): String =
     val position = s"%r${freshId()}"
-    line(s"$position = getelementptr inbounds ${layouts.boxName(layout, caseIndex)}, ptr $address, i32 0, i32 ${index + 2}")
+    line(s"$position = getelementptr inbounds ${layouts.boxName(layout, caseIndex)}, ptr $address, i32 0, i32 ${layouts.boxPosition(layout, caseIndex, index)}")
     position
 
   private def caseOf(data: Value): Value =
     val layout = layouts.layout(data.tpe)
     if layout.cases.length == 1 then Value("0", Type.Int32)
-    else if !layout.boxed then register(Type.Int32, s"extractvalue ${data.typed}, 0")
+    else if !layout.boxed then caseInPlace(data, layout)
     else
       def loaded: Value =
         val position = s"%r${freshId()}"
@@ -1069,6 +1160,34 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
         startBlock(s"known$id")
         register(Type.Int32, s"phi i32 [ ${plainIndex.text}, %plain$id ], [ ${boxedIndex.text}, %boxed$id ]")
 
+  private def caseInPlace(data: Value, layout: Layout): Value =
+    val shape = layouts.inPlace(layout)
+    shape.choice match
+      case layouts.Choice.One => Value("0", Type.Int32)
+      case layouts.Choice.Index(tpe) =>
+        val index = register(tpe, s"extractvalue ${data.typed}, ${layouts.indexPosition(shape)}")
+        if tpe == Type.Int32 then index else register(Type.Int32, s"zext ${index.typed} to i32")
+      case layouts.Choice.ByValue(full, spare) =>
+        val found = s"%r${freshId()}"
+        line(s"$found = extractvalue ${data.typed}, ${spare.path.mkString(", ")}")
+        val others = layout.cases.length - 1
+        if others == 1 then
+          val isOther = register(Type.Bool, s"icmp eq ${spare.tpe} $found, ${spare.value(0)}")
+          register(Type.Int32, s"select ${isOther.typed}, i32 ${1 - full}, i32 $full")
+        else
+          // Addresses of data are much larger than those that stand for cases.
+          val number = spare.whole match
+            case None =>
+              val address = register(Type.Int64, s"ptrtoint ptr $found to i64")
+              register(Type.Int64, s"lshr ${address.typed}, 1")
+            case Some(tpe) => register(Type.Int64, s"zext ${typeName(tpe)} $found to i64")
+          val wide = register(Type.Int64, s"sub ${number.typed}, ${spare.used}")
+          val isOther = register(Type.Bool, s"icmp ult ${wide.typed}, $others")
+          val other = register(Type.Int32, s"trunc ${wide.typed} to i32")
+          val isAfter = register(Type.Bool, s"icmp sge ${other.typed}, $full")
+          val index = register(Type.Int32, s"add ${other.typed}, ${register(Type.Int32, s"zext ${isAfter.typed} to i32").text}")
+          register(Type.Int32, s"select ${isOther.typed}, ${index.typed}, i32 $full")
+
   /** Calls `use` with each boxed reference that a value holds. */
   private def eachReference(value: Value)(use: String => Unit): Unit =
     if value.tpe == Type.Text || value.tpe.isInstanceOf[Type.Array | Type.Weak] then use(value.text)
@@ -1077,9 +1196,8 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       if layout.boxed then use(value.text)
       else
         val shape = layouts.inPlace(layout)
-        val offset = if shape.hasIndex then 1 else 0
         for (slot, index) <- shape.slots.zipWithIndex if program.isCounted(slot) do
-          eachReference(register(slot, s"extractvalue ${value.typed}, ${index + offset}"))(use)
+          eachReference(register(slot, s"extractvalue ${value.typed}, ${shape.positionOf(index)}"))(use)
 
   /** Gives back the memory of an object in `jez_free`. Data that several threads used goes to all of them. */
   private def releaseDead(size: Int): Unit =

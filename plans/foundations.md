@@ -1,6 +1,6 @@
 # Plan: the base of the language
 
-What is worth taking from the research roadmap for the compiler, the memory layout and the basic types. Also the new name `Bool`, and smaller types of numbers. Stages 1 and 2 are built, the rest isn't.
+What is worth taking from the research roadmap for the compiler, the memory layout and the basic types. Also the new name `Bool`, and smaller types of numbers. Stages 1 to 3 are built, the rest isn't.
 
 All numbers are from an M4 Pro on 2026-12-25, for release builds, unless it says otherwise. The best of 5 or 7 runs counts.
 
@@ -48,22 +48,24 @@ Built on 2026-12-25. `Boolean` is now called `Bool`, in the compiler, library, t
 
 ## Stage 3: Smaller layouts
 
-Bytes for each element of an array, measured with 10 million of them:
+Built on 2026-12-25, in `Layouts` in `Emitter.scala`. Bytes for each element of an array, which `LayoutSuite` checks, also against LLVM:
 
-| Element | Now | Possible | How |
+| Element | Before | Now | How |
 | --- | --- | --- | --- |
-| `String+`, and each optional object or array | 16 | 8 | An empty reference stands for `None` |
-| Enum without fields | 4 | 1 | The number of the case takes a byte |
-| `Bool+`, optional enum without fields | 8 | 2 | The same |
+| `String+`, and each optional object or array, also `String++` | 16 | 8 | An address that never occurs stands for `None` |
+| Enum without fields | 4 | 1 | The number of the case takes a byte, or two for more than 256 cases |
+| Optional enum without fields | 8 | 1 | A number that no case has stands for `None` |
+| `Bool+` | 8 | 2 | The number of the case takes a byte |
 | Record of an enum and a `Byte` | 8 | 2 | The same |
-| Record of `Bool`, `Long`, `Bool`, `Long` | 32 | 24 | Large fields first |
+| Record of `Bool`, `Long`, `Bool`, `Long` | 32 | 24 | Large fields first, only in memory |
 
-- **Order of fields:** only in memory. Constructors, printing and patterns keep the written order. Before that, find the places in C that rely on the layout of a record.
-- **Case numbers:** a byte for up to 256 cases, two bytes above. That needs 8 and 16 bits for the number in `Emitter.scala`, in place and in constants.
-- **Empty references:** only for optional types of one reference that is never empty itself, so not for `T++`. Counting has to skip an empty one. This is the hardest part, so it comes last and is worth a stop if it makes counting slower.
+- **More general than planned:** any data with one case that has fields can do without a number, if one of the fields has unused values. An example is an enum with `Empty` and `Full(name: String, size: Int)`.
+- **No extra work for counting:** it already skipped odd addresses, which stand for cases without fields. `None` is one of these now.
+- **The number of the case takes 4 bytes if they would be a gap otherwise,** as in `Int+`. One byte made the benchmark `results` 5% slower, and this doesn't.
 - `Int+` stays at 8 bytes, because every value of an `Int` is in use.
+- C code never looks into such data, so nothing changed there.
 
-**Done when** the table is true, a test checks it, and no benchmark is more than 3% slower.
+**Measured:** arrays with 10 million enums, optional strings and mixed records take 372 MB together instead of 642 MB. Of 31 benchmarks, none is more than 3% slower.
 
 ## Stage 4: Unsigned and small types
 

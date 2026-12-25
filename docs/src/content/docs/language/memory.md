@@ -7,7 +7,7 @@ jez has no garbage collector. A program counts the references to its data and fr
 
 ## Where data is stored
 
-- **In place:** numbers, and small records and enum values. They need no memory of their own.
+- **In place:** numbers, and small records and enum values. They need no memory of their own. An optional string, array or object takes no more space than one that isn't optional, and an enum without fields takes one byte.
 - **With a reference count:** objects of a class, arrays, strings, large records, and types that contain themselves.
 
 The compiler leaves out the counting where it can see that it isn't needed, for example when a function only reads what it gets.
