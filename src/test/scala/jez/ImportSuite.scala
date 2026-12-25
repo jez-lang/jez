@@ -126,9 +126,7 @@ class ImportSuite extends ProgramChecks:
     "test.jez:2:10: the package 'a' has no 'g'",
     "test.jez:3:11: 'p' is private in the package 'a'",
     "test.jez:4:10: 'main' can't be imported",
-    "test.jez:5:1: an import from 'a.P', which is not a package, can't be compiled yet",
-    "test.jez:6:10: an import of the package 'a.b' can't be compiled yet",
-    "test.jez:7:1: the package 'jez.nothing' can't be compiled yet",
+    "test.jez:7:1: there is no package 'jez.nothing'",
     "test.jez:8:10: the package 'a' has no 'g'"
   )
 
@@ -164,8 +162,135 @@ class ImportSuite extends ProgramChecks:
     "x.jez:1:15: expected an expression, found ')'"
   )
 
-  testErrors("what can't be compiled yet is reported once", "import a.Id\nfn main(): Unit = { Id.f() }")("a/x.jez" -> "object Id { fn f(): Int = 1 }")(
-    "a/x.jez:1:1: an object can't be compiled yet"
+  testFiles(
+    "objects, imports from types and whole packages",
+    """import shop.orders
+      |import shop.orders as o
+      |import shop.orders.Kind.{Large, of as kindOf, usual}
+      |import shop.orders.Rates.Rate
+      |import jez.math
+      |import jez.net.NetProblem.TimedOut
+      |
+      |trait Named { fn name: String; fn loud: String = name + "!" }
+      |
+      |object Config extends Named {
+      |  vl port = base + 80
+      |  private vl base = 8000
+      |  vl name: String = "config"
+      |  vl (a, b) = (1, "two")
+      |  type Text = String
+      |  record Item(p: Int, t: Text) { fn twice: Item = Item(p * 2, t) }
+      |  enum Level { case Low, High }
+      |  object Db { vl url = "db:"; fn full(x: Int): String = "$url$x" }
+      |  fn next(n: Int = 1): Int = port + n
+      |  fn item: Item = Item(this.port, Db.full(2))
+      |}
+      |
+      |record P(x: Int) {
+      |  fn dist: Int = x - P.origin.x
+      |  object { vl origin = P(5); vl far = P(origin.x * 10); record Inner(q: Int); fn inner: Inner = Inner(3) }
+      |}
+      |
+      |fn use(c: Config, n: Named): String = c.name + n.loud
+      |
+      |fn main(): Unit = {
+      |  print("${Config.port} ${Config.next()} ${Config.next(5)} ${Config.item} ${Config.item.twice}")
+      |  print("$Config ${Config == Config} ${use(Config, Config)} ${Config.a} ${Config.b}")
+      |  print("${Config.Item(1, "x")} ${Config.Level.High} ${Config.Db.full(1)} ${Config.Db.url}")
+      |  vl level: Config.Level = Config.Level.Low
+      |  level match { case Config.Level.Low => print("low"); case High => print("high") }
+      |  Config.item match { case Config.Item(p, _) => print(p) }
+      |  print("${P(7).dist} ${P.far} ${P.inner} ${P.Inner(1)}")
+      |  vl x: orders.Order = orders.sample()
+      |  print("$x ${orders.limit} ${o.Kind.Large(4)} ${orders.Order(2, o.Kind.usual)} ${orders.Box[Int](3)}")
+      |  vl kinds: List[orders.Kind] = List(Large(1), kindOf(2), usual, orders.Kind.Small)
+      |  for (k : kinds) k match { case Large(n) => print("large $n"); case orders.Kind.Small => print("small") }
+      |  print("${Rate(1.5)} ${orders.Rates.tax} ${orders.Rates.rate()} ${math.sqrt(16)} $TimedOut")
+      |  vl o2 = { vl orders = List(1); orders.size }
+      |  print(o2)
+      |  vl f = orders.sample
+      |  print(f().id)
+      |  fn local(): Int = { object L { vl z = 4 }; L.z }
+      |  print(local())
+      |}""".stripMargin
+  )(
+    "shop/orders/Order.jez" ->
+      """record Order(id: Int, kind: Kind)
+      |enum Kind {
+      |  case Small
+      |  case Large(n: Int)
+      |  object { fn of(n: Int): Kind = if (n > 9) Kind.Large(n) else Kind.Small; vl usual = Kind.Large(3) }
+      |}
+      |record Box[T](x: T)
+      |fn sample(): Order = Order(1, Kind.of(3))
+      |vl limit = 40
+      |object Rates { vl tax = 0.2; record Rate(x: Double); fn rate(): Rate = Rate(tax) }""".stripMargin
+  )(
+    "8080 8081 8085 Item(8080, db:2) Item(16160, db:2)",
+    "Config true configconfig! 1 two",
+    "Item(1, x) High db:1 db:",
+    "low",
+    "8080",
+    "2 P(50) Inner(3) Inner(1)",
+    "Order(1, Small) 40 Large(4) Order(2, Large(3)) Box(3)",
+    "large 1",
+    "small",
+    "large 3",
+    "small",
+    "Rate(1.5) 0.2 Rate(0.2) 4.0 TimedOut",
+    "1",
+    "1",
+    "4"
+  )
+
+  testErrors(
+    "wrong objects and members of types",
+    """import a.Color.{Red, Blue, hid}
+      |import a
+      |import a.b
+      |trait T { fn n: Int; fn m(): Int }
+      |object O extends T { mt k = 1; vl n = "x"; vl n = 2; fn n2: Int = 1 }
+      |object R { vl x = y; vl y = x; record In(z: Int = x); extension (i: Int) { fn d: Int = 1 } }
+      |object S { vl v = nope?; }
+      |fn main(): Unit = {
+      |  print(a.Set1.p)
+      |  print(a)
+      |  print(a.zzz)
+      |  print(b.In)
+      |  vl t: a.Nope = 1
+      |  O()
+      |  O.copy()
+      |  O.zz
+      |  O.k = 5
+      |  print(Red)
+      |  R.In(1)
+      |}""".stripMargin
+  )(
+    "a/x.jez" ->
+      """enum Color { case Red, Green; object { private fn hid(): Int = 1; fn all(): Int = 2 } }
+      |object Set1 { private vl p = 1; vl q = 2 }
+      |fn f(): Int = 1""".stripMargin,
+    "a/b/y.jez" -> "record In(n: Int)"
+  )(
+    "test.jez:1:22: 'Color' has no 'Blue'",
+    "test.jez:1:28: 'Color' has no 'hid'",
+    "test.jez:5:1: 'n' doesn't fit 'T', which has 'fn n: Int'",
+    "test.jez:5:1: 'O' has to define 'fn m(): Int'",
+    "test.jez:5:22: a value of an object can't change. Use 'vl', and put what changes into a 'Shared'",
+    "test.jez:5:44: 'n' is defined twice",
+    "test.jez:6:29: the type of 'R.x' depends on itself here. Write it after the name",
+    "test.jez:6:51: a type inside 'R' can't use 'x' without the name in front of it",
+    "test.jez:6:55: an extension has to stand outside of objects",
+    "test.jez:7:19: 'nope' is not defined",
+    "test.jez:9:9: 'p' is private",
+    "test.jez:10:9: 'a' is the package 'a', so it needs a name after it",
+    "test.jez:11:9: the package 'a' has no 'zzz'",
+    "test.jez:12:9: 'b.In' is a type. Create a value with parentheses",
+    "test.jez:13:9: the package 'a' has no 'Nope'",
+    "test.jez:14:3: this is a value, not a function",
+    "test.jez:15:3: O has no member 'copy'",
+    "test.jez:16:3: O has no member 'zz'",
+    "test.jez:17:3: this can't be assigned to"
   )
 
   testErrors("a function in place of a type", "import a.f\nfn main(): Unit = { vl x: f = 1 }")("a/x.jez" -> "fn f(): Int = 1")(

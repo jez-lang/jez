@@ -132,9 +132,6 @@ class TyperSuite extends munit.FunSuite:
   testError("«fn main: Unit = ()", "'main' needs parentheses: 'fn main(): Unit'")
   testError("«fn main(a: Int): Unit = ()", "'main' can only have one parameter, an 'Array[String]' with the arguments of the program")
 
-  // Parts of jez that come later
-  testError("fn main(): Unit = ()\n«object P { fn f(): Int = 1 }", "an object can't be compiled yet")
-
   // Functions inside functions
   testBodyError("mt n = 0; fn f(): Unit = «n += 1", "a function can't change 'n', because it is defined outside it")
   testBodyError("«f(); fn f(): Int = 1", "'f' is used before it is defined")

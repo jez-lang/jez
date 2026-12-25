@@ -7,9 +7,28 @@ import jez.syntax
 import jez.syntax.{Definition, Import, ImportSelector, Lifting, LocalType, Modifier, ParamKind, SourceError, SourceFile, Span, Variance}
 
 /** A source file of a program. `path` is its package. `unread` are files that it
-  * could use, but that have a syntax error. `localTypes` came out of functions.
+  * could use, but that have a syntax error. `localTypes` came out of functions
+  * and other types. `packages` are those that it imports as a whole, by the
+  * names that it gives them.
   */
-final case class ProgramFile(tree: SourceFile, name: String = "", path: List[String] = Nil, unread: List[UnreadFile] = Nil, localTypes: List[LocalType] = Nil)
+final case class ProgramFile(
+    tree: SourceFile,
+    name: String = "",
+    path: List[String] = Nil,
+    unread: List[UnreadFile] = Nil,
+    localTypes: List[LocalType] = Nil,
+    packages: Map[String, List[String]] = Map.empty,
+    fromTypes: List[TypeImport] = Nil
+):
+  /** The imports of definitions in packages. */
+  def imports: List[Import] =
+    val others = fromTypes.map(_.source).toSet
+    tree.statements.collect { case one: Import if !others(one) => one }
+
+/** An import from a type of the package `path`, such as `import shop.Color.Red`. `names` leads from the package to the type. */
+final case class TypeImport(path: List[String], names: List[String], source: Import):
+  /** The name of the type in the file that has the import. */
+  def typeName: String = (path ++ names).mkString(".")
 
 final case class UnreadFile(text: String, error: SourceError):
   private lazy val words = "[\\p{L}_][\\p{L}\\p{Nd}_]*".r.findAllIn(text).toSet
@@ -34,7 +53,7 @@ object Typer:
     val typers = lifted.zipWithIndex.map((file, index) => Typer(file, isMain = index == 0, shared, Some(Library.standard)))
     define(typers, shared)
     val main = typers.head.main()
-    val imported = files.flatMap(_.tree.statements).collect { case one: Import if one.path.head == "jez" => one.path }.distinct
+    val imported = files.flatMap(file => file.imports.map(_.path) ++ file.packages.values ++ file.fromTypes.map(_.path)).filter(_.headOption.contains("jez")).distinct
     main.map(Program(_, imported)).filter(_ => shared.errors.count == 0).toRight(shared.errors.all)
 
   /** Checks files of the library, which can use what is in `others`. The file
@@ -223,16 +242,22 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       yield Origin(typer, name)
     def grouped(found: List[(String, Origin)]) = found.distinct.groupMap(_._1)(_._2)
 
-    val imports = statements.collect { case one: Import => one }
+    val imports = file.imports
+    /** What an import brings in, together with the types inside of it. */
+    def under(name: String, alias: String, path: List[String]) = originsIn(path).collect {
+      case found if found.name == name               => (alias, found)
+      case found if found.name.startsWith(s"$name.") => (alias + found.name.drop(name.length), found)
+    }
+    val chosen = (for one <- imports; selector <- one.selectors yield (one.path, "", selector))
+      ++ (for one <- file.fromTypes; selector <- one.source.selectors yield (one.path, one.names.map(_ + ".").mkString, selector))
     val named = for
-      one      <- imports
-      selector <- one.selectors
+      (path, before, selector) <- chosen
       (name, alias) <- selector match
         case ImportSelector.Named(name)          => List((name, name))
         case ImportSelector.Renamed(name, alias) => List((name, alias))
         case _                                   => Nil
-      found <- originsIn(one.path) if found.name == name
-    yield (alias, found, selector.span)
+      (known, found) <- under(before + name, alias, path)
+    yield (known, found, selector.span)
     for ((alias, found, span), index) <- named.zipWithIndex do
       if own(alias) && found != Origin(this, alias) then errors.report(s"'$alias' is already defined in this file", span)
       else if isBuiltIn(alias) then errors.report(s"'$alias' is already a type of jez", span)
@@ -242,14 +267,22 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       one <- imports if one.selectors.exists(_.isInstanceOf[ImportSelector.All])
       // The other selectors say what happens to these names.
       listed = one.selectors.collect { case ImportSelector.Renamed(name, _) => name; case ImportSelector.Hidden(name) => name }
-      found <- originsIn(one.path) if !listed.contains(found.name)
+      found <- originsIn(one.path) if !listed.contains(found.name.takeWhile(_ != '.'))
     yield found.name -> found
+    val inTypes = for
+      one <- file.fromTypes if one.source.selectors.exists(_.isInstanceOf[ImportSelector.All])
+      before = one.names.map(_ + ".").mkString
+      found <- originsIn(one.path) if found.name.startsWith(before)
+    yield found.name.drop(before.length) -> found
+    // Names with a dot, which code can write but no definition can have.
+    val inPackages = for (alias, path) <- file.packages.toList; found <- originsIn(path) yield s"$alias.${found.name}" -> found
+    val ofTypes = file.fromTypes.flatMap(one => under(one.names.mkString("."), one.typeName, one.path))
 
     // The packages of the library can use what needs no import too.
     val everywhere = if isLibrary && file.path.nonEmpty then originsIn(Nil) else Nil
     outside = grouped(everywhere.map(found => found.name -> found))
       ++ grouped(originsIn(file.path).map(found => found.name -> found))
-      ++ grouped(all) ++ named.filterNot(one => isBuiltIn(one._1)).groupMapReduce(_._1)(one => List(one._2))((first, _) => first) -- own
+      ++ grouped(all ++ inTypes) ++ grouped(inPackages ++ ofTypes) ++ named.filterNot(one => isBuiltIn(one._1)).groupMapReduce(_._1)(one => List(one._2))((first, _) => first) -- own
     types = standard.fold(Map.empty)(_.visibleTypes) -- outside.keys
       ++ (for case (name, List(found)) <- outside; data <- found.typer.ownTypes.get(found.name) yield name -> data)
       ++ ownTypes
@@ -266,8 +299,16 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       errors.report(s"'$name' is defined in ${files.init.mkString(", ")} and ${files.last}, so it isn't clear which one is meant", span)
     // What can't be compiled yet is reported where it is defined.
     else if outside.get(name).forall(_.exists(_.isKnown)) then
-      val isOfFunction = file.localTypes.exists(one => one.span.start <= span.start && span.end <= one.span.end && one.outside(name))
-      errors.report(if isOfFunction then s"a type inside a function can't use '$name' of the function. Give it a field for that" else message, span)
+      val around = file.localTypes.find(one => one.span.start <= span.start && span.end <= one.span.end && one.outside(name))
+      errors.report(around match
+        case Some(LocalType(_, _, Some(owner)))      => s"a type inside '$owner' can't use '$name' without the name in front of it"
+        case Some(_)                                 => s"a type inside a function can't use '$name' of the function. Give it a field for that"
+        case None if name.contains('.') && isPackage(name.takeWhile(_ != '.')) =>
+          val (alias, rest) = name.span(_ != '.')
+          s"the package '${file.packages(alias).mkString(".")}' has no '${rest.drop(1)}'"
+        case None if isPackage(name)                 => s"'$name' is the package '${file.packages(name).mkString(".")}', so it needs a name after it"
+        case None                                    => message
+      , span)
       // The definition may be in a file that could not be read.
       for unread <- file.unread if unread.mentions(name) do errors.report(unread.error)
 
@@ -372,7 +413,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     fillInValues()
     for other <- statements do
       other match
-        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Definition.Value | _: Definition.Extension | _: Definition.Alias | _: Import => ()
+        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Definition.Value | _: Definition.Extension | _: Definition.Alias | _: Definition.Object | _: Import => ()
         case _ => errors.notYet(Bodies.describe(other), other.span)
 
   /** Methods of extensions follow the same order as other names, but several can have the same name. */
@@ -383,7 +424,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
         (_, some) <- typer.ownExtensions.toList
         method    <- some if !method.isPrivate || path == file.path
       yield method.name -> method
-    val imports = statements.collect { case one: Import => one }
+    val imports = file.imports
     val named = for
       one      <- imports
       selector <- one.selectors
@@ -411,36 +452,47 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     for case definition: Definition.Value <- statements do
       if definition.mutable then errors.report("a value outside a function can't change. Use 'vl'", definition.span)
       if definition.modifiers(Modifier.Weak) then errors.report("only a field of a class can be 'weak'", definition.span)
-      definition.target match
-        case syntax.Pattern.Bind(name) =>
-          for value <- ownValues.get(name) if value.span == definition.span do
-            value.tpe = definition.tpe.map(typeOf(_, Map.empty))
-            var isStarted = false
-            shared.values(value) = { () =>
-              if !isStarted then
-                isStarted = true
-                value.expr = bodies.valueOf(definition.value, value.tpe, scopeFor(Place.File, Map.empty))
-                if value.tpe.isEmpty then value.tpe = Some(value.expr.tpe)
-            }
-        case target =>
-          // One hidden value holds the whole, and each name takes its part.
-          val whole = FileValue(target.names.mkString("(", ", ", ")"), origin, isLibrary, definition.span)
-          whole.tpe = definition.tpe.map(typeOf(_, Map.empty))
-          var isStarted = false
-          shared.values(whole) = { () =>
-            if !isStarted then
-              isStarted = true
-              whole.expr = bodies.valueOf(definition.value, whole.tpe, scopeFor(Place.File, Map.empty))
-              if whole.tpe.isEmpty then whole.tpe = Some(whole.expr.tpe)
-          }
-          for name <- target.names; value <- ownValues.get(name) if value.span == definition.span do
-            var isStarted = false
-            shared.values(value) = { () =>
-              if !isStarted then
-                isStarted = true
-                value.expr = bodies.partOf(whole, target, name, scopeFor(Place.File, Map.empty))
-                value.tpe = Some(value.expr.tpe)
-            }
+      fillInValue(definition, ownValues.get(_).filter(_.span == definition.span), origin, scopeFor(Place.File, Map.empty), identity)
+
+  /** Prepares the values of one definition, which `find` knows by their names. `complete` can add something to their code. */
+  private def fillInValue(definition: Definition.Value, find: String => Option[FileValue], origin: String, scope: => Scope, complete: Expr => Expr): Unit =
+    def later(value: FileValue)(expr: => Expr): Unit =
+      var isStarted = false
+      shared.values(value) = { () =>
+        if !isStarted then
+          isStarted = true
+          value.expr = complete(expr)
+          if value.tpe.isEmpty then value.tpe = Some(value.expr.tpe)
+      }
+    definition.target match
+      case syntax.Pattern.Bind(name) =>
+        for value <- find(name) do
+          value.tpe = definition.tpe.map(typeOf(_, Map.empty))
+          later(value)(bodies.valueOf(definition.value, value.tpe, scope))
+      case target =>
+        // One hidden value holds the whole, and each name takes its part.
+        val whole = FileValue(target.names.mkString("(", ", ", ")"), origin, isLibrary, definition.span)
+        whole.tpe = definition.tpe.map(typeOf(_, Map.empty))
+        later(whole)(bodies.valueOf(definition.value, whole.tpe, scope))
+        for name <- target.names; value <- find(name) do later(value)(bodies.partOf(whole, target, name, scope))
+
+  /** The values of an object or a companion. `self` stands for the object in their code. */
+  private def valuesIn(data: DataType, members: List[syntax.Statement], self: Option[Variable]): Map[String, FileValue] =
+    var result = Map.empty[String, FileValue]
+    val place = s"$origin#${data.name}"
+    for case definition: Definition.Value <- members do
+      if definition.mutable then errors.report("a value of an object can't change. Use 'vl', and put what changes into a 'Shared'", definition.span)
+      if definition.modifiers(Modifier.Weak) then errors.report("only a field of a class can be 'weak'", definition.span)
+      for name <- definition.target.names do
+        if result.contains(name) || (if data.isObject then data.methods else data.companion).contains(name) || data.isEnum && data.findCase(name).isDefined then
+          errors.report(s"'$name' is defined twice", definition.span)
+        else result += name -> FileValue(s"${data.name}.$name", place, isLibrary, definition.span, definition.modifiers(Modifier.Private))
+      def scope = scopeFor(if data.isObject then Place.Method(data) else Place.Companion(data), Map.empty).copy(self = self)
+      val named = result
+      fillInValue(definition, named.get(_).filter(_.span == definition.span), place, scope, { code =>
+        self.fold(code)(self => Expr.Block(List(Statement.Define(self, Expr.Create(data.cases.head, Nil, Nil))), code))
+      })
+    result
 
   /** The type of a value outside of functions. If it isn't written, it is that of what stands behind the `=`. */
   def valueType(value: FileValue, span: Span): Type =
@@ -450,7 +502,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       Type.Unknown
     }
 
-  private def checkTypes(): Unit = if !isLibrary then for source <- sources do checkTraits(source)
+  private def checkTypes(): Unit = if !isLibrary then
+    checkTypeImports()
+    for source <- sources do checkTraits(source)
 
   /** The function to start from. For a `main` with arguments or a `Result`, that is one that calls it. */
   private def main(): Option[Signature] =
@@ -527,6 +581,10 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
         source(DataKind.Enum, name, typeParams, cases, parents, members, annotations)
       case Definition.Trait(_, name, typeParams, parents, members) =>
         source(DataKind.Trait, name, typeParams, Nil, parents, members)
+      case Definition.Object(_, name, parents, members) =>
+        val result = source(DataKind.Record, name, Nil, List(CaseSource(Lifting.shown(name), None, statement.span)), parents, members)
+        result.foreach(_.data.isObject = true)
+        result
       case _ => None
 
   private def openTypeParams(params: List[syntax.TypeParam]): List[TypeParam] =
@@ -613,6 +671,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     val fieldNames = if data.isEnum then Set.empty else (data.cases.flatMap(_.parameters.map(_.name)) ++ data.fields.map(_.name)).toSet
     data.methods = signatures(methods, Place.Method(data), typeNames, fieldNames)
     for method <- methods do checkMethod(method, data, typeNames)
+    if data.isObject then data.values = valuesIn(data, source.members, Some(Variable("this", data.self, mutable = false)))
     if data.path.isDefined || data.methods.values.exists(_.route.isDefined) then whenKnown(Routes(errors).checkController(data, source.span))
 
     for member <- source.members do
@@ -621,10 +680,13 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
           val inside = members.collect { case function: Definition.Function => function }
           val caseNames = if data.isEnum then data.cases.map(_.name).toSet else Set.empty
           data.companion = signatures(inside, Place.Companion(data), Map.empty, caseNames)
-          for other <- members if !other.isInstanceOf[Definition.Function] do
-            errors.notYet(s"${Bodies.describe(other)} in a companion object", other.span)
+          data.values = valuesIn(data, members, None)
+          for other <- members if !other.isInstanceOf[Definition.Function | Definition.Value] do
+            errors.report(s"${Bodies.describe(other)} has to stand outside of objects", other.span)
         case _: Definition.Function | _: Definition.EnumCase => ()
         case _: Definition.Value | _: syntax.Expr if data.isClass => ()
+        case _: Definition.Value if data.isObject => ()
+        case other if data.isObject || data.isClass => errors.report(s"${Bodies.describe(other)} has to stand outside of ${if data.isObject then "objects" else "types"}", other.span)
         case value: Definition.Value => errors.notYet("a 'vl' in a type", value.span)
         case other                   => errors.notYet(s"${Bodies.describe(other)} in a type", other.span)
 
@@ -678,7 +740,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       val shown = Bodies.shownName(name)
       val span = members.collectFirst { case f: Definition.Function if internalName(f) == name => f.span }.getOrElse(source.span)
       val field =
-        if data.isRecord then data.cases.head.parameters.find(_.name == name).map(p => (p.variable.tpe, Access.Public))
+        if data.isObject then data.values.get(name).map(v => (valueType(v, source.span), if v.isPrivate then Access.Private else Access.Public))
+        else if data.isRecord then data.cases.head.parameters.find(_.name == name).map(p => (p.variable.tpe, Access.Public))
         else
           data.fields.find(f => f.name == name && f.access != Access.Unmarked).map(f => (fieldType(data, f, source.span), f.access))
       (data.methods.get(name), field) match
@@ -698,6 +761,11 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
           else if finished.nonEmpty then errors.report(s"'$owner' already defines '$shown', so a field can't have this name", span)
           for one <- inherited.find(one => one.signature.params.isDefined || !Inference(errors).same(tpe, Members.result(one))) do
             errors.report(s"'$shown' doesn't fit '${one.owner.definition.name}', which has '${Members.show(one)}'", span)
+          // Code that knows only the trait calls a method, which reads the value.
+          for value <- data.values.get(name) if data.isObject do
+            val reading = Signature(name, Place.Method(data), Nil, None, tpe, isPrivate = false, isInfix = false, isOverride = false, isFinished = true, origin = origin)
+            reading.body = Expr.ReadValue(value, tpe)
+            data.methods += name -> reading
         case (None, None) =>
           finished match
             case first :: second :: _ =>
@@ -929,7 +997,43 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
 
   // Types
 
+  /** Whether `first.second` is the name of something that this file can use. */
+  def isJoined(name: String): Boolean = outside.contains(name) || ownTypes.contains(name) || ownAliases.contains(name)
+
+  /** Whether a name only stands for a package. */
+  def isPackage(name: String): Boolean = file.packages.contains(name) && !outside.contains(name) && !definitions.contains(name)
+
+  /** Whether some names have several parts. */
+  lazy val hasJoined: Boolean = file.packages.nonEmpty || outside.keysIterator.exists(_.contains('.')) || ownTypes.keysIterator.exists(_.contains('.')) || ownAliases.keysIterator.exists(_.contains('.'))
+
+  /** What a name that is imported from a type stands for: the type, as this file knows it, and the name in it. */
+  def memberOf(name: String): Option[(String, String)] =
+    def find(isNamed: Boolean) = file.fromTypes.flatMap { one =>
+      val key = one.typeName
+      val chosen = one.source.selectors.collect {
+        case ImportSelector.Named(`name`) if isNamed          => name
+        case ImportSelector.Renamed(from, `name`) if isNamed  => from
+        case ImportSelector.All() if !isNamed && !one.source.selectors.exists { case ImportSelector.Renamed(`name`, _) | ImportSelector.Hidden(`name`) => true; case _ => false } => name
+      }
+      for data <- types.get(key).toList; member <- chosen if Members.isStatic(data, member) yield key -> member
+    }
+    if file.fromTypes.isEmpty then None else find(isNamed = true).headOption.orElse(find(isNamed = false).headOption)
+
+  /** Reports imports from types that don't have what the import names. */
+  private def checkTypeImports(): Unit =
+    for one <- file.fromTypes; selector <- one.source.selectors do
+      val name = selector match
+        case ImportSelector.Named(name)      => Some(name)
+        case ImportSelector.Renamed(name, _) => Some(name)
+        case ImportSelector.Hidden(name)     => Some(name)
+        case ImportSelector.All()            => None
+      types.get(one.typeName) match
+        case Some(data) =>
+          for name <- name if !Members.isStatic(data, name) && !isJoined(s"${one.typeName}.$name") do errors.report(s"'${data.name}' has no '$name'", selector.span)
+        case None => errors.report(s"'${one.names.mkString(".")}' is not a type", one.source.span)
+
   def typeOf(tpe: syntax.Type, typeNames: TypeNames): Type = tpe match
+    case syntax.Type.Named(path, args) if path.length > 1 && isJoined(path.mkString(".")) => typeOf(syntax.Type.Named(List(path.mkString(".")), args)(using tpe.span), typeNames)
     case syntax.Type.Named(List(name), args) if typeNames.contains(name) =>
       if args.nonEmpty then errors.report(s"'$name' takes no type arguments", tpe.span)
       Type.Param(typeNames(name))
@@ -973,7 +1077,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
           basic
         case None =>
           val help = if name == "Boolean" then ", but 'Bool' for true and false" else ""
-          undefined(path.head, s"there is no type '$name'$help", tpe.span)
+          undefined(if isPackage(path.head) then name else path.head, s"there is no type '$name'$help", tpe.span)
           Type.Unknown
     case syntax.Type.Tuple(elements) if elements.length > DataType.largestTuple =>
       errors.report(s"a tuple can't have more than ${DataType.largestTuple} values", tpe.span)

@@ -8,10 +8,10 @@ import jez.syntax.Span
   */
 final case class Program(main: Signature, imported: List[List[String]])
 
-/** A value that a file defines outside of functions. `origin` is the file, as in
+/** A value that a file defines outside of functions, also in an object. `origin` is the file, as in
   * `Signature`. It has a type and an expression once something has checked it.
   */
-final class FileValue(val name: String, val origin: String, val isLibrary: Boolean, val span: Span):
+final class FileValue(val name: String, val origin: String, val isLibrary: Boolean, val span: Span, val isPrivate: Boolean = false):
   var tpe: Option[Type] = None
   var expr: Expr = Expr.Invalid
 

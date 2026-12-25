@@ -63,6 +63,12 @@ object Members:
       candidates.find(_.signature.isFinished).orElse(candidates.headOption)
     }
 
+  /** Whether a type has a case, a function or a value with this name that needs no value of the type. */
+  def isStatic(data: DataType, name: String): Boolean =
+    !(data.isLibrary && name.startsWith("_")) && (data.isEnum && data.findCase(name).isDefined
+      || data.companion.get(name).exists(!_.isPrivate) || data.values.get(name).exists(!_.isPrivate)
+      || data.isObject && data.methods.get(name).exists(!_.isPrivate))
+
   /** The name of the field that stands for a trait's method, if the type has one. */
   def fieldFor(data: Type.Data, name: String): Option[String] =
     val definition = data.definition

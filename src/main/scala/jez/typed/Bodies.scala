@@ -122,7 +122,7 @@ private object Bodies:
 
   def describe(statement: syntax.Statement): String = statement match
     case _: syntax.Import           => "an import"
-    case _: Definition.Value        => "a value outside a function"
+    case _: Definition.Value        => "a value"
     case _: Definition.Function     => "a function inside a function"
     case _: Definition.Alias        => "a type alias"
     case _: Definition.Record       => "a record"
@@ -290,7 +290,24 @@ private final class Bodies(
     * surroundings need. Written numbers adapt to it, and it can tell what type
     * parameters stand for.
     */
-  private[typed] def infer(expr: syntax.Expr, hint: Option[Type], scope: Scope): Expr = expr match
+  private[typed] def infer(expr: syntax.Expr, hint: Option[Type], scope: Scope): Expr =
+    if typer.hasJoined then inferJoined(joined(expr, scope), hint, scope) else inferJoined(expr, hint, scope)
+
+  /** Puts `orders.Order` and `Config.Item` into one name, if that is what they stand for. */
+  private def joined(expr: syntax.Expr, scope: Scope): syntax.Expr =
+    given Span = expr.span
+    expr match
+      case syntax.Expr.Select(target, name) =>
+        joined(target, scope) match
+          case syntax.Expr.Name(first) if (typer.isJoined(s"$first.$name") || typer.isPackage(first)) && !scope.names.contains(first) && !scope.self.exists(self => hasMember(self.tpe, first)) =>
+            syntax.Expr.Name(s"$first.$name")
+          case same if same eq target => expr
+          case other                  => syntax.Expr.Select(other, name)
+      case call @ syntax.Expr.Call(target, _)            => joined(target, scope) match { case same if same eq target => expr; case other => call.copy(target = other) }
+      case brackets @ syntax.Expr.Brackets(target, _, _) => joined(target, scope) match { case same if same eq target => expr; case other => brackets.copy(target = other) }
+      case _                                             => expr
+
+  private def inferJoined(expr: syntax.Expr, hint: Option[Type], scope: Scope): Expr = expr match
     case number: syntax.Expr.WholeNumber   => wholeNumber(number, hint)
     case number: syntax.Expr.DecimalNumber => decimalNumber(number, hint)
     case syntax.Expr.Bool(value)           => Expr.Bool(value)
@@ -696,7 +713,9 @@ private final class Bodies(
       def neededCase = hint.flatMap(caseOf(_, name)).map(Meaning.Create(_))
       def ownCase = scope.owner.filter(_.isEnum).flatMap(_.findCase(name)).map(Meaning.Create(_))
       def ownCompanion =
-        if scope.self.isDefined || scope.unfinished.isDefined then None else scope.owner.flatMap(_.companion.get(name)).map(Meaning.Function(_, None, isExact = false))
+        if scope.self.isDefined || scope.unfinished.isDefined then None else scope.owner.flatMap(inCompanion(_, name, expr.span, scope))
+      def imported = typer.memberOf(name).map((owner, member) => meaning(syntax.Expr.Select(syntax.Expr.Name(owner)(using expr.span), member)(using expr.span), hint, scope))
+      def single = types.get(name).filter(_.isObject).map(data => Meaning.Value(Expr.Create(data.cases.head, Nil, Nil, expr.span)))
       def function = functions.get(name).map(Meaning.Function(_, None, isExact = false))
       def fileValue = values.get(name).map { value =>
         val tpe = typer.valueType(value, expr.span)
@@ -724,7 +743,7 @@ private final class Bodies(
           )
         case Some(entry) => Meaning.Value(variable(name, expr.span, entry).fold(Expr.Invalid)(Expr.Read(_)))
         case None =>
-          ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(fileValue).orElse(record).orElse(collection).orElse(libraryCase).getOrElse {
+          ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(fileValue).orElse(single).orElse(record).orElse(imported).orElse(collection).orElse(libraryCase).getOrElse {
             if name == "print" || name == "printch" then Meaning.Print(endsLine = name == "print")
             else if name == "input" && !typer.isLibrary then Meaning.Function(Library.standard.function(name), None, isExact = false)
             else if name == "Bytes" then Meaning.NewBytes
@@ -733,11 +752,11 @@ private final class Bodies(
           }
 
     case syntax.Expr.Select(target, name) if isArrayName(target, scope) && (name == "fill" || name == "tabulate") => Meaning.NewArray(name)
-    case syntax.Expr.Select(target @ syntax.Expr.Name(typeName), name) if isTypeName(typeName, scope) =>
+    case syntax.Expr.Select(target @ syntax.Expr.Name(typeName), name) if isTypeName(typeName, scope) && !types(typeName).isObject =>
       val data = types(typeName)
       val dataCase = if data.isEnum then data.findCase(name) else None
       def values = Option.when(name == "values" && data.isEnum && (!data.isLibrary || data.isImported || JsonCode.hasOnlyNames(data)))(Meaning.Value(valuesOf(data, expr.span)))
-      dataCase.map(Meaning.Create(_)).orElse(data.companion.get(name).filter(_ => !isHidden(data, name)).map(Meaning.Function(_, None, isExact = false))).orElse(values).getOrElse {
+      dataCase.map(Meaning.Create(_)).orElse(Option.when(!isHidden(data, name))(inCompanion(data, name, expr.span, scope)).flatten).orElse(values).getOrElse {
         Meaning.Value(invalid(s"'$typeName' has no '$name'", expr.span))
       }
 
@@ -776,6 +795,16 @@ private final class Bodies(
           .getOrElse(Meaning.Value(invalid(Datasets.needsAll(receiver.tpe, name).getOrElse(s"${receiver.tpe.show} has no member '$name'"), expr.span)))
 
     case _ => Meaning.Value(infer(expr, None, scope))
+
+  /** A function or a value in the companion of a type. */
+  private def inCompanion(data: DataType, name: String, span: Span, scope: Scope): Option[Meaning] =
+    data.companion.get(name).map(Meaning.Function(_, None, isExact = false)).orElse(data.values.get(name).map(valueIn(data, _, name, span, scope)))
+
+  /** Reads a value of an object or a companion. */
+  private def valueIn(data: DataType, value: FileValue, name: String, span: Span, scope: Scope): Meaning =
+    if value.isPrivate && !scope.owner.contains(data) then errors.report(s"'$name' is private", span)
+    val tpe = typer.valueType(value, span)
+    Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadValue(value, tpe))
 
   private val parallel = Vector("map", "filter", "flatMap", "reduce", "sum", "count", "foreach")
 
@@ -954,8 +983,8 @@ private final class Bodies(
 
   private def hasMember(tpe: Type, name: String): Boolean = Members.dataOf(tpe).exists { data =>
     val definition = data.definition
-    definition.fields.exists(_.name == name) || Members.method(data, name).isDefined
-      || definition.isRecord && (name == "copy" || definition.cases.head.parameters.exists(_.name == name))
+    definition.fields.exists(_.name == name) || definition.isObject && definition.values.contains(name) || Members.method(data, name).isDefined
+      || definition.isRecord && !definition.isObject && (name == "copy" || definition.cases.head.parameters.exists(_.name == name))
   }
 
   private def member(receiver: Expr, name: String, span: Span, scope: Scope): Option[Meaning] = Members.dataOf(receiver.tpe).flatMap { data =>
@@ -986,8 +1015,9 @@ private final class Bodies(
     else if isHidden(definition, name) then None
     else
       recordField.orElse(objectField)
+        .orElse(definition.values.get(name).filter(_ => definition.isObject).map(valueIn(definition, _, name, span, scope)))
         .orElse(Members.method(data, name).map(found => Meaning.Function(found.signature, Some(receiver), isExact = false)))
-        .orElse(Option.when(name == "copy" && definition.isRecord && !definition.isLibrary)(Meaning.Copy(receiver, data)))
+        .orElse(Option.when(name == "copy" && definition.isRecord && !definition.isObject && !definition.isLibrary)(Meaning.Copy(receiver, data)))
   }
 
   /** Whether a record of the library has fields that only the library uses. */
@@ -2379,8 +2409,14 @@ private final class Bodies(
     (result, scope.copy(names = scope.names ++ names))
 
   /** The case that a pattern names. If the value is an enum, its cases need no other name. */
-  private def findCase(path: List[String], matched: Type, span: Span, scope: Scope): Option[DataCase] =
-    val name = path.mkString(".")
+  private def findCase(written: List[String], matched: Type, span: Span, scope: Scope): Option[DataCase] =
+    val name = written.mkString(".")
+    // `Config.Item` and `orders.Color.Red` name a type with several parts.
+    val path = written match
+      case List(single) if caseOf(matched, single).isEmpty && !types.contains(single) => typer.memberOf(single).fold(written)(List(_, _))
+      case _ if written.length > 1 && typer.isJoined(name)                    => List(name)
+      case _ if written.length > 2 && typer.isJoined(written.init.mkString(".")) => List(written.init.mkString("."), written.last)
+      case _                                                                  => written
     val found = path match
       case List(single) =>
         val own = scope.owner.filter(_.isEnum).flatMap(_.findCase(single))
@@ -2397,7 +2433,7 @@ private final class Bodies(
         case (Type.Data(definition, _), List(single)) if definition.isEnum =>
           errors.report(s"'${definition.name}' has no case '$single'", span)
         case (_, List(single)) => undefined(single, Some(matched), span): Unit
-        case _                                => typer.undefined(path.head, s"'$name' is not defined", span)
+        case _                                => typer.undefined(if typer.isPackage(written.head) then name else path.head, s"'$name' is not defined", span)
     found
 
   // Blocks and variables
@@ -2663,5 +2699,5 @@ private final class Bodies(
   /** Types the value of a definition. */
   private def define(value: syntax.Expr, declared: Option[Type], scope: Scope): Expr = (declared, value) match
     case (Some(tpe), _)                                            => check(value, tpe, scope)
-    case (None, _: syntax.Expr.Name | _: syntax.Expr.Select)       => read(value, None, None, scope, canBeFunction = true)
+    case (None, _: syntax.Expr.Name | _: syntax.Expr.Select)       => read(joined(value, scope), None, None, scope, canBeFunction = true)
     case (None, _)                                                 => infer(value, None, scope)

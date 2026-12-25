@@ -223,6 +223,12 @@ final class DataType(
   /** The type as its own members see it. */
   val self: Type.Data = Type.Data(this, typeParams.map(Type.Param(_)))
 
+  /** Whether it is an `object` with a name. It has one case without parameters, which stands for its only value. */
+  var isObject: Boolean = false
+
+  /** The values of an object, or those in the companion of another type. */
+  var values: Map[String, FileValue] = Map.empty
+
   /** What the paths of a controller start with. */
   var path: Option[String] = None
 

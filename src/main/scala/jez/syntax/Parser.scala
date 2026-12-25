@@ -289,8 +289,9 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
   private def importStatement(): Import =
     val start = here
     advance()
-    val first = name("a package name")
-    val (path, selectors) = importPath(List(first))
+    // A package next to the file can be imported as a whole.
+    val (path, selectors) =
+      if peek(1) == Symbol(".") then importPath(List(name("a package name"))) else (Nil, List(importSelector()))
     if continues(",") then undecided("several imports on one line", current.span)
     node(start)(Import(path, selectors))
 

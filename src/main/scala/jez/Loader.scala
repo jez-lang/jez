@@ -9,7 +9,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 import jez.syntax.{Import, ImportSelector, Node, Parser, Source, SourceError, SourceFile, Sources, TextPiece}
-import jez.typed.{Library, ProgramFile, UnreadFile}
+import jez.typed.{Library, ProgramFile, TypeImport, UnreadFile}
 
 /** Where a program finds its other files. */
 trait Packages:
@@ -97,15 +97,35 @@ private final class Loader(packages: Packages):
         case Right(tree) =>
           val imports = tree.statements.collect { case one: Import => one }
           val byName = imports.flatMap(imported(_, file.path))
-          val open = file.path :: imports.filter(one => one.path.head != "jez" && one.selectors.exists(_.isInstanceOf[ImportSelector.All])).map(_.path)
-          val candidates = open.distinct.flatMap(filesIn).filter(_ ne file)
+          val (fromPackages, fromTypes) = imports.partitionMap(one => typeOf(one, file.path).toRight(one))
+          val whole = fromPackages.flatMap(one => one.selectors.collect { case ImportSelector.Named(name) => (name, one.path :+ name); case ImportSelector.Renamed(name, alias) => (alias, one.path :+ name) })
+            .filter((_, path) => isPackage(path) && !offersAny(path.init, path.last, file.path))
+          val open = file.path :: whole.map(_._2) ++ fromPackages.filter(_.selectors.exists(_.isInstanceOf[ImportSelector.All])).map(_.path)
+          val candidates = open.distinct.filterNot(_.headOption.contains("jez")).flatMap(filesIn).filter(_ ne file)
           val names = mentions(tree) -- file.defined.keys
           val byMention = candidates.filter(other => names.exists(other.offers(_, file.path)))
           for other <- byName ++ byMention if needed.add(other) do waiting += other
           val unread = candidates.flatMap(other => other.tree.left.toOption.map(UnreadFile(other.source.text, _)))
-          result += ProgramFile(tree, file.source.name, file.path, unread)
+          result += ProgramFile(tree, file.source.name, file.path, unread, packages = whole.toMap, fromTypes = fromTypes)
     val found = errors.toList.distinct.sortBy(_.span.start)
     Loaded(Sources(sources.toList), if found.isEmpty then Right(result.toList) else Left(found))
+
+  private def isLibrary(path: List[String]): Boolean = path.headOption.contains("jez")
+
+  private def isPackage(path: List[String]): Boolean =
+    if isLibrary(path) then Library.standard.definitions(path).isDefined else filesIn(path).nonEmpty
+
+  /** Whether a package has a definition with this name. */
+  private def offersAny(path: List[String], name: String, from: List[String]): Boolean =
+    if isLibrary(path) then Library.standard.definitions(path).exists(_.contains(name)) else filesIn(path).exists(_.offers(name, from))
+
+  /** For an import whose path leads to a type, the package and the name of that type. */
+  private def typeOf(one: Import, from: List[String]): Option[TypeImport] =
+    if isPackage(one.path) then None
+    else
+      one.path.indices.reverse.map(one.path.splitAt).find((path, _) => isPackage(path) || path.isEmpty)
+        .filter((path, names) => offersAny(path, names.head, from))
+        .map((path, names) => TypeImport(path, names, one))
 
   private def nameIn(selector: ImportSelector): Option[String] = selector match
     case ImportSelector.Named(name)      => Some(name)
@@ -120,17 +140,21 @@ private final class Loader(packages: Packages):
     def report(message: String, node: Node): Unit = errors += SourceError(message, node.span)
     def missing(name: String) = s"the package '$shown' has no '$name'"
     def hidden(name: String) = s"'$name' is private in the package '$shown'"
-    if path.head == "jez" then
+    def isWhole(name: String) = isPackage(path :+ name)
+    val ofType = typeOf(one, from)
+    if ofType.isDefined then ofType.toList.filterNot(one => isLibrary(one.path)).flatMap(one => filesIn(one.path).filter(_.offers(one.names.head, from)))
+    else if isLibrary(path) then
       Library.standard.definitions(path) match
-        case None => report(s"the package '$shown' can't be compiled yet", one)
+        case None if path == List("jez") =>
+          for selector <- one.selectors; name <- nameIn(selector) if !isWhole(name) do report(missing(name), selector)
+        case None => report(s"there is no package '$shown'", one)
         case Some(definitions) =>
-          for selector <- one.selectors; name <- nameIn(selector) do
+          for selector <- one.selectors; name <- nameIn(selector) if definitions.contains(name) || !isWhole(name) do
             if !definitions.contains(name) then report(missing(name), selector)
             else if definitions(name) then report(hidden(name), selector)
       Nil
-    else if filesIn(path).isEmpty then
-      if filesIn(path.init).exists(_.offers(path.last, from)) then report(s"an import from '$shown', which is not a package, can't be compiled yet", one)
-      else report(s"there is no package '$shown'", one)
+    else if filesIn(path).isEmpty && path.nonEmpty && !one.selectors.exists(nameIn(_).exists(isWhole)) then
+      report(s"there is no package '$shown'", one)
       Nil
     else
       one.selectors.flatMap { selector =>
@@ -146,7 +170,8 @@ private final class Loader(packages: Packages):
             case Nil if name == "main"                              => report("'main' can't be imported", selector)
             case Nil if filesIn(path).exists(_.contains(name)) => report(hidden(name), selector)
             case Nil if unread.nonEmpty                             => errors ++= unread // one of them may define it
-            case Nil if filesIn(path :+ name).nonEmpty              => report(s"an import of the package '$shown.$name' can't be compiled yet", selector)
+            case Nil if isWhole(name)                               => ()
+            case Nil if path.isEmpty                                => report(s"there is no package '$name'", selector)
             case Nil                                                => report(missing(name), selector)
           if selector.isInstanceOf[ImportSelector.Hidden] then Nil else found
         }

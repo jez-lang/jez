@@ -167,15 +167,35 @@ something with the area 4.0
 
 ## Single objects
 
-An `object` with a name exists once.
+An `object` with a name exists once. It holds values, functions and types that belong together, and it can extend traits.
 
-```jez title="Doesn't run yet"
+```jez
 object Config {
-  vl port = 80
+  vl port = 8000 + offset
+  private vl offset = 80
+
+  record Limits(size: Int, seconds: Int)
+
+  vl limits = Limits(1024, 30)
+  fn url(path: String): String = "http://localhost:$port/$path"
 }
 
-fn main(): Unit = print(Config.port)
+fn main(): Unit = {
+  print(Config.port)
+  print(Config.url("tea"))
+  print(Config.limits == Config.Limits(1024, 30))
+}
 ```
+
+```text title="Output"
+8080
+http://localhost:8080/tea
+true
+```
+
+An object can't change, so it has no `mt`. What changes goes into a [`Shared`](/jez/library/concurrency/), which also several threads can use. Its values follow the [rules for values outside functions](/jez/language/files-and-packages/#values-outside-functions).
+
+The `object` without a name inside a type can have values and types too, as in `Point.origin`.
 
 ## Extensions
 

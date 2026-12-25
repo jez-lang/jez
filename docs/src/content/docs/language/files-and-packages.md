@@ -42,10 +42,14 @@ Order(2, 19.5)
 | `import shop.orders.Order as Purchase` | One, with another name in this file |
 | `import shop.orders.*` | Everything that isn't private |
 | `import shop.orders.{sample as _, *}` | Everything except `sample` |
+| `import shop.orders` | The package itself, as in `orders.Order` and `orders.sample()` |
+| `import shop.Color.{Red, Green}` | Cases of an enum, or what else stands in a type or an [object](/jez/language/classes-and-traits/#single-objects) |
 
 The path always starts at the folder of the file that you compile, also in files that are deeper down.
 
 Files in the same folder see each other's definitions without an import. If a name has several meanings, the file's own definition counts first, then an import by name, then one with `*`, then the rest of the folder, and the standard library last. If two files fit equally well, using the name is an error.
+
+A package that is imported as a whole can get another name too, as in `import jez.math as m`. It doesn't bring in the methods of extensions.
 
 The methods of an [extension](/jez/language/classes-and-traits/#extensions) are imported by their names too, as in `import text.shout`. If several extensions have a `shout`, for different types, that brings in all of them.
 

@@ -3,21 +3,21 @@ package jez.syntax
 import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 
-/** A type that a function defines. `span` is where it stands, and `outside` are
-  * the names of the code around it, which it can't use.
+/** A type that stands in a function, or in the object or type `owner`. `span`
+  * is where it is, and `outside` are the names of the code around it, which it
+  * can't use.
   */
-final case class LocalType(span: Span, outside: Set[String])
+final case class LocalType(span: Span, outside: Set[String], owner: Option[String])
 
-/** Moves the types that functions define out of them. Each gets a name that
-  * nothing else has, made of its own one and a number.
+/** Moves types out of functions, objects and other types. In a function, each
+  * gets a name that nothing else has, made of its own one and a number. In
+  * `Config`, the type `Item` becomes `Config.Item`.
   */
 object Lifting:
   private val mark = '\u0001'
 
-  /** The name of a type as the source has it. */
-  def shown(name: String): String = name.indexOf(mark) match
-    case -1 => name
-    case at => name.take(at)
+  /** The name of a type as its definition has it. */
+  def shown(name: String): String = clean(name.drop(name.lastIndexOf('.') + 1))
 
   /** Removes the numbers from the names in a message. */
   def clean(message: String): String = if message.indexOf(mark) < 0 then message else message.replaceAll(s"$mark\\d+", "")
@@ -30,12 +30,15 @@ object Lifting:
       (SourceFile(statements ++ lifting.lifted)(using file.span), lifting.found.toList)
 
   private def isType(statement: Statement): Boolean = statement match
-    case _: (Definition.Record | Definition.Class | Definition.Trait | Definition.Enum | Definition.Alias) => true
+    case _: (Definition.Record | Definition.Class | Definition.Trait | Definition.Enum | Definition.Alias | Definition.Object) => true
     case _ => false
 
-  /** Whether a function in this code defines a type. */
+  /** Whether this code defines a type inside something else. */
   private def hasTypes(part: Any): Boolean = part match
     case Expr.Block(statements) if statements.exists(isType) => true
+    case Definition.Object(_, _, _, members) if members.exists(isType) => true
+    case Definition.Class(_, _, _, _, _, members, _) if members.exists(isType) => true
+    case Definition.Companion(members) if members.exists(isType) => true
     case parts: Iterable[?] => parts.exists(hasTypes)
     case part: Product      => part.productIterator.exists(hasTypes)
     case _                  => false
@@ -87,6 +90,25 @@ private final class Lifting:
     given Span = one.span
     def types(some: List[Type]) = some.map(tpe(_, names))
     def inside(members: List[Statement]) = members.map(statement(_, names))
+    /** Moves the types in a body out of it. The rest and the types themselves can leave out the name of the owner. */
+    def withoutTypes(owner: String, members: List[Statement]): (List[Statement], Names) =
+      val types = members.collect { case one: Definition if isType(one) => one }
+      val inner = names ++ types.map(nameOf).map(name => name -> s"$owner.$name")
+      for one <- types do
+        found += LocalType(one.span, namesIn(members, one), Some(shown(owner)))
+        lifted += definition(one, inner)
+      (members.filterNot(isType), inner)
+    /** The same for a type whose companion has types. */
+    def body(owner: String, members: List[Statement]): (List[Statement], Names) =
+      var inner = names
+      val rest = members.map {
+        case companion @ Definition.Companion(members) =>
+          val (rest, visible) = withoutTypes(owner, members)
+          inner = visible
+          Definition.Companion(rest)(using companion.span)
+        case other => other
+      }
+      (rest, inner)
     one match
       case Definition.Value(modifiers, mutable, target, written, value) =>
         Definition.Value(modifiers, mutable, pattern(target, names), written.map(tpe(_, names)), expr(value, names))
@@ -95,15 +117,23 @@ private final class Lifting:
       case Definition.Alias(modifiers, name, typeParams, meaning) =>
         Definition.Alias(modifiers, renamed(name, names), typeParams.map(typeParam(_, names)), tpe(meaning, names))
       case Definition.Record(modifiers, name, typeParams, params, parents, members, annotations) =>
-        Definition.Record(modifiers, renamed(name, names), typeParams.map(typeParam(_, names)), params.map(param(_, names)), types(parents), inside(members), annotations)
+        val (rest, inner) = body(renamed(name, names), members)
+        Definition.Record(modifiers, renamed(name, names), typeParams.map(typeParam(_, inner)), params.map(param(_, inner)), types(parents), rest.map(statement(_, inner)), annotations)
       case Definition.Class(modifiers, name, typeParams, params, parents, members, annotations) =>
-        Definition.Class(modifiers, renamed(name, names), typeParams.map(typeParam(_, names)), params.map(param(_, names)), types(parents), inside(members), annotations)
+        val (some, first) = withoutTypes(renamed(name, names), members)
+        val (rest, second) = body(renamed(name, names), some)
+        val inner = first ++ second
+        Definition.Class(modifiers, renamed(name, names), typeParams.map(typeParam(_, inner)), params.map(param(_, inner)), types(parents), rest.map(statement(_, inner)), annotations)
       case Definition.Trait(modifiers, name, typeParams, parents, members) =>
-        Definition.Trait(modifiers, renamed(name, names), typeParams.map(typeParam(_, names)), types(parents), inside(members))
+        val (rest, inner) = body(renamed(name, names), members)
+        Definition.Trait(modifiers, renamed(name, names), typeParams.map(typeParam(_, inner)), types(parents), rest.map(statement(_, inner)))
       case Definition.Enum(modifiers, name, typeParams, parents, members, annotations) =>
-        Definition.Enum(modifiers, renamed(name, names), typeParams.map(typeParam(_, names)), types(parents), inside(members), annotations)
+        val (rest, inner) = body(renamed(name, names), members)
+        Definition.Enum(modifiers, renamed(name, names), typeParams.map(typeParam(_, inner)), types(parents), rest.map(statement(_, inner)), annotations)
       case Definition.EnumCase(name, params, annotations) => Definition.EnumCase(name, params.map(_.map(param(_, names))), annotations)
-      case Definition.Object(modifiers, name, parents, members) => Definition.Object(modifiers, name, types(parents), inside(members))
+      case Definition.Object(modifiers, name, parents, members) =>
+        val (rest, inner) = withoutTypes(renamed(name, names), members)
+        Definition.Object(modifiers, renamed(name, names), types(parents), rest.map(statement(_, inner)))
       case Definition.Companion(members) => Definition.Companion(inside(members))
       case Definition.Extension(typeParams, target, parents, members) =>
         Definition.Extension(typeParams.map(typeParam(_, names)), param(target, names), types(parents), inside(members))
@@ -144,7 +174,7 @@ private final class Lifting:
       name -> s"$name$mark$count"
     }
     for one <- types do
-      found += LocalType(one.span, namesIn(around, one))
+      found += LocalType(one.span, namesIn(around, one), None)
       lifted += definition(one, inner)
     statements.filterNot(isType).map(statement(_, inner))
 
@@ -154,6 +184,7 @@ private final class Lifting:
     case Definition.Class(_, name, _, _, _, _, _)  => name
     case Definition.Trait(_, name, _, _, _)       => name
     case Definition.Enum(_, name, _, _, _, _)     => name
+    case Definition.Object(_, name, _, _)         => name
     case _                                        => ""
 
   private def matchCase(one: MatchCase, names: Names): MatchCase =
