@@ -49,7 +49,9 @@ jez run fib.jez
 | --- | --- |
 | `jez run fib.jez` | Compiles the program and runs it. What follows the file are [its arguments](/jez/language/functions/#arguments-and-errors-of-a-program). |
 | `jez build fib.jez` | Writes the executable `fib` to the current folder |
+| `jez check fib.jez` | Looks for errors without running the program |
 | `jez tree fib.jez` | Prints the syntax tree |
+| `jez new shop` | Starts a [project](/jez/start/projects/) in the new folder `shop` |
 | `jez help` | Lists the commands |
 
 ## Development and release builds

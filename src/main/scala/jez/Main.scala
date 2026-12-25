@@ -12,13 +12,20 @@ object Main:
 
   private val usage =
     """Usage:
-      |  jez run [--release] file.jez ... compile the program and run it with these arguments
+      |  jez new shop                     start a project in the new folder 'shop'
+      |  jez run [--release] [-- ...]     compile the project and run it with these arguments
+      |  jez build [--release]            write the executable of the project to its folder 'build'
+      |  jez check                        look for errors in all files of the project
+      |
+      |  jez run [--release] file.jez ... compile a program and run it with these arguments
       |  jez build [--release] file.jez   write the executable to the current folder
+      |  jez check file.jez               look for errors in a program
       |  jez tree file.jez                print the syntax tree
       |  jez help                         print this
       |
-      |The program can use the other files in the folder of file.jez, and import
-      |packages from the folders below it.
+      |A project is a folder with the file project.jp. A program outside of one can
+      |use the other files in the folder of file.jez, and import packages from the
+      |folders below it.
       |
       |Without --release, whole numbers that get too big stop the program.
       |With it, they wrap around.""".stripMargin
@@ -32,13 +39,26 @@ object Main:
     sys.exit(status)
 
   private def command(args: List[String]): Int =
-    // What follows the file belongs to the program.
-    val (own, others) = if args.headOption.contains("run") then args.splitAt(args.indexWhere(!_.startsWith("--"), 1) + 1) else (args, Nil)
+    // What follows the file, or a '--', belongs to the program.
+    val (own, others) = args match
+      case "run" :: rest =>
+        rest.indexWhere(arg => arg == "--" || !arg.startsWith("--")) match
+          case -1                       => (args, Nil)
+          case at if rest(at) == "--" => (args.take(at + 1), rest.drop(at + 1))
+          case at                       => (args.take(at + 2), rest.drop(at + 1))
+      case _ => (args, Nil)
     val mode = if own.contains("--release") then BuildMode.Release else BuildMode.Development
     own.filterNot(_ == "--release") match
-      case List("run", file)                                     => withSource(file)(run(file, _, mode, others))
-      case List("build", file)                                   => withSource(file)(build(file, _, mode))
-      case List("tree", file) if mode == BuildMode.Development => withSource(file)(printTree(file, _))
+      case List("new", folder) if mode == BuildMode.Development  => Project.create(Path.of(folder)).fold(failure, _ => 0)
+      case List("run")                                           => withProject((_, source) => run(source, mode, others))
+      case List("build")                                         => withProject(build(_, _, mode))
+      case List("check") if mode == BuildMode.Development       => inProject(check)
+      case List("run", file)                                     => withSource(file)(run(_, mode, others))
+      case List("build", file) =>
+        withSource(file)(build(_, mode, Path.of(Path.of(file).getFileName.toString.stripSuffix(".jez")).toAbsolutePath))
+      case List("check", file) if mode == BuildMode.Development =>
+        withSource(file)(one => finished(safely(Compiler().check(one.name, one.text, one.packages, one.path))))
+      case List("tree", file) if mode == BuildMode.Development => withSource(file)(one => printTree(one.name, one.text))
       case List("help" | "--help" | "-h")                        =>
         println(usage)
         0
@@ -48,31 +68,76 @@ object Main:
     Console.err.println(message)
     1
 
-  private def withSource(file: String)(action: String => Int): Int =
+  /** The main file of a program, with what it can use. */
+  private final case class Source(name: String, text: String, packages: Packages, path: List[String])
+
+  private def withSource(file: String)(action: Source => Int): Int =
     if !file.endsWith(".jez") then failure(s"$file: the name of a source file ends in .jez")
     else
-      val source =
-        try Right(Files.readString(Path.of(file)))
-        catch case e: IOException => Left(s"could not read $file: $e")
-      source.fold(failure, action)
+      val path = Path.of(file)
+      val found =
+        for
+          text <- try Right(Files.readString(path)) catch case e: IOException => Left(s"could not read $file: $e")
+          project <- Project.around(Option(path.toAbsolutePath.getParent).getOrElse(path)).fold(Right(None))(Project.read(_).map(Some(_)))
+        yield
+          val full = path.toAbsolutePath.normalize
+          project match
+            case Some(project) if full.startsWith(project.source) => sourceIn(project, full, text)
+            case Some(project) if full.startsWith(project.test) =>
+              Source(Project.shown(full), text, project.packages(withTests = true), Project.packageOf(project.test, full))
+            case _ => Source(file, text, Packages.around(path), Nil)
+      found.fold(failure, action)
 
-  private def run(file: String, source: String, mode: BuildMode, arguments: List[String]): Int =
+  private def sourceIn(project: Project, file: Path, text: String): Source =
+    Source(Project.shown(file), text, project.packages(), Project.packageOf(project.source, file))
+
+  private def inProject(action: Project => Int): Int =
+    Project.around(Path.of("")) match
+      case None         => failure(s"there is no ${Project.fileName} here or in a folder above. Start a project with 'jez new shop', or name a file")
+      case Some(folder) => Project.read(folder).fold(failure, action)
+
+  /** Reads the main file of the project. */
+  private def withProject(action: (Project, Source) => Int): Int = inProject { project =>
+    project.main match
+      case None => failure(s"the project '${project.name}' has no program. Add 'main = src/main.jez' to ${Project.fileName}")
+      case Some(file) =>
+        try action(project, sourceIn(project, file, Files.readString(file)))
+        catch case e: IOException => failure(s"could not read ${Project.shown(file)}: $e")
+  }
+
+  private def run(source: Source, mode: BuildMode, arguments: List[String]): Int =
     val executable = Files.createTempFile("jez-run", "")
     executable.toFile.deleteOnExit() // also after Ctrl-C
     try
-      compile(file, source, mode, executable) match
+      compile(source, mode, executable) match
         case Left(errors) => failure(errors)
         case Right(())    => ProcessBuilder((executable.toString :: arguments)*).inheritIO().start().waitFor()
     finally Files.deleteIfExists(executable): Unit
 
-  private def build(file: String, source: String, mode: BuildMode): Int =
-    val executable = Path.of(Path.of(file).getFileName.toString.stripSuffix(".jez")).toAbsolutePath
-    compile(file, source, mode, executable) match
-      case Left(errors) => failure(errors)
-      case Right(())    => 0
+  private def build(source: Source, mode: BuildMode, executable: Path): Int = finished(compile(source, mode, executable))
 
-  private def compile(file: String, source: String, mode: BuildMode, executable: Path): Either[String, Unit] =
-    try Compiler().compile(file, source, mode, executable, Packages.around(Path.of(file)))
+  private def build(project: Project, source: Source, mode: BuildMode): Int =
+    Files.createDirectories(project.executable.getParent)
+    build(source, mode, project.executable)
+
+  /** Checks all files, and then the program for what only shows when everything is known. */
+  private def check(project: Project): Int =
+    val packages = project.packages(withTests = true)
+    val files = Project.files(project.source) ++ Project.files(project.test)
+    if files.isEmpty then failure(s"the project '${project.name}' has no files in '${Project.shown(project.source)}'")
+    else
+      val ofProgram = project.main.filter(Files.isRegularFile(_)).map(file => sourceIn(project, file, Files.readString(file)))
+      finished(safely(Compiler().checkFiles(packages, files.map(_._2).distinct).flatMap { _ =>
+        ofProgram.fold(Right(()))(one => Compiler().check(one.name, one.text, one.packages, one.path))
+      }))
+
+  private def finished(result: Either[String, Unit]): Int = result.fold(failure, _ => 0)
+
+  private def compile(source: Source, mode: BuildMode, executable: Path): Either[String, Unit] =
+    safely(Compiler().compile(source.name, source.text, mode, executable, source.packages, source.path))
+
+  private def safely(action: => Either[String, Unit]): Either[String, Unit] =
+    try action
     catch case e: FileSystemException => Left(s"could not read ${e.getFile}: $e")
 
   private def printTree(file: String, source: String): Int =

@@ -45,7 +45,7 @@ fn discountForLargeOrders(): Unit = {
 
 | Stage | What |
 | --- | --- |
-| 1 | `project.jp`, and `jez new`, `run`, `build` and `check` without a file. A single file keeps working as today. |
+| 1, done | `project.jp`, and `jez new`, `run`, `build` and `check` without a file. A single file keeps working as today. |
 | 2 | `@test`, `check`, `given`/`when`/`then`, `jez test` |
 | 3 | Dependencies from folders and Git, `project.lock`, `jez add`, `remove`, `update` |
 | 4 | The index, with its layout, checks and `jez add money` |
@@ -57,6 +57,9 @@ fn discountForLargeOrders(): Unit = {
 - The commands look for `project.jp` in the current folder and those above it.
 - The compiler reads the file itself, in Scala, with the part of HOCON that a project needs: objects, lists, strings, comments and references inside the file. No includes and no environment, so a build doesn't depend on the computer.
 - An unknown key is an error with its place.
+- `jez run` takes the arguments of the program after a `--`, because a name could be that of a file. `jez run file.jez` in a project uses its packages.
+- `jez build` writes to `build/name`, and `jez check` also looks at files that the program doesn't use.
+- The files in the test folder belong to the packages of the same names, so they can use what is private there. They are left out of `run` and `build`.
 
 **Packages**
 

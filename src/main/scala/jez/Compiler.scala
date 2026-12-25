@@ -5,6 +5,7 @@ import java.nio.file.Path
 import jez.core.{Cancelling, Checker, Counting, Exits, Inlining, Loops, Program}
 import jez.llvm.{Clang, Emitter, MathCode, Threads, ZoneCode}
 import jez.lower.{BuildMode, Lowering}
+import jez.syntax.SourceError
 import jez.typed.Typer
 
 /** The path from source text to a native executable. With `checkMemory`, the
@@ -12,12 +13,26 @@ import jez.typed.Typer
   */
 final class Compiler(clang: Clang = Clang(), checkMemory: Boolean = false, options: List[String] = Nil, threads: Threads = Threads.default):
 
-  /** Compiles a source file, and what it uses from `packages`. `file` is its name in messages. Returns the errors as text if there are any. */
-  def compile(file: String, source: String, mode: BuildMode, executable: Path, packages: Packages = Packages.none): Either[String, Unit] =
-    val loaded = Loader.load(file, source, packages)
+  /** Compiles a source file, and what it uses from `packages`. `file` is its name in messages, and `path` its package. Returns the errors as text if there are any. */
+  def compile(file: String, source: String, mode: BuildMode, executable: Path, packages: Packages = Packages.none, path: List[String] = Nil): Either[String, Unit] =
+    lowered(file, source, mode, packages, path).flatMap(compile(_, executable))
+
+  /** Finds the errors of a program without making an executable. */
+  def check(file: String, source: String, packages: Packages, path: List[String]): Either[String, Unit] =
+    lowered(file, source, BuildMode.Development, packages, path).map(_ => ())
+
+  /** Finds the errors in all files of these packages. */
+  def checkFiles(packages: Packages, paths: List[List[String]]): Either[String, Unit] =
+    val loaded = Loader.loadAll(packages, paths)
+    loaded.files.flatMap(Typer.checkFiles).left.map(shown(_, loaded))
+
+  private def shown(errors: List[SourceError], loaded: Loaded): String = errors.map(loaded.sources.render).mkString("\n\n")
+
+  private def lowered(file: String, source: String, mode: BuildMode, packages: Packages, path: List[String]): Either[String, Program] =
+    val loaded = Loader.load(file, source, packages, path)
     loaded.files.flatMap(Typer.checkAll) match
-      case Left(errors)   => Left(errors.map(loaded.sources.render).mkString("\n\n"))
-      case Right(program) => Lowering.lower(program, mode, loaded.sources).flatMap(compile(_, executable))
+      case Left(errors)   => Left(shown(errors, loaded))
+      case Right(program) => Lowering.lower(program, mode, loaded.sources)
 
   /** Compiles the internal tree. */
   def compile(program: Program, executable: Path): Either[String, Unit] =

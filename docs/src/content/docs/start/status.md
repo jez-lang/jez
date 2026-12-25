@@ -15,6 +15,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Loops](/jez/language/loops/) | `for`, `while`, ranges, `yield` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, loops over them, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports of definitions, whole packages and what is in types | |
+| [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build` and `check` | Dependencies, tests |
 | [Memory](/jez/language/memory/) | Reference counting, changes in place, `weak` fields | |
 | [Arrays](/jez/library/arrays/) | All of it | |
 | [Exact numbers](/jez/library/decimal/) | `Decimal` with 38 digits, `Rounding`, in JSON, YAML, HOCON, CSV and Datasets | |

@@ -22,14 +22,21 @@ object Packages:
 
   /** The folder of the main file, and those below it. */
   def around(main: Path): Packages = path =>
-    val root = Option(main.getParent).getOrElse(Path.of(""))
+    filesIn(Option(main.getParent).getOrElse(Path.of("")), path).filter(!Files.isSameFile(_, main)).map(file => file.toString -> read(file))
+
+  /** Several folders, whose files belong together if they have the same path. */
+  def in(roots: List[Path]): Packages = path =>
+    roots.flatMap(filesIn(_, path)).map(file => Project.shown(file) -> read(file))
+
+  private def filesIn(root: Path, path: List[String]): List[Path] =
     val folder = path.foldLeft(root)(_.resolve(_))
     if !Files.isDirectory(folder) then Nil
     else
       val found = Using.resource(Files.list(folder))(_.iterator.asScala.toList)
-      found.filter(file => file.toString.endsWith(".jez") && Files.isRegularFile(file) && !Files.isSameFile(file, main)).sorted
-        // What isn't valid UTF-8 becomes a character that the lexer rejects, so such a file only matters if it is needed.
-        .map(file => file.toString -> String(Files.readAllBytes(file), UTF_8))
+      found.filter(file => file.toString.endsWith(".jez") && Files.isRegularFile(file)).sorted
+
+  /** What isn't valid UTF-8 becomes a character that the lexer rejects, so such a file only matters if it is needed. */
+  def read(file: Path): String = String(Files.readAllBytes(file), UTF_8)
 
 /** The files of a program. The main one comes first. */
 final case class Loaded(sources: Sources, files: Either[List[SourceError], List[ProgramFile]])
@@ -39,7 +46,11 @@ final case class Loaded(sources: Sources, files: Either[List[SourceError], List[
   * programs that have nothing to do with each other.
   */
 object Loader:
-  def load(name: String, text: String, packages: Packages): Loaded = Loader(packages).load(name, text)
+  /** `path` is the package of the main file. */
+  def load(name: String, text: String, packages: Packages, path: List[String] = Nil): Loaded = Loader(packages).load(name, text, path)
+
+  /** Loads all files of these packages, whether something needs them or not. */
+  def loadAll(packages: Packages, paths: List[List[String]]): Loaded = Loader(packages).loadAll(paths)
 
   /** Every name in a file, whatever it stands for. */
   private def mentions(file: SourceFile): Set[String] =
@@ -84,11 +95,17 @@ private final class Loader(packages: Packages):
   private def filesIn(path: List[String]): List[File] =
     opened.getOrElseUpdate(path, packages.files(path).map(open(_, _, path)))
 
-  private def load(name: String, text: String): Loaded =
-    val main = open(name, text, Nil)
-    opened(Nil) = main :: packages.files(Nil).map(open(_, _, Nil))
-    val needed = mutable.LinkedHashSet(main)
-    val waiting = mutable.Queue(main)
+  private def load(name: String, text: String, path: List[String]): Loaded =
+    val main = open(name, text, path)
+    opened(path) = main :: packages.files(path).filter(_._1 != name).map(open(_, _, path))
+    loaded(List(main))
+
+  private def loadAll(paths: List[List[String]]): Loaded = loaded(paths.flatMap(filesIn))
+
+  /** Loads what these files need, and the files themselves. */
+  private def loaded(start: List[File]): Loaded =
+    val needed = mutable.LinkedHashSet.from(start)
+    val waiting = mutable.Queue.from(start)
     val result = ListBuffer.empty[ProgramFile]
     while waiting.nonEmpty do
       val file = waiting.dequeue()

@@ -22,7 +22,7 @@ export default defineConfig({
       sidebar: [
         {
           label: 'Start here',
-          items: ['index', 'start/first-program', 'start/status'],
+          items: ['index', 'start/first-program', 'start/projects', 'start/status'],
         },
         {
           label: 'Language',
