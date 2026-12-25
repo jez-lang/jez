@@ -219,7 +219,7 @@ HTTP only needs stages 1 to 3, and gains from 6. It could start after stage 3 if
 ## Built in stage 1
 
 - `Bytes` is only another name for `Vector[Byte]`. It needs no import. `toText`, `toHex`, `toBase64`, `Bytes.fromHex` and `Bytes.fromBase64` belong to it, and `File` has `readBytes` and `writeBytes`.
-- `Byte` and `Short` are signed, and calculations with them give an `Int`. `toUnsigned` and `lowByte` go between 0 to 255 and a `Byte`.
+- `Byte` and `Short` only store numbers, and calculations with them give an `Int`. `Byte` was signed at first and goes from 0 to 255 since stage 4 of [foundations](foundations.md).
 - A path in `copy` goes only through records, not through optional fields.
 - `@name`, `@names`, `@alias` and `@skip` already work for the columns of `Dataset.readCsv`. `@tag` and the names of enum cases are read and checked, and stored as `DataType.tag` and `DataCase.naming` for stage 2.
 - `@names` before an enum also renames the fields of its cases.

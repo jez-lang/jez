@@ -2593,9 +2593,6 @@ record _Character(_character: Char) {
 }
 
 record _Whole(_number: Int) {
-  // The lowest 8 bits, so 255 becomes -1.
-  fn lowByte: Byte = _number.toByte
-
   fn toChar: Char = {
     if (_number < 0 || _number > 0x10FFFF || _number >= 0xD800 && _number < 0xE000) _stop("there is no character with the number $_number")
     _toChar(_number)

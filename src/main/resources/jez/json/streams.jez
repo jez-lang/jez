@@ -246,7 +246,7 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
       at = _json_space_end(bytes, at)
       if (at < bytes.size || isLast) goesOn = false else load()
     }
-    if (at < bytes.size) _get(bytes, at).toInt & 255 else -1
+    if (at < bytes.size) _get(bytes, at).toInt else -1
   }
 
   private fn endOfValue(): Int = {
@@ -338,7 +338,7 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
       else if (_get(known, 1) != 0L || _get(known, 2) != 0L) failHere("the text ends in the middle of a value")
       else if (last != (if (first == 123) 125 else if (first == 91) 93 else 34)) {
         at -= 1
-        failHere("expected '${if (first == 123) "}" else "]"}', found ${shown(last & 255)}")
+        failHere("expected '${if (first == 123) "}" else "]"}', found ${shown(last)}")
       }
       else afterValue()
     }

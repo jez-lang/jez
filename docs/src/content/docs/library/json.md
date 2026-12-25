@@ -423,7 +423,7 @@ fn main(): Unit = print(Json.schemaOf[Item])
 ```
 
 ```text title="Output"
-{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string"},"size":{"$ref":"#/$defs/Size"},"note":{"type":["string","null"]},"count":{"type":"integer","minimum":-128,"maximum":127}},"required":["name","size"],"$defs":{"Size":{"enum":["Small","Large"]}}}
+{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string"},"size":{"$ref":"#/$defs/Size"},"note":{"type":["string","null"]},"count":{"type":"integer","minimum":0,"maximum":255}},"required":["name","size"],"$defs":{"Size":{"enum":["Small","Large"]}}}
 ```
 
 - `format` is only checked with `JsonSchema.parse(text, formats = true)`. That covers `date`, `time`, `date-time`, `duration`, `email`, `hostname`, `ipv4`, `ipv6`, `uri`, `iri`, both `-reference` forms, `uri-template`, `uuid`, `json-pointer`, `relative-json-pointer` and `regex`. `idn-hostname` is never checked, nor is what is encoded in a name with `xn--`.

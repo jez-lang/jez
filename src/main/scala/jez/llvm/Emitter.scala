@@ -776,9 +776,7 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       startBlock(s"go$id")
       register(leftValue.tpe, s"extractvalue {$tpe, i1} %pair$id, 0")
 
-    case Expr.Convert(value, to) =>
-      val from = expr(value, locals)
-      convert(from, to)
+    case Expr.Convert(value, to, isUnsigned) => convert(expr(value, locals), to, isUnsigned)
 
     // Only several threads could mix their lines.
     case Expr.Call("jez_begin_line" | "jez_end_line", _) if threads.isOne => unit
@@ -1410,14 +1408,14 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       case BinaryOp.DecimalGreater        => result("fcmp ogt")
       case BinaryOp.DecimalGreaterOrEqual => result("fcmp oge")
 
-  private def convert(from: Value, to: Type): Value =
+  private def convert(from: Value, to: Type, isUnsigned: Boolean = false): Value =
     def by(instruction: String): Value = register(to, s"$instruction ${from.typed} to ${typeName(to)}")
     (from.tpe, to) match
       case (same, _) if same == to          => from
-      case (whole, _) if whole.isWhole && to.isWhole => by(if layouts.sizeOf(whole)._1 < layouts.sizeOf(to)._1 then "sext" else "trunc")
+      case (whole, _) if whole.isWhole && to.isWhole => by(if layouts.sizeOf(whole)._1 < layouts.sizeOf(to)._1 then (if isUnsigned then "zext" else "sext") else "trunc")
       case (Type.Float32, Type.Float64)     => by("fpext")
       case (Type.Float64, Type.Float32)     => by("fptrunc")
-      case (whole, _) if whole.isWhole      => by("sitofp")
+      case (whole, _) if whole.isWhole      => by(if isUnsigned then "uitofp" else "sitofp")
       case (decimal, _) =>
         val source = if decimal == Type.Float32 then "f32" else "f64"
         register(to, s"call ${typeName(to)} @llvm.fptosi.sat.${typeName(to)}.$source(${from.typed})")

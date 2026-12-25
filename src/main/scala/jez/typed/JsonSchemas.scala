@@ -27,10 +27,8 @@ private[jez] object JsonSchemas:
       case Type.String  => """{"type":"string"}"""
       case Type.Char    => """{"type":"string","minLength":1,"maxLength":1}"""
       case Type.Bool => """{"type":"boolean"}"""
-      case whole @ (Type.Byte | Type.Short | Type.Int) =>
-        val limit = 1L << (whole.bits - 1)
-        s"""{"type":"integer","minimum":${-limit},"maximum":${limit - 1}}"""
       case Type.Long                               => """{"type":"integer"}"""
+      case whole: Type.Whole                       => s"""{"type":"integer","minimum":${whole.lowest},"maximum":${whole.highest}}"""
       case Type.Double | Type.Float | Type.exact   => """{"type":"number"}"""
       case Type.Data(DataType.Option, List(inner)) => orNull(schema(inner))
       case tpe if tpe == Type.bytes                => """{"type":"string","contentEncoding":"base64"}"""

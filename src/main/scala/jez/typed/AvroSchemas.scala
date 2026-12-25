@@ -36,8 +36,7 @@ private[jez] object AvroSchemas:
     def schema(tpe: Type, digits: Digits): String = tpe.known match
       case Type.String | Type.Char               => "\"string\""
       case Type.Bool                          => "\"boolean\""
-      case Type.Byte | Type.Short | Type.Int     => "\"int\""
-      case Type.Long                             => "\"long\""
+      case whole: Type.Whole                     => if whole.calculatesAs == Type.Int then "\"int\"" else "\"long\""
       case Type.Float                            => "\"float\""
       case Type.Double                           => "\"double\""
       case tpe if tpe == Type.bytes              => "\"bytes\""
@@ -97,7 +96,7 @@ private[jez] object AvroSchemas:
 
   /** A default value that a schema can have too. Others only exist in the program. */
   private def literal(value: Expr): Option[String] = value match
-    case Expr.WholeNumber(number, tpe) if tpe.known.isWhole || tpe.known.isSmall => Some(number.toString)
+    case Expr.WholeNumber(number, tpe) if tpe.known.isWhole || tpe.known.onlyStores => Some(number.toString)
     case Expr.DecimalNumber(number, _) if !number.isNaN && !number.isInfinite     => Some(number.toString)
     case Expr.Bool(value)                                                        => Some(value.toString)
     case Expr.Text(text)                                                         => Some(quoted(text))

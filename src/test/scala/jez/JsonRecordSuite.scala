@@ -67,7 +67,7 @@ class JsonRecordSuite extends ProgramChecks:
       |record Box[T](value: T)
       |fn round[T](text: Result[T, JsonError]): String = text match { case Ok(v) => "ok $v"  case Err(e) => e.message }
       |fn main(): Unit = {
-      |  vl all = All(-1, 300, 5, 9223372036854775807L, 0.1, 1e300, true, 'ż', "x\ny",
+      |  vl all = All(255, 300, 5, 9223372036854775807L, 0.1, 1e300, true, 'ż', "x\ny",
       |    Array(1, 2), MtVector(1), MtList(2), Set(3), MtSet(4), SortedSet(6, 5), MtMap(1 -> "a"), SortedMap('b' -> 1, 'a' -> 2),
       |    OrderedMap.from(Vector(Level.High -> 1, Level.Low -> 2)), OrderedSet.from(Vector("b", "a")), Date(2026, 1, 2), Time(1, 2, 3), 90.minutes, 3.days, Instant.parse("2026-01-01T00:00:00Z").getOrElse(Instant.now()),
       |    Zoned.parse("2026-01-01T00:00+01:00[Europe/Warsaw]").getOrElse(Zoned.now()), Bytes(1, 2, 3), Json.List(Vector(Json.Null, Json.Bool(true))), (1, "b", None),
@@ -89,7 +89,7 @@ class JsonRecordSuite extends ProgramChecks:
       |  print(Json.read[Box[Int]]("{\"value\":1,\"other\":[1,{}]}"))
       |  print(Json.read[Box[Int]]("{\"value\":1,\"other\":[1,{}]}", strict = true).mapErr(_.message))
       |  print(Json.read[Box[Int]]("{\"value\":1,\"value\":2}").mapErr(_.message))
-      |  print(Json.read[Box[Byte]]("{\"value\":200}").mapErr(_.message))
+      |  print(Json.read[Box[SByte]]("{\"value\":200}").mapErr(_.message))
       |  print(Json.read[Box[Date]]("{\"value\":\"2026-02-30\"}").mapErr(_.message))
       |  print(Json.read[Box[(Int, Int)]]("{\"value\":[1]}").mapErr(_.message))
       |  print(Json.read[Box[(Int, Int)]]("{\"value\":[1,2,3]}").mapErr(_.message))
@@ -108,7 +108,7 @@ class JsonRecordSuite extends ProgramChecks:
       |  print(Json.parse("[1,{\"a\":\"b\"}]"))
       |}""".stripMargin
   )(
-    "{\"a\":-1,\"b\":300,\"c\":5,\"d\":9223372036854775807,\"e\":0.1,\"f\":1.0E300,\"g\":true,\"h\":\"ż\",\"i\":\"x\\ny\",\"j\":[1,2],\"k\":[1],\"l\":[2],\"m\":[3],\"n\":[4],\"o\":[5,6],\"p\":{\"1\":\"a\"},\"q\":{\"a\":2,\"b\":1},\"r\":{\"High\":1,\"Low\":2},\"s\":[\"b\",\"a\"],\"t\":\"2026-01-02\",\"u\":\"01:02:03\",\"v\":\"PT1H30M\",\"w\":\"P3D\",\"x\":\"2026-01-01T00:00:00Z\",\"y\":\"2026-01-01T00:00+01:00[Europe/Warsaw]\",\"z\":\"AQID\",\"aa\":[null,true],\"ab\":[1,\"b\",null],\"ac\":{\"2026-01-01\":[\"Low\"]},\"ad\":null,\"ae\":[1,2]}",
+    "{\"a\":255,\"b\":300,\"c\":5,\"d\":9223372036854775807,\"e\":0.1,\"f\":1.0E300,\"g\":true,\"h\":\"ż\",\"i\":\"x\\ny\",\"j\":[1,2],\"k\":[1],\"l\":[2],\"m\":[3],\"n\":[4],\"o\":[5,6],\"p\":{\"1\":\"a\"},\"q\":{\"a\":2,\"b\":1},\"r\":{\"High\":1,\"Low\":2},\"s\":[\"b\",\"a\"],\"t\":\"2026-01-02\",\"u\":\"01:02:03\",\"v\":\"PT1H30M\",\"w\":\"P3D\",\"x\":\"2026-01-01T00:00:00Z\",\"y\":\"2026-01-01T00:00+01:00[Europe/Warsaw]\",\"z\":\"AQID\",\"aa\":[null,true],\"ab\":[1,\"b\",null],\"ac\":{\"2026-01-01\":[\"Low\"]},\"ad\":null,\"ae\":[1,2]}",
     "true",
     "{\"value\":3}",
     "Ok(Box(None))",
@@ -117,7 +117,7 @@ class JsonRecordSuite extends ProgramChecks:
     "Err(a: the key 'a' is there twice (line 1, column 8))",
     "Ok(Map(a -> 2))",
     "Err(x: expected a whole number of 32 bits as the key, found \"x\" (line 1, column 2))",
-    "Err([\"300\"]: expected a whole number of 8 bits as the key, found \"300\" (line 1, column 2))",
+    "Err([\"300\"]: expected a whole number of 8 bits without a sign as the key, found \"300\" (line 1, column 2))",
     "Ok(Box(1))",
     "Err(other: the key 'other' isn't expected here (line 1, column 12))",
     "Err(value: the key 'value' is there twice (line 1, column 12))",
@@ -251,7 +251,7 @@ class JsonRecordSuite extends ProgramChecks:
       |  else if (r.bool()) Shape.Circle(r.normal() * r.pick(Vector(1e-200, 1.0, 1e25)))
       |  else Shape.Empty
       |fn item(r: Random, depth: Int): Item = Item(
-      |  r.long(), r.int(-128 to 127).toByte, r.normal().toFloat, if (r.bool()) Some(text(r)) else None, r.pick(Vector('a', '"', '🐢')), shape(r, 3),
+      |  r.long(), r.int(0 to 255).toByte, r.normal().toFloat, if (r.bool()) Some(text(r)) else None, r.pick(Vector('a', '"', '🐢')), shape(r, 3),
       |  r.pick(Vector(Color.Red, Color.Green)), (0 until r.int(0 until 5)).toVector.map(_ => (r.int(-1000 to 1000), r.double())).toMap,
       |  Date(r.int(1 to 9999), r.int(1 to 12), r.int(1 to 28)), (0 until r.int(0 until 3)).toVector.map(i => (i, if (r.bool()) Some(r.bool()) else None)),
       |  if (depth == 0) Vector() else (0 until r.int(0 until 3)).toVector.map(_ => item(r, depth - 1))

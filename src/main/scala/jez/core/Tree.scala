@@ -135,9 +135,10 @@ enum Expr:
   /** Turns one number type into another. Whole numbers are cut to their lowest
     * bits. Decimal numbers lose their fraction when they become whole numbers,
     * and go to the closest whole number if they are out of range, or to 0 if
-    * they are not a number.
+    * they are not a number. With `isUnsigned`, all bits of a whole number count
+    * for its value, so that it is never below 0.
     */
-  case Convert(value: Expr, to: Type)
+  case Convert(value: Expr, to: Type, isUnsigned: Boolean = false)
 
   /** Evaluates `args` from first to last. */
   case Call(function: String, args: List[Expr])
@@ -298,7 +299,7 @@ enum Expr:
     case While(condition, body)               => While(change(condition), change(body))
     case Binary(op, left, right)              => Binary(op, change(left), change(right))
     case Checked(op, left, right, message)    => Checked(op, change(left), change(right), message)
-    case Convert(value, to)                   => Convert(change(value), to)
+    case Convert(value, to, isUnsigned)       => Convert(change(value), to, isUnsigned)
     case Call(name, args)                     => Call(name, args.map(change))
     case Make(name, caseIndex, fields)        => Make(name, caseIndex, fields.map(change))
     case Field(place, caseIndex, index)       => Field(change(place), caseIndex, index)

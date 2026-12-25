@@ -83,9 +83,15 @@ fn _readBool(reader: Array[Byte]): Bool+ = {
   if (_json_failed(reader)) None else Some(value)
 }
 
+// The bits are below 0 for a type without a sign.
 fn _readByte(reader: Array[Byte]): Byte+ = {
-  vl value = _json_whole(reader, 8)
+  vl value = _json_whole(reader, -8)
   if (_json_failed(reader)) None else Some(value.toByte)
+}
+
+fn _readSByte(reader: Array[Byte]): SByte+ = {
+  vl value = _json_whole(reader, 8)
+  if (_json_failed(reader)) None else Some(value.toSByte)
 }
 
 fn _readShort(reader: Array[Byte]): Short+ = {
@@ -93,9 +99,19 @@ fn _readShort(reader: Array[Byte]): Short+ = {
   if (_json_failed(reader)) None else Some(value.toShort)
 }
 
+fn _readUShort(reader: Array[Byte]): UShort+ = {
+  vl value = _json_whole(reader, -16)
+  if (_json_failed(reader)) None else Some(value.toUShort)
+}
+
 fn _readInt(reader: Array[Byte]): Int+ = {
   vl value = _json_whole(reader, 32)
   if (_json_failed(reader)) None else Some(value.toInt)
+}
+
+fn _readUInt(reader: Array[Byte]): UInt+ = {
+  vl value = _json_whole(reader, -32)
+  if (_json_failed(reader)) None else Some(value.toUInt)
 }
 
 fn _readLong(reader: Array[Byte]): Long+ = {
@@ -154,7 +170,7 @@ fn _readKeyWhole(reader: Array[Byte], bits: Int): Long+ = {
   if (_json_failed(reader)) None
   else if (_text_is_whole(text, bits)) Some(_text_to_whole(text))
   else {
-    _json_fail(reader, "expected a whole number of $bits bits as the key, found \"$text\"")
+    _json_fail(reader, "expected a whole number of ${if (bits < 0) "${-bits} bits without a sign" else "$bits bits"} as the key, found \"$text\"")
     None
   }
 }

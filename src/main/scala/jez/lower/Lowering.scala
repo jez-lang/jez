@@ -368,10 +368,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private def actual(tpe: Type): Type = tpe.replace(typeParams)
 
   private def coreType(tpe: Type): core.Type = actual(tpe) match
-    case Type.Byte                        => core.Type.Int8
-    case Type.Short                       => core.Type.Int16
-    case Type.Int                         => core.Type.Int32
-    case Type.Long                        => core.Type.Int64
+    case whole: Type.Whole => whole.bits match
+      case 8  => core.Type.Int8
+      case 16 => core.Type.Int16
+      case 32 => core.Type.Int32
+      case _  => core.Type.Int64
     case Type.Float                       => core.Type.Float32
     case Type.Double                      => core.Type.Float64
     case Type.Bool                     => core.Type.Bool
@@ -754,7 +755,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private def whole(value: Long, tpe: Type): Core =
     tpe.known match
       case Type.Int                 => Core.Int32Const(value.toInt)
-      case small if small.isSmall => Core.Convert(Core.Int32Const(value.toInt), coreType(small))
+      case small if small.onlyStores => Core.Convert(Core.Int32Const(value.toInt), coreType(small))
       case _                        => Core.IntConst(value)
 
   /** Evaluates `value` once and gives `body` a way to read it several times. */
@@ -895,7 +896,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Core.Local(_) | Core.Global(_, _) | Core.Int32Const(_) | Core.IntConst(_) => true
     case Core.Binary(_, left, right)                          => changesNothing(left) && changesNothing(right)
     case Core.Checked(_, left, right, _)                      => changesNothing(left) && changesNothing(right)
-    case Core.Convert(value, _)                               => changesNothing(value)
+    case Core.Convert(value, _, _)                            => changesNothing(value)
     case Core.Field(place, _, _)                              => changesNothing(place)
     case Core.Load(place, _, _)                               => changesNothing(place)
     case Core.Length(place)                                   => changesNothing(place)
@@ -1789,9 +1790,16 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val ofOwner = if found.owner.definition.isTrait then data :: found.owner.args else found.owner.args
     Core.Call(request(found.signature, ofOwner), args.toList)
 
+  /** Turns a number into another type. The sign that its own type has decides about its new bits. */
+  private def converted(value: Core, from: Type, to: core.Type): Core = Core.Convert(value, to, from.isUnsigned)
+
+  /** The value in the type that calculations use, unless it has a sign, so that its bits already say everything. */
+  private def withSign(tpe: Type, value: Core): Core = if tpe.isUnsigned then converted(value, tpe, coreType(tpe.calculated)) else value
+
   /** Compares two values whose type has an order. */
   private def compare(op: CompareOp, tpe: Type, left: Core, right: Core): Core = tpe match
-    case basic if basic.isWhole || basic.isSmall || basic == Type.Char => Core.Binary(wholeOp(op), left, right)
+    case Type.Char      => Core.Binary(wholeOp(op), left, right)
+    case _: Type.Whole => Core.Binary(wholeOp(op), withSign(tpe, left), withSign(tpe, right))
     case basic if basic.isNumber                     => Core.Binary(decimalOp(op), left, right)
     case _                                           => Core.Binary(wholeOp(op), order(tpe, left, right), Core.Int32Const(0))
 
@@ -1821,7 +1829,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         }
         Core.If(Core.Binary(BinaryOp.DecimalEqual, value, value), ofNumber, Core.IntConst(Long.MaxValue))
       }
-    case _ => Core.Convert(value, core.Type.Int64)
+    case _ => converted(value, tpe, core.Type.Int64)
 
   /** A number below 0, 0 or a number above 0. The operands can be read several times. */
   private def order(tpe: Type, left: Core, right: Core): Core = tpe match
@@ -1851,10 +1859,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       val product = Core.Binary(BinaryOp.WrappingMul, number, Core.IntConst(0x9e3779b97f4a7c15L))
       Core.Convert(Core.Binary(BinaryOp.UnsignedShiftRight, product, Core.IntConst(32)), core.Type.Int32)
     tpe match
-      case Type.Byte | Type.Short | Type.Int | Type.Char => mixed(Core.Convert(value, core.Type.Int64))
       case Type.Long =>
         // The product alone would leave out what only differs in the first bits.
         once(value)(value => mixed(Core.Binary(BinaryOp.Xor, value, Core.Binary(BinaryOp.UnsignedShiftRight, value, Core.IntConst(32)))))
+      case _: Type.Whole | Type.Char => mixed(converted(value, tpe, core.Type.Int64))
       case Type.Bool         => Core.If(value, constant(1), constant(0))
       case Type.Unit            => Core.Then(value, constant(0))
       case Type.String          => Core.Call(Runtime.hashText, List(value))
@@ -1968,7 +1976,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case data: Type.Data => Core.Call(writer(data), List(value))
     case _: Type.Function => throw Unsupported(s"'$current' prints a function, which is not possible")
     case Type.Unit       => Core.Then(value, Core.WriteText("()"))
-    case _               => Core.Write(value)
+    case _               => Core.Write(withSign(tpe, value))
 
   private def writer(data: Type.Data): String =
     val name = s"${keyOf(data)} (write)"
@@ -2066,28 +2074,29 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val from = actual(convert.value.tpe)
     val to = actual(convert.tpe)
     val value = expr(convert.value)
-    // As in Scala, a decimal number becomes an Int on the way to a smaller type.
-    def converting(value: Core) = Core.Convert(if from.isDecimal && to.isSmall then Core.Convert(value, core.Type.Int32) else value, coreType(to))
-    val converted = converting(value)
-    def isWhole(tpe: Type) = tpe.isWhole || tpe.isSmall || tpe == Type.Char
-    val alwaysFits = !isWhole(to) || isWhole(from) && from.bits <= to.bits
-    if mode == BuildMode.Release || isInLibrary || alwaysFits then converted
-    else
-      once(value) { v =>
-        val fails =
-          if isWhole(from) then Core.Binary(BinaryOp.NotEqual, Core.Convert(converting(v), coreType(from)), v)
-          else
-            // The fraction is dropped, so -2147483648.5 still fits in Int. For Long,
-            // no Double lies between the smallest Long and the one below it.
-            val wide = Core.Convert(v, core.Type.Float64)
-            val limit = math.pow(2, to.bits - 1)
-            val aboveLowest =
-              if to != Type.Long then Core.Binary(BinaryOp.DecimalGreater, wide, Core.Float64Const(-limit - 1))
-              else Core.Binary(BinaryOp.DecimalGreaterOrEqual, wide, Core.Float64Const(Long.MinValue.toDouble))
-            val fits = Core.If(aboveLowest, Core.Binary(BinaryOp.DecimalLess, wide, Core.Float64Const(limit)), Core.BoolConst(false))
-            Core.If(fits, Core.BoolConst(false), Core.BoolConst(true)) // also stops for NaN
-        stopIf(fails, tooBig(to), convert.span)(converting(v))
-      }
+    // As in Scala, a decimal number becomes an Int on the way to a smaller type, or a Long if that calculates as one.
+    def converting(value: Core) =
+      if from.isDecimal && to.onlyStores then Core.Convert(Core.Convert(value, coreType(to.calculated)), coreType(to)) else converted(value, from, coreType(to))
+    def stopping(whole: Type.Whole)(fails: Core => Core): Core =
+      if mode == BuildMode.Release || isInLibrary then converting(value)
+      else once(value)(v => stopIf(fails(v), tooBig(whole), convert.span)(converting(v)))
+    (from, to) match
+      case (from: Type.Whole, to: Type.Whole) if from.lowest < to.lowest || from.highest > to.highest =>
+        // A Long holds the numbers of all types, so that nothing gets lost in the comparison.
+        stopping(to)(v => Core.Binary(BinaryOp.NotEqual, converted(converting(v), to, core.Type.Int64), converted(v, from, core.Type.Int64)))
+      case (_, to: Type.Whole) if from.isDecimal =>
+        stopping(to) { v =>
+          // The fraction is dropped, so -2147483648.5 still fits in Int. For Long,
+          // no Double lies between the smallest Long and the one below it.
+          val wide = Core.Convert(v, core.Type.Float64)
+          val lowest = to.lowest.toDouble
+          val aboveLowest =
+            if to != Type.Long then Core.Binary(BinaryOp.DecimalGreater, wide, Core.Float64Const(lowest - 1))
+            else Core.Binary(BinaryOp.DecimalGreaterOrEqual, wide, Core.Float64Const(lowest))
+          val fits = Core.If(aboveLowest, Core.Binary(BinaryOp.DecimalLess, wide, Core.Float64Const((to.highest + 1).toDouble)), Core.BoolConst(false))
+          Core.If(fits, Core.BoolConst(false), Core.BoolConst(true)) // also stops for NaN
+        }
+      case _ => converting(value)
 
   private def plainOp(op: ArithmeticOp): BinaryOp = op match
     case ArithmeticOp.Add                => BinaryOp.WrappingAdd

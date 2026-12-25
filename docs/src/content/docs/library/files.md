@@ -77,7 +77,7 @@ fn main(): Unit = {
 ```
 
 ```text title="Output"
-Ok(Vector(1, 2, -1))
+Ok(Vector(1, 2, 255))
 ```
 
 You don't have to call `close()`. A file is never left open: once `write` gives `Ok`, the system has the text, even if the program stops right after it.

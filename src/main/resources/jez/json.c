@@ -656,7 +656,7 @@ static bool json_size(JsonReader *r, int32_t bits, int64_t *value) {
   int64_t size = 1;
   for (int i = 0; i < (index < 7 ? index : index - 6); i++) size *= index < 7 ? 1000 : 1024;
   r->last = r->at;
-  if (!json_times(start, number_end, size, value) || *value != (int64_t)((uint64_t)*value << (64 - bits)) >> (64 - bits)) {
+  if (!json_times(start, number_end, size, value) || (*value < 0 ? 0 - (uint64_t)*value : (uint64_t)*value) > largest_whole(bits, *value < 0)) {
     r->detail = bits;
     json_problem(r, JSON_BITS, r->at);
     *value = 0;
@@ -750,8 +750,7 @@ static bool json_read_number(JsonReader *r, JsonNumber *number) {
 }
 
 static inline bool json_fits(JsonNumber number, int32_t bits) {
-  uint64_t largest = (UINT64_C(1) << (bits - 1)) - !number.negative;
-  return number.count <= 19 && number.digits <= largest;
+  return number.count <= 19 && number.digits <= largest_whole(bits, number.negative);
 }
 
 static inline int64_t json_signed(JsonNumber number) {
@@ -1226,8 +1225,8 @@ Text *jez_json_reason(Array *reader) {
         put_text("...");
       }
       put_text(" doesn't fit in ");
-      jez_write_int64(r->detail);
-      put_text(" bits");
+      jez_write_int64(r->detail < 0 ? -r->detail : r->detail);
+      put_text(r->detail < 0 ? " bits without a sign" : " bits");
       break;
     case JSON_RANGE:
       put_text(r->detail == 64 ? "the number doesn't fit in a Double" : "the number doesn't fit in a Float");

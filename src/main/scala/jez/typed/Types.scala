@@ -11,17 +11,23 @@ sealed abstract class Type:
     case same: Type.Same => same.resolved
     case other           => other
 
+  /** Whether calculations have whole numbers of this type as their results. */
   final def isWhole: Boolean = known == Type.Int || known == Type.Long
 
-  /** Whether this type only stores whole numbers. Calculations turn them into `Int`. */
-  final def isSmall: Boolean = known == Type.Byte || known == Type.Short
+  /** Whether this type only stores whole numbers, such as `Byte`. Calculations turn them into `Int` or `Long`. */
+  final def onlyStores: Boolean = known match
+    case whole: Type.Whole => whole.calculatesAs != whole
+    case _                 => false
 
-  /** The size of a type of whole numbers. */
-  final def bits: Int = known match
-    case Type.Byte => 8
-    case Type.Short => 16
-    case Type.Long => 64
-    case _         => 32
+  /** The type that calculations turn values of this type into. */
+  final def calculated: Type = known match
+    case whole: Type.Whole => whole.calculatesAs
+    case other             => other
+
+  /** Whether this is a type of whole numbers that has none below 0. */
+  final def isUnsigned: Boolean = known match
+    case whole: Type.Whole => !whole.isSigned
+    case _                 => false
 
   /** Whether calculations have results of this type. */
   final def isNumber: Boolean = isWhole || known == Type.Float || known == Type.Double
@@ -32,7 +38,7 @@ sealed abstract class Type:
   final def isExact: Boolean = known == Type.exact
 
   /** Whether this is a type of numbers, which can be converted to the others. */
-  final def isNumeric: Boolean = isNumber || isSmall
+  final def isNumeric: Boolean = isNumber || onlyStores
 
   /** Whether `<` and the like work on values of this type. */
   final def isOrdered: Boolean = isNumeric || known == Type.Char || known == Type.String
@@ -65,10 +71,27 @@ sealed abstract class Type:
 
 object Type:
   sealed abstract class Basic(val name: String) extends Type
-  case object Byte extends Basic("Byte")
-  case object Short extends Basic("Short")
-  case object Int extends Basic("Int")
-  case object Long extends Basic("Long")
+
+  /** A type of whole numbers. Those that are not `Int` or `Long` only store numbers, and calculations turn them into one of these two. */
+  sealed abstract class Whole(name: String, val bits: Int, val isSigned: Boolean) extends Basic(name):
+    def lowest: BigInt = if isSigned then -(BigInt(1) << (bits - 1)) else BigInt(0)
+    def highest: BigInt = (BigInt(1) << (if isSigned then bits - 1 else bits)) - 1
+    final def calculatesAs: Whole = if highest <= (BigInt(1) << 31) - 1 then Int else Long
+
+    /** The bits, as a number below 0 for a type without a sign. Functions of the library that read numbers get them like this. */
+    def signedBits: Int = if isSigned then bits else -bits
+
+  case object Byte extends Whole("Byte", 8, isSigned = false)
+  case object SByte extends Whole("SByte", 8, isSigned = true)
+  case object Short extends Whole("Short", 16, isSigned = true)
+  case object UShort extends Whole("UShort", 16, isSigned = false)
+  case object Int extends Whole("Int", 32, isSigned = true)
+  case object UInt extends Whole("UInt", 32, isSigned = false)
+  case object Long extends Whole("Long", 64, isSigned = true)
+
+  /** All types of whole numbers. */
+  val wholes: List[Whole] = List(Byte, SByte, Short, UShort, Int, UInt, Long)
+
   case object Float extends Basic("Float")
   case object Double extends Basic("Double")
   case object Bool extends Basic("Bool")

@@ -126,7 +126,7 @@ class JsonExpertSuite extends WorkerChecks:
       "Json.schemaOf[Json]" -> """{"$schema":"https://json-schema.org/draft/2020-12/schema"}""",
       "schema()?.validate(all().toJsonValue)" -> "Vector()",
       "schema()?.validate(Json.parse(all().toJson(nulls = true))?)" -> "Vector()",
-      "schema()?.validate(all().toJsonValue.set(_.a, 128).set(_.d[0], \"Old\").set(_.e.m.width, \"w\").set(_.f, 1).set(_.k, Json(\"a\" -> 1)).remove(_.ess)).map(_.path)" ->
+      "schema()?.validate(all().toJsonValue.set(_.a, 256).set(_.d[0], \"Old\").set(_.e.m.width, \"w\").set(_.f, 1).set(_.k, Json(\"a\" -> 1)).remove(_.ess)).map(_.path)" ->
         "Vector(a, d[0], e.m.width, f, k.b, k.d, k.e, k.f, k.g, k.h, k.i)",
       "JsonSchema.parse(\"{\\\"\\$ref\\\":\\\"https://json-schema.org/draft/2020-12/schema\\\"}\")?.validate(Json.schemaOf[All])" -> "Vector()")
   }

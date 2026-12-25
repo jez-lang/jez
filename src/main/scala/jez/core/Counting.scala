@@ -199,7 +199,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
       case Expr.While(condition, body)      => all(Type.Unit, condition, body)
       case Expr.Binary(op, left, right)     => all(if op.isComparison then Type.Bool else facts(left).tpe, left, right)
       case Expr.Checked(_, left, right, _)  => all(facts(left).tpe, left, right)
-      case Expr.Convert(value, to)          => all(to, value)
+      case Expr.Convert(value, to, _)       => all(to, value)
       case Expr.TrailingZeros(value)        => all(Type.Int32, value)
       case Expr.Bits(value)                 => all(Type.Int64, value)
       case Expr.MatchingBytes(place, index, byte) => all(Type.Int32, place, index, byte)
@@ -477,7 +477,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, fun
 
     case Expr.Binary(op, left, right)           => two(left, right, after)(Expr.Binary(op, _, _))
     case Expr.Checked(op, left, right, message) => two(left, right, after)(Expr.Checked(op, _, _, message))
-    case Expr.Convert(value, to)                => Expr.Convert(count(value, after), to)
+    case Expr.Convert(value, to, isUnsigned)    => Expr.Convert(count(value, after), to, isUnsigned)
     case Expr.TrailingZeros(value)              => Expr.TrailingZeros(count(value, after))
     case Expr.Bits(value)                       => Expr.Bits(count(value, after))
     case Expr.Write(value)                      => Expr.Write(count(value, after))

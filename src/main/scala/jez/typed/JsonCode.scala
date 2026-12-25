@@ -28,7 +28,7 @@ final class JsonCode(keyOf: Type => String):
     case Type.String                                    => call("_json_put_text", value)
     case Type.Char                                      => call("_json_put_text", textOf(value))
     case Type.Bool                                   => call("_json_put_raw", Expr.If(value, Expr.Text("true"), Expr.Text("false")))
-    case Type.Byte | Type.Short | Type.Int | Type.Long => call("_json_put_whole", Expr.Convert(value, Type.Long)(nowhere))
+    case _: Type.Whole                                  => call("_json_put_whole", Expr.Convert(value, Type.Long)(nowhere))
     case Type.Double                                    => call("_writeDecimal", value, Expr.Text(place))
     case Type.Float                                     => call("_writeSingle", value, Expr.Text(place))
     case Type.Data(DataType.Option, List(inner)) =>
@@ -42,7 +42,7 @@ final class JsonCode(keyOf: Type => String):
 
   /** Writes the key of an object, with its quotes. */
   private def writeKey(tpe: Type, value: Expr, nulls: Expr): Expr =
-    if tpe.isWhole || tpe.isSmall then call("_json_put_raw", Expr.Format(List(PrintPiece.Characters("\""), PrintPiece.Value(value), PrintPiece.Characters("\""))))
+    if tpe.isWhole || tpe.onlyStores then call("_json_put_raw", Expr.Format(List(PrintPiece.Characters("\""), PrintPiece.Value(value), PrintPiece.Characters("\""))))
     else write(tpe, value, nulls)
 
   private def writer(data: Type.Data): Signature = writers.getOrElseUpdate(keyOf(data), {
@@ -106,7 +106,7 @@ final class JsonCode(keyOf: Type => String):
   def make(tpe: Type, value: Expr): Expr = tpe.known match
     case Type.String                                   => call("_jsonText", value)
     case Type.Bool                                  => call("_jsonBool", value)
-    case Type.Byte | Type.Short | Type.Int | Type.Long => call("_jsonWhole", Expr.Convert(value, Type.Long)(nowhere))
+    case _: Type.Whole                                 => call("_jsonWhole", Expr.Convert(value, Type.Long)(nowhere))
     case data: Type.Data if isJson(data)               => call("_jsonItself", value)
     case other                                         => callOf("_throughText", List(other), value)
 
@@ -115,8 +115,8 @@ final class JsonCode(keyOf: Type => String):
     case Type.String                                   => call("_takeText", json)
     case Type.Bool                                  => call("_takeBool", json)
     case Type.Double                                   => call("_takeDouble", json)
-    case Type.Byte | Type.Short | Type.Int | Type.Long =>
-      ifPresent(call("_takeWhole", json, number(tpe.known.bits)), Type.Long)(found => some(Expr.Convert(found, tpe.known)(nowhere)))(none(tpe.known))
+    case whole: Type.Whole =>
+      ifPresent(call("_takeWhole", json, number(whole.signedBits)), Type.Long)(found => some(Expr.Convert(found, whole)(nowhere)))(none(whole))
     case data: Type.Data if isJson(data)               => some(json)
     case Type.Data(DataType.Option, List(inner)) if !isOption(inner) =>
       Expr.If(call("_isNull", json), some(none(inner)), ifPresent(take(inner, json), inner)(found => some(some(found)))(none(tpe)))
@@ -133,10 +133,7 @@ final class JsonCode(keyOf: Type => String):
     case Type.String  => call("_readText", reader)
     case Type.Char    => call("_readCharacter", reader)
     case Type.Bool => call("_readBool", reader)
-    case Type.Byte    => call("_readByte", reader)
-    case Type.Short   => call("_readShort", reader)
-    case Type.Int     => call("_readInt", reader)
-    case Type.Long    => call("_readLong", reader)
+    case whole: Type.Whole => call(s"_read${whole.name}", reader)
     case Type.Double  => call("_readDouble", reader)
     case Type.Float   => call("_readFloat", reader)
     case Type.Data(DataType.Option, List(inner)) =>
@@ -165,8 +162,8 @@ final class JsonCode(keyOf: Type => String):
   def readKey(tpe: Type, reader: Expr): Expr = tpe.known match
     case Type.String  => call("_readKeyText", reader)
     case Type.Char    => call("_readKeyCharacter", reader)
-    case tpe if tpe.isWhole || tpe.isSmall =>
-      ifPresent(call("_readKeyWhole", reader, number(tpe.bits)), Type.Long)(found => some(Expr.Convert(found, tpe)(nowhere)))(none(tpe))
+    case whole: Type.Whole =>
+      ifPresent(call("_readKeyWhole", reader, number(whole.signedBits)), Type.Long)(found => some(Expr.Convert(found, whole)(nowhere)))(none(whole))
     case data: Type.Data =>
       ifPresent(call("_readKeyText", reader), Type.String)(text => if hasOwnText(data) then parsed(data, text, reader) else callOwn(namer(data), reader, text))(none(data))
     case other => throw IllegalArgumentException(s"$other can't be a key in JSON")
@@ -408,7 +405,7 @@ private[jez] object JsonCode:
 
     def key(tpe: Type, path: String): Option[String] = tpe.known match
       case Type.String | Type.Char | Type.Unknown | _: Type.Param | _: Type.Open => None
-      case whole if whole.isWhole || whole.isSmall                              => None
+      case _: Type.Whole                                                        => None
       case data: Type.Data if hasOwnText(data) || hasOnlyNames(data.definition) => None
       case other => Some(s"${if path.isEmpty then "it" else path} has keys of the type ${other.show}, which can't be the keys of an object")
 

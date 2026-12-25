@@ -165,7 +165,7 @@ Vector(97, 98, 99)
 
 ## Bytes
 
-`Bytes` is another name for `Vector[Byte]`, so all methods of a [`Vector`](/jez/library/collections/) work. Each byte takes one byte of memory. A few methods are only for bytes:
+`Bytes` is another name for `Vector[Byte]`, so all methods of a [`Vector`](/jez/library/collections/) work. A `Byte` goes from 0 to 255 and takes one byte of memory. A few methods are only for bytes:
 
 ```jez
 vl bytes = "Zoë".toBytes
@@ -177,7 +177,7 @@ print(Bytes(1, 0xFF).toText.mapErr(_.message))
 ```
 
 ```text title="Output"
-Vector(90, 111, -61, -85)
+Vector(90, 111, 195, 171)
 Ok(Zoë)
 5a6fc3ab
 Wm/Dqw==

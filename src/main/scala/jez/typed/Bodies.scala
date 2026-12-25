@@ -77,7 +77,7 @@ private object Bodies:
   /** The methods of collections whose elements have positions. */
   private val needsPositions = Set("indexOf", "reversed", "sorted", "distinct")
 
-  private val conversions = Map("toByte" -> Type.Byte, "toShort" -> Type.Short, "toInt" -> Type.Int, "toLong" -> Type.Long, "toFloat" -> Type.Float, "toDouble" -> Type.Double)
+  private val conversions = (Type.wholes ++ List(Type.Float, Type.Double)).map(tpe => s"to${tpe.name}" -> tpe).toMap
 
   private val arithmetic = Map(
     "+" -> ArithmeticOp.Add,
@@ -572,9 +572,9 @@ private final class Bodies(
       val needed = others.flatten.map(_.tpe).find(tpe => tpe.isNumeric || tpe.isExact).orElse(hint)
       parts.zip(others).map { case ((expr, scope), typed) => typed.getOrElse(infer(expr, needed, scope)) }
 
-  /** With `calculates`, a `Byte` or `Short` becomes an `Int`. */
+  /** With `calculates`, a type that only stores numbers becomes `Int` or `Long`. */
   private def widened(value: Expr, calculates: Boolean = true): Expr =
-    if calculates && value.tpe.isSmall then Expr.Convert(value, Type.Int)(Span(0, 0)) else value
+    if calculates && value.tpe.onlyStores then Expr.Convert(value, value.tpe.calculated)(Span(0, 0)) else value
 
   private def writtenType(numbers: List[syntax.Expr], hint: Option[Type]): Type =
     val decimal = numbers.exists(hasDecimal)
@@ -584,19 +584,23 @@ private final class Bodies(
     val syntax.Expr.WholeNumber(value, hex, long) = number
     val tpe = if long then Type.Long else hint.map(_.known).filter(tpe => tpe.isNumeric || tpe.isExact).getOrElse(Type.Int)
     // As in Scala, hexadecimal digits give the bits, so 0xFFFFFFFF is the Int -1.
-    def fitting(size: Int): Option[Long] =
-      if value.bitLength < size then Some(value.toLong)
-      else if hex && value.signum > 0 && value.bitLength == size then Some((value - (BigInt(1) << size)).toLong)
+    def fitting(whole: Type.Whole): Option[Long] =
+      if value >= whole.lowest && value <= whole.highest then Some(value.toLong)
+      else if hex && value.signum > 0 && value.bitLength == whole.bits then Some((value - (BigInt(1) << whole.bits)).toLong)
       else None
     tpe match
       case Type.Float | Type.Double => decimal(BigDecimal(value), tpe, number.span)
       case tpe if tpe.isExact       => exactly(value.toString, number.span)
-      case _ =>
-        fitting(tpe.bits) match
+      case tpe: Type.Whole =>
+        fitting(tpe) match
           case Some(fits) => Expr.WholeNumber(fits, tpe)
           case None =>
-            val advice = if tpe == Type.Int && fitting(64).isDefined then s". Write an 'L' after it to make it a Long" else ""
+            val advice =
+              if tpe.onlyStores then s", which goes from ${tpe.lowest} to ${tpe.highest}"
+              else if tpe == Type.Int && fitting(Type.Long).isDefined then s". Write an 'L' after it to make it a Long"
+              else ""
             invalid(s"this number doesn't fit in ${tpe.show}$advice", number.span)
+      case _ => Expr.Invalid
 
   // Exact numbers
 
@@ -610,7 +614,7 @@ private final class Bodies(
 
   /** Turns a whole number into a `Decimal`. Other types stay as they are. */
   private def toExact(value: Expr, span: Span): Expr =
-    if value.tpe.isWhole || value.tpe.isSmall then
+    if value.tpe.isWhole || value.tpe.onlyStores then
       val function = Library.standard.function("_exactOf")
       Expr.Call(function, Nil, None, List(Argument(function.parameters.head, Expr.Convert(value, Type.Long)(span))), isExact = false)(span)
     else value
@@ -626,7 +630,7 @@ private final class Bodies(
             case number: syntax.Expr.DecimalNumber => s"Write it as a text, as in Decimal(\"${number.value.bigDecimal.toPlainString}\")"
             case _                                 => "Convert it with '.toDecimal'"
           if isUnknown(typed) then typed
-          else if typed.tpe.isExact || typed.tpe.isWhole || typed.tpe.isSmall then toExact(typed, call.span)
+          else if typed.tpe.isExact || typed.tpe.isWhole || typed.tpe.onlyStores then toExact(typed, call.span)
           else if typed.tpe.isDecimal then invalid(s"a ${typed.tpe.show} is not exact. $written", value.span)
           else if typed.tpe.known == Type.String then
             invalid("this needs a text that is written here. Convert others with '.toDecimal', which gives None if they are not a number", value.span)
@@ -751,11 +755,7 @@ private final class Bodies(
           else if receiver.tpe.isNumeric then conversions.get(name)
           else if receiver.tpe.known == Type.Char && name == "toInt" then Some(Type.Int)
           else None
-        def unsigned = Option.when(receiver.tpe.isSmall && name == "toUnsigned") {
-          val mask = Expr.WholeNumber((1L << receiver.tpe.known.bits) - 1, Type.Int)
-          Meaning.Value(Expr.Arithmetic(ArithmeticOp.And, widened(receiver), mask)(expr.span))
-        }
-        conversion.map(tpe => Meaning.Value(Expr.Convert(receiver, tpe)(expr.span))).orElse(unsigned)
+        conversion.map(tpe => Meaning.Value(Expr.Convert(receiver, tpe)(expr.span)))
           .orElse(member(receiver, name, expr.span, scope))
           .orElse(Option.when(name == "size" && receiver.tpe.known == Type.String)(Meaning.Value(Expr.Size(receiver))))
           .orElse(Option.when(name == "toString")(Meaning.Value(text(receiver, target))))
@@ -881,7 +881,7 @@ private final class Bodies(
       tpe.known match
         case Type.String | Type.Data(DataType.Array | DataType.MtVector, _) => true
         case _                                                              => false
-    case _ if arithmetic.contains(symbol)  => if arithmetic(symbol).isOnBits || arithmetic(symbol).isShift then tpe.isWhole || tpe.isSmall else tpe.isNumeric
+    case _ if arithmetic.contains(symbol)  => if arithmetic(symbol).isOnBits || arithmetic(symbol).isShift then tpe.isWhole || tpe.onlyStores else tpe.isNumeric
     case _ if comparisons.contains(symbol) => tpe.isOrdered || extendsOrdered(tpe)
     case _                                 => false
 
@@ -893,7 +893,7 @@ private final class Bodies(
       case Type.Data(DataType.Array, _)       => name == "size"
       case Type.Data(DataType.Dataset, _)     => Datasets.operations(name)
       case Type.Data(DataType.ChunkedDataset, _) => Datasets.chunkedOperations(name)
-      case known                              => known.isNumeric && (conversions.contains(name) || name == "toDecimal") || known.isSmall && name == "toUnsigned"
+      case known                              => known.isNumeric && (conversions.contains(name) || name == "toDecimal")
     def inData = Members.dataOf(tpe).orElse(methodsOf(tpe).map(_.self)).exists { data =>
       !isHidden(data.definition, name) && hasMember(data, name) && !(name == "copy" && data.definition.isLibrary)
     }
@@ -1765,7 +1765,7 @@ private final class Bodies(
         name match
           case "sorted" | DataType.MtPriorityQueue.name | "min" | "max" | "minOption" | "maxOption" | "toSortedSet" if !isOrdered(tpe) =>
             wrong(s"${tpe.show} doesn't extend Ordered[${tpe.show}]")
-          case "sum" if tpe.isSmall => wrong(s"a sum of ${tpe.show} hardly ever fits in a ${tpe.show}. Use 'map(_.toInt)' first")
+          case "sum" if tpe.onlyStores => wrong(s"${tpe.show} only stores numbers. Use 'map(_.to${tpe.calculated.show})' first")
           case "sum" if !tpe.isNumber && !tpe.isExact => wrong(s"${tpe.show} is not a number")
           case "toMap" | "toSortedMap" if !Members.dataOf(tpe).exists(_.definition eq DataType.tuple(2)) => wrong(s"${tpe.show} is not a pair")
           case "distinct"                                                                => typer.checkKey(tpe, span)
@@ -2121,7 +2121,7 @@ private final class Bodies(
       else invalid(s"${receiver.tpe.show} has no member '${infix.operator}'", infix.span)
 
   /** Types both sides, or only the left one if it is data or has an extension for the operator, whose methods decide about the right side.
-    * With `widens`, a `Byte` or `Short` becomes an `Int`.
+    * With `widens`, a type that only stores numbers becomes `Int` or `Long`.
     */
   private def operands(symbol: String, left: syntax.Expr, right: syntax.Expr, hint: Option[Type], scope: Scope, widens: Boolean = false): Either[Expr, (Expr, Expr)] =
     def both(values: List[Expr]) = Right((widened(values.head, widens), widened(values.last, widens)))
@@ -2159,9 +2159,12 @@ private final class Bodies(
         case None => None
 
   private def differentOperands(operator: String, left: Type, right: Type, span: Span): Expr =
+    def common = List(left, right).map(_.calculated) match
+      case types if types.forall(_.isWhole) => if types.contains(Type.Long) then Type.Long else Type.Int
+      case _                                => Type.Double
     val advice =
       if List(left, right).exists(_.isExact) && List(left, right).exists(_.isDecimal) then s". Convert the ${if left.isExact then right.show else left.show} with '.toDecimal'"
-      else if left.isNumeric && right.isNumeric then s". Convert one of them, for example with '${if left.isSmall || right.isSmall then ".toInt" else ".toDouble"}'" else ""
+      else if left.isNumeric && right.isNumeric then s". Convert one of them, for example with '.to${common.show}'" else ""
     invalid(s"'$operator' needs the same type on both sides, but has ${left.show} and ${right.show}$advice", span)
 
   // Matching

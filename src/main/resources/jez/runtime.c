@@ -787,16 +787,23 @@ Text *jez_text_replace(const Text *text, const Text *old, const Text *by) {
 static bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
 // Reads a whole number that takes up the whole text. Returns false if there is none, or if it is too large.
+// The largest distance from 0 that fits in this many bits. A number of bits
+// below 0 stands for a type without a sign, such as -8 for Byte.
+static inline uint64_t largest_whole(int32_t bits, bool is_negative) {
+  if (bits < 0) return is_negative ? 0 : (UINT64_C(1) << -bits) - 1;
+  return (UINT64_C(1) << (bits - 1)) - !is_negative;
+}
+
 static bool read_whole(const char *bytes, int32_t length, int32_t bits, int64_t *result) {
   int32_t position = length > 0 && (bytes[0] == '-' || bytes[0] == '+');
   bool is_negative = position == 1 && bytes[0] == '-';
   if (position == length) return false;
-  uint64_t largest = ((uint64_t)1 << (bits - 1)) - !is_negative;
+  uint64_t largest = largest_whole(bits, is_negative);
   uint64_t value = 0;
   for (; position < length; position++) {
     if (!is_digit(bytes[position])) return false;
     uint64_t digit = (uint64_t)(bytes[position] - '0');
-    if (value > (largest - digit) / 10) return false;
+    if (digit > largest || value > (largest - digit) / 10) return false;
     value = value * 10 + digit;
   }
   *result = (int64_t)(is_negative ? 0 - value : value);

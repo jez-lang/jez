@@ -135,7 +135,7 @@ object Typer:
     var meaning: Option[(List[TypeParam], Type)] = None
 
   private val basicTypes =
-    List(Type.Byte, Type.Short, Type.Int, Type.Long, Type.Float, Type.Double, Type.Bool, Type.Unit, Type.Char, Type.String).map(t => t.name -> t).toMap + ("Bytes" -> Type.bytes)
+    (Type.wholes ++ List(Type.Float, Type.Double, Type.Bool, Type.Unit, Type.Char, Type.String)).map(t => t.name -> t).toMap + ("Bytes" -> Type.bytes)
 
   /** The type parameters that can be named at some place. */
   private[typed] type TypeNames = Map[String, TypeParam]

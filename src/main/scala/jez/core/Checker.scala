@@ -146,7 +146,7 @@ object Checker:
       case Expr.Checked(op, left, right, _) =>
         operands(op.toString, _.isWhole, left, right, locals)
 
-      case Expr.Convert(value, to) =>
+      case Expr.Convert(value, to, _) =>
         for from <- typeOf(value, locals) if !from.isNumber || !to.isNumber do
           problems += s"$from can't be converted to $to"
         Some(to)

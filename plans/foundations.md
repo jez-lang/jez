@@ -1,6 +1,6 @@
 # Plan: the base of the language
 
-What is worth taking from the research roadmap for the compiler, the memory layout and the basic types. Also the new name `Bool`, and smaller types of numbers. Stages 1 to 3 are built, the rest isn't.
+What is worth taking from the research roadmap for the compiler, the memory layout and the basic types. Also the new name `Bool`, and smaller types of numbers. Stages 1 to 4 are built, the rest isn't.
 
 All numbers are from an M4 Pro on 2026-12-25, for release builds, unless it says otherwise. The best of 5 or 7 runs counts.
 
@@ -69,41 +69,36 @@ Built on 2026-12-25, in `Layouts` in `Emitter.scala`. Bytes for each element of 
 
 ## Stage 4: Unsigned and small types
 
-jez has `Byte` and `Short` with a sign, and `Int`, `Long`, `Float`, `Double`. Rust also has unsigned ones, 128 bits, and sizes that depend on the machine.
+Built on 2026-12-25. `Type.Whole` in `Types.scala` is the one table with bits and sign. The type for calculations follows from them.
+
+| Type | Values | Calculates as |
+| --- | --- | --- |
+| `Byte` | 0 to 255, no longer -128 to 127 | `Int` |
+| `SByte` | -128 to 127 | `Int` |
+| `Short` | -32,768 to 32,767 | `Int` |
+| `UShort` | 0 to 65,535 | `Int` |
+| `UInt` | 0 to 4,294,967,295 | `Long` |
 
 **When they help:** in large arrays, records, columns of a `Dataset`, and formats of files. More values fit in the cache, and the processor works on more of them at once. A single variable isn't faster as a `Byte` than as an `Int`.
 
-Decided on 2026-12-25: `Byte` has no sign, the signed one is `SByte`, and the others are called `UShort` and `UInt`.
-
-| Type | Values | Plan |
-| --- | --- | --- |
-| `Byte` | 0 to 255 | **Yes, this is what `Byte` means from now on** |
-| `SByte` | -128 to 127 | Yes, under this name. Needed for quantized models and some formats. |
-| `UShort` | 0 to 65,535 | Yes: ports, sensors, audio, tables of indexes |
-| `UInt` | 0 to 4,294,967,295 | Yes: checksums, IDs, colors, sizes in files |
-| `ULong` | up to 2^64 - 1 | Later. It needs arithmetic of its own, and `Long` is nearly always enough. |
-| `Half`, a decimal with 16 bits | about 3 digits | Later, with functions for vectors, when a program has embeddings |
-| 128 bits | | No. `Decimal` covers large exact numbers. |
-| Size of the machine | | No. jez only runs on systems with 64 bits. |
-
-**`Byte` without a sign.** Go and C# do it like this, and Rust's `u8` is the usual type for bytes. Today, the first byte of an Avro message, `0xC3`, compares as -61. With 0 to 255, `toUnsigned` and `lowByte` are no longer needed. It changes a decision from stage 1 of the formats, and gets harder with every program.
-
-**Rules**
-
-- They only store numbers, like `Byte` and `Short` now. `Byte`, `SByte`, `Short` and `UShort` calculate as `Int`, and `UInt` as `Long`. So nothing wraps around unseen, and there are no surprises with `a - b` below zero.
-- Conversions are `toByte`, `toSByte`, `toUShort` and `toUInt`. One that doesn't fit stops a development build and cuts bits in a release build, as now.
-- Written numbers fit without a conversion: `vl port: UShort = 8080`. One that is out of range is an error.
+- They only store numbers, so nothing wraps around unseen, and there are no surprises with `a - b` below zero.
+- A conversion that doesn't fit stops a development build and cuts bits in a release build. The check compares both numbers as a `Long`.
+- The internal tree knows the sign only in `Convert`. Before `<`, printing, hashes and sorting, a number without a sign is widened. LLVM removes that again where it can.
+- Functions in C that read numbers get the bits, and a number below 0 stands for a type without a sign: -8 for `Byte`.
+- JSON, YAML, HOCON, CSV and JSON Schema know the limits. In Avro, `UInt` is a `long` and the others are an `int`.
+- `toUnsigned` and `lowByte` are gone. `(n & 255).toByte` keeps the lowest bits.
 - For arithmetic that wraps on purpose, as in hashes, `Int` and `Long` with `>>>` stay the way.
 
-**Work**
+**Measured** on 16 million elements, as the best of 30: adding up an array of `Byte` takes 0.17 ms, changing each element 0.35 ms, counting those above a limit 0.83 ms, and adding up an array of `UInt` 0.63 ms. The same loops in C take as long. Of the 31 benchmarks, 25 have practically the same machine code as before, and none of the other 6 got slower by more than 1%.
 
-- `Types.scala`: one table with bits, sign and the type for calculations, instead of `isSmall` and the lists of types. About 20 places name `Byte` and `Short` today.
-- `Emitter.scala`: widening without a sign. The internal tree needs to know the sign only for `Convert`.
-- Comparing, printing, hashes, sorting, `match`, ranges of written numbers.
-- JSON, YAML, HOCON, CSV, JSON Schema (limits) and Avro (`UInt` as `long`, the others as `int`).
-- Go through each use of `Byte` in the library and C for code that relies on the sign.
+**Left out**
 
-**Done when** the types work in all these places in both modes, and a loop over an array of `Byte` is as fast as in C.
+| Type | Why |
+| --- | --- |
+| `ULong`, up to 2^64 - 1 | Later. It needs arithmetic of its own, and `Long` is nearly always enough. |
+| `Half`, a decimal with 16 bits | Later, with functions for vectors, when a program has embeddings |
+| 128 bits | `Decimal` covers large exact numbers |
+| Size of the machine | jez only runs on systems with 64 bits |
 
 ## Stage 5: Faster sorting
 

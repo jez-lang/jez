@@ -135,8 +135,8 @@ extension[T: _AvroWritten] (value: T) {
   fn toAvroMessage: Bytes = {
     vl schema = AvroSchema(_schemaAvro[T]())
     mt bytes = _room[Byte](10)
-    _push(bytes, 195.toByte)
-    _push(bytes, 1.toByte)
+    _push(bytes, 195)
+    _push(bytes, 1)
     mt rest = schema.fingerprint
     for (i : 0 until 8) {
       _push(bytes, (rest & 255L).toByte)
@@ -152,12 +152,12 @@ fn _avroError(reason: String): JsonError = JsonError(reason, "", 0, 0)
 fn _placedError(text: String, size: Int): JsonError = if (size == 0) _avroError(text) else JsonError(text[size + 2:], text[:size], 0, 0)
 
 fn _writerOf(bytes: Bytes): Long+ =
-  if (bytes.size < 10 || bytes[0].toInt != -61 && bytes[0].toInt != 195 || bytes[1].toInt != 1) None
+  if (bytes.size < 10 || bytes[0] != 195 || bytes[1] != 1) None
   else {
     mt result = 0L
     mt i = 9
     while (i >= 2) {
-      result = result << 8 | (bytes[i].toLong & 255L)
+      result = result << 8 | bytes[i].toLong
       i -= 1
     }
     Some(result)

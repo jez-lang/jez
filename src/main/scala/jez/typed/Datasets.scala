@@ -551,7 +551,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         else if tpe == Type.Unit then bodies.invalid("this has no value", args.head.span)
         else
           name match
-            case "sum" | "avg" if tpe.isSmall                 => wrong("only stores numbers. Add '.toInt' to it")
+            case "sum" | "avg" if tpe.onlyStores              => wrong(s"only stores numbers. Add '.to${tpe.calculated.show}' to it")
             case "sum" | "avg" if !tpe.isNumber && !tpe.isExact             => wrong("is not a number")
             case "min" | "max" if !bodies.isOrdered(tpe)      => wrong(s"doesn't extend Ordered[${tpe.show}]")
             case "sum"                                        => added(code)
@@ -577,7 +577,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     case Type.Data(DataType.Option, List(value)) => !JsonCode.isOption(value) && hasColumn(value)
     case data: Type.Data                         => JsonCode.hasOwnText(data) || JsonCode.hasOnlyNames(data.definition)
     case Type.Unknown                            => true
-    case simple                                  => simple.isNumber || simple.isSmall || simple == Type.Bool || simple == Type.Char || simple == Type.String
+    case simple                                  => simple.isNumber || simple.onlyStores || simple == Type.Bool || simple == Type.Char || simple == Type.String
 
   private val columnTypes = "numbers, Decimal, Bool, Char, String, types of jez.time, enums without fields and optional ones of these"
 
@@ -753,11 +753,9 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     import JsonCode.{ifPresent, some}
     def none(tpe: Type) = JsonCode.none(tpe)
     def read(name: String, more: Expr*) = helper(s"_csv_field_$name", Nil, reader :: place :: more.toList, span)
-    def whole(tpe: Type) = Expr.Convert(read("whole", Expr.WholeNumber(tpe.bits, Type.Int)), tpe)(span)
     tpe.known match
       case Type.String                                   => read("text")
-      case small @ (Type.Byte | Type.Short | Type.Int) => whole(small)
-      case Type.Long                                     => read("whole", Expr.WholeNumber(64, Type.Int))
+      case whole: Type.Whole                             => Expr.Convert(read("whole", Expr.WholeNumber(whole.signedBits, Type.Int)), whole)(span)
       case Type.Double                                   => read("decimal")
       case Type.Float                                    => read("single")
       case Type.Bool                                  => read("boolean")
@@ -808,7 +806,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     def text(value: Expr, canMiss: Boolean = true) = helper("_csv_put_text", Nil, List(writer, value, Expr.Bool(canMiss)), span)
     value.tpe.known match
       case Type.String                                   => text(value, canMiss = isOptional)
-      case Type.Byte | Type.Short | Type.Int | Type.Long => write("whole", Expr.Convert(value, Type.Long)(span))
+      case _: Type.Whole                                 => write("whole", Expr.Convert(value, Type.Long)(span))
       case Type.Double                                   => write("decimal", value)
       case Type.Float                                    => write("single", value)
       case Type.Bool                                  => write("boolean", value)

@@ -23,7 +23,7 @@ private[core] final class QuickTypes(program: Program):
     case Expr.If(_, yes, no)          => of(yes, locals).orElse(of(no, locals))
     case Expr.Binary(op, left, right) => if op.isComparison then Some(Type.Bool) else of(left, locals).orElse(of(right, locals))
     case Expr.Checked(_, left, right, _) => of(left, locals).orElse(of(right, locals))
-    case Expr.Convert(_, to)          => Some(to)
+    case Expr.Convert(_, to, _)       => Some(to)
     case _: (Expr.MatchingBytes | Expr.TrailingZeros) => Some(Type.Int32)
     case Expr.Bits(_)                 => Some(Type.Int64)
     case Expr.Call(name, _)           => results.get(name)
