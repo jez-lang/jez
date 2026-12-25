@@ -94,6 +94,25 @@ class CsvSuite extends WorkerChecks:
     }
   }
 
+  test("columns of all kinds of numbers") {
+    inFolder { folder =>
+      val source =
+        s"""import jez.io.*
+           |record Numbers(a: Float, b: Float+, c: Long, d: Byte, e: Short, f: UInt, g: Decimal)
+           |fn main(): Unit = {
+           |  vl file = File("$folder/n.csv")
+           |  vl rows = List(Numbers(1.5.toFloat, None, -5L, 200, -3, 4000000000, Decimal("0.10")), Numbers(0.1.toFloat, Some(2.0.toFloat), 7L, 0, 9, 1, Decimal("2"))).toDataset
+           |  print(rows.writeCsv(file))
+           |  printch(file.read().getOrElse("?"))
+           |  print(Dataset.readCsv[Numbers](file).map(_.toVector == rows.toVector))
+           |}""".stripMargin
+      for mode <- BuildMode.values do
+        val outcome = runWith(source, mode, List(1)).head
+        assertEquals((outcome.status, outcome.errors), (0, ""))
+        assertNoDiff(outcome.output, "Ok(())\na,b,c,d,e,f,g\n1.5,,-5,200,-3,4000000000,0.10\n0.1,2.0,7,0,9,1,2\nOk(true)")
+    }
+  }
+
   test("special values, delimiters and names") {
     inFolder { folder =>
       val source =
