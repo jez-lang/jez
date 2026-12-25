@@ -248,6 +248,12 @@ enum Operation:
   /** Whether `Rank` works for values of a type. This is known when a function is compiled. */
   case HasRank(tpe: Type)
 
+  /** Whether a type is `String`, which is known then too. */
+  case IsText(tpe: Type)
+
+  /** A value of a type for which `IsText` holds, as a `String`. */
+  case AsText
+
   /** Whether a type is `Float` or `Double`, which is known then too. */
   case IsDecimal(tpe: Type)
 

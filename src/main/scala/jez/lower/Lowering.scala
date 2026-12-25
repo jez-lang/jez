@@ -685,6 +685,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     // Only one of the branches is compiled.
     case Expr.If(Expr.Builtin(Operation.HasRank(tpe), _, _), thenBranch, elseBranch) =>
       expr(if hasRank(actual(tpe)) then thenBranch else elseBranch)
+    case Expr.If(Expr.Builtin(Operation.IsText(tpe), _, _), thenBranch, elseBranch) =>
+      expr(if actual(tpe) == Type.String then thenBranch else elseBranch)
     case Expr.If(Expr.Builtin(Operation.IsDecimal(tpe), _, _), thenBranch, elseBranch) =>
       expr(if actual(tpe).isDecimal then thenBranch else elseBranch)
     case Expr.If(Expr.Builtin(Operation.IsFloat(tpe), _, _), thenBranch, elseBranch) =>
@@ -1262,6 +1264,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         later(answers => parts.forall(answers.canShare))
       case Operation.Hash => hash(actual(arg(0).tpe), expr(arg(0)))
       case Operation.HasRank(tpe) => Core.BoolConst(hasRank(actual(tpe)))
+      case Operation.IsText(tpe) => Core.BoolConst(actual(tpe) == Type.String)
+      case Operation.AsText      => expr(arg(0))
       // The order of a sum can also matter for a `Decimal`, if it has too many digits.
       case Operation.IsDecimal(tpe) => Core.BoolConst(actual(tpe).isDecimal || actual(tpe).isExact)
       case Operation.IsFloat(tpe)   => Core.BoolConst(actual(tpe) == Type.Float)

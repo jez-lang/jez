@@ -1,6 +1,6 @@
 # Plan: the base of the language
 
-What is worth taking from the research roadmap for the compiler, the memory layout and the basic types. Also the new name `Bool`, and smaller types of numbers. Stages 1 to 4 are built, the rest isn't.
+What is worth taking from the research roadmap for the compiler, the memory layout and the basic types. Also the new name `Bool`, and smaller types of numbers. Stages 1 to 5 are built, the rest isn't.
 
 All numbers are from an M4 Pro on 2026-12-25, for release builds, unless it says otherwise. The best of 5 or 7 runs counts.
 
@@ -102,17 +102,29 @@ Built on 2026-12-25. `Type.Whole` in `Types.scala` is the one table with bits an
 
 ## Stage 5: Faster sorting
 
-| | jez | Possible, tried in C++ |
-| --- | --- | --- |
-| 5 million `Int` | 75 ms | 21 ms, sorting by digits |
-| 1 million `String` | 170 to 190 ms | 18 to 45 ms, with the first 8 bytes next to each reference |
+Built on 2026-12-25, in `library.jez`. `_sortBy` chooses between three ways: by digits, by the first 8 bytes of texts, or by comparing.
 
-- **Numbers:** sort by digits (radix sort) from a few thousand elements on, for whole numbers and decimals without an order of their own. It is stable and needs a second array, which the merge sort needs too. The limit has to be measured.
-- **Texts:** compare the first 8 bytes as a number, and the whole text only if they are equal. If all texts start the same, leave out the common start.
-- `sortBy` with a number or a text as its key gains too, and so does `sorted` of a `Dataset`.
-- F5 (ICDE 2026) is about twice as fast as other sorts by digits, but its gains come from instructions of Intel and AMD, and the paper promises no stable order. Two of its ideas are useful here: skip the digits that all keys share, and notice early what is already sorted.
-- DuckDB does the same for texts and rows: it turns a key into bytes whose order is that of the key, and compares them as whole numbers.
-- Other orders keep the merge sort, which is as fast as `std::stable_sort`.
+| | Before | Now |
+| --- | --- | --- |
+| 5 million `Int` | 66 ms | 16 ms |
+| 1,000 `Int`, for each element | 18 ns | 3 ns |
+| 1 million `String` | 290 ms | 19 ms |
+| 1 million `String` with the same start | 524 ms | 28 ms |
+| 1 million `String`, 64 different ones | 210 ms | 37 ms |
+| 50 `String`, for each element | 35 ns | 20 ns |
+| 500,000 records by a `String` | 80 ms | 15 ms |
+| `Dataset` with 500,000 rows by a `String` | 22 ms | 7 ms |
+| `Dataset` with 500,000 rows by an `Int` | 4.8 ms | 3.1 ms |
+
+- **Numbers** were already sorted by digits, unlike this plan said. But an `Int` below 0 filled 32 more bits with its sign, and each 8 of these cost a round. Now only the distance to the lowest number counts, without the bits at the end that are always 0.
+- **Counting the digits of the next round while moving elements** saves reading memory, but was slower.
+- **Texts:** the first 8 bytes stand next to each position and are sorted as numbers. Where they are equal, the next 8 follow, or the whole texts are compared if there are fewer than 16. If all texts start the same, that part is left out.
+- **`Dataset`:** each thread sorts its part like this, and merging compares the 8 bytes first. The compiler says whether there is only one key.
+- **Other orders** keep the merge sort, such as pairs and `Ordered`. So does everything with few elements: texts below 8, and numbers below 12 for each round.
+- **A little slower:** 5 million small numbers, 8.9 instead of 7.9 ms, and fewer than 8 texts, by about 6 ns for each list. A million numbers that are already sorted take 0.37 instead of 0.22 ms.
+- Of the 31 benchmarks, `sorting` takes 39% less time, and the others stayed the same.
+
+**Possible later:** sort pairs such as `(age, name)` by their first part like this, and compare the rest only where it is equal.
 
 ## Stage 6: Chains as one loop
 

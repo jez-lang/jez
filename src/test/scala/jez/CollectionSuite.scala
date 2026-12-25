@@ -218,6 +218,95 @@ class CollectionSuite extends ProgramChecks:
     "List(1.5, 2.5, NaN)"
   )
 
+  // Sorting by a pair compares whole texts, while texts alone are sorted by 8 bytes at once.
+  testProgram(
+    "sort texts of all kinds",
+    """import jez.random.Random
+      |fn wrong(xs: Vector[String]): Int = {
+      |  vl things = xs.zipWithIndex
+      |  vl up = things.sorted(p => (p[0], 0))
+      |  vl down = things.sorted(p => (p[0], 0), reverse = true)
+      |  mt result = 0
+      |  if (things.sorted(_[0]) != up) result += 1
+      |  if (things.sorted(_[0], reverse = true) != down) result += 1
+      |  if (things.sorted(_[0]).reversed != up.reversed) result += 1
+      |  if (things.sorted(_[0], reverse = true).reversed != down.reversed) result += 1
+      |  if (xs.sorted != up.map(_[0])) result += 1
+      |  if (xs.sorted(reverse = true) != down.map(_[0])) result += 1
+      |  if (xs.toSortedSet.toVector != up.map(_[0]).distinct) result += 1
+      |  if (xs.toDataset.sorted.toVector != up.map(_[0])) result += 1
+      |  if (xs.toDataset.sorted(reverse = true).toVector != down.map(_[0])) result += 1
+      |  if (things.toDataset.sorted(_[0]).toVector != up) result += 1
+      |  if (things.toDataset.sorted(desc(_[0])).toVector != down) result += 1
+      |  result
+      |}
+      |
+      |fn text(r: Random, letters: Vector[String], size: Int): String = {
+      |  mt result = ""
+      |  for (_ : 0 until r.int(0 to size)) result += r.pick(letters)
+      |  result
+      |}
+      |
+      |fn main(): Unit = {
+      |  vl r = Random(7)
+      |  vl long = (0 until 130).map(_ => "aaaaaaaa").join("")
+      |  for (size : List(0, 1, 2, 7, 8, 15, 16, 17, 40, 300, 12000)) {
+      |    vl all = (0 until size).toVector
+      |    vl kinds = List(
+      |      all.map(_ => text(r, Vector("a", "b"), 3)),
+      |      all.map(_ => text(r, Vector("a", "b"), 20)),
+      |      all.map(_ => text(r, Vector("a", "\u0000"), 18)),
+      |      all.map(_ => text(r, Vector("z", "ż", "🐢", "~", "\u007F"), 9)),
+      |      all.map(_ => "https://example.org/" + text(r, Vector("1", "2", "3"), 12)),
+      |      all.map(_ => "same text"),
+      |      all.map(_ => "same start of 16" + r.pick(Vector("", "x", "\u0000"))),
+      |      all.map(i => "${(i * 7919 % 12007) + 100000}"),
+      |      all.map(i => "${100000 + i}"),
+      |      all.map(i => "${100000 - i}"),
+      |      // Whole parts, which one thread sorts, start with the same 8 bytes.
+      |      all.map(i => "group ${9 - i / 3000} " + text(r, Vector("x", "y"), 12)),
+      |      all.map(i => "group ${9 - i % 4} " + text(r, Vector("x", "y"), 12))
+      |    )
+      |    for ((kind, i) : kinds.zipWithIndex) if (wrong(kind) > 0) print("$size, $i: ${wrong(kind)}")
+      |  }
+      |  // Each 8 bytes set only a few texts apart from the others.
+      |  vl deep = (0 until 2600).toVector.map(i => long[:8 * (i * 7 % 130)] + r.pick(Vector("", "b", "a")))
+      |  print(wrong(deep))
+      |}""".stripMargin
+  )("0")
+
+  testProgram(
+    "sort numbers with few or many bits that differ",
+    """import jez.random.Random
+      |fn wrong[T: Ordered](xs: Vector[T]): Int = {
+      |  vl up = xs.zipWithIndex.sorted(p => (p[0], 0))
+      |  vl down = xs.zipWithIndex.sorted(p => (p[0], 0), reverse = true)
+      |  mt result = 0
+      |  if (xs.zipWithIndex.sorted(_[0]) != up) result += 1
+      |  if (xs.zipWithIndex.sorted(_[0], reverse = true) != down) result += 1
+      |  if (xs.zipWithIndex.toDataset.sorted(_[0]).toVector != up) result += 1
+      |  if (xs.zipWithIndex.toDataset.sorted(desc(_[0])).toVector != down) result += 1
+      |  if (xs.sorted != up.map(_[0])) result += 1
+      |  if (xs.sorted(reverse = true) != down.map(_[0])) result += 1
+      |  result
+      |}
+      |
+      |fn main(): Unit = {
+      |  vl r = Random(9)
+      |  vl least = -9223372036854775807L - 1L
+      |  mt result = 0
+      |  for (size : List(2, 30, 200, 12000)) {
+      |    vl longs = (0 until size).toVector.map(_ => r.long())
+      |    result += wrong(longs) + wrong(longs.map(_ >> 20)) + wrong(longs.map(n => n >> 40 << 40)) + wrong(longs.map(n => (n & 1L) + 5L))
+      |    result += wrong(longs.map(n => if (n % 3L == 0L) least else if (n % 3L == 1L) 9223372036854775807L else n))
+      |    result += wrong(longs.map(n => n & 0xFFFF | 1L << 62)) + wrong(longs.map(n => (n >> 63) * 1000L))
+      |    result += wrong(longs.map(n => (n & 255L).toByte)) + wrong(longs.map(n => (n & 0xFFFFFFFFL).toUInt)) + wrong(longs.map(n => (n >> 56).toSByte))
+      |    result += wrong(longs.map(n => (n >> 32).toInt)) + wrong(longs.map(n => (n >> 50).toDouble)) + wrong(longs.map(_ => r.normal().toFloat))
+      |  }
+      |  print(result)
+      |}""".stripMargin
+  )("0")
+
   // Sorting by a pair compares elements, while numbers alone are sorted by their bits. Both must give the same.
   testProgram(
     "sort numbers of all kinds",

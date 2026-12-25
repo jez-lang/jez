@@ -550,6 +550,32 @@ int32_t jez_text_compare(const Text *a, const Text *b) {
   return order != 0 ? order : (a->length > b->length) - (a->length < b->length);
 }
 
+// Eight bytes of a text from a position on, as a number whose order is that of
+// the bytes. Where the text has ended, they are 0.
+int64_t jez_text_start(const Text *text, int32_t from) {
+  int32_t left = text->length - from;
+  if (left <= 0) return INT64_MIN;
+  uint64_t bytes;
+  if (left >= 8) bytes = __builtin_bswap64(read_8(text->bytes + from));
+  else {
+    // The last eight bytes, which can begin in what is stored before the text.
+    memcpy(&bytes, (const char *)text + offsetof(Text, bytes) + text->length - 8, 8);
+    bytes = __builtin_bswap64(bytes) << (8 - left) * 8;
+  }
+  return (int64_t)(bytes ^ UINT64_C(1) << 63);
+}
+
+// How many bytes two texts share at their start, up to a limit that is not above the size of the first.
+int32_t jez_text_shared(const Text *a, const Text *b, int32_t limit) {
+  int32_t end = b->length < limit ? b->length : limit, at = 0;
+  for (; at + 8 <= end; at += 8) {
+    uint64_t differences = read_8(a->bytes + at) ^ read_8(b->bytes + at);
+    if (differences != 0) return at + (__builtin_ctzll(differences) >> 3);
+  }
+  while (at < end && a->bytes[at] == b->bytes[at]) at++;
+  return at;
+}
+
 // The memory that a large text really has, which can be more than it needs.
 static int64_t large_room(Text *text) {
 #ifdef __APPLE__

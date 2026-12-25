@@ -1107,7 +1107,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaAvro") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaAvro") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1389,6 +1389,8 @@ private final class Bodies(
       case "_less"   => Some(made(Operation.Less, Type.Bool, value(0), value(1)))
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
       case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Bool))
+      case "_isText"  => Some(made(Operation.IsText(typeArgs.get.head), Type.Bool))
+      case "_asText"  => Some(made(Operation.AsText, Type.String, value(0)))
       case "_isDecimal" => Some(made(Operation.IsDecimal(typeArgs.get.head), Type.Bool))
       case "_isFloat"   => Some(made(Operation.IsFloat(typeArgs.get.head), Type.Bool))
       case "_tooBig"    => Some(made(Operation.TooBig(typeArgs.get.head), Type.Unit))

@@ -365,48 +365,32 @@ trait _Collection[out T] {
     _from(items)
   }
 
-  fn sorted: _Same[T] = {
+  fn sorted: _Same[T] = _sortedAs(false)
+
+  // 'sorted' has the forms 'xs.sorted(reverse = true)' and 'xs.sorted(_.age, reverse = true)'
+  // too. Each one has a second function, for when '.reversed' follows it.
+
+  fn _sortedAs(reverse: Bool): _Same[T] = {
     vl items = _fresh
-    if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), false, false)
-    else _sort(items, (a, b) => _less(a, b))
+    _sortBy(items, x => x, reverse, false)
     _from(items)
   }
 
-  // 'sorted' has the forms 'xs.sorted(reverse = true)' and 'xs.sorted(_.age, reverse = true)'
-  // too. Each one has a second function, for when '.reversed' follows it. '_sort'
-  // only asks whether an element comes before an earlier one, so the opposite
-  // answer reverses everything, also elements that are equal.
-
-  fn _sortedAs(reverse: Bool): _Same[T] =
-    if (reverse) {
-      vl items = _fresh
-      if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), true, false)
-      else _sort(items, (a, b) => _less(b, a))
-      _from(items)
-    }
-    else sorted
-
   fn _sortedReversed(reverse: Bool = false): _Same[T] = {
     vl items = _fresh
-    if (_hasRank[T]()) _sortNumbers(items, x => _rank(x), !reverse, true)
-    else if (reverse) _sort(items, (a, b) => !_less(b, a))
-    else _sort(items, (a, b) => !_less(a, b))
+    _sortBy(items, x => x, !reverse, true)
     _from(items)
   }
 
   fn _sortedBy[K](key: T => K, reverse: Bool = false): _Same[T] = {
     vl pairs = _withKeys(key)
-    if (_hasRank[K]()) _sortNumbers(pairs, pair => _rank(pair[0]), reverse, false)
-    else if (reverse) _sort(pairs, (a, b) => _less(b[0], a[0]))
-    else _sort(pairs, (a, b) => _less(a[0], b[0]))
+    _sortBy(pairs, pair => pair[0], reverse, false)
     _from(_withoutKeys(pairs))
   }
 
   fn _sortedByReversed[K](key: T => K, reverse: Bool = false): _Same[T] = {
     vl pairs = _withKeys(key)
-    if (_hasRank[K]()) _sortNumbers(pairs, pair => _rank(pair[0]), !reverse, true)
-    else if (reverse) _sort(pairs, (a, b) => !_less(b[0], a[0]))
-    else _sort(pairs, (a, b) => !_less(a[0], b[0]))
+    _sortBy(pairs, pair => pair[0], !reverse, true)
     _from(_withoutKeys(pairs))
   }
 
@@ -677,6 +661,22 @@ fn _part[T](items: Array[T], start: Int, end: Int): Array[T] = {
   Array.tabulate(if (first < last) last - first else 0) { i => _get(items, first + i) }
 }
 
+// Sorts an array by a key of each element. Equal ones keep their order, or get
+// the opposite one if 'turnsEqual'.
+fn _sortBy[T, K](items: Array[T], key: T => K, isDescending: Bool, turnsEqual: Bool): Unit =
+  if (_hasRank[K]()) _sortNumbers(items, x => _rank(key(x)), isDescending, turnsEqual)
+  else if (_isText[K]()) _sortTexts(items, x => _asText(key(x)), isDescending, turnsEqual)
+  else {
+    // '_sort' only asks whether an element comes before an earlier one, so the
+    // opposite answer reverses everything, also elements that are equal.
+    if (turnsEqual) {
+      if (isDescending) _sort(items, (a, b) => !_less(key(a), key(b)))
+      else _sort(items, (a, b) => !_less(key(b), key(a)))
+    }
+    else if (isDescending) _sort(items, (a, b) => _less(key(b), key(a)))
+    else _sort(items, (a, b) => _less(key(a), key(b)))
+  }
+
 // Sorts an array. Elements of which none comes before the other keep their order.
 // 'isBefore' always gets the later element first.
 fn _sort[T](items: Array[T], isBefore: (T, T) => Bool): Unit = {
@@ -742,35 +742,36 @@ fn _sortNumbers[T](items: Array[T], rank: T => Long, isDescending: Bool, turnsEq
     vl flip = if (isDescending) -1L else 0L
     vl first = rank(_get(items, 0)) ^ flip
     mt before = first
+    mt lowest = first
+    mt highest = first
     mt isSorted = true
     mt differences = 0L // the bits that are not the same in all numbers
     for (i : 1 until size) {
       vl number = rank(_get(items, i)) ^ flip
       if (number < before) isSorted = false
+      if (number < lowest) lowest = number
+      if (number > highest) highest = number
       differences = differences | number ^ first
       before = number
     }
     if (!isSorted) {
-      mt rounds = 0
-      mt rest = differences
-      while (rest != 0L) {
-        if ((rest & 255L) != 0L) rounds += 1
-        rest = rest >>> 8
-      }
+      // Only the distance to the lowest number counts, so that small numbers
+      // need few rounds, also negative ones. Its last bits are often all 0.
+      mt start = 0
+      while ((differences >>> start & 1L) == 0L) start += 1
+      mt end = start
+      while (end < 64 && (highest - lowest) >>> end != 0L) end += 8
       // Each round counts up to 256 places, which takes too long for a few elements.
-      if (size < 12 * rounds) _sort(items, (a, b) => (rank(a) ^ flip) < (rank(b) ^ flip))
+      if (size < 12 * ((end - start) / 8)) _sort(items, (a, b) => (rank(a) ^ flip) < (rank(b) ^ flip))
       else {
-        // The highest bit is the sign. Flipping it puts negative numbers first.
-        vl change = flip ^ 1L << 63
         vl other = _room[T](size)
         _resize(other, size)
+        vl places = Array.fill(256, 0)
         mt isInOther = false
-        for (shift : 0 until 64 by 8) {
-          if ((differences >>> shift & 255L) != 0L) {
-            if (isInOther) _spread(other, items, rank, change, shift)
-            else _spread(items, other, rank, change, shift)
-            isInOther = !isInOther
-          }
+        for (shift : start until end by 8) {
+          if (isInOther) _spread(other, items, rank, flip, lowest, shift, places)
+          else _spread(items, other, rank, flip, lowest, shift, places)
+          isInOther = !isInOther
         }
         if (isInOther) _move(other, items, 0, size, 0)
         // Its elements are all back in 'items'.
@@ -780,10 +781,10 @@ fn _sortNumbers[T](items: Array[T], rank: T => Long, isDescending: Bool, turnsEq
   }
 }
 
-fn _spread[T](from: Array[T], to: Array[T], rank: T => Long, change: Long, shift: Int): Unit = {
-  vl places = Array.fill(256, 0)
+fn _spread[T](from: Array[T], to: Array[T], rank: T => Long, flip: Long, lowest: Long, shift: Int, places: Array[Int]): Unit = {
+  for (digit : 0 until 256) _put(places, digit, 0)
   for (i : 0 until from.size) {
-    vl digit = ((rank(_get(from, i)) ^ change) >>> shift).toInt & 255
+    vl digit = ((rank(_get(from, i)) ^ flip) - lowest >>> shift).toInt & 255
     _put(places, digit, _get(places, digit) + 1)
   }
   mt start = 0
@@ -793,12 +794,94 @@ fn _spread[T](from: Array[T], to: Array[T], rank: T => Long, change: Long, shift
     start += count
   }
   for (i : 0 until from.size) {
-    vl digit = ((rank(_get(from, i)) ^ change) >>> shift).toInt & 255
+    vl digit = ((rank(_get(from, i)) ^ flip) - lowest >>> shift).toInt & 255
     vl place = _get(places, digit)
     _put(places, digit, place + 1)
     _put(to, place, _take(from, i))
   }
 }
+
+// Sorts an array by a text for each element. Reading a text takes long, because
+// it can be anywhere in memory. So this sorts the first 8 bytes of the texts as
+// numbers, and then only looks at the next ones where these are equal.
+fn _sortTexts[T](items: Array[T], text: T => String, isDescending: Bool, turnsEqual: Bool): Unit = {
+  if (turnsEqual) _reverse(items)
+  if (items.size < 8) _compareTexts(items, text, isDescending)
+  else if (!_areInOrder(items, text, isDescending)) {
+    vl size = items.size
+    vl order = Array.tabulate(size) { i => (_text_start(text(_get(items, i)), 0), i) }
+    _sortStarts(order, items, text, isDescending, 0, 0)
+    vl other = _room[T](size)
+    _resize(other, size)
+    for (i : 0 until size) _put(other, i, _take(items, _get(order, i)[1]))
+    _move(other, items, 0, size, 0)
+    // Its elements are all back in 'items'.
+    _resize(other, 0)
+  }
+}
+
+fn _compareTexts[T](items: Array[T], text: T => String, isDescending: Bool): Unit =
+  if (isDescending) _sort(items, (a, b) => text(b) < text(a)) else _sort(items, (a, b) => text(a) < text(b))
+
+fn _areInOrder[T](items: Array[T], text: T => String, isDescending: Bool): Bool = {
+  mt i = 1
+  if (isDescending) while (i < items.size && !(text(_get(items, i - 1)) < text(_get(items, i)))) i += 1
+  else while (i < items.size && !(text(_get(items, i)) < text(_get(items, i - 1)))) i += 1
+  i >= items.size
+}
+
+// Sorts positions in 'items', of which each has 8 bytes of its text from
+// 'first' on. All bytes before that are the same. The 8 bytes stay next to their
+// positions, because threads compare them after this.
+fn _sortStarts[T](order: Array[(Long, Int)], items: Array[T], text: T => String, isDescending: Bool, first: Int, depth: Int): Unit = {
+  vl size = order.size
+  vl before = _get(order, 0)[0]
+  mt i = 1
+  while (i < size && _get(order, i)[0] == before) i += 1
+  mt from = first
+  if (i == size) {
+    // All of them go on in the same way, such as addresses. So this leaves out what they share.
+    from = _sharedStart(order, items, text)
+    _readStarts(order, items, text, from)
+  }
+  _sortNumbers(order, one => one[0], isDescending, false)
+  mt start = 0
+  while (start < size) {
+    vl same = _get(order, start)[0]
+    mt end = start + 1
+    while (end < size && _get(order, end)[0] == same) end += 1
+    if (end - start > 1) {
+      vl part = _part(order, start, end)
+      // Behind a last byte of 0, the texts have nearly always ended.
+      if (end - start < 16 || (same & 255L) == 0L || depth == 100) _compareTexts(part, one => text(_get(items, one[1])), isDescending)
+      else {
+        _readStarts(part, items, text, from + 8)
+        _sortStarts(part, items, text, isDescending, from + 8, depth + 1)
+      }
+      for (i : 0 until part.size) _put(order, start + i, (same, _get(part, i)[1]))
+    }
+    start = end
+  }
+  if (from != first) for (i : 0 until size) _put(order, i, (before, _get(order, i)[1]))
+}
+
+// How many bytes all texts have in common at their start.
+fn _sharedStart[T](order: Array[(Long, Int)], items: Array[T], text: T => String): Int = {
+  vl first = text(_get(items, _get(order, 0)[1]))
+  mt shared = _text_bytes(first)
+  mt i = 1
+  while (i < order.size && shared > 0) {
+    shared = _text_shared(first, text(_get(items, _get(order, i)[1])), shared)
+    i += 1
+  }
+  shared
+}
+
+fn _readStarts[T](order: Array[(Long, Int)], items: Array[T], text: T => String, from: Int): Unit =
+  for (i : 0 until order.size) {
+    vl index = _get(order, i)[1]
+    _put(order, i, (_text_start(text(_get(items, index)), from), index))
+  }
 
 fn _withoutKeys[K, T](pairs: Array[(K, T)]): Array[T] = for (pair : pairs) yield pair[1]
 
@@ -2125,10 +2208,7 @@ fn _sortedTreeOf[K, V](pairs: Array[(K, V)]): _Tree[K, V] = {
     index += 1
   }
   vl items = if (isRising) pairs else _copy(pairs)
-  if (!isRising) {
-    if (_hasRank[K]()) _sortNumbers(items, pair => _rank(pair[0]), false, false)
-    else _sort(items, (a, b) => _less(a[0], b[0]))
-  }
+  if (!isRising) _sortBy(items, pair => pair[0], false, false)
   mt keys = _room[K](items.size)
   mt values = _room[V](items.size)
   for ((key, value) : items) {
@@ -2656,6 +2736,8 @@ fn _text_bytes(text: String): Int = _native
 fn _text_cut(text: String, start: Int, end: Int): String = _native
 fn _text_part(text: String, start: Int, end: Int): String = _native // in characters
 fn _text_replace(text: String, old: String, by: String): String = _native
+fn _text_start(text: String, from: Int): Long = _native
+fn _text_shared(first: String, second: String, limit: Int): Int = _native
 fn _text_is_whole(text: String, bits: Int): Bool = _native
 fn _text_to_whole(text: String): Long = _native
 fn _text_is_decimal(text: String): Bool = _native
@@ -2708,13 +2790,14 @@ class Dataset[T](vl _source: () => _Source[T]) extends _Collection[T] {
 
   fn _map[B](f: (_Columns[T], Int) => B): Dataset[B] = _step(_source, _isSafe(f) && _canShare[B](), (batch, next) => next(_mapped(batch, f)))
 
-  fn _sortedWith[K](key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool): Dataset[T] = {
+  // 'direction' is 1 if the order is that of the keys, -1 if it is the opposite one, and 0 for any other.
+  fn _sortedWith[K](key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool, direction: Int): Dataset[T] = {
     vl source = _source
     Dataset(() => {
       vl from = source()
       vl all = _choose(from)
       vl isSafe = from._isSafe && _isSafe(key) && _isSafe(isBefore) && _canShare[K]()
-      _scanRows(all._columns, _sortedRows(all, key, isBefore, isSafe), from._isSafe)
+      _scanRows(all._columns, _sortedRows(all, key, isBefore, direction, isSafe), from._isSafe)
     })
   }
 
@@ -3081,7 +3164,7 @@ fn _compact[T](chosen: _Chosen[T]): _Chosen[T] = {
   }
 }
 
-fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool, isSafe: Bool): Array[Int] = {
+fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool, direction: Int, isSafe: Bool): Array[Int] = {
   vl columns = all._columns
   vl rows = all._rows
   vl size = rows.size
@@ -3099,9 +3182,33 @@ fn _sortedRows[T, K](all: _Chosen[T], key: (_Columns[T], Int) => K, isBefore: (K
   )
   _resize(pairs, size)
   vl threads = if (isSafe && pairs.size >= 10000) _parallel_threads() else 1
-  if (threads == 1) _sort(pairs, (a, b) => isBefore(a[0], b[0]))
-  else _sortWithThreads(pairs, (a, b) => isBefore(a[0], b[0]), threads)
+  if (_isText[K]()) {
+    if (threads > 1 && direction != 0) _sortedTexts(pairs, isBefore, direction < 0, threads)
+    else _sortedPairs(pairs, isBefore, direction, threads)
+  }
+  else _sortedPairs(pairs, isBefore, direction, threads)
+}
+
+fn _sortedPairs[K](pairs: Array[(K, Int)], isBefore: (K, K) => Bool, direction: Int, threads: Int): Array[Int] = {
+  vl sort = (part: Array[(K, Int)]) =>
+    if (direction == 0) _sort(part, (a, b) => isBefore(a[0], b[0]))
+    else _sortBy(part, pair => pair[0], direction < 0, false)
+  if (threads > 1) _sortWithThreads(pairs, (a, b) => isBefore(a[0], b[0]), sort, threads) else sort(pairs)
   for (pair : pairs) yield pair[1]
+}
+
+// Does the same as '_sortTexts' with several threads, and gives the second parts of the pairs.
+fn _sortedTexts[K](pairs: Array[(K, Int)], isBefore: (K, K) => Bool, isDescending: Bool, threads: Int): Array[Int] = {
+  vl order = Array.tabulate(pairs.size) { i => (0L, i) }
+  vl from = _sharedStart(order, pairs, pair => _asText(pair[0]))
+  _readStarts(order, pairs, pair => _asText(pair[0]), from)
+  _sortWithThreads(
+    order,
+    (a, b) => if (a[0] == b[0]) isBefore(_get(pairs, a[1])[0], _get(pairs, b[1])[0]) else if (isDescending) b[0] < a[0] else a[0] < b[0],
+    part => _sortStarts(part, pairs, pair => _asText(pair[0]), isDescending, from, 0),
+    threads
+  )
+  for (one : order) yield _get(pairs, one[1])[1]
 }
 
 // The first 'count' rows in an order. Each thread keeps those of its parts.
@@ -3132,7 +3239,7 @@ class _Best[T](mt _rows: _Gathered[T], mt _isFull: Bool) {
 
   fn _cut[K](count: Int, key: (_Columns[T], Int) => K, isBefore: (K, K) => Bool, isSafe: Bool): Unit = {
     vl size = _rows._size
-    vl order = _sortedRows(_Chosen(_rows._columns, Array.tabulate(size) { i => i }), key, isBefore, isSafe)
+    vl order = _sortedRows(_Chosen(_rows._columns, Array.tabulate(size) { i => i }), key, isBefore, 0, isSafe)
     vl left = if (size < count) size else count
     vl columns = _columns[T](left)
     _copyRows(_rows._columns, order, 0, left, columns, 0)
@@ -3142,16 +3249,16 @@ class _Best[T](mt _rows: _Gathered[T], mt _isFull: Bool) {
   }
 }
 
-// Does the same as '_sort'. Each thread sorts a part. Then all of them merge the
-// parts, where each one makes a piece of the result.
-fn _sortWithThreads[T](items: Array[T], isBefore: (T, T) => Bool, threads: Int): Unit = {
+// Does the same as 'sort', which has the order of 'isBefore'. Each thread sorts a
+// part. Then all of them merge the parts, where each one makes a piece of the result.
+fn _sortWithThreads[T](items: Array[T], isBefore: (T, T) => Bool, sort: Array[T] => Unit, threads: Int): Unit = {
   vl size = items.size
   mt runs = 1
   while (runs < threads) runs *= 2
   mt width = (size - 1) / runs + 1
   vl first = width
   vl sorting = _inParallel(runs, true, -1L, false, () => _Count(0), (into, start, end) =>
-    for (run : start until end) _sortPart(items, run * first, if (size - run * first < first) size else (run + 1) * first, isBefore)
+    for (run : start until end) _sortPart(items, run * first, if (size - run * first < first) size else (run + 1) * first, sort)
   )
   vl other = _room[T](size)
   // While it is still empty, because its elements are not set at first.
@@ -3169,11 +3276,11 @@ fn _sortWithThreads[T](items: Array[T], isBefore: (T, T) => Bool, threads: Int):
   _resize(other, 0)
 }
 
-fn _sortPart[T](items: Array[T], start: Int, end: Int, isBefore: (T, T) => Bool): Unit = if (start < end) {
+fn _sortPart[T](items: Array[T], start: Int, end: Int, sort: Array[T] => Unit): Unit = if (start < end) {
   vl part = _room[T](end - start)
   _resize(part, end - start)
   _move(items, part, start, end, 0)
-  _sort(part, isBefore)
+  sort(part)
   _move(part, items, 0, end - start, start)
   _resize(part, 0)
 }

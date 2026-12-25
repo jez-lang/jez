@@ -378,15 +378,21 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         ordered(List(bare(syntax.Expr.ShortLambda(1, syntax.Expr.Placeholder(0)(using span))(using span))), element, names, prefix, "sorted", scope)
     order match
       case Some((key, isBefore: Expr.Lambda)) if !reverse.contains(Expr.Invalid) =>
-        def sort(test: Expr) = method(data, "_sortedWith", List(key.body.tpe), List(function(key), test), span)
+        // The library can sort faster if it knows that there is only one key.
+        val direction = keys match
+          case List(syntax.Argument(_, syntax.Expr.Call(syntax.Expr.Name("desc"), _), _)) => -1
+          case Nil | List(_)                                                             => 1
+          case _                                                                         => 0
+        def number(value: Int) = Expr.WholeNumber(value, Type.Int)
+        def sort(test: Expr, direction: Expr) = method(data, "_sortedWith", List(key.body.tpe), List(function(key), test, direction), span)
         reverse match
-          case None => sort(isBefore)
+          case None => sort(isBefore, number(direction))
           case Some(value) =>
             val flag = Variable("reverse", Type.Bool, mutable = false)
             val List(a, b) = isBefore.params.map(param => Variable(param.name, param.tpe, mutable = false))
             def test(first: Variable, second: Variable) =
               Bodies.renamed(Bodies.renamed(isBefore.body, isBefore.params.head, first), isBefore.params.last, second)
-            Expr.Block(List(Statement.Define(flag, value)), sort(Expr.Lambda(List(a, b), Expr.If(Expr.Read(flag), test(b, a), test(a, b)))))
+            Expr.Block(List(Statement.Define(flag, value)), sort(Expr.Lambda(List(a, b), Expr.If(Expr.Read(flag), test(b, a), test(a, b))), Expr.If(Expr.Read(flag), number(-direction), number(direction))))
       case _ => Expr.Invalid
 
   /** The parts of a tuple with the names that `as` gives them. A column keeps its own name. */
