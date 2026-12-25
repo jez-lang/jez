@@ -6,6 +6,8 @@ project/target/
 .idea/
 .vscode/
 
+editors/vscode/jez.vsix
+
 docs/node_modules/
 docs/dist/
 docs/.astro/

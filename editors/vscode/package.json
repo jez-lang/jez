@@ -1,0 +1,19 @@
+{
+  "name": "jez",
+  "displayName": "jez",
+  "description": "Colors, brackets and comments for the jez programming language",
+  "version": "0.1.0",
+  "publisher": "jez-lang",
+  "license": "MPL-2.0",
+  "repository": { "type": "git", "url": "https://github.com/jez-lang/jez.git", "directory": "editors/vscode" },
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      { "id": "jez", "aliases": ["jez"], "extensions": [".jez"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "jez", "scopeName": "source.jez", "path": "./syntaxes/jez.tmLanguage.json" }
+    ]
+  }
+}

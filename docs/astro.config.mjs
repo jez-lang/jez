@@ -4,7 +4,7 @@ import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 import linksValidator from 'starlight-links-validator';
 
-const grammar = JSON.parse(readFileSync(new URL('./src/jez.tmLanguage.json', import.meta.url), 'utf8'));
+const grammar = JSON.parse(readFileSync(new URL('../editors/vscode/syntaxes/jez.tmLanguage.json', import.meta.url), 'utf8'));
 
 export default defineConfig({
   // GitHub Pages serves the site from here, so links in the pages start with `/jez/`.
