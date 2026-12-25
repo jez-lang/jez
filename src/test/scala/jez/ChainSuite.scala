@@ -114,6 +114,55 @@ class ChainSuite extends ProgramChecks:
     "12"
   )
 
+  testBody(
+    "steps in the middle",
+    """vl k = 3
+      |print(xs.map(_ * 2).take(4).map(_ + 1).filter(_ > 3))
+      |print("${xs.filter(_ > 1).take(k).flatMap(x => List(x, x * 10)).take(5).sum} ${xs.map(_ + 1).take(-1).size} ${xs.map(_ + 1).take(0).map(_ + 1).headOption}")
+      |print("${xs.map(_ + 1).drop(2).map(_ * 2)} ${xs.map(_ + 1).drop(-1).filter(_ > 6)} ${xs.map(_ + 1).drop(9).map(_ * 2)}")
+      |print(xs.map(_ + 1).dropWhile(_ < 4).takeWhile(_ != 6).map(_ * 2))
+      |print(xs.map(_ * 3).zipWithIndex.map(p => p[0] * p[1]))
+      |print(xs.map(x => "n$x").zipWithIndex.filter(p => p[1] % 2 == 0).map(p => "${p[0]}:${p[1]}").join(" "))
+      |print((0 until 1000).map(_ * 2).filter(_ % 3 == 0).take(3).toVector)
+      |mt n = 2
+      |print(xs.map(_ + 1).take(n).foldLeft({ n = 5; n }, (a, b) => a + b))
+      |print(xs.map(x => seen(x)).take(2).map(_ + 1).sum)"""
+  )(
+    "Vector(5, 7, 9)",
+    "59 0 None",
+    "Vector(8, 10, 12, 14) Vector(7) Vector()",
+    "Vector(8, 10)",
+    "Vector(0, 6, 18, 36, 60, 90)",
+    "n1:0 n3:2 n5:4",
+    "Vector(0, 6, 12)",
+    "10",
+    "seen 1", "seen 2", "seen 3", "seen 4", "seen 5", "seen 6",
+    "5"
+  )
+
+  testBody(
+    "loops over chains",
+    """for (x : xs.map(_ + 1).filter(_ % 2 == 0)) print(x)
+      |mt offset = 1
+      |for (x : xs.take(3).map(_ + offset).map(_ * 2)) { print(x); offset = 100 }
+      |for (x : xs.take(2).map(x => seen(x)).map(_ * 2)) print("each $x")
+      |mt pairs = ""
+      |for (x : xs.filter(_ > 4).map(_ * 10), y : (0 until 5).map(_ + x).filter(_ % 2 == 1).take(1)) pairs += "$x-$y "
+      |print(pairs)
+      |vl places = Array(1, 2, 3)
+      |for (x : (0 until 3).map(places[_])) places[2] = places[2] + x
+      |print(places.toVector)
+      |mt values = Vector(1, 2)
+      |for (x : values.map(_ + 1).filter(_ > 0)) values = values.append(x)
+      |print(values)
+      |for ((name, i) : Vector("a", "b").map(_ + "!").zipWithIndex if i > 0) print("$name $i")
+      |vl counter = Counter(0)
+      |for (x : xs.map(_ => counter.next()).filter(_ < 3)) print("$x of ${counter.n}")"""
+  )(
+    "2", "4", "6", "4", "6", "8", "seen 1", "seen 2", "each 2", "each 4", "50-51 60-61 ",
+    "Vector(1, 2, 9)", "Vector(1, 2, 2, 3)", "b! 1", "1 of 6", "2 of 6"
+  )
+
   // If the compiler looked twice at what comes before each chain, this would take it 2^20 times as long.
   testBody("a long chain", "print(xs" + ".map(_ + 1).distinct" * 20 + ")")("Vector(21, 22, 23, 24, 25, 26)")
 
@@ -149,11 +198,12 @@ class ChainSuite extends ProgramChecks:
       found.last
     val calculating = List(
       "xs.map(_ + 1).sum", "xs.filter(_ > 1).size", "xs.map(x => \"$x\").join(\",\")", "xs.map(_ % 3).map(places[_]).sum",
-      "xs.map(_ + counter.n).foldLeft(0, (a, b) => a + b)", "(0 until 9).flatMap(x => 0 until x).toVector", "xs.map(_.toDouble).filter(_ > 0.5).map(_ * 2.0)"
+      "xs.map(_ + counter.n).foldLeft(0, (a, b) => a + b)", "(0 until 9).flatMap(x => 0 until x).toVector", "xs.map(_.toDouble).filter(_ > 0.5).map(_ * 2.0)",
+      "xs.filter(_ > 1).reduce(_ + _)", "xs.map(_ % 3).max", "xs.map(_ % 3).minOption", "xs.map(_ % 3).take(2).map(_ % 2)", "xs.filter(_ > 1).zipWithIndex.map(_[1])"
     )
     for chain <- calculating; mode <- BuildMode.values do assert(isJoined(s"print($chain)", mode), s"$chain, $mode")
     // In a development build, '+' can stop the program, and that would come too late or not at all.
-    for chain <- List("xs.map(_ + 1).foreach(x => print(x))", "print(xs.map(_ + 1).exists(_ == 3))") do
+    for chain <- List("xs.map(_ + 1).foreach(x => print(x))", "print(xs.map(_ + 1).exists(_ == 3))", "print(xs.map(_ + 1).take(2).sum)", "for (x : xs.map(_ + 1)) print(x)") do
       assert(isJoined(chain, BuildMode.Release), chain)
       assert(!isJoined(chain, BuildMode.Development), chain)
     val noticed = List(

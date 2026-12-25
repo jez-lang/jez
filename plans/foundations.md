@@ -141,12 +141,13 @@ Built on 2026-12-25, in `Chains.scala` and `Lowering.scala`. `ChainSuite` tests 
 | A chain over 3 elements | 28 ns | 1.5 ns |
 
 - **How:** a method such as `sum` gets a copy whose `this` is not a collection but the steps in front of it. Its `for (x : this)` goes through the start of the chain, and each element passes all steps.
-- **Which methods:** all methods of `_Collection` that go through `this` exactly once and need it for nothing else. The compiler finds them itself. So `join`, `count`, `exists`, `take`, `groupBy`, `distinct` and `zip` work too, but not `sorted`, `reduce`, `min` and `max`.
+- **Which methods:** all methods of `_Collection` that go through `this` exactly once and need it for nothing else. The compiler finds them itself. So `join`, `count`, `exists`, `take`, `groupBy`, `distinct` and `zip` work too, but not `sorted`.
 - **When:** either everything in the chain only calculates, or the steps always give a result and read nothing that can change. The second case allows any function in `foreach`. A method that can stop early, such as `exists`, also needs steps that always give a result.
 - **Development builds** join less, because there each `+` can stop the program.
 - **The compiler decides at the end,** when it knows all functions. Until then it keeps both ways, and then it drops the functions that nothing uses. Building programs takes as long as before.
 - **A little slower:** `people.filter(…).map(_.name).join(",")` with 500,000 records, 0.46 instead of 0.42 ms.
-- **Not joined yet:** `for (x : xs.map(…))`, and steps such as `take` or `zipWithIndex` in the middle.
+- **Added later the same day:** `take`, `drop`, `takeWhile`, `dropWhile` and `zipWithIndex` in the middle of a chain, loops as in `for (x : xs.map(…))`, and `reduce`, `min` and `max` at the end, which now go through the elements once. `filter(…).reduce(…)` over 5 million numbers takes 3.5 instead of 10.5 ms, and a `for` over `map` and `filter` 0.6 instead of 9 ms. 2,440 random chains gave the same results as their steps one by one. A division by a number other than 0 that stands in the program no longer counts as something that can stop it.
+- **Not joined yet:** a chain in `for … yield`.
 - The new benchmark `pipelines` takes 0.8 ms for each round, and Java's streams 6.2 ms. The other 31 stayed the same.
 - `xs.lazy` is still only decided. Few programs need it now: only for endless sequences, and for stopping early after steps that can stop the program.
 

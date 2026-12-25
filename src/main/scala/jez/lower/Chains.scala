@@ -21,7 +21,13 @@ private object Chains:
     /** Can stop before the last element. */
     case Early
 
-  def isStep(function: Signature): Boolean = Set("map", "filter", "flatMap")(function.name)
+  /** Methods that call a function for each element. */
+  val applying = Set("map", "filter", "flatMap", "takeWhile", "dropWhile")
+
+  /** Methods that take a number of elements. */
+  val counting = Set("take", "drop")
+
+  val numbering = "zipWithIndex"
 
   /** Remembers the answers for one program. */
   final class Methods:

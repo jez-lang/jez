@@ -138,8 +138,8 @@ object Lowering:
   /** The steps of a chain, as `this` of a method that goes through their results. */
   private final case class Chain(source: Source, steps: List[Step]):
     /** The values that the steps use, for the parameters of a function. */
-    def params: List[core.Param] = source.params ++ steps.flatMap(_.function.fields)
-    def name: String = source.name + steps.map(step => s" ${step.kind} ${step.function.name}").mkString
+    def params: List[core.Param] = source.params ++ steps.flatMap(_.fields)
+    def name: String = source.name + steps.map(step => s" ${step.name}").mkString
 
   private enum Source:
     case Items(tpe: Type, place: core.Param, shown: String)
@@ -154,8 +154,53 @@ object Lowering:
       case Items(_, _, shown) => shown
       case Numbers(_, _)      => "until"
 
-  /** `kind` is `map`, `filter` or `flatMap`. */
-  private final case class Step(kind: String, function: KnownFunction)
+  /** A method in the middle of a chain. */
+  private enum Step:
+    case Apply(kind: String, work: KnownFunction)
+
+    /** `take` and `drop`. `count` is a value that can be read at any time. */
+    case Count(kind: String, count: Core)
+
+    /** `zipWithIndex`, which makes pairs of this type. */
+    case Number(pair: Type.Data)
+
+    def name: String = this match
+      case Apply(kind, work) => s"$kind ${work.name}"
+      case Count(kind, _)    => kind
+      case Number(_)         => Chains.numbering
+
+    def function: Option[KnownFunction] = this match
+      case Apply(_, work) => Some(work)
+      case _              => None
+
+    /** The values that it needs, with their types. */
+    def values: List[(Core, core.Type)] = this match
+      case Apply(_, work)  => work.fields.map(field => Core.Local(field.name) -> field.tpe)
+      case Count(_, count) => List(count -> core.Type.Int32)
+      case Number(_)       => Nil
+
+    def fields: List[core.Param] = values.map {
+      case (Core.Local(name), tpe) => core.Param(name, tpe)
+      case (_, tpe)                => core.Param("value", tpe)
+    }
+
+    /** The same step with values from parameters that start with `prefix`. */
+    def renamed(prefix: String): Step = this match
+      case Apply(kind, work) => Apply(kind, work.copy(fields = work.fields.zipWithIndex.map((field, i) => core.Param(s"$prefix.$i", field.tpe))))
+      case Count(kind, _)    => Count(kind, Core.Local(s"$prefix.0"))
+      case Number(_)         => this
+
+    /** Whether each element gives exactly one. */
+    def keepsSize: Boolean = this match
+      case Apply(kind, _) => kind == "map"
+      case Count(_, _)    => false
+      case Number(_)      => true
+
+    /** Whether nothing gets through any more after some element. */
+    def endsEarly: Boolean = this match
+      case Apply(kind, _) => kind == "takeWhile"
+      case Count(kind, _) => kind == "take"
+      case Number(_)      => false
 
   /** What the name of a function starts with that gives an answer from the end of the lowering. */
   private val answerName = ".answer "
@@ -378,11 +423,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           param -> function.copy(fields = function.fields.zipWithIndex.map((field, i) => core.Param(s"function$index.$i", field.tpe)))
         }.toMap
         val through = chain.map { chain =>
-          def renamed(params: List[core.Param], name: String) = params.zipWithIndex.map((param, i) => core.Param(s"$name.$i", param.tpe))
           val source = chain.source match
             case Source.Items(tpe, place, shown) => Source.Items(tpe, place.copy(name = "source.0"), shown)
             case Source.Numbers(start, end)      => Source.Numbers(start.copy(name = "source.0"), end.copy(name = "source.1"))
-          Chain(source, chain.steps.zipWithIndex.map((step, i) => step.copy(function = step.function.copy(fields = renamed(step.function.fields, s"step$i")))))
+          Chain(source, chain.steps.zipWithIndex.map((step, i) => step.renamed(s"step$i")))
         }
         val name = nameOf(function, typeArgs) + all.flatMap(known.get).map(f => s" with ${f.name}").mkString + through.fold("")(chain => s" over ${chain.name}")
         requestOnce(name) {
@@ -1084,8 +1128,15 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private def forEach(variable: Variable, values: Expr, body: Expr, goesOn: Option[Expr]): Core =
     going(goesOn.map(expr)) { and =>
       names -= variable
-      def passing(value: Core): Core = Core.Let(nameFor(variable), value, expr(body))
+      // Two ways through a chain have the same body, so that nested loops don't take twice as long to compile.
+      lazy val inside = expr(body)
+      def passing(value: Core): Core = Core.Let(nameFor(variable), value, inside)
       values match
+        case call: Expr.Call if !call.isExact && stepsOf(call).isDefined =>
+          withStart(stepsOf(call).get._1) { start =>
+            val chain = startingAt(call, start)
+            forEachOf(chain, start, stepsOf(chain).get._2, passing, and)
+          }
         case Expr.Read(ChainOf(chain)) => overChain(chain, passing, and)
         // The most common loop gets the simplest form.
         case Expr.MakeRange(start, end, false, None) =>
@@ -1244,11 +1295,13 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     /** The number of rounds and the way to go through them, if every one gives an element. */
     body match
       case Expr.ForEach(variable, Expr.Read(ChainOf(chain)), Expr.Collect(`result`, value), None)
-          if chain.steps.forall(_.kind == "map") && hasPositions(chain.source) && !holdsReferences(actual(element)) =>
+          if chain.steps.forall(_.keepsSize) && hasPositions(chain.source) && !holdsReferences(actual(element)) =>
         once(sizeOf(chain.source)) { size =>
           building(element, size) { set =>
             names -= variable
-            counting(size)(index => through(chain.steps, elementAt(chain.source, index), identity)(result => Core.Let(nameFor(variable), result, set(index, expr(value)))))
+            withStates(chain.steps) { steps =>
+              counting(size)(index => through(steps, elementAt(chain.source, index), identity)(result => Core.Let(nameFor(variable), result, set(index, expr(value)))))
+            }
           }
         }
       case Expr.ForEach(variable, values, Expr.Collect(`result`, value), None)
@@ -1296,7 +1349,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Expr.Read(ChainOf(_)) => true
     case _                     => false
 
-  /** A call of a method on the result of `map`, `filter` or `flatMap`. If nobody
+  /** A call of a method on the result of a step such as `map` or `filter`. If nobody
     * can notice, the method goes through the collection in front of these steps,
     * and each element passes all of them before the next one starts. So no
     * collection holds the results in between.
@@ -1309,7 +1362,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           case Expr.Read(ChainOf(chain)) =>
             // Such a method was chosen because it needs no more than this.
             if call.function.name == "_expected" then
-              val isKnown = chain.steps.forall(_.kind == "map") && hasPositions(chain.source)
+              val isKnown = chain.steps.forall(_.keepsSize) && hasPositions(chain.source)
               Some(if isKnown then sizeOf(chain.source) else Core.Int32Const(0))
             else
               val types = call.typeArgs.map(actual)
@@ -1330,11 +1383,17 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   /** The steps in front of a method, with the collection where they start. */
   private def stepsOf(receiver: Expr): Option[(Expr, List[Step])] = receiver match
-    case call @ Expr.Call(function, _, Some(before), List(Argument(_, value)), false)
-        if function.isLibrary && function.owner.exists(_ eq DataType.Collection) && Chains.isStep(function) && isOrdered(call.tpe) && canStartChain(before.tpe) && !isChain(before) =>
-      functionInChain(value).map { found =>
-        val step = Step(function.name, found)
-        stepsOf(before).fold((before, List(step)))((source, steps) => (source, steps :+ step))
+    case call @ Expr.Call(function, _, Some(before), args, false)
+        if function.isLibrary && function.owner.exists(owner => (owner eq DataType.Collection) || owner.isCollection) && isOrdered(call.tpe) && canStartChain(before.tpe) && !isChain(before) =>
+      val step = args match
+        case List(Argument(_, value)) if Chains.applying(function.name)                    => functionInChain(value).map(Step.Apply(function.name, _))
+        case List(Argument(_, value)) if Chains.counting(function.name) && isSimple(value) => Some(Step.Count(function.name, expr(value)))
+        case Nil if function.name == Chains.numbering                                      => Some(Step.Number(dataOf(elementTypes(actual(call.tpe)).head)))
+        case _                                                                             => None
+      step.flatMap { step =>
+        // A collection with a method of its own, such as 'take' of a 'Vector', does that faster.
+        def first = Option.when(function.owner.exists(_ eq DataType.Collection))((before, List(step)))
+        stepsOf(before).fold(first)((source, steps) => Some((source, steps :+ step)))
       }
     case _ => None
 
@@ -1397,25 +1456,60 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case _                                                                  => Source.Items(startType, core.Param("source", coreType(startType)), keyOf(startType))
     val name = request(method, types, known.map((parameter, found) => parameter.variable -> found).toMap, Some(Chain(source, steps)))
     val areSimple = others.forall(arg => isSimple(arg.value))
-    val inputTypes = startType :: others.map(arg => actual(arg.value.tpe)) ++ (known.map(_._2) ++ steps.map(_.function)).flatMap(_.tpe.params)
-    val inputs = inputTypes.map(Use("", _, isInLibrary = false)) ++ (known.map(_._2) ++ steps.map(_.function)).flatMap(_.uses)
+    val functions = known.map(_._2) ++ steps.flatMap(_.function)
+    val inputTypes = startType :: others.map(arg => actual(arg.value.tpe)) ++ functions.flatMap(_.tpe.params)
+    val inputs = inputTypes.map(Use("", _, isInLibrary = false)) ++ functions.flatMap(_.uses)
+    val isWhole = passing == Chains.Passing.Whole && !steps.exists(_.endsEarly)
     val isPossible = later { answers =>
-      def end = steps.forall(step => answers.effects.alwaysEnds(step.function.name))
       // Nobody can see the order of functions that only calculate, as long as all of them run.
-      areSimple && (passing == Chains.Passing.Whole || end) && answers.onlyCalculates(name, inputs)
-      // Whatever else happens can neither change what such steps give nor tell when they run.
-      || end && answers.canShare(startType) && steps.forall(step => answers.isSafe(step.function) && step.function.tpe.params.forall(answers.canShare))
+      areSimple && (isWhole || alwaysEnd(steps, answers)) && answers.onlyCalculates(name, inputs) || canWait(startType, steps, answers)
     }
 
     val from = start match
       case Expr.MakeRange(from, end, _, _) if source.isInstanceOf[Source.Numbers] => List(expr(from), expr(end))
       case _                                                                      => List(expr(start))
     /** The steps use the values from now, even if the other arguments change a variable. */
-    def withFields(rest: List[core.Param], values: List[Core])(body: List[Core] => Core): Core = rest match
-      case field :: more => once(Core.Local(field.name))(value => withFields(more, values :+ value)(body))
+    def withFields(rest: List[Core], values: List[Core])(body: List[Core] => Core): Core = rest match
+      case field :: more => once(field)(value => withFields(more, values :+ value)(body))
       case Nil           => body(values)
-    val together = withFields(steps.flatMap(_.function.fields), Nil)(fields => callOnChain(name, method, types, from ++ fields, known, others, call.span))
+    val together = withFields(steps.flatMap(_.values.map(_._1)), Nil)(fields => callOnChain(name, method, types, from ++ fields, known, others, call.span))
     Core.If(isPossible, together, directCall(call))
+
+  private def alwaysEnd(steps: List[Step], answers: Answers): Boolean =
+    steps.flatMap(_.function).forall(work => answers.effects.alwaysEnds(work.name))
+
+  /** Whether nothing that happens in the meantime can change what the steps give, or tell when they run. */
+  private def canWait(start: Type, steps: List[Step], answers: Answers): Boolean =
+    alwaysEnd(steps, answers) && answers.canShare(start)
+      && steps.flatMap(_.function).forall(work => answers.isSafe(work) && work.tpe.params.forall(answers.canShare))
+
+  /** Goes through the results of some steps, in one loop with them if that turns out to be possible. */
+  private def forEachOf(values: Expr.Call, start: Expr, steps: List[Step], body: Core => Core, and: Core => Core): Core =
+    val startType = actual(start.tpe)
+    // The steps use the values from now, even if the body changes a variable.
+    def fixed(rest: List[Step], done: List[Step])(use: List[Step] => Core): Core = rest match
+      case Step.Count(kind, count) :: more => withCopies(List(count))(copies => fixed(more, done :+ Step.Count(kind, copies.head))(use))
+      case Step.Apply(kind, work) :: more =>
+        withCopies(work.fields.map(field => Core.Local(field.name))) { copies =>
+          val fields = work.fields.zip(copies).map { case (field, copy) => core.Param(copy.name, field.tpe) }
+          fixed(more, done :+ Step.Apply(kind, work.copy(fields = fields)))(use)
+        }
+      case step :: more => fixed(more, done :+ step)(use)
+      case Nil          => use(done)
+    val together = fixed(steps, Nil) { steps =>
+      start match
+        case Expr.MakeRange(from, end, false, None) if from.tpe.known == Type.Int => withCopies(List(expr(from), expr(end))) { copies =>
+          val List(first, last) = copies.map(copy => core.Param(copy.name, core.Type.Int32)): @unchecked
+          overChain(Chain(Source.Numbers(first, last), steps), body, and)
+        }
+        case _ => withCopies(List(expr(start)))(copies => overChain(Chain(Source.Items(startType, core.Param(copies.head.name, coreType(startType)), ""), steps), body, and))
+    }
+    Core.If(later(canWait(startType, steps, _)), together, overElements(actual(values.tpe), directCall(values), body, and))
+
+  /** Gives each value a name of its own. */
+  private def withCopies(values: List[Core])(body: List[Core.Local] => Core): Core =
+    val copies = values.map(value => nameTemporary() -> value)
+    copies.foldRight(body(copies.map((name, _) => Core.Local(name)))) { case ((name, value), rest) => Core.Let(name, value, rest) }
 
   /** Calls the function `name`, which `request` has made from `method` for a chain. `values` are those that the chain needs. */
   private def callOnChain(
@@ -1441,8 +1535,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Expr.MakeArray(_, elements)                                                                                                      => elements.forall(isSimple)
     case _                                                                                                                                => false
 
-  private def overChain(chain: Chain, body: Core => Core, and: Core => Core): Core =
-    def round(value: Core): Core = through(chain.steps, value, and)(body)
+  private def overChain(chain: Chain, body: Core => Core, around: Core => Core): Core = withStates(chain.steps) { steps =>
+    def round(value: Core): Core = through(steps, value, around)(body)
+    def and(test: Core): Core = goingOn(steps, around)(test)
     chain.source match
       case Source.Items(tpe, place, _) => overElements(tpe, Core.Local(place.name), round, and)
       case Source.Numbers(start, end) =>
@@ -1451,16 +1546,57 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         val next = Core.Assign(name, Core.Binary(BinaryOp.WrappingAdd, current, Core.Int32Const(1)))
         val isInside = Core.Binary(BinaryOp.SignedLess, current, Core.Local(end.name))
         Core.LetMutable(name, Core.Local(start.name), Core.While(and(isInside), Core.Then(once(current)(round), next)))
+  }
+
+  /** Adds to the condition of a loop that it ends as soon as nothing gets through the `steps` behind it any more. */
+  private def goingOn(steps: List[(Step, String)], and: Core => Core)(test: Core): Core =
+    val conditions = steps.collect {
+      case (Step.Count("take", _), left)        => Core.Binary(BinaryOp.SignedGreater, Core.Local(left), Core.Int32Const(0))
+      case (Step.Apply("takeWhile", _), goesOn) => Core.Local(goesOn)
+    }
+    conditions.foldRight(and(test))(both)
+
+  /** Gives each step a variable that lives as long as the loop, if it needs one. */
+  private def withStates(steps: List[Step])(body: List[(Step, String)] => Core): Core =
+    val states = steps.map(_ -> nameTemporary())
+    states.foldRight(body(states)) { case ((step, name), rest) =>
+      step match
+        case Step.Count(_, count)                         => Core.LetMutable(name, count, rest)
+        case Step.Number(_)                               => Core.LetMutable(name, Core.Int32Const(0), rest)
+        case Step.Apply("takeWhile" | "dropWhile", _)     => Core.LetMutable(name, Core.BoolConst(true), rest)
+        case Step.Apply(_, _)                             => rest
+    }
 
   /** Lets one element pass the steps, and gives what comes out to `body`. */
-  private def through(steps: List[Step], value: Core, and: Core => Core)(body: Core => Core): Core = steps match
+  private def through(steps: List[(Step, String)], value: Core, and: Core => Core)(body: Core => Core): Core = steps match
     case Nil => body(value)
-    case Step(kind, function) :: rest =>
-      def result(input: Core) = Core.Call(function.name, function.fields.map(field => Core.Local(field.name)) :+ input)
-      kind match
-        case "map"    => through(rest, result(value), and)(body)
-        case "filter" => once(value)(value => Core.If(result(value), through(rest, value, and)(body), Core.UnitConst))
-        case _        => overElements(function.tpe.result, result(value), through(rest, _, and)(body), and)
+    case (step, state) :: others =>
+      val current = Core.Local(state)
+      def rest(value: Core): Core = through(others, value, and)(body)
+      def countingDown = Core.Assign(state, Core.Binary(BinaryOp.WrappingSub, current, Core.Int32Const(1)))
+      step match
+        case Step.Count("take", _) => once(value)(value => Core.Then(countingDown, rest(value)))
+        case Step.Count(_, _) =>
+          once(value)(value => Core.If(Core.Binary(BinaryOp.SignedGreater, current, Core.Int32Const(0)), countingDown, rest(value)))
+        case Step.Number(pair) =>
+          once(value) { value =>
+            withCopies(List(current)) { copies =>
+              val index = copies.head
+              Core.Then(Core.Assign(state, Core.Binary(BinaryOp.WrappingAdd, index, Core.Int32Const(1))), rest(Core.Make(layoutOf(pair), 0, List(value, index))))
+            }
+          }
+        case Step.Apply(kind, function) =>
+          def result(input: Core) = Core.Call(function.name, function.fields.map(field => Core.Local(field.name)) :+ input)
+          kind match
+            case "map"       => rest(result(value))
+            case "filter"    => once(value)(value => Core.If(result(value), rest(value), Core.UnitConst))
+            case "takeWhile" => once(value)(value => Core.If(result(value), rest(value), Core.Assign(state, Core.BoolConst(false))))
+            case "dropWhile" =>
+              once(value) { value =>
+                val stillDrops = Core.If(current, Core.Then(Core.Assign(state, result(value)), current), Core.BoolConst(false))
+                Core.If(stillDrops, Core.UnitConst, rest(value))
+              }
+            case _ => overElements(function.tpe.result, result(value), rest, goingOn(others, and))
 
   /** Whether each element has a known position, if all steps are `map`. */
   private def hasPositions(source: Source): Boolean = source match
@@ -2336,13 +2472,24 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   private def tooBig(tpe: Type): String = s"the result doesn't fit in ${keyOf(tpe)}"
 
+  /** Whether it is a number that the program writes down, and one like this. */
+  private def isKnown(value: Core, test: Long => Boolean): Boolean = value match
+    case Core.Int32Const(number) => test(number.toLong)
+    case Core.IntConst(number)   => test(number)
+    case _                       => false
+
   private def wholeArithmetic(op: ArithmeticOp, tpe: Type, left: Core, right: Core, span: Span): Core =
     def checked(checkedOp: CheckedOp): Core = mode match
       case _ if isInLibrary      => Core.Binary(plainOp(op), left, right)
       case BuildMode.Release     => Core.Binary(plainOp(op), left, right)
       case BuildMode.Development => Core.Checked(checkedOp, left, right, message(tooBig(tpe), span))
     def dividing(result: (Core, Core) => Core): Core =
-      once(left)(l => once(right)(r => stopIf(Core.Binary(BinaryOp.Equal, r, whole(0, tpe)), "division by zero", span)(result(l, r))))
+      once(left) { l =>
+        once(right) { r =>
+          if isKnown(r, _ != 0) then result(l, r)
+          else stopIf(Core.Binary(BinaryOp.Equal, r, whole(0, tpe)), "division by zero", span)(result(l, r))
+        }
+      }
 
     op match
       case ArithmeticOp.Add       => checked(CheckedOp.Add)
@@ -2355,6 +2502,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           mode match
             case _ if isInLibrary  => quotient
             case BuildMode.Release => quotient
+            case BuildMode.Development if isKnown(r, _ != -1) => quotient
             case BuildMode.Development =>
               // Only the smallest number divided by -1 is too big.
               val smallest = whole(if tpe == Type.Int then Int.MinValue else Long.MinValue, tpe)

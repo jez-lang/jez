@@ -196,14 +196,15 @@ trait _Collection[out T] {
   }
 
   fn reduce(f: (T, T) => T): T = {
-    if (isEmpty) _stop("'reduce' needs at least one element")
-    mt result = head
-    mt isFirst = true
-    for (x : this) {
-      if (isFirst) isFirst = false
-      else result = f(result, x)
+    mt result: T+ = None
+    for (x : this) result = result match {
+      case Some(before) => Some(f(before, x))
+      case None         => Some(x)
     }
-    result
+    result match {
+      case Some(value) => value
+      case None        => _fail("'reduce' needs at least one element")
+    }
   }
 
   fn exists(f: T => Bool): Bool = {
@@ -433,13 +434,14 @@ trait _Collection[out T] {
   fn maxOption: T+ = _first((a, b) => !_less(a, b))
 
   // The element that comes before all others.
-  fn _first(isBefore: (T, T) => Bool): T+ =
-    if (isEmpty) None
-    else {
-      mt result = head
-      for (x : this) if (isBefore(x, result)) result = x
-      Some(result)
+  fn _first(isBefore: (T, T) => Bool): T+ = {
+    mt result: T+ = None
+    for (x : this) result match {
+      case Some(first) => if (isBefore(x, first)) result = Some(x)
+      case None        => result = Some(x)
     }
+    result
+  }
 
   fn zip[B](other: _Items[B]): _Same[(T, B)] = {
     vl others = other._array
