@@ -24,8 +24,9 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, CSV and JSON files, also larger than memory, work on all processor cores | |
 | [Files](/jez/library/files/) | `File` with `read`, `write`, `readBytes`, `writeBytes` and `close` | |
 | [JSON](/jez/library/json/) | `toJson`, `Json.read`, `Json.parse`, reaching in with dots, changes, schemas, JSON Pointer, JSONPath, patches, reading and writing piece by piece | |
+| [YAML](/jez/library/yaml/) | `Yaml.read`, `Yaml.parse`, several documents, `toYaml`, `YamlDocument`, which keeps comments and layout | |
 | [Concurrency](/jez/library/concurrency/) | `Future`, `await`, time limits, cancelling, `sleep`, `Shared`, `Channel`, `xs.parallel` | |
 | [Dates and time](/jez/library/time/) | `jez.time` | |
 | [Random numbers and math](/jez/library/random-math/) | `jez.math`, `jez.math.precise`, `jez.math.vector`, `jez.random` | |
 
-YAML comes next, then HOCON and Avro, all as packages of the standard library. HTTP follows.
+HOCON comes next, then Avro, both as packages of the standard library. HTTP follows.

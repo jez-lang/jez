@@ -21,12 +21,13 @@ extension[T: _Written] (value: T) {
 }
 
 // Reads a value that is the whole text.
-fn _readAll[T](text: String, strict: Boolean, lastWins: Boolean, limits: JsonLimits): Result[T, JsonError] =
+fn _readAll[T](text: String, strict: Boolean, lastWins: Boolean, limits: JsonLimits, special: Boolean = false): Result[T, JsonError] =
   _tooLong(text, limits) match {
     case Some(error) => Err(error)
     case None => {
       vl reader = _fullBytes(_json_size())
       _json_open(reader, text, limits.depth, strict, lastWins)
+      if (special) _json_allow_special(reader)
       vl value = _readJson[T](reader)
       vl result = if (_json_finish(reader)) value match {
         case Some(found) => Ok(found)
@@ -41,12 +42,12 @@ fn _readAll[T](text: String, strict: Boolean, lastWins: Boolean, limits: JsonLim
 // Writing
 
 fn _writeDecimal(value: Double, place: String): Unit = {
-  if (!(value - value == 0.0)) _stopAtDecimal("$value", place)
+  if (!(value - value == 0.0) && _json_is_exact()) _stopAtDecimal("$value", place)
   _json_put_decimal(value)
 }
 
 fn _writeSingle(value: Float, place: String): Unit = {
-  if (!(value - value == 0.0f)) _stopAtDecimal("$value", place)
+  if (!(value - value == 0.0f) && _json_is_exact()) _stopAtDecimal("$value", place)
   _json_put_single(value)
 }
 

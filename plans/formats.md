@@ -1,6 +1,6 @@
 # Plan: JSON, YAML, HOCON, Avro and files larger than memory
 
-Packages of the standard library: `jez.json`, `jez.yaml`, `jez.hocon` and `jez.avro`. `Dataset` reads and writes them where it makes sense, also in chunks. `jez.http` comes after this plan and should find everything that it needs here. Stages 0 to 6 are done: a prototype, what the language needs first, `jez.json`, CSV on all cores, JSONL, files larger than memory, and the expert methods for JSON.
+Packages of the standard library: `jez.json`, `jez.yaml`, `jez.hocon` and `jez.avro`. `Dataset` reads and writes them where it makes sense, also in chunks. `jez.http` comes after this plan and should find everything that it needs here. Stages 0 to 7 are done: a prototype, what the language needs first, `jez.json`, CSV on all cores, JSONL, files larger than memory, the expert methods for JSON, and `jez.yaml`.
 
 ## Decisions
 
@@ -209,7 +209,7 @@ Each stage is usable on its own and ends with all tests in both modes, documenta
 | 4 (done) | Reader for chunks, below `File` and CSV. CSV on all cores, with the types of `jez.time`. `writeCsv`. | Same results as before, not slower for small files |
 | 5 (done) | JSONL, `ChunkedDataset`, `top` | A file of 20 GB runs in 1 GB of memory, and gives the same as in memory for smaller ones |
 | 6 (done) | Expert methods: schemas, Pointer, JSONPath, patches, `JsonReader`, `JsonWriter` | The official test suites of JSON Schema and JSONPath pass |
-| 7 | `jez.yaml` | The YAML test suite passes, apart from what the documentation names |
+| 7 (done) | `jez.yaml` | The YAML test suite passes, apart from what the documentation names |
 | 8 | `jez.hocon` | The examples of the specification pass, compared with Lightbend's library |
 | 9 | `jez.avro` with data files | Files go back and forth with the Java library, also with changed schemas |
 | after HTTP | Avro's registry and remote calls, HOCON's includes from URLs | |
@@ -306,6 +306,16 @@ On an M4 Pro, for 4 million rows in 213 MB. The last row is the same file 98 tim
 - `noneOf` in `schemas.jez` picks the form that a value was probably meant to have, so that a mistake in a case of an enum gives its own message, not only "fits none of the forms".
 - Speed (M-series Mac): checking 8 MB of records takes 45 ms, or 64 ms with reasons. Reading a file of 82 MB piece by piece takes 0.25 s and 5 MB of memory, also with `skip`.
 - Two values with the same keys in another order are not equal (decided in stage 3), so `a.patch(a.diff(b)) == b` only holds apart from the order of keys.
+
+## Built in stage 7
+
+- `Yaml.read`, `Yaml.parse`, `Yaml.readAll`, `Yaml.parseAll`, `value.toYaml()`, `YamlLimits` and `YamlDocument`. Errors are `JsonError`, values are `Json`. The sources are `yaml/yaml.jez`, `parser.c` (text to tree), `convert.c` (tree to JSON), `write.c` (JSON to YAML, and changes of a text) and `yaml.c`.
+- The parser makes JSON in memory, which the code of `jez.json` for each type then reads. A list of positions leads from there back to the line and the column in the YAML. So annotations and new types work in YAML without more code, and a format such as HOCON can do the same.
+- `NaN` and infinite numbers go through this JSON as `NaN` and `Infinity`. `toJson` still refuses them.
+- The official test suite (yaml-test-suite, commit 6ad3d2c), run by hand on macOS on the parser: all 402 cases have the right events, or the mistake that they should have. Of the 279 with JSON, 276 are the same. The others differ in the order of keys, in line breaks in `!!binary`, and in `450.00`, which stays a decimal number here.
+- 27,600 changes at all places of these texts, compared with the same change to the JSON: none was wrong. 719 would have changed another place because of an alias, which `YamlDocument` notices after each change and stops. 562 were refused, 462 because of an alias on the way and 100 for a key without a `:`.
+- 6,000 random values through `toYaml` came back the same, and Ruby's reader for YAML 1.1 agreed on all but 4, which are peculiarities of that reader.
+- Speed (M-series Mac): 16 MB of records are written in 0.17 s and read in 0.18 s.
 
 ## Open
 

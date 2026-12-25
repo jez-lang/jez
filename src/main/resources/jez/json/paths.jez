@@ -200,6 +200,60 @@ class _Walk(steps: Array[_Step], wanted: Int) {
   }
 }
 
+// The way to each single place that a path stands for in this 'Json', in order. Places that are missing are only
+// among them if 'withMissing' is true.
+fn _trails(json: Json, path: JsonPath, withMissing: Boolean): Array[Array[_Step]] = {
+  mt ways = _only(_room[_Step](4))
+  for (step : path._steps) {
+    mt longer = _room[Array[_Step]](ways.size)
+    for (way : ways) {
+      vl walk = _Walk(way, -1)
+      walk.go(json, 0)
+      vl here = _get(walk.found, 0)
+      vl next = step match {
+        case Key(_) | Item(_) => _only(step)
+        case Each        => _partsOf(here, _ => true)
+        case Where(test) => _partsOf(here, test)
+        case Part(choose) => here match {
+          case List(items) => {
+            vl marks = Array.fill(items.size, false)
+            for (i : choose((0 until items.size).toVector)) _set(marks, i, true)
+            _partsOf(here, _ => true).zipWithIndex.filter(pair => _get(marks, pair[1])).map(pair => pair[0])
+          }
+          case _ => _room[_Step](0)
+        }
+      }
+      for (part : next) {
+        mt steps = _copyOfSteps(way, way.size)
+        _push(steps, part)
+        _push(longer, steps)
+      }
+    }
+    ways = longer
+  }
+  if (withMissing) ways else ways.filter(way => {
+    vl walk = _Walk(way, -1)
+    walk.go(json, 0)
+    !_get(walk.found, 0)._isMissing
+  })
+}
+
+fn _partsOf(json: Json, test: Json => Boolean): Array[_Step] = {
+  mt parts = _room[_Step](4)
+  json match {
+    case List(items) => for (i : 0 until items.size) if (test(_get(items._toArray, i))) _push(parts, _Step.Item(i))
+    case Object(fields) => for ((name, value) : fields) if (test(value)) _push(parts, _Step.Key(name))
+    case _ => ()
+  }
+  parts
+}
+
+fn _copyOfSteps(steps: Array[_Step], count: Int): Array[_Step] = {
+  mt result = _room[_Step](count + 1)
+  for (i : 0 until count) _push(result, _get(steps, i))
+  result
+}
+
 fn _allNamed(json: Json, name: String, found: MtVector[Json]): Unit = json match {
   case List(items) => for (item : items) _allNamed(item, name, found)
   case Object(fields) => for ((key, value) : fields) {
@@ -433,11 +487,18 @@ fn _asAt[T](json: Json, strict: Boolean, place: () => String): Result[T, JsonErr
 
 fn _fromJson[T](json: Json, strict: Boolean): Result[T, JsonError] = _takeJson[T](json) match {
   case Some(value) => Ok(value)
-  case None        => _readAll[T](_textFrom(json), strict, true, JsonLimits(depth = 2147483647)).mapErr(error => JsonError(error.reason, error.path, 0, 0))
+  case None        => _readAll[T](_ownTextFrom(json), strict, true, JsonLimits(depth = 2147483647), special = true).mapErr(error => JsonError(error.reason, error.path, 0, 0))
 }
 
 fn _textFrom(json: Json): String = {
   _json_start()
+  json._writeTo()
+  _json_done()
+}
+
+// Only for reading it again. NaN and infinite numbers can come from YAML.
+fn _ownTextFrom(json: Json): String = {
+  _json_start_special()
   json._writeTo()
   _json_done()
 }

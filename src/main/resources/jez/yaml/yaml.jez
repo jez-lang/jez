@@ -1,0 +1,321 @@
+// The package 'jez.yaml'. The text is read in 'parser.c', which makes JSON from it. That goes to the reader of
+// 'jez.json', and what is wrong there gets the line and the column in the YAML.
+
+import jez.json.{
+  Json, JsonError, JsonPath, _Step, _Work, _Written, _Readable, _appended, _change, _copyOfSteps, _fromJson, _json_allow_special,
+  _json_done, _json_finish, _json_keep_input, _json_open, _json_path, _json_place, _json_reason, _json_size, _json_start_special,
+  _jsonOf, _ownTextFrom, _readAny, _shownPath, _trails, _keyOf, _itemOf, _only
+}
+
+record YamlLimits(depth: Int = 128, bytes: Int = 2147483647, aliasBytes: Int = 10000000)
+
+enum Yaml {
+  // Only the functions below are of use.
+  case _None
+
+  object {
+    // The one document of a text. An empty text is 'null'.
+    fn parse(text: String, strict: Boolean = false, lastWins: Boolean = false, limits: YamlLimits = YamlLimits()): Result[Json, JsonError] =
+      _single[Json](text, strict, limits, open => _parsed(open, 0, lastWins))
+
+    // Reads a value of any type that has a form in JSON. An unknown field or tag is a mistake if 'strict' is true.
+    fn read[T: _Readable](
+      text: String,
+      strict: Boolean = false,
+      lastWins: Boolean = false,
+      limits: YamlLimits = YamlLimits()
+    ): Result[T, JsonError] = _single[T](text, strict, limits, open => _readFrom[T](open, 0, strict, lastWins))
+
+    // All documents of a text, which '---' separates.
+    fn parseAll(text: String, strict: Boolean = false, lastWins: Boolean = false, limits: YamlLimits = YamlLimits()): Result[Vector[Json], JsonError] =
+      _several[Json](text, strict, limits, (open, i) => _parsed(open, i, lastWins))
+
+    fn readAll[T: _Readable](
+      text: String,
+      strict: Boolean = false,
+      lastWins: Boolean = false,
+      limits: YamlLimits = YamlLimits()
+    ): Result[Vector[T], JsonError] = _several[T](text, strict, limits, (open, i) => _readFrom[T](open, i, strict, lastWins))
+  }
+}
+
+extension[T: _Written] (value: T) {
+  // The value as YAML. A field that is 'None' is left out, or written as 'null' with 'nulls = true'.
+  fn toYaml(nulls: Boolean = false): String = {
+    _json_start_special()
+    _writeJson[T](value, nulls)
+    _yaml_from_json(_json_done())
+  }
+}
+
+// Reading
+
+// A text whose documents are JSON in the memory of C, until 'close'. The numbers are its address, a line, a column, and
+// how many documents there are.
+class _Open(text: String, limits: YamlLimits, strict: Boolean) {
+  vl numbers: Array[Long] = Array.fill(4, 0L)
+  vl depth: Int = limits.depth
+  vl problem: JsonError+ = {
+    vl bytes = _text_bytes(text)
+    if (bytes > limits.bytes) Some(JsonError("the text has $bytes bytes, and ${limits.bytes} are allowed", "", 1, 1))
+    else {
+      vl reason = _yaml_open(text, limits.depth, limits.aliasBytes.toLong, strict, numbers)
+      if (reason.isEmpty) None else Some(JsonError(reason, "", numbers[1].toInt, numbers[2].toInt))
+    }
+  }
+
+  fn count: Int = numbers[3].toInt
+  fn json(document: Int): String = _yaml_json(numbers, document)
+  fn close(): Unit = _yaml_close(numbers)
+
+  fn error(reader: Array[Byte], document: Int): JsonError = {
+    vl reason = _json_reason(reader)
+    vl path = _json_path(reader)
+    _yaml_place(text, numbers, document, _json_place(reader))
+    JsonError(reason, path, numbers[1].toInt, numbers[2].toInt)
+  }
+}
+
+fn _single[T](text: String, strict: Boolean, limits: YamlLimits, read: _Open => Result[T, JsonError]): Result[T, JsonError] = {
+  vl open = _Open(text, limits, strict)
+  vl result = open.problem match {
+    case Some(error) => Err(error)
+    case None =>
+      if (open.count > 1) Err(JsonError("the text has ${open.count} documents. 'parseAll' and 'readAll' read them all", "", 0, 0))
+      else read(open)
+  }
+  open.close()
+  result
+}
+
+fn _several[T](text: String, strict: Boolean, limits: YamlLimits, read: (_Open, Int) => Result[T, JsonError]): Result[Vector[T], JsonError] = {
+  vl open = _Open(text, limits, strict)
+  vl result = open.problem match {
+    case Some(error) => Err(error)
+    case None => {
+      mt found = _room[T](4)
+      mt problem: JsonError+ = None
+      mt i = 0
+      while (i < open.count && problem.isEmpty) {
+        read(open, i) match {
+          case Ok(value)  => _push(found, value)
+          case Err(error) => problem = Some(error)
+        }
+        i += 1
+      }
+      problem match {
+        case Some(error) => Err(error)
+        case None        => Ok(Vector(found))
+      }
+    }
+  }
+  open.close()
+  result
+}
+
+fn _parsed(open: _Open, document: Int, lastWins: Boolean): Result[Json, JsonError] =
+  if (open.count == 0) Ok(Json.Null)
+  else {
+    vl json = open.json(document)
+    vl reader = _fullBytes(_json_size())
+    _json_open(reader, json, open.depth, false, lastWins)
+    _json_allow_special(reader)
+    vl value = _readAny(reader, Array.fill(256, ""))
+    vl result = if (_json_finish(reader)) Ok(value) else Err(open.error(reader, document))
+    _json_keep_input(json)
+    result
+  }
+
+fn _readFrom[T](open: _Open, document: Int, strict: Boolean, lastWins: Boolean): Result[T, JsonError] = {
+  vl isEmpty = open.count == 0
+  vl json = if (isEmpty) "null" else open.json(document)
+  vl reader = _fullBytes(_json_size())
+  _json_open(reader, json, open.depth, strict, lastWins)
+  _json_allow_special(reader)
+  vl value = _readJson[T](reader)
+  vl isRight = _json_finish(reader)
+  vl result = value match {
+    case Some(found) if isRight => Ok(found)
+    case _ => Err(if (isEmpty) JsonError(_json_reason(reader), _json_path(reader), 1, 1) else open.error(reader, document))
+  }
+  _json_keep_input(json)
+  result
+}
+
+// Changing a text
+
+// A document that keeps its comments and its layout when it is changed.
+record YamlDocument(_text: String, json: Json) {
+  object {
+    fn parse(text: String, limits: YamlLimits = YamlLimits()): Result[YamlDocument, JsonError] =
+      Yaml.parse(text, limits = limits).map(json => YamlDocument(text, json))
+  }
+
+  fn toString: String = _text
+  fn _write(name: String): Unit = printch(_text)
+  fn as[T: _Readable](strict: Boolean = false): Result[T, JsonError] = json.as[T](strict)
+
+  // The same functions as in 'Json'.
+  fn set[T: _Written](path: JsonPath, value: T): YamlDocument = {
+    vl made = _jsonOf[T](value)
+    _putEach(this, path, true, _ => made)
+  }
+
+  fn update[T: _Readable](path: JsonPath, change: T => T): YamlDocument =
+    _putEach(this, path, false, found => _fromJson[T](found, false) match {
+      case Ok(value) => _jsonOf[T](change(value))
+      case Err(error) => {
+        _stop("'update' of '${_shownPath(path)}': ${error.message}")
+        found
+      }
+    })
+
+  fn remove(path: JsonPath): YamlDocument = {
+    vl places = _trails(json, path, false)
+    mt document = this
+    mt i = places.size - 1
+    while (i >= 0) {
+      document = _removed(document, places[i])
+      i -= 1
+    }
+    _checked(document, path)
+  }
+
+  fn insert[T: _Written](path: JsonPath, value: T): YamlDocument = {
+    vl made = _jsonOf[T](value)
+    // This stops if there is no such place.
+    vl wanted = _change(json, path, _Work.Insert(made))
+    vl places = _trails(json, path, true)
+    mt document = this
+    mt i = places.size - 1
+    while (i >= 0) {
+      document = YamlDocument(_edited(document, places[i], 2, made, path), json)
+      i -= 1
+    }
+    _checked(YamlDocument(document._text, wanted), path)
+  }
+
+  fn append[T: _Written](path: JsonPath, value: T): YamlDocument = {
+    vl made = _jsonOf[T](value)
+    vl places = _trails(json, path, true)
+    mt document = this
+    mt i = places.size - 1
+    while (i >= 0) {
+      vl steps = places[i]
+      _reach(document.json, steps) match {
+        case List(items) if !items.isEmpty => {
+          vl changed = _change(document.json, JsonPath(steps), _Work.Put(found => _appended(found, made), true))
+          document = YamlDocument(_edited(document, _longer(steps, items.size), 2, made, path), changed)
+        }
+        case _ => document = _putAt(document, steps, true, found => _appended(found, made), path)
+      }
+      i -= 1
+    }
+    _checked(document, path)
+  }
+}
+
+fn _putEach(document: YamlDocument, path: JsonPath, creates: Boolean, make: Json => Json): YamlDocument = {
+  vl places = _trails(document.json, path, creates)
+  mt changed = document
+  mt i = places.size - 1
+  while (i >= 0) {
+    changed = _putAt(changed, places[i], creates, make, path)
+    i -= 1
+  }
+  _checked(changed, path)
+}
+
+fn _reach(json: Json, steps: Array[_Step]): Json = {
+  mt place = json
+  for (step : steps) place = step match {
+    case Key(name)   => _keyOf(place, name)
+    case Item(index) => _itemOf(place, index)
+    case _           => place
+  }
+  place
+}
+
+fn _putAt(document: YamlDocument, steps: Array[_Step], creates: Boolean, make: Json => Json, path: JsonPath): YamlDocument = {
+  vl found = _reach(document.json, steps)
+  vl made = make(found)
+  if (!found._isMissing && _ownTextFrom(found) == _ownTextFrom(made)) document
+  else {
+    vl changed = _change(document.json, JsonPath(steps), _Work.Put(_ => made, creates))
+    // Objects on the way that are missing are part of the value.
+    mt count = 0
+    mt place = document.json
+    while (count < steps.size && _hasParts(place)) {
+      place = _reach(place, _only(steps[count]))
+      count += 1
+    }
+    vl near = _copyOfSteps(steps, count)
+    YamlDocument(_edited(document, near, 0, _reach(changed, near), path), changed)
+  }
+}
+
+fn _hasParts(json: Json): Boolean = json match {
+  case List(_) | Object(_) => true
+  case _                   => false
+}
+
+fn _sizeOf(json: Json): Int = json match {
+  case List(items)    => items.size
+  case Object(fields) => fields.size
+  case _              => 0
+}
+
+fn _removed(document: YamlDocument, steps: Array[_Step]): YamlDocument = {
+  vl changed = _change(document.json, JsonPath(steps), _Work.Drop)
+  vl above = _copyOfSteps(steps, steps.size - 1)
+  vl left = _reach(changed, above)
+  // An empty list or map has to say what it is.
+  vl text = if (_sizeOf(left) == 0) _edited(document, above, 0, left, JsonPath(steps)) else _edited(document, steps, 1, Json.Null, JsonPath(steps))
+  YamlDocument(text, changed)
+}
+
+fn _longer(steps: Array[_Step], index: Int): Array[_Step] = {
+  mt result = _copyOfSteps(steps, steps.size)
+  _push(result, _Step.Item(index))
+  result
+}
+
+fn _edited(document: YamlDocument, steps: Array[_Step], work: Int, value: Json, path: JsonPath): String = {
+  vl names = steps.map(step => step match {
+    case Key(name) => name
+    case _         => ""
+  })
+  vl indexes = steps.map(step => step match {
+    case Item(index) => index
+    case _           => -1
+  })
+  vl numbers = Array.fill(4, 0L)
+  vl text = _yaml_edit(document._text, names, indexes, work, _ownTextFrom(value), numbers)
+  if (numbers[0] != 0L) _stop("'${_shownPath(path)}' can't be changed in this text: $text")
+  text
+}
+
+// Stops if the text doesn't mean what it should. That can only happen with aliases and '<<', whose other places would
+// change too.
+fn _checked(document: YamlDocument, path: JsonPath): YamlDocument = {
+  vl wanted = _ownTextFrom(document.json)
+  vl isRight = Yaml.parse(document._text, limits = YamlLimits(depth = 10000, aliasBytes = 2147483647)) match {
+    case Ok(found) => _ownTextFrom(found) == wanted || _sameNumbers(found, document.json)
+    case Err(_)    => false
+  }
+  if (!isRight) _stop("'${_shownPath(path)}' can't be changed in this text without a change to other places")
+  document
+}
+
+// A number can have another form in YAML.
+fn _sameNumbers(found: Json, wanted: Json): Boolean = Yaml.parse(wanted.toYaml(nulls = true), limits = YamlLimits(depth = 10000)) match {
+  case Ok(again) => _ownTextFrom(found) == _ownTextFrom(again)
+  case Err(_)    => false
+}
+
+fn _yaml_open(text: String, depth: Int, aliasBytes: Long, strict: Boolean, numbers: Array[Long]): String = _native
+fn _yaml_json(numbers: Array[Long], document: Int): String = _native
+fn _yaml_place(text: String, numbers: Array[Long], document: Int, at: Int): Unit = _native
+fn _yaml_close(numbers: Array[Long]): Unit = _native
+fn _yaml_from_json(json: String): String = _native
+fn _yaml_edit(text: String, names: Array[String], indexes: Array[Int], work: Int, value: String, numbers: Array[Long]): String = _native

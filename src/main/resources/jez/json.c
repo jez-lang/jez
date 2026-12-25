@@ -32,6 +32,7 @@ typedef struct {
   double decimal;
   int32_t depth, limit, detail, key_hash;
   bool fresh, strict, last_wins;
+  bool special;  // whether NaN and infinite numbers can be there, as in YAML
   JsonProblem problem;
   JsonExpected expected;
   int32_t reason_length;
@@ -56,6 +57,7 @@ static inline void json_open(JsonReader *r, const char *start, const char *end, 
   r->fresh = false;
   r->strict = strict;
   r->last_wins = last_wins;
+  r->special = false;
   r->problem = JSON_OK;
   r->number_start = r->number_end = r->at;
   r->key_hash = 0;
@@ -506,7 +508,25 @@ typedef struct {
 
 static inline bool json_digit(char c) { return (unsigned)(c - '0') < 10; }
 
+void jez_json_allow_special(Array *reader) { json_reader(reader)->special = true; }
+
+// 'NaN', 'Infinity' or '-Infinity'
+static bool json_special_number(JsonReader *r, double *value) {
+  if (!r->special) return false;
+  bool is_negative = r->at < r->end && *r->at == '-';
+  const char *at = r->at + is_negative;
+  size_t left = (size_t)(r->end - at);
+  bool is_nan = left >= 3 && memcmp(at, "NaN", 3) == 0;
+  if (!is_nan && !(left >= 8 && memcmp(at, "Infinity", 8) == 0)) return false;
+  *value = is_nan ? NAN : is_negative ? -INFINITY : INFINITY;
+  r->last = r->number_start = r->at;
+  r->at = r->number_end = at + (is_nan ? 3 : 8);
+  return true;
+}
+
 static bool json_read_number(JsonReader *r, JsonNumber *number) {
+  double value;
+  if (number == NULL && json_special_number(r, &value)) return true;
   const char *start = r->at;
   const char *end = r->end;
   if (start == end) return json_expected(r, JSON_NUMBER, start);
@@ -592,8 +612,10 @@ double jez_json_decimal(Array *reader) {
   if (r->problem) return 0;
   r->at = json_spaces(r->at, r->end);
   JsonNumber number;
+  double value;
+  if (json_special_number(r, &value)) return value;
   if (!json_read_number(r, &number)) return 0;
-  double value = json_as_decimal(r, number);
+  value = json_as_decimal(r, number);
   if (isfinite(value)) return value;
   r->detail = 64;
   json_problem(r, JSON_RANGE, r->last);
@@ -605,6 +627,8 @@ float jez_json_single(Array *reader) {
   if (r->problem) return 0;
   r->at = json_spaces(r->at, r->end);
   JsonNumber number;
+  double special;
+  if (json_special_number(r, &special)) return (float)special;
   if (!json_read_number(r, &number)) return 0;
   float value;
   if (number.count > 19) {
@@ -660,6 +684,7 @@ int32_t jez_json_number(Array *reader) {
   if (r->problem) return 0;
   r->at = json_spaces(r->at, r->end);
   JsonNumber number;
+  if (json_special_number(r, &r->decimal)) return 2;
   if (!json_read_number(r, &number)) return 0;
   if (number.whole && !(number.negative && number.digits == 0 && number.count == 1)) {
     if (!json_fits(number, 64)) return 3;
@@ -946,10 +971,10 @@ static void json_found(const JsonReader *r) {
     put_text("an object");
   } else if (*at == '[' && !punctuation) {
     put_text("a list");
-  } else if (json_digit(*at) || *at == '-' || *at == 't' || *at == 'f' || *at == 'n') {
+  } else if (json_digit(*at) || *at == '-' || *at == 't' || *at == 'f' || *at == 'n' || (r->special && (*at == 'N' || *at == 'I'))) {
     const char *end = at;
     while (end < r->end && end - at < 32 &&
-           (json_digit(*end) || (*end >= 'a' && *end <= 'z') || *end == 'E' || *end == '-' || *end == '+' || *end == '.')) end++;
+           (json_digit(*end) || (*end >= 'a' && *end <= 'z') || *end == 'N' || *end == 'I' || *end == 'E' || *end == '-' || *end == '+' || *end == '.')) end++;
     put(at, (size_t)(end - at));
     if (end < r->end && end - at == 32) put_text("...");
   } else if (*at == 0) {
@@ -968,7 +993,7 @@ static void json_found(const JsonReader *r) {
 }
 
 static JsonReader json_replay(const JsonReader *r, const char *at) {
-  return (JsonReader){.start = r->start, .at = at, .last = at, .end = r->end, .limit = r->limit};
+  return (JsonReader){.start = r->start, .at = at, .last = at, .end = r->end, .limit = r->limit, .special = r->special};
 }
 
 Text *jez_json_reason(Array *reader) {
@@ -1176,8 +1201,32 @@ Text *jez_json_pretty(const Text *text) {
   return jez_end_text();
 }
 
-void jez_json_start(void) { jez_begin_text(); }
-Text *jez_json_done(void) { return jez_end_text(); }
+// Whether the text that is being written is JSON. Then it can't have NaN and infinite numbers, which a value from YAML
+// can have.
+static _Thread_local bool json_is_exact;
+
+void jez_json_start(void) {
+  json_is_exact = true;
+  jez_begin_text();
+}
+
+void jez_json_start_special(void) {
+  json_is_exact = false;
+  jez_begin_text();
+}
+
+bool jez_json_is_exact(void) { return json_is_exact; }
+
+Text *jez_json_done(void) {
+  json_is_exact = false;
+  return jez_end_text();
+}
+
+// Where the mistake is, as a number of bytes.
+int32_t jez_json_place(Array *reader) {
+  JsonReader *r = json_reader(reader);
+  return r->problem ? (int32_t)(r->place - r->start) : 0;
+}
 
 int32_t jez_json_item_capacity(const Array *items) { return items->capacity; }
 int32_t jez_json_field_capacity(const Array *fields) { return fields->capacity; }

@@ -49,6 +49,7 @@ export default defineConfig({
             'library/datasets',
             'library/files',
             'library/json',
+            'library/yaml',
             'library/concurrency',
             'library/time',
             'library/random-math',
