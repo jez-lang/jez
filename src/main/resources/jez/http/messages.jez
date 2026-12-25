@@ -1,0 +1,129 @@
+// A part of the package 'jez.http': what requests and answers are made of. The
+// functions without code are in 'messages.c'.
+
+import jez.time.*
+
+// 'status' is what a server answers to this, such as 400 for a request that is
+// wrong. It is 502 for a wrong answer of a server, 408 or 504 if the time is up,
+// and 0 if the connection itself has failed.
+record HttpError(status: Int, message: String) extends Error
+
+// The headers of a message in their order. Small and capital letters are the same
+// in names, and a name can be there several times.
+record Headers(_pairs: Array[(String, String)]) extends _Collection[(String, String)] {
+  fn size: Int = _pairs.size
+  fn _expected: Int = _pairs.size
+  fn isEmpty: Bool = _pairs.size == 0
+  fn _toArray: Array[(String, String)] = _pairs
+  fn _fresh: Array[(String, String)] = _copy(_pairs)
+  fn _write(name: String): Unit = {
+    printch("Headers(")
+    mt isFirst = true
+    for (pair : _pairs) {
+      if (isFirst) isFirst = false else printch(", ")
+      printch("${pair[0]}: ${pair[1]}")
+    }
+    printch(')')
+  }
+
+  // The first one with this name.
+  fn get(name: String): String+ = {
+    vl index = _indexOf(name)
+    if (index < 0) None else Some(_get(_pairs, index)[1])
+  }
+  fn all(name: String): Vector[String] = Vector(for (pair : _pairs if _http_same_name(pair[0], name)) yield pair[1])
+  fn contains(name: String): Bool = _indexOf(name) >= 0
+
+  fn _indexOf(name: String): Int = {
+    mt i = 0
+    while (i < _pairs.size && !_http_same_name(_get(_pairs, i)[0], name)) i += 1
+    if (i == _pairs.size) -1 else i
+  }
+
+  // One more, also if there is one with this name.
+  fn add(name: String, value: String): Headers = {
+    vl pair = _header(name, value)
+    vl old = _pairs
+    mt pairs = _owned(old)
+    _push(pairs, pair)
+    Headers(pairs)
+  }
+
+  // The only one with this name.
+  fn updated(name: String, value: String): Headers = (if (contains(name)) removed(name) else this).add(name, value)
+  fn removed(name: String): Headers = Headers(for (pair : _pairs if !_http_same_name(pair[0], name)) yield pair)
+  fn +(other: Headers): Headers = {
+    mt result = this
+    for (pair : other._pairs) result = result.add(pair[0], pair[1])
+    result
+  }
+
+  object {
+    // 'Headers("Accept" -> "text/plain")'
+    fn _create(pairs: (String, String)*): Headers = {
+      mt result = _room[(String, String)](0)
+      for (pair : pairs) _push(result, _header(pair[0], pair[1]))
+      Headers(result)
+    }
+  }
+}
+
+// Line ends and the like in a value become spaces, so that nobody can add
+// something to a message with them.
+private fn _header(name: String, value: String): (String, String) = {
+  if (!_http_is_token(name)) _stop("a header can't have the name '$name'")
+  (name, _http_value(value))
+}
+
+// 'target' is the address without the host, such as '/users?name=Anna'.
+record Request(method: String, target: String, headers: Headers = Headers._create(), body: Bytes = Vector(_room[Byte](0))) {
+  // The part before the '?', still with '%' for special characters.
+  fn path: String = target.indexOf("?") match {
+    case Some(index) => target.take(index)
+    case None        => target
+  }
+  fn query: String = target.indexOf("?") match {
+    case Some(index) => target.drop(index + 1)
+    case None        => ""
+  }
+  fn text: Result[String, Error] = body.toText
+}
+
+record Response(status: Int, headers: Headers = Headers._create(), body: Bytes = Vector(_room[Byte](0))) {
+  // From 200 to 299.
+  fn isSuccess: Bool = status >= 200 && status < 300
+  fn text: Result[String, Error] = body.toText
+
+  object {
+    fn ofText(text: String, status: Int = 200): Response = Response(status, Headers._create("Content-Type" -> "text/plain; charset=utf-8"), text.toBytes)
+  }
+}
+
+// How much one message can take. 'idle' is how long a connection stays open
+// without a new request, and the other times are for all of the headers and all of
+// the body.
+record HttpLimits(
+  headSize: Int = 32768,
+  headerCount: Int = 100,
+  bodySize: Long = 10485760L,
+  idle: Duration = 60.seconds,
+  headTime: Duration = 10.seconds,
+  bodyTime: Duration = 5.minutes
+)
+
+fn _http_status(problem: Int): Int = _native
+fn _http_reason(problem: Int): String = _native
+fn _http_blank(bytes: Array[Byte], start: Int, end: Int): Int = _native
+fn _http_end(bytes: Array[Byte], start: Int, from: Int, end: Int): Int = _native
+fn _http_has_line(bytes: Array[Byte], start: Int, end: Int): Bool = _native
+fn _http_head(bytes: Array[Byte], start: Int, end: Int, isRequest: Bool, most: Int, result: Array[Long]): Int = _native
+fn _http_chunks(state: Array[Long], from: Array[Byte], at: Int, end: Int, result: Array[Byte], most: Long): Int = _native
+fn _http_copy(from: Array[Byte], start: Int, end: Int, to: Array[Byte], at: Int): Unit = _native
+fn _http_copy_text(from: String, to: Array[Byte], at: Int): Unit = _native
+fn _http_text(from: Array[Byte], start: Int, end: Int): String = _native
+fn _http_is_token(text: String): Bool = _native
+fn _http_value(text: String): String = _native
+fn _http_target(text: String): String = _native
+fn _http_same_name(a: String, b: String): Bool = _native
+fn _http_date(): String = _native
+fn _http_status_text(status: Int): String = _native

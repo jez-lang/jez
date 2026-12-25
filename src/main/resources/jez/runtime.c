@@ -44,6 +44,8 @@ typedef struct {
   size_t line_capacity, line_length;
   struct Worker *worker;  // in `futures.c`
   int32_t locks;          // how many `Shared`s it uses at the moment
+  char *net_bytes;        // in `net.c`, as the next one
+  uint32_t net_events;
 } Own;
 
 // Only a program with JEZ_THREADS has several threads. On Macs, a variable of a
@@ -421,6 +423,7 @@ void jez_leave_thread(void) {
   free(mine->dead_start);
   free(mine->captured);
   free(mine->line_bytes);
+  free(mine->net_bytes);
 #ifdef JEZ_OWN_SLOT
   pthread_setspecific(own_key, NULL);
   free(mine);

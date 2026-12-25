@@ -1,0 +1,241 @@
+// The package 'jez.net': connections over TCP. The functions without code are in
+// 'net.c'.
+
+import jez.time.*
+
+enum NetProblem {
+  case UnknownHost, Refused, TimedOut, Closed, InUse, Other
+}
+
+record NetError(problem: NetProblem, message: String) extends Error
+
+record Address(host: String, port: Int) {
+  // With brackets around the colons of version 6, as in a URL.
+  fn _write(name: String): Unit = printch(if (host.contains(":")) "[$host]:$port" else "$host:$port")
+}
+
+// A socket of the system, which is closed when nothing refers to this any more.
+// Several 'Future's can use it at the same time.
+class _Socket(vl _id: Long) {
+  // Waits until the last call can be made again, or gives back what is wrong.
+  fn _wait(writes: Bool, limit: Duration): NetError+ = {
+    vl found = if (limit > Duration.zero) _net_wait(_id, writes, limit._seconds, limit._nanos) else _net_wait(_id, writes, 0L, 0)
+    if (found > 0) None
+    else if (found == 0) Some(NetError(NetProblem.TimedOut, "nothing happened within ${limit}"))
+    else Some(_netError(found))
+  }
+
+  fn _close(): Unit = _net_close(_id)
+  fn _address(isHere: Bool): Address = Address(_net_host(_id, isHere), _net_port(_id, isHere))
+}
+
+// A connection to another program, which can be on another computer. Each call
+// takes at most as long as 'timeout', and then gives an error.
+class Connection(vl _socket: _Socket, vl timeout: Duration) {
+  // Waits until something arrives, and gives back what is there: at least one
+  // byte, and at most this many. 'None' if the other side has ended its part.
+  fn readBytes(most: Int = 65536): Result[Bytes+, NetError] = {
+    if (most < 1) _stop("'readBytes' needs room for at least 1 byte, not $most")
+    mt count = _net_read(_socket._id, most)
+    mt problem: NetError+ = None
+    while (count == -1 && problem.isEmpty) {
+      problem = _socket._wait(false, timeout)
+      if (problem.isEmpty) count = _net_read(_socket._id, most)
+    }
+    problem match {
+      case Some(e) => Err(e)
+      case None =>
+        if (count < 0) Err(_netError(count))
+        else if (count == 0) Ok(None)
+        else {
+          vl bytes = _room[Byte](count)
+          _resize(bytes, count)
+          _net_bytes(bytes)
+          Ok(Some(Vector(bytes)))
+        }
+    }
+  }
+
+  // Waits until the system has taken all of it. The time starts again whenever a part has gone out.
+  fn write(text: String): Result[Unit, NetError] = _written(_net_text_size(text), from => _net_write_text(_socket._id, text, from))
+  fn writeBytes(bytes: Bytes): Result[Unit, NetError] = {
+    vl array = bytes._toArray
+    _written(array.size, from => _net_write(_socket._id, array, from))
+  }
+
+  fn _written(size: Int, send: Int => Int): Result[Unit, NetError] = {
+    mt done = 0
+    mt problem: NetError+ = None
+    while (done < size && problem.isEmpty) {
+      vl count = send(done)
+      if (count >= 0) done += count
+      else if (count == -1) problem = _socket._wait(true, timeout)
+      else problem = Some(_netError(count))
+    }
+    problem match {
+      case Some(e) => Err(e)
+      case None    => Ok(())
+    }
+  }
+
+  // Says that nothing more comes from here. The other side can still send.
+  fn finish(): Result[Unit, NetError] = {
+    vl result = _net_finish(_socket._id)
+    if (result == 0) Ok(()) else Err(_netError(result))
+  }
+
+  // Ends all calls that wait for this connection. It also closes when nothing refers to it any more.
+  fn close(): Unit = _socket._close()
+
+  // The same connection with another time limit.
+  fn within(limit: Duration): Connection = Connection(_socket, limit)
+
+  fn local: Address = _socket._address(true)
+  fn remote: Address = _socket._address(false)
+
+  object {
+    fn open(host: String, port: Int, timeout: Duration = 30.seconds): Result[Connection, NetError] = {
+      _checkPort(port, 1)
+      vl watch = Stopwatch()
+      vl names = _Socket(_net_look_up(host, port, false))
+      _addresses(names, timeout) match {
+        case Err(e) => Err(_describe(e, "can't connect to ${Address(host, port)}"))
+        case Ok(count) =>
+          mt result: Result[Connection, NetError] = Err(_netError(-2))
+          mt i = 0
+          while (i < count) {
+            // One address that doesn't answer leaves time for the others.
+            vl left = timeout - watch.elapsed
+            result = _connected(_net_open(names._id, i, false), left / (count - i), timeout)
+            i = if (result.isOk) count else i + 1
+          }
+          result match {
+            case Err(e) => Err(_describe(e, "can't connect to ${Address(host, port)}"))
+            case Ok(connection) => Ok(connection)
+          }
+      }
+    }
+
+    fn _connected(id: Long, limit: Duration, timeout: Duration): Result[Connection, NetError] =
+      if (id < 0L) Err(_netError(id.toInt))
+      else {
+        vl socket = _Socket(id)
+        vl watch = Stopwatch()
+        mt state = _net_connected(id)
+        mt problem: NetError+ = None
+        while (state == -1 && problem.isEmpty) {
+          problem = socket._wait(true, limit - watch.elapsed)
+          if (problem.isEmpty) state = _net_connected(socket._id)
+        }
+        problem match {
+          case Some(e) => Err(NetError(e.problem, "there was no answer"))
+          case None    => if (state == 0) Ok(Connection(socket, timeout)) else Err(_netError(state))
+        }
+      }
+  }
+}
+
+// Takes connections from other programs. 'timeout' is for each of them.
+class Listener(vl _socket: _Socket, vl timeout: Duration) {
+  // Waits for the next one, for as long as it takes. An error means that the listener is closed.
+  fn accept(): Result[Connection, NetError] = {
+    mt id = -1L
+    mt problem: NetError+ = None
+    while (id < 0L && problem.isEmpty) {
+      id = _net_accept(_socket._id)
+      if (id == -1L) problem = _socket._wait(false, Duration(_longestWait, 0))
+      // Others can close theirs.
+      else if (id < 0L && _net_is_full(id.toInt)) sleep(20.milliseconds)
+      else if (id < 0L) problem = Some(_netError(id.toInt))
+    }
+    problem match {
+      case Some(e) => Err(_describe(e, "can't accept connections at $address"))
+      case None    => Ok(Connection(_Socket(id), timeout))
+    }
+  }
+
+  // Does the work for each connection in a 'Future' of its own, until the listener is closed.
+  fn serve(work: Connection => Unit): Unit = {
+    // Something has to refer to the 'Future's, or they would be cancelled. The
+    // number of a socket is only used again when the work for it has ended.
+    vl running = _newTable[Long, Future[Unit]](0)
+    mt isOpen = true
+    while (isOpen) accept() match {
+      case Err(_) => isOpen = false
+      case Ok(connection) =>
+        vl id = connection._socket._id
+        vl future = Future._create({
+          work(connection)
+          _keep(connection)
+        })
+        running._put(id, future)
+    }
+  }
+
+  fn close(): Unit = _socket._close()
+  fn address: Address = _socket._address(true)
+
+  object {
+    // Only programs on this computer can connect, unless 'host' says something else, such as "0.0.0.0" for all.
+    // The system chooses a free port for 0.
+    fn open(port: Int, host: String = "127.0.0.1", timeout: Duration = 30.seconds): Result[Listener, NetError] = {
+      _checkPort(port, 0)
+      vl names = _Socket(_net_look_up(host, port, true))
+      _addresses(names, 30.seconds) match {
+        case Err(e) => Err(_describe(e, "can't listen at ${Address(host, port)}"))
+        case Ok(_) =>
+          vl id = _net_open(names._id, 0, true)
+          if (id < 0L) Err(_describe(_netError(id.toInt), "can't listen at ${Address(host, port)}")) else Ok(Listener(_Socket(id), timeout))
+      }
+    }
+  }
+}
+
+private vl _longestWait = 9000000000000000L
+
+private fn _checkPort(port: Int, first: Int): Unit = if (port < first || port > 65535) _stop("a port is from $first to 65535, not $port")
+
+private fn _addresses(names: _Socket, limit: Duration): Result[Int, NetError] = {
+  mt count = _net_addresses(names._id)
+  mt problem: NetError+ = None
+  while (count == -1 && problem.isEmpty) {
+    problem = names._wait(false, limit)
+    if (problem.isEmpty) count = _net_addresses(names._id)
+  }
+  problem match {
+    case Some(e) => Err(NetError(e.problem, "the name could not be looked up in time"))
+    case None    => if (count < 0) Err(_netError(count)) else Ok(count)
+  }
+}
+
+private fn _describe(error: NetError, what: String): NetError = NetError(error.problem, "$what: ${error.message}")
+
+fn _netError(code: Int): NetError = NetError(_problemAt(_net_problem(code)), _net_reason(code))
+
+// A use that comes after the others, so that the connection is there until then.
+private fn _keep(connection: Connection): Unit = _net_keep(connection._socket._id)
+
+private fn _net_wait(id: Long, writes: Bool, seconds: Long, nanoseconds: Int): Int = _native
+private fn _net_look_up(name: String, port: Int, listens: Bool): Long = _native
+private fn _net_addresses(id: Long): Int = _native
+private fn _net_open(names: Long, index: Int, listens: Bool): Long = _native
+private fn _net_connected(id: Long): Int = _native
+private fn _net_accept(id: Long): Long = _native
+private fn _net_is_full(error: Int): Bool = _native
+private fn _net_read(id: Long, most: Int): Int = _native
+private fn _net_bytes(to: Array[Byte]): Unit = _native
+private fn _net_write(id: Long, bytes: Array[Byte], from: Int): Int = _native
+private fn _net_write_text(id: Long, text: String, from: Int): Int = _native
+private fn _net_text_size(text: String): Int = _native
+private fn _net_finish(id: Long): Int = _native
+private fn _net_close(id: Long): Unit = _native
+private fn _net_keep(id: Long): Unit = _native
+private fn _net_host(id: Long, isHere: Bool): String = _native
+private fn _net_port(id: Long, isHere: Bool): Int = _native
+private fn _net_problem(error: Int): Int = _native
+private fn _net_reason(error: Int): String = _native
+
+private fn _problemAt(number: Int): NetProblem = {
+  vl all = NetProblem.values
+  all[number]
+}

@@ -191,6 +191,9 @@ final class DataType(
   def isFuture: Boolean = this eq DataType.Future
   def isShared: Boolean = this eq DataType.Shared
   def isChannel: Boolean = this eq DataType.Channel
+
+  /** Whether an object of this stands for a socket of the system, which has to be closed when it is freed. */
+  def isSocket: Boolean = isLibrary && name == "_Socket"
   def isRecord: Boolean = kind == DataKind.Record
   def isEnum: Boolean = kind == DataKind.Enum
   def isClass: Boolean = kind == DataKind.Class

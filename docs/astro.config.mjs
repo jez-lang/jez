@@ -55,6 +55,8 @@ export default defineConfig({
             'library/hocon',
             'library/avro',
             'library/concurrency',
+            'library/network',
+            'library/http',
             'library/time',
             'library/random-math',
           ],

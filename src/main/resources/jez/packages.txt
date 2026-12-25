@@ -16,6 +16,8 @@ jez.collections collections/RangeSet.jez
 jez.collections collections/Span.jez
 jez.graph graph.jez
 jez.hocon hocon/hocon.jez
+jez.http http/messages.jez
+jez.http http/connections.jez
 jez.io io.jez
 jez.json json/convert.jez
 jez.json json/formats.jez
@@ -31,6 +33,7 @@ jez.json json/values.jez
 jez.math math.jez
 jez.math.precise precise.jez
 jez.math.vector vector.jez
+jez.net net.jez
 jez.random random.jez
 jez.sketches sketches.jez
 jez.time time/lengths.jez

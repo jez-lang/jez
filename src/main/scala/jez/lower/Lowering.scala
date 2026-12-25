@@ -62,7 +62,10 @@ object Lowering:
     val cancelFuture = "jez_future_cancel"
 
     /** The work of a `Future` can be cancelled in these. */
-    val waiting = Set("jez_future_wait", "jez_future_check", "jez_clock_sleep", "jez_input_read", "jez_channel_wait")
+    val waiting = Set("jez_future_wait", "jez_future_check", "jez_clock_sleep", "jez_input_read", "jez_channel_wait", "jez_net_wait")
+
+    /** Closes what a `_Socket` stands for. */
+    val dropSocket = "jez_net_drop"
 
     /** In these too, but with the lock of a `Shared` they never wait, because the work then stays on one thread. */
     val waitingForParts = Set("jez_parallel_wait", "jez_parallel_check")
@@ -94,6 +97,7 @@ object Lowering:
       External(beginLine, Nil, CoreType.Unit),
       External(endLine, Nil, CoreType.Unit),
       External(cancelFuture, List(CoreType.Array(CoreType.Int64)), CoreType.Unit),
+      External(dropSocket, List(CoreType.Int64), CoreType.Unit),
       External(characterFrom, List(CoreType.Text, CoreType.Int32), CoreType.Int32),
       External(characterAt, List(CoreType.Text, CoreType.Int32), CoreType.Int32),
       External(equal, List(CoreType.Text, CoreType.Text), CoreType.Bool),
@@ -524,6 +528,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case DataKind.Class =>
         val types = data.definition.typeParams.zip(data.args).toMap
         if data.definition.isFuture then dataTypes.end(keyOf(data), Runtime.cancelFuture)
+        if data.definition.isSocket then dataTypes.end(keyOf(data), Runtime.dropSocket)
         if data.definition.isShared || data.definition.isChannel then dataTypes.guard(keyOf(data))
         dataTypes.addShared(keyOf(data), storedFields(data.definition).map(field => fieldType(field, field.tpe.get.replace(types))))
       case DataKind.Array => throw IllegalArgumentException("an array has no layout")

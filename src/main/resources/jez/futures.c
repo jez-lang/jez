@@ -12,11 +12,25 @@
 //
 // `main` runs on the first thread of the program, which runs nothing else. So
 // `main` goes on as soon as what it waits for is there.
+//
+// A worker that has to wait for the network gets a poll: a `kqueue` or `epoll`,
+// in which it then waits for everything when it has nothing to do.
 
 #ifdef JEZ_THREADS
 
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#ifdef __APPLE__
+#include <sys/event.h>
+#else
+#include <poll.h>
+#include <signal.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+// The headers only have this with _GNU_SOURCE, which would change what `strerror_r` does.
+int ppoll(struct pollfd *files, nfds_t count, const struct timespec *limit, const sigset_t *signals);
+#endif
 
 #if defined __has_feature
 #if __has_feature(thread_sanitizer)
@@ -65,11 +79,16 @@ struct Worker {
   _Atomic int64_t count;
   Fiber *ready, *last_ready;  // fibers that can go on
   bool is_called;             // there is new work somewhere
+  bool has_poll;
+  _Atomic bool is_in_poll;  // Only the thread itself sets it back, without the lock.
+  int poll, bell;           // `bell` ends the wait in an `epoll`
+  bool has_files;           // for the poll, with `poll_lock`
 
   // Only for the thread itself.
   Fiber *current;
   Fiber *finished;
   void *position;  // of the thread's own stack, while a fiber runs
+  uint32_t runs;   // of fibers
   Fiber *unused;   // stacks of finished fibers
   int unused_count;
   Fiber *newest;  // of those that haven't ended
@@ -287,6 +306,125 @@ static void wait_until(Worker *worker, int64_t time) {
 #endif
 }
 
+static void socket_event(void *socket, bool can_read, bool can_write);  // in 'net.c'
+
+static pthread_mutex_t poll_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// Returns false if the system has no more files.
+static bool open_poll(Worker *worker) {
+#ifdef __APPLE__
+  int poll = kqueue(), bell = -1;
+  if (poll < 0) return false;
+  fcntl(poll, F_SETFD, FD_CLOEXEC);
+  struct kevent add;
+  EV_SET(&add, 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+  bool is_made = kevent(poll, &add, 1, NULL, 0, NULL) == 0;
+#else
+  int poll = epoll_create1(EPOLL_CLOEXEC);
+  if (poll < 0) return false;
+  int bell = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  struct epoll_event add = {.events = EPOLLIN | EPOLLET, .data.ptr = NULL};
+  bool is_made = bell >= 0 && epoll_ctl(poll, EPOLL_CTL_ADD, bell, &add) == 0;
+#endif
+  if (!is_made) {
+    int error = errno;
+    close(poll);
+    if (bell >= 0) close(bell);
+    errno = error;
+    return false;
+  }
+  worker->poll = poll;
+  worker->bell = bell;
+  worker->has_files = true;
+  return true;
+}
+
+// Gives a poll to the worker that this runs on. The first call opens the files for
+// all of them, because later the connections could have used up all files.
+static bool make_poll(Worker *worker) {
+  if (worker->has_poll) return true;
+  pthread_mutex_lock(&poll_lock);
+  bool is_open = worker->has_files || open_poll(worker);
+  int error = errno;
+  for (int i = 0; is_open && i < pool.count; i++)
+    if (!pool.workers[i].has_files && !open_poll(&pool.workers[i])) break;
+  pthread_mutex_unlock(&poll_lock);
+  if (!is_open) {
+    errno = error;
+    return false;
+  }
+  // Only from now on, `ring` uses it.
+  pthread_mutex_lock(&worker->lock);
+  worker->has_poll = true;
+  pthread_mutex_unlock(&worker->lock);
+  return true;
+}
+
+// Ends the wait of a worker. Needs its lock.
+static void ring(Worker *worker) {
+  if (!worker->has_poll) {
+    pthread_cond_signal(&worker->changed);
+    return;
+  }
+  // Otherwise, it looks at everything again before it waits.
+  if (!worker->is_in_poll) return;
+#ifdef __APPLE__
+  struct kevent call;
+  EV_SET(&call, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+  kevent(worker->poll, &call, 1, NULL, 0, NULL);
+#else
+  uint64_t one = 1;
+  if (write(worker->bell, &one, sizeof one) < 0) return;  // It rings already.
+#endif
+}
+
+// Wakes the fibers whose sockets are ready. If there are none, it waits for this
+// many nanoseconds, or without a limit if that is negative.
+static void look_at_poll(Worker *worker, int64_t left) {
+  enum { MOST = 128 };
+#ifdef __APPLE__
+  struct kevent events[MOST];
+  // A day at most, because some systems reject long times.
+  if (left > 86400000000000) left = 86400000000000;
+  struct timespec rest = {left / 1000000000, left % 1000000000};
+  int count = kevent(worker->poll, NULL, 0, events, MOST, left < 0 ? NULL : &rest);
+  worker->is_in_poll = false;
+  for (int i = 0; i < count; i++)
+    if (events[i].filter != EVFILT_USER) socket_event(events[i].udata, events[i].filter == EVFILT_READ, events[i].filter == EVFILT_WRITE);
+#else
+  struct epoll_event events[MOST];
+  if (left > 0 && left < 10000000) {
+    // `epoll_wait` only knows milliseconds.
+    struct timespec rest = {0, left};
+    struct pollfd all = {.fd = worker->poll, .events = POLLIN};
+    ppoll(&all, 1, &rest, NULL);
+    left = 0;
+  }
+  if (left > 86400000000000) left = 86400000000000;
+  int count = epoll_wait(worker->poll, events, MOST, left < 0 ? -1 : (int)((left + 999999) / 1000000));
+  worker->is_in_poll = false;
+  for (int i = 0; i < count; i++) {
+    uint32_t found = events[i].events;
+    if (events[i].data.ptr != NULL)
+      socket_event(events[i].data.ptr, found & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR), found & (EPOLLOUT | EPOLLHUP | EPOLLERR));
+  }
+#endif
+}
+
+// Waits until something calls `ring`, until one of its sockets is ready or until
+// this time, if it isn't 0. It can end too early. Needs the lock, which others can have in the meantime.
+static void rest(Worker *worker, int64_t time) {
+  if (worker->has_poll) {
+    int64_t left = time == 0 ? -1 : time - clock_steady();
+    if (time != 0 && left < 0) left = 0;
+    worker->is_in_poll = true;
+    pthread_mutex_unlock(&worker->lock);
+    look_at_poll(worker, left);
+    pthread_mutex_lock(&worker->lock);
+  } else if (time != 0) wait_until(worker, time);
+  else pthread_cond_wait(&worker->changed, &worker->lock);
+}
+
 static Fiber *pop_ready(Worker *worker) {
   Fiber *fiber = worker->ready;
   if (fiber != NULL) worker->ready = fiber->next;
@@ -301,7 +439,7 @@ static void wake(Fiber *fiber) {
   if (worker->ready == NULL) worker->ready = fiber;
   else worker->last_ready->next = fiber;
   worker->last_ready = fiber;
-  pthread_cond_signal(&worker->changed);
+  ring(worker);
   pthread_mutex_unlock(&worker->lock);
 }
 
@@ -336,8 +474,7 @@ static void leave(Worker *worker, int64_t time) {
   if (fiber == &pool.main) {
     pthread_mutex_lock(&worker->lock);
     while (pop_ready(worker) == NULL) {
-      if (time == 0) pthread_cond_wait(&worker->changed, &worker->lock);
-      else if (clock_steady() < time) wait_until(worker, time);
+      if (time == 0 || clock_steady() < time) rest(worker, time);
       else if (atomic_exchange(&fiber->waits, false)) break;
       else time = 0;  // Something else was faster.
     }
@@ -637,7 +774,7 @@ static void set_idle(Worker *worker, bool is_idle) {
 static void call_worker(Worker *worker) {
   pthread_mutex_lock(&worker->lock);
   worker->is_called = true;
-  pthread_cond_signal(&worker->changed);
+  ring(worker);
   pthread_mutex_unlock(&worker->lock);
 }
 
@@ -679,6 +816,15 @@ static void *work(void *data) {
     pthread_mutex_lock(&worker->lock);
     Fiber *ready = pop_ready(worker);
     pthread_mutex_unlock(&worker->lock);
+    // Sockets also get their turn while there is always something else to do.
+    if (worker->has_poll && (ready == NULL || ++worker->runs % 64 == 0)) {
+      look_at_poll(worker, 0);
+      if (ready == NULL) {
+        pthread_mutex_lock(&worker->lock);
+        ready = pop_ready(worker);
+        pthread_mutex_unlock(&worker->lock);
+      }
+    }
     if (ready != NULL) {
       run(worker, ready);
       continue;
@@ -696,8 +842,7 @@ static void *work(void *data) {
       if (task.task == NULL) {
         pthread_mutex_lock(&worker->lock);
         if (worker->ready == NULL && !worker->is_called && !pool.ends) {
-          if (worker->sleeping_count > 0) wait_until(worker, worker->sleeping[0]->wakes_at);
-          else pthread_cond_wait(&worker->changed, &worker->lock);
+          rest(worker, worker->sleeping_count > 0 ? worker->sleeping[0]->wakes_at : 0);
         }
         worker->is_called = false;
         pthread_mutex_unlock(&worker->lock);
@@ -787,6 +932,11 @@ static void end_workers(void) {
     pthread_join(pool.workers[i].thread, NULL);
     free(pool.workers[i].sleeping);
     free(pool.workers[i].tasks);
+  }
+  for (int i = 0; i < pool.count; i++) {
+    if (!pool.workers[i].has_files) continue;
+    close(pool.workers[i].poll);
+    if (pool.workers[i].bell >= 0) close(pool.workers[i].bell);
   }
   free(pool.workers[0].tasks);
   free(pool.workers);
