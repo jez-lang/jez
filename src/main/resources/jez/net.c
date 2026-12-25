@@ -6,7 +6,8 @@
 // cancelled.
 //
 // Each socket belongs to an object of the class `_Socket`, which has its address
-// as a number. When the object is freed, the socket is closed.
+// as a number. When the object is freed, the socket is closed. 'tls.c' comes before
+// this file, and has the results below 0.
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -29,9 +30,6 @@ typedef union {
 
 enum { READING = 0, WRITING = 1 };
 
-// Results below 0. Errors of the system follow after `SYSTEM_ERROR`, and those of `getaddrinfo` after `NAME_ERROR`.
-enum { NOT_YET = -1, IS_CLOSED = -2, SYSTEM_ERROR = -1000, NAME_ERROR = -100000 };
-
 typedef struct Lookup Lookup;
 
 typedef struct Socket {
@@ -41,7 +39,9 @@ typedef struct Socket {
   _Atomic int64_t uses;
   _Atomic int file;  // -1 without one
   struct Socket *next;
-  Lookup *lookup;  // instead of a file
+  Lookup *lookup;    // instead of a file
+  SSL_CTX *context;  // instead of a file, for TLS on others
+  _Atomic(Tls *) tls;  // set once at most, while the file is open
   Address here, there;
   // How often it has become ready. A call that finds nothing to do waits until
   // this is another number than before, so that nothing gets lost in between.
@@ -119,6 +119,8 @@ static Socket *new_socket(int file) {
   pthread_mutex_unlock(&sockets.lock);
   socket->file = file;
   socket->lookup = NULL;
+  socket->context = NULL;
+  socket->tls = NULL;
   socket->here = socket->there = (Address){0};
 #ifdef JEZ_THREADS
   pthread_mutex_lock(&socket->lock);
@@ -140,11 +142,17 @@ static void free_lookup(Lookup *lookup) {
 static void clean_up(Socket *socket, int64_t uses) {
   if (uses == CLOSED || uses == (CLOSED | DROPPED)) {
     int file = atomic_exchange(&socket->file, -1);
-    if (file >= 0) close(file);
+    if (file >= 0) {
+      Tls *tls = atomic_exchange(&socket->tls, NULL);
+      if (tls != NULL) free_tls(tls);
+      close(file);
+    }
   }
   if (uses != (CLOSED | DROPPED)) return;
   if (socket->lookup != NULL) free_lookup(socket->lookup);
   socket->lookup = NULL;
+  if (socket->context != NULL) ssl.SSL_CTX_free(socket->context);
+  socket->context = NULL;
   pthread_mutex_lock(&sockets.lock);
   socket->next = sockets.unused;
   sockets.unused = socket;
@@ -160,10 +168,6 @@ static Socket *use_socket(int64_t id) {
   end_use(socket);
   return NULL;
 }
-
-static int32_t system_error(int error) { return SYSTEM_ERROR - error; }
-
-static bool is_too_early(int error) { return error == EAGAIN || error == EWOULDBLOCK; }
 
 // Waiting
 
@@ -467,10 +471,19 @@ int32_t jez_net_read(int64_t id, int32_t most) {
     bytes = own->net_bytes = malloc(READ_BYTES);
     if (bytes == NULL) out_of_memory();
   }
-  ssize_t count;
-  do count = recv(socket->file, bytes, most < READ_BYTES ? (size_t)most : READ_BYTES, 0);
-  while (count < 0 && errno == EINTR);
-  int32_t result = count >= 0 ? (int32_t)count : is_too_early(errno) ? NOT_YET : system_error(errno);
+  if (most > READ_BYTES) most = READ_BYTES;
+  int32_t result;
+  Tls *tls = socket->tls;
+  if (tls != NULL) {
+    pthread_mutex_lock(&tls->lock);
+    result = read_tls(tls, bytes, most);
+    pthread_mutex_unlock(&tls->lock);
+  } else {
+    ssize_t count;
+    do count = recv(socket->file, bytes, (size_t)most, 0);
+    while (count < 0 && errno == EINTR);
+    result = count >= 0 ? (int32_t)count : is_too_early(errno) ? NOT_YET : system_error(errno);
+  }
   end_use(socket);
   return result;
 }
@@ -482,14 +495,16 @@ static int32_t write_some(int64_t id, const char *bytes, int32_t size) {
   Socket *socket = use_socket(id);
   if (socket == NULL) return IS_CLOSED;
   set_events_before(socket->events[WRITING]);
-  ssize_t count;
-#ifdef MSG_NOSIGNAL
-  do count = send(socket->file, bytes, (size_t)size, MSG_NOSIGNAL);
-#else
-  do count = send(socket->file, bytes, (size_t)size, 0);
-#endif
-  while (count < 0 && errno == EINTR);
-  int32_t result = count >= 0 ? (int32_t)count : is_too_early(errno) ? NOT_YET : system_error(errno);
+  int32_t result;
+  Tls *tls = socket->tls;
+  if (tls != NULL) {
+    pthread_mutex_lock(&tls->lock);
+    result = write_tls(tls, bytes, size);
+    pthread_mutex_unlock(&tls->lock);
+  } else {
+    ssize_t count = send_now(socket->file, bytes, (size_t)size);
+    result = count >= 0 ? (int32_t)count : is_too_early(errno) ? NOT_YET : system_error(errno);
+  }
   end_use(socket);
   return result;
 }
@@ -497,11 +512,100 @@ static int32_t write_some(int64_t id, const char *bytes, int32_t size) {
 int32_t jez_net_write(int64_t id, const Array *bytes, int32_t from) { return write_some(id, (const char *)(bytes + 1) + from, bytes->length - from); }
 int32_t jez_net_write_text(int64_t id, const Text *text, int32_t from) { return write_some(id, text->bytes + from, text->length - from); }
 
-// The other side then reads the end, but can still send. Returns 0 or an error.
+// Whether the system has taken everything: 0, NOT_YET, or an error.
+int32_t jez_net_flush(int64_t id) {
+  Socket *socket = use_socket(id);
+  if (socket == NULL) return IS_CLOSED;
+  set_events_before(socket->events[WRITING]);
+  int32_t result = 0;
+  Tls *tls = socket->tls;
+  if (tls != NULL) {
+    pthread_mutex_lock(&tls->lock);
+    result = flush_tls(tls);
+    pthread_mutex_unlock(&tls->lock);
+  }
+  end_use(socket);
+  return result;
+}
+
+// The other side then reads the end, but can still send. Returns 0, NOT_YET, or an error.
 int32_t jez_net_finish(int64_t id) {
   Socket *socket = use_socket(id);
   if (socket == NULL) return IS_CLOSED;
-  int32_t result = shutdown(socket->file, SHUT_WR) == 0 ? 0 : system_error(errno);
+  set_events_before(socket->events[WRITING]);
+  int32_t result = 0;
+  Tls *tls = socket->tls;
+  if (tls != NULL) {
+    pthread_mutex_lock(&tls->lock);
+    result = finish_tls(tls);
+    pthread_mutex_unlock(&tls->lock);
+  }
+  if (result == 0 && shutdown(socket->file, SHUT_WR) != 0) result = system_error(errno);
+  end_use(socket);
+  return result;
+}
+
+// TLS
+
+// Whether a file can be read: 0 or an error.
+int32_t jez_net_file_error(const Text *name) {
+  char *path = copy_of(name);
+  errno = ENOENT;
+  int file = strlen(path) != (size_t)name->length ? -1 : open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  int32_t result = file < 0 ? system_error(errno) : 0;
+  if (file >= 0) close(file);
+  free(path);
+  return result;
+}
+
+// Reads files with certificates: for a server with a key, or for a client without
+// one. Returns a socket without a file that has them, or an error.
+int64_t jez_net_certificates(const Text *file, const Text *key) {
+  char *file_name = copy_of(file), *key_name = copy_of(key);
+  SSL_CTX *context = NULL;
+  int32_t error = load_context(file_name, key->length == 0 ? NULL : key_name, &context);
+  free(file_name);
+  free(key_name);
+  if (error != 0) return error;
+  Socket *socket = new_socket(-1);
+  socket->context = context;
+  return (int64_t)(intptr_t)socket;
+}
+
+// Prepares TLS on a connection. `certificates` is a result of `jez_net_certificates`,
+// or 0 for a client that trusts what the system trusts. A server has no `host`.
+int32_t jez_net_secure(int64_t id, int64_t certificates, const Text *host, bool is_server) {
+  SSL_CTX *context = NULL;
+  int32_t error = 0;
+  if (certificates != 0) context = ((Socket *)(intptr_t)certificates)->context;
+  else error = usual_context(&context);
+  if (error != 0) return error;
+  Socket *socket = use_socket(id);
+  if (socket == NULL) return IS_CLOSED;
+  char *name = copy_of(host);
+  // A name with a zero in it would be checked only up to there.
+  Tls *tls = strlen(name) != (size_t)host->length ? NULL : new_tls(context, socket->file, is_server ? NULL : name, &error);
+  if (tls == NULL && error == 0) error = IS_BROKEN;
+  free(name);
+  Tls *none = NULL;
+  if (tls != NULL && !atomic_compare_exchange_strong(&socket->tls, &none, tls)) {
+    free_tls(tls);
+    error = IS_BROKEN;
+  }
+  end_use(socket);
+  return error;
+}
+
+// Agrees on keys with the other side. Returns 0, NOT_YET, NEEDS_ROOM, or an error.
+int32_t jez_net_greet(int64_t id) {
+  Socket *socket = use_socket(id);
+  if (socket == NULL) return IS_CLOSED;
+  uint32_t before[2] = {socket->events[READING], socket->events[WRITING]};
+  Tls *tls = socket->tls;
+  pthread_mutex_lock(&tls->lock);
+  int32_t result = greet(tls);
+  pthread_mutex_unlock(&tls->lock);
+  set_events_before(before[result == NEEDS_ROOM ? WRITING : READING]);
   end_use(socket);
   return result;
 }
@@ -546,11 +650,12 @@ int32_t jez_net_port(int64_t id, bool is_here) {
   return ntohs(address->any.sa_family == AF_INET6 ? address->v6.sin6_port : address->v4.sin_port);
 }
 
-static bool is_name_error(int32_t error) { return error <= NAME_ERROR; }
+static bool is_name_error(int32_t error) { return error <= NAME_ERROR && error > CERTIFICATE_ERROR; }
 
 // The number of a case of `NetProblem`.
 int32_t jez_net_problem(int32_t error) {
   if (is_name_error(error)) return 0;
+  if (error <= CERTIFICATE_ERROR && error > TLS_ERROR) return 5;
   switch (SYSTEM_ERROR - error) {
     case ECONNREFUSED: return 1;
     case ETIMEDOUT: return 2;
@@ -558,7 +663,7 @@ int32_t jez_net_problem(int32_t error) {
     case ECONNRESET:
     case ENOTCONN: return 3;
     case EADDRINUSE: return 4;
-    default: return error == IS_CLOSED ? 3 : 5;
+    default: return error == IS_CLOSED || error == WITHOUT_END ? 3 : 6;
   }
 }
 
@@ -570,6 +675,7 @@ Text *jez_net_reason(int32_t error) {
     return text_of(reason, (int64_t)strlen(reason));
   }
   if (error == IS_CLOSED) return text_of("it is closed", 12);
+  if (error > SYSTEM_ERROR || error <= CERTIFICATE_ERROR) return tls_reason(error);
   return reason_of(SYSTEM_ERROR - error);
 }
 

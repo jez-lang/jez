@@ -35,7 +35,7 @@ final class Clang(command: String = "clang", cache: Option[ObjectCache] = Object
           executable.toAbsolutePath.toString,
           "program.ll",
           Clang.onlyUsed
-        ) ++ objects :+ "-lm" // C's math library
+        ) ++ objects ++ Clang.libraries
         finish(start(folder, "log", shared ++ linking))
       }
     catch case e: IOException => Left(s"could not run $command: ${e.getMessage}")
@@ -97,7 +97,10 @@ object Clang:
 
   /** The part of every program that is written in C, as one file. */
   private lazy val runtime: Array[Byte] =
-    List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "avro/codecs.c", "avro/schema.c", "avro/read.c", "avro/write.c", "avro/avro.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c", "net.c", "http/messages.c").map(read).reduce(_ ++ _)
+    List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "avro/codecs.c", "avro/schema.c", "avro/read.c", "avro/write.c", "avro/avro.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c", "tls.c", "net.c", "http/messages.c").map(read).reduce(_ ++ _)
+
+  /** C's math library, and on older systems with Linux also how a program loads others while it runs. */
+  private val libraries: List[String] = if sys.props("os.name").startsWith("Mac") then List("-lm") else List("-lm", "-ldl")
 
   /** Tells the linker to leave out the functions in C that a program doesn't use. */
   private val onlyUsed: String = if sys.props("os.name").startsWith("Mac") then "-Wl,-dead_strip" else "-Wl,--gc-sections"

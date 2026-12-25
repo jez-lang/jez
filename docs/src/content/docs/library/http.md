@@ -3,7 +3,7 @@ title: HTTP
 description: Servers with functions for paths or controllers, and clients.
 ---
 
-`jez.http` has servers and clients. The routes of a server are functions for paths, or classes with annotations. Both speak HTTP/1.1. https and HTTP/2 are planned.
+`jez.http` has servers and clients. The routes of a server are functions for paths, or classes with annotations. Both speak HTTP/1.1, also as [https](#https). HTTP/2 is planned.
 
 ```jez
 import jez.http.*
@@ -66,7 +66,7 @@ A program that is only a server needs neither `open` nor a `Future`: `server.run
 
 ## Servers
 
-`Server(port = 8080, host = "127.0.0.1", limits = HttpLimits(), connections = 10000)` only takes connections from the same computer. `host = "0.0.0.0"` takes them from everywhere. With port 0, the system chooses a free one.
+`Server(port = 8080, host = "127.0.0.1", limits = HttpLimits(), connections = 10000, certificate = None)` only takes connections from the same computer. `host = "0.0.0.0"` takes them from everywhere. With port 0, the system chooses a free one.
 
 | | |
 | --- | --- |
@@ -75,6 +75,7 @@ A program that is only a server needs neither `open` nor a `Future`: `server.run
 | `server.add(controller, under = "")` | Adds all routes of a [controller](#controllers). With `under = "/api"`, their paths start with that |
 | `server.open()` | Takes the port and gives back the address. `run` does this too |
 | `server.run()` | Answers requests until `stop`. It is an error if the port isn't free |
+| `server.renew(certificate)` | Uses another certificate for [https](#https) from now on |
 | `server.stop()` | Ends `run` and all connections, also those with a request that isn't answered yet |
 | `server.answer(request)` | What the server would answer, without a connection. This is useful for tests |
 
@@ -169,7 +170,7 @@ What the class needs are its arguments, as in `Users(store)`, so `main` shows ho
 
 ## Clients
 
-`Client(base, timeout = 30.seconds, headers = Headers(), limits = HttpLimits(), redirects = 10)` puts `base` before each path. A path can also be a complete address, and without a `base` it has to be.
+`Client(base, timeout = 30.seconds, headers = Headers(), limits = HttpLimits(), redirects = 10, trust = None)` puts `base` before each path. A path can also be a complete address, and without a `base` it has to be.
 
 | | |
 | --- | --- |
@@ -186,6 +187,34 @@ All but `send` give an `HttpError` for a status from 400 on. Its `response` is w
 - **If a connection that was open already ends without an answer,** the client tries once more with a new one. It doesn't do that for `POST` and `PATCH`, because the server could have done the work.
 
 `Url.encode(text)` makes a text safe for a part of a path, and `Url.query("name" -> "Anna", …)` makes a query.
+
+## https
+
+A `Client` only needs an address with `https://`. For a server, `Certificate.read` of [`jez.net`](/jez/library/network/#tls) reads its certificate and key:
+
+```jez
+import jez.http.*
+import jez.net.*
+
+fn main(): Unit = Certificate.read("cert.pem", "key.pem") match {
+  case Err(e) => print(e.message)
+  case Ok(certificate) =>
+    vl server = Server(port = 8443, certificate = Some(certificate))
+    server.get("/hello") { () => "Hello" }
+    server.run()
+}
+```
+
+```text title="Output"
+can't read cert.pem: No such file or directory
+```
+
+- **A client checks who the server is.** Its certificate has to be for this name, not too old, and signed by someone the system trusts. `Client(base, trust = Some(Trust.read("company.pem")?))` also trusts the certificates in a file. The check can't be switched off.
+- **A redirect from https to http** isn't followed. The client gives back the answer with the redirect.
+- **A new certificate** doesn't need a new start of the server: read it and call `server.renew(certificate)`. Requests on open connections go on.
+- **A server speaks either https or http.** For both, run two of them.
+
+https needs OpenSSL 3, as [Network](/jez/library/network/#tls) explains.
 
 ## Messages
 

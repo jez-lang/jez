@@ -1,10 +1,10 @@
 // The package 'jez.net': connections over TCP. The functions without code are in
-// 'net.c'.
+// 'net.c' and 'tls.c'.
 
 import jez.time.*
 
 enum NetProblem {
-  case UnknownHost, Refused, TimedOut, Closed, InUse, Other
+  case UnknownHost, Refused, TimedOut, Closed, InUse, Untrusted, Other
 }
 
 record NetError(problem: NetProblem, message: String) extends Error
@@ -74,14 +74,54 @@ class Connection(vl _socket: _Socket, vl timeout: Duration) {
     }
     problem match {
       case Some(e) => Err(e)
-      case None    => Ok(())
+      case None    => _untilDone(() => _net_flush(_socket._id))
     }
   }
 
   // Says that nothing more comes from here. The other side can still send.
-  fn finish(): Result[Unit, NetError] = {
-    vl result = _net_finish(_socket._id)
-    if (result == 0) Ok(()) else Err(_netError(result))
+  fn finish(): Result[Unit, NetError] = _untilDone(() => _net_finish(_socket._id))
+
+  fn _untilDone(step: () => Int): Result[Unit, NetError] = {
+    mt state = step()
+    mt problem: NetError+ = None
+    while (state == -1 && problem.isEmpty) {
+      problem = _socket._wait(true, timeout)
+      if (problem.isEmpty) state = step()
+    }
+    problem match {
+      case Some(e) => Err(e)
+      case None    => if (state == 0) Ok(()) else Err(_netError(state))
+    }
+  }
+
+  // Goes on with TLS, as a client. The other side has to prove that it is 'host',
+  // with a certificate that the system or 'trust' knows. This connection is then the
+  // same as the result.
+  fn secure(host: String, trust: Trust+ = None): Result[Connection, NetError] = {
+    vl known = trust match {
+      case Some(t) => _net_secure(_socket._id, t._files._id, host, false)
+      case None    => _net_secure(_socket._id, 0L, host, false)
+    }
+    _greet(known)
+  }
+
+  // Goes on with TLS, as a server that has this certificate.
+  fn secureAs(certificate: Certificate): Result[Connection, NetError] = _greet(_net_secure(_socket._id, certificate._files._id, "", true))
+
+  // All of it together takes at most as long as 'timeout'.
+  fn _greet(prepared: Int): Result[Connection, NetError] = {
+    vl watch = Stopwatch()
+    mt state = if (prepared == 0) _net_greet(_socket._id) else prepared
+    mt problem: NetError+ = None
+    while ((state == -1 || state == -3) && problem.isEmpty) {
+      vl left = timeout - watch.elapsed
+      problem = if (left > Duration.zero) _socket._wait(state == -3, left) else Some(NetError(NetProblem.TimedOut, "TLS took too long"))
+      if (problem.isEmpty) state = _net_greet(_socket._id)
+    }
+    problem match {
+      case Some(e) => Err(NetError(e.problem, if (e.problem == NetProblem.TimedOut) "TLS took longer than ${timeout}" else e.message))
+      case None    => if (state == 0) Ok(this) else Err(_netError(state))
+    }
   }
 
   // Ends all calls that wait for this connection. It also closes when nothing refers to it any more.
@@ -113,6 +153,16 @@ class Connection(vl _socket: _Socket, vl timeout: Duration) {
             case Err(e) => Err(_describe(e, "can't connect to ${Address(host, port)}"))
             case Ok(connection) => Ok(connection)
           }
+      }
+    }
+
+    // Connects with TLS. The other side needs a certificate for 'host', as 'secure' says.
+    fn openSecure(host: String, port: Int, timeout: Duration = 30.seconds, trust: Trust+ = None): Result[Connection, NetError] = {
+      vl watch = Stopwatch()
+      vl plain = open(host, port, timeout)?
+      plain.within(timeout - watch.elapsed).secure(host, trust) match {
+        case Ok(connection) => Ok(connection.within(timeout))
+        case Err(e)         => Err(_describe(e, "can't connect to ${Address(host, port)}"))
       }
     }
 
@@ -191,6 +241,36 @@ class Listener(vl _socket: _Socket, vl timeout: Duration) {
   }
 }
 
+// Who a server is: its certificate, with those between it and one that clients
+// know, and the key for it. Both are PEM files. Servers can use it at the same time.
+class Certificate(vl _files: _Socket) {
+  object {
+    fn read(certificates: String, key: String): Result[Certificate, NetError] = {
+      _checkFile(certificates)?
+      _checkFile(key)?
+      vl id = _net_certificates(certificates, key)
+      if (id < 0L) Err(_describe(_netError(id.toInt), "can't use the certificate in $certificates with the key in $key")) else Ok(Certificate(_Socket(id)))
+    }
+  }
+}
+
+// What a client trusts: the certificates in a PEM file, and all that the system trusts.
+class Trust(vl _files: _Socket) {
+  object {
+    fn read(certificates: String): Result[Trust, NetError] = {
+      _checkFile(certificates)?
+      vl id = _net_certificates(certificates, "")
+      if (id < 0L) Err(_describe(_netError(id.toInt), "can't use the certificates in $certificates")) else Ok(Trust(_Socket(id)))
+    }
+  }
+}
+
+// OpenSSL's own errors don't say what is wrong with a file.
+private fn _checkFile(name: String): Result[Unit, NetError] = {
+  vl error = _net_file_error(name)
+  if (error == 0) Ok(()) else Err(_describe(_netError(error), "can't read $name"))
+}
+
 private vl _longestWait = 9000000000000000L
 
 private fn _checkPort(port: Int, first: Int): Unit = if (port < first || port > 65535) _stop("a port is from $first to 65535, not $port")
@@ -227,7 +307,12 @@ private fn _net_bytes(to: Array[Byte]): Unit = _native
 private fn _net_write(id: Long, bytes: Array[Byte], from: Int): Int = _native
 private fn _net_write_text(id: Long, text: String, from: Int): Int = _native
 private fn _net_text_size(text: String): Int = _native
+private fn _net_flush(id: Long): Int = _native
 private fn _net_finish(id: Long): Int = _native
+private fn _net_file_error(name: String): Int = _native
+private fn _net_certificates(certificates: String, key: String): Long = _native
+private fn _net_secure(id: Long, certificates: Long, host: String, isServer: Bool): Int = _native
+private fn _net_greet(id: Long): Int = _native
 private fn _net_close(id: Long): Unit = _native
 private fn _net_keep(id: Long): Unit = _native
 private fn _net_host(id: Long, isHere: Bool): String = _native

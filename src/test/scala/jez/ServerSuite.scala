@@ -256,7 +256,7 @@ class ServerSuite extends WorkerChecks:
     """|import jez.http.*
        |
        |fn main(): Unit =
-       |  for (address : Vector("", "a", "ftp://a", "http://", "http://a:b/", "http://a:0/", "http://a:70000", "http://u:p@a/", "http://[::1", "https://a", "http://a b/"))
+       |  for (address : Vector("", "a", "ftp://a", "http://", "http://a:b/", "http://a:0/", "http://a:70000", "http://u:p@a/", "http://[::1", "https://a:b", "http://a b/"))
        |    print(Client().get(address))
        |""".stripMargin
   )(
@@ -269,7 +269,7 @@ class ServerSuite extends WorkerChecks:
     "Err(HttpError(0, 'http://a:70000' is not an address such as http://example.com/path))",
     "Err(HttpError(0, 'http://u:p@a/' is not an address such as http://example.com/path))",
     "Err(HttpError(0, 'http://[::1' is not an address such as http://example.com/path))",
-    "Err(HttpError(0, can't connect to https://a, because https isn't built yet))",
+    "Err(HttpError(0, 'https://a:b' is not an address such as http://example.com/path))",
     "Err(HttpError(0, 'http://a b/' is not an address such as http://example.com/path))"
   )
 

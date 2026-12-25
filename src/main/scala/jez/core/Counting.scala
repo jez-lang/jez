@@ -534,8 +534,10 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
       val (names, body) = fields(let)
       val isDistinct = names.map(_._2).distinct.length == names.length
       Option.when(isDistinct && !facts(body).owned(data)) {
-        val used = names.filter((name, _) => !program.isCounted(localTypes(name)) || facts(body).owned(name))
-        Expr.Open(data, caseIndex, used, count(body, after, isLast))
+        val scoped = names.map(_._1).filter(isScoped)
+        val used = names.filter((name, _) => !program.isCounted(localTypes(name)) || facts(body).owned(name) || scoped.contains(name))
+        val counted = count(body, after, isLast && scoped.isEmpty)
+        Expr.Open(data, caseIndex, used, if scoped.isEmpty then counted else withTemporary(counted)(result => dropping(scoped, result)))
       }
     case _ => None
 

@@ -167,8 +167,8 @@ record Response(status: Int, headers: Headers = Headers._create(), body: Bytes =
 }
 
 // A complete address. 'host' is how the address says it, and 'name' is what to connect to.
-record Url(host: String, name: String, port: Int, target: String) {
-  fn origin: String = "${name.toLowerCase}:$port"
+record Url(host: String, name: String, port: Int, target: String, isSecure: Bool = false) {
+  fn origin: String = "${if (isSecure) "https" else "http"}://${name.toLowerCase}:$port"
 
   object {
     // For a part of a path or a query: writes all special characters with '%'.

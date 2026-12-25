@@ -1,6 +1,6 @@
 # Plan: jez.http
 
-A server and a client for HTTP, on the `Future`s and the JSON that jez has. Stages 0 to 4 are done.
+A server and a client for HTTP, on the `Future`s and the JSON that jez has. Stages 0 to 5 are done.
 
 ## Decisions
 
@@ -91,7 +91,7 @@ Annotations exist, but only on records, enums, fields and cases. They have to wo
 ## OpenSSL
 
 - **On Linux** it is almost always there. **On a Mac** it comes from Homebrew (`brew install openssl@3`), because macOS has none that programs can use. Without it, the first use of https gives an error that says so.
-- **It never touches the socket.** OpenSSL gets and gives bytes in memory, and the `Future` reads and writes the socket. So waiting, time limits and cancelling work as without TLS.
+- **It never waits for the socket.** OpenSSL reads and writes through two functions of jez that only take what is there, and the `Future` waits. So waiting, time limits and cancelling work as without TLS.
 - **Security updates** come from the system or Homebrew, without building programs again.
 - **Trusted certificates** are those of the installed OpenSSL. On a Mac, that isn't the keychain, so a certificate that a company added there is unknown. A program can name a file with more of them.
 
@@ -190,6 +190,19 @@ Functions for paths can have parameters and results of their own, and `server.ad
 
 Checked on 2026-12-25, only on the Mac: `ControllerSuite` has the arguments, the results and the errors of the compiler. ThreadSanitizer found no races with 6 `Future`s that use one controller. A controller that reads a number from the query and answers with JSON gave 140,000 requests per second with 64 connections.
 
+## What stage 5 built
+
+`jez.net` has TLS (`tls.c`), and `Server` and `Client` use it for https. The page `library/network` of the docs describes the first, and `library/http` the second.
+
+- **OpenSSL uses the socket through two functions** that never wait. That needs no copy in memory, so a connection that waits takes 32 KB instead of the 55 KB of the prototype. What the system doesn't take at once stays with the connection.
+- **The check of certificates can't be switched off.** A program can trust more of them with `Trust.read`. A client doesn't follow a redirect from https to http.
+- **An end without the goodbye of TLS** is an error, unless the length was known.
+- **`server.renew`** changes the certificate while the server runs.
+- **Not built:** certificates of clients, going on with an earlier session as a client, and HTTP/2 in the greeting, which belongs to stage 7.
+- **Found on the way:** the compiler lost a name for something that closes itself, such as a socket, if it came out of a tuple. And a request that came right after `stop` could still get an answer.
+
+Checked on 2026-12-25, only on the Mac with OpenSSL 3.5: `TlsSuite` has old, foreign and wrong certificates, clients and servers in Java with TLS 1.2 and 1.3, connections that are cut off, and 5 MB in both directions at once. ThreadSanitizer found no races, and `curl` agrees. The server gave 112,000 to 121,000 requests per second with 64 connections, and accepted 2,000 new ones in a second from one thread.
+
 ## Stages
 
 | Stage | Content | Done when |
@@ -199,7 +212,7 @@ Checked on 2026-12-25, only on the Mac: `ControllerSuite` has the arguments, the
 | 2, done | HTTP/1.1: reading and writing messages, bodies in chunks, limits | Agrees with other servers on hostile messages too |
 | 3, done | `Server` with functions for paths, and `Client`, both without TLS | They talk to each other and to `curl` |
 | 4, done | Annotations on classes, methods and parameters, `Controller` | The example above runs |
-| 5 | https for both | Certificates are checked, also wrong, old and foreign ones |
+| 5, done | https for both | Certificates are checked, also wrong, old and foreign ones |
 | 6 | Steps around each request (logs, sign-in, CORS), files, gzip, cookies, forms, server-sent events, JSONL bodies, a clean end, OpenAPI | |
 | 7 | HTTP/2 | The same programs run with it |
 

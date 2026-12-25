@@ -5,9 +5,9 @@ import jez.time.*
 
 // Answers requests. By default, only programs on this computer can connect.
 // 'host = "0.0.0.0"' takes them from everywhere, and port 0 is any free one.
-// 'connections' is how many can be open at once.
-class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: HttpLimits = HttpLimits(), vl connections: Int = 10000) {
-  vl _state = Shared._create(_ServerState())
+// 'connections' is how many can be open at once. With a 'certificate', it speaks https.
+class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: HttpLimits = HttpLimits(), vl connections: Int = 10000, vl certificate: Certificate+ = None) {
+  vl _state = Shared._create(_ServerState(certificate))
 
   // The functions can have other parameters and results too, for which the compiler makes the code.
   // In a path, '{id}' stands for any one part, and '{rest*}' at the end for all parts that are left.
@@ -71,6 +71,18 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
     Ok(())
   }
 
+  // Uses another certificate from now on, for example a new one before the old one ends.
+  fn renew(certificate: Certificate): Unit = {
+    vl problem = _state.use { s =>
+      if (s.certificate.isEmpty) "'renew' needs a server with a certificate"
+      else {
+        s.certificate = Some(certificate)
+        ""
+      }
+    }
+    if (!problem.isEmpty) _stop(problem)
+  }
+
   // Ends 'run', and all connections with it.
   fn stop(): Unit = _state.use { s =>
     s.isStopped = true
@@ -84,7 +96,7 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
   fn answer(request: Request): Response = _state.use { s => s.root }._answer(request)
 }
 
-class _ServerState {
+class _ServerState(mt certificate: Certificate+) {
   mt root: _Node = _Node(Map(_newTable[String, _Node](0)), None, None, Vector(_room[_Route](0)))
   mt listener: Listener+ = None
   mt isRunning = false
@@ -93,18 +105,25 @@ class _ServerState {
 }
 
 private fn _answerAll(connection: Connection, root: _Node, state: Shared[_ServerState], most: Int, limits: HttpLimits): Unit = {
-  vl count = state.use { s =>
+  vl (count, certificate) = state.use { s =>
     s.count += 1
-    s.count
+    (s.count, s.certificate)
   }
-  if (count > most) {
-    connection.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+  vl isReady = count <= most && (certificate match {
+    case Some(c) => connection.within(limits.headTime).secureAs(c).isOk
+    case None    => true
+  })
+  if (!isReady) {
+    if (certificate.isEmpty) connection.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
     connection.close()
   } else {
     vl http = HttpConnection(connection, limits)
     mt goesOn = true
     while (goesOn) http.readRequest() match {
-      case Ok(Some(request)) => goesOn = http.write(root._answer(request)).isOk && http.isOpen
+      case Ok(Some(request)) =>
+        // A request that comes after 'stop' gets no answer, also if it was there without waiting.
+        Future.check()
+        goesOn = http.write(root._answer(request)).isOk && http.isOpen
       case Ok(None)          => goesOn = false
       case Err(e) =>
         http.reject(e)
