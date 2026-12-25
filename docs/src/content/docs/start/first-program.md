@@ -19,7 +19,9 @@ sbt install
 
 This puts the `jez` command into `~/.local/bin`. If your shell doesn't find it, add that folder to your `PATH`, or choose another one: `sbt "install /some/folder"` puts the command into `/some/folder/bin`.
 
-To update jez, run `git pull` and `sbt install` again. To remove it, delete `~/.local/bin/jez` and `~/.local/lib/jez`.
+To update jez, run `git pull` and `sbt install` again. To remove it, delete `~/.local/bin/jez`, `~/.local/lib/jez` and the folder with the cache.
+
+The first program takes some seconds longer to compile, because jez keeps the compiled C code that programs share. It is in `~/Library/Caches/jez` on macOS and in `~/.cache/jez` on Linux. The variable `JEZ_CACHE` chooses another folder. You can delete it at any time.
 
 ## Write and run it
 

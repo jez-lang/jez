@@ -45,6 +45,8 @@ sbt test
 
 `sbt install` puts the `jez` command into `~/.local/bin`, and what it needs into `~/.local/lib/jez`. Repeat it after changing the compiler. `sbt "install /usr/local"` uses another folder. `src/main/launcher/jez.sh` is the script behind the command.
 
+The C code that programs share is compiled once and kept in `~/Library/Caches/jez` on macOS and `~/.cache/jez` on Linux, or in the folder that `JEZ_CACHE` names. What nothing uses for a month is removed. The folder can be deleted at any time.
+
 The tests parse the language document's examples, check the code samples in the documentation, and compile programs to native executables and run them.
 
 ## Use

@@ -1,0 +1,69 @@
+package jez
+
+import java.nio.file.attribute.FileTime
+import java.nio.file.{Files, Path}
+import java.time.Instant
+import java.time.temporal.ChronoUnit.DAYS
+
+import scala.util.Using
+
+import jez.core.{Expr, Function, Program, Type}
+import jez.llvm.{Clang, ObjectCache}
+
+/** The compiled C files that builds share. */
+class ObjectCacheSuite extends munit.FunSuite:
+
+  private val folder = FunFixture[Path](
+    setup = _ => Files.createTempDirectory("jez-cache"),
+    teardown = folder => Using.resource(Files.walk(folder))(_.sorted(java.util.Comparator.reverseOrder).forEach(Files.delete(_)))
+  )
+
+  private val key = ObjectCache.key(List("a".getBytes))
+  private val content = Array.tabulate[Byte](1000)(_.toByte)
+
+  private def files(folder: Path): List[Path] = Using.resource(Files.list(folder))(_.toArray(Array.ofDim[Path](_)).toList.sorted)
+
+  test("keys differ for parts that only look the same together") {
+    assertNotEquals(ObjectCache.key(List("ab".getBytes, "c".getBytes)), ObjectCache.key(List("a".getBytes, "bc".getBytes)))
+  }
+
+  folder.test("a file comes back as it was") { folder =>
+    val cache = ObjectCache(folder.resolve("new/folder"))
+    assertEquals(cache.get(key), None)
+    cache.put(key, content)
+    assertEquals(cache.get(key).map(_.toList), Some(content.toList))
+    assertEquals(files(folder.resolve("new/folder")).length, 1)
+  }
+
+  folder.test("damaged files count as missing") { folder =>
+    val cache = ObjectCache(folder)
+    cache.put(key, content)
+    val file = files(folder).head
+    val bytes = Files.readAllBytes(file)
+    for damaged <- List(bytes.updated(500, 77.toByte), bytes.take(600), bytes.take(10), Array.empty[Byte]) do
+      Files.write(file, damaged)
+      assertEquals(cache.get(key), None)
+  }
+
+  folder.test("only our files that nothing used for a month go away") { folder =>
+    val cache = ObjectCache(folder)
+    val keys = List("used", "old", "new").map(name => ObjectCache.key(List(name.getBytes)))
+    val other = Files.createFile(folder.resolve("notes.txt"))
+    keys.take(2).foreach(cache.put(_, content))
+    for file <- files(folder) do Files.setLastModifiedTime(file, FileTime.from(Instant.now().minus(40, DAYS)))
+    assert(cache.get(keys.head).isDefined)
+    cache.put(keys.last, content)
+    assertEquals(keys.map(cache.get(_).isDefined), List(true, false, true))
+    assert(Files.exists(other))
+  }
+
+  folder.test("builds work without a usable folder, and use one that works") { folder =>
+    val program = Program(List(Function("start", Nil, Type.Int64, Expr.IntConst(42))), "start")
+    val executable = folder.resolve("program")
+    val unusable = Files.createFile(folder.resolve("file"))
+    val cache = folder.resolve("cache")
+    for place <- List(unusable, cache, cache) do
+      assertEquals(Compiler(Clang(cache = Some(ObjectCache(place)))).compile(program, executable), Right(()))
+      assertEquals(ProcessBuilder(executable.toString).start().waitFor(), 42)
+    assertEquals(files(cache).length, 1)
+  }

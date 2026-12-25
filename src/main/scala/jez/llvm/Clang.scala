@@ -8,21 +8,18 @@ import java.util.Comparator
 import scala.util.Using
 
 /** Runs `clang`, which optimizes LLVM text and links it into an executable
-  * together with the C files of jez.
+  * together with the C files of jez. Their compiled form comes from `cache` if it's there.
   */
-final class Clang(command: String = "clang"):
+final class Clang(command: String = "clang", cache: Option[ObjectCache] = ObjectCache.default):
 
-  /** Returns clang's error output if it fails. `options` are added to the call.
-    * `sources` are more C files by name. Those in a folder are only for the others to include.
+  /** Returns clang's error output if it fails. `options` are added to the call,
+    * and can also name more files. `sources` are more C files by name. Those in
+    * a folder are only for the others to include.
     */
   def link(llvmText: String, executable: Path, options: List[String] = Nil, sources: Map[String, Array[Byte]] = Map.empty): Either[String, Unit] =
     val folder = Files.createTempDirectory("jez")
     try
       Files.writeString(folder.resolve("program.ll"), llvmText)
-      Files.write(folder.resolve("runtime.c"), Clang.runtime)
-      for (name, bytes) <- sources do
-        Files.createDirectories(folder.resolve(name).getParent)
-        Files.write(folder.resolve(name), bytes)
       val shared = options ++ List(
         "-O2",
         "-ffp-contract=on", // what CORE-MATH recommends
@@ -30,26 +27,57 @@ final class Clang(command: String = "clang"):
         "-ffunction-sections", // each function on its own, so that the linker can leave it out
         "-fdata-sections"
       )
-      val parts = sources.keys.filter(!_.contains("/")).toList.sorted
-      // One call compiles its files one after another, so there is a call for each processor core.
-      val cores = Runtime.getRuntime.availableProcessors
-      val calls = parts.zipWithIndex.groupMap(_._2 % cores)(_._1).toList.map((index, files) => start(folder, s"log$index", shared ++ ("-c" :: files)))
-      val failed = calls.map(finish).collectFirst { case Left(problem) => problem }
-      failed.toLeft(()).flatMap { _ =>
+      val (included, parts) = sources.partition(_._1.contains("/"))
+      compile(folder, shared.filter(_.startsWith("-")), parts + (Clang.runtimeName -> Clang.runtime), included).flatMap { objects =>
         val linking = List(
           "-Wno-override-module", // the text names no target, so clang uses the host's
           "-o",
           executable.toAbsolutePath.toString,
           "program.ll",
-          "runtime.c",
           Clang.onlyUsed
-        ) ++ parts.map(_.stripSuffix(".c") + ".o") :+ "-lm" // C's math library
+        ) ++ objects :+ "-lm" // C's math library
         finish(start(folder, "log", shared ++ linking))
       }
     catch case e: IOException => Left(s"could not run $command: ${e.getMessage}")
     finally
       // What is in a folder comes before the folder.
       Using.resource(Files.walk(folder))(_.sorted(Comparator.reverseOrder).forEach(Files.delete(_)))
+
+  /** Puts the compiled form of all `parts` into `folder`, and returns the names of the files. */
+  private def compile(folder: Path, options: List[String], parts: Map[String, Array[Byte]], included: Map[String, Array[Byte]]): Either[String, List[String]] =
+    val names = Clang.runtimeName :: (parts - Clang.runtimeName).keys.toList.sorted
+    def objectOf(name: String) = name.stripSuffix(".c") + ".o"
+    val keys = version.fold(Map.empty)(version => names.map(name => name -> keyOf(name, version, options, parts, included)).toMap)
+    val missing = names.filter { name =>
+      val found = keys.get(name).flatMap(key => cache.flatMap(_.get(key)))
+      found.foreach(Files.write(folder.resolve(objectOf(name)), _))
+      found.isEmpty
+    }
+    if missing.nonEmpty then
+      for (name, bytes) <- included ++ missing.map(name => name -> parts(name)) do
+        Files.createDirectories(folder.resolve(name).getParent)
+        Files.write(folder.resolve(name), bytes)
+    // One call compiles its files one after another, so there is a call for each processor core.
+    val cores = Runtime.getRuntime.availableProcessors
+    val calls = missing.zipWithIndex.groupMap(_._2 % cores)(_._1).toList.map((index, files) => start(folder, s"log$index", options ++ ("-c" :: files)))
+    val failed = calls.map(finish).collectFirst { case Left(problem) => problem }
+    if failed.isEmpty then
+      for name <- missing; key <- keys.get(name); cache <- cache do cache.put(key, Files.readAllBytes(folder.resolve(objectOf(name))))
+    failed.toLeft(names.map(objectOf))
+
+  /** Everything that the compiled form of a part depends on. */
+  private def keyOf(name: String, version: String, options: List[String], parts: Map[String, Array[Byte]], included: Map[String, Array[Byte]]): String =
+    val used = if name == Clang.runtimeName then Nil else included.toList.sortBy(_._1) // the runtime includes only files of the system
+    val texts = List(version, sys.props("os.version"), options.length.toString) ++ options ++ Clang.variables.map(name => sys.env.getOrElse(name, "")) :+ name
+    ObjectCache.key(texts.map(_.getBytes(UTF_8)) ++ (parts(name) :: used.flatMap((name, bytes) => List(name.getBytes(UTF_8), bytes))))
+
+  /** What clang says about its version and system. Without that, or without a cache, there is no need for keys. */
+  private lazy val version: Option[String] =
+    if cache.isEmpty then None
+    else
+      val process = ProcessBuilder(command, "--version").redirectErrorStream(true).start()
+      val text = String(process.getInputStream.readAllBytes(), UTF_8)
+      Option.when(process.waitFor() == 0)(text)
 
   private def start(folder: Path, log: String, arguments: List[String]): (Process, Path) =
     val output = folder.resolve(log)
@@ -62,6 +90,11 @@ final class Clang(command: String = "clang"):
     if status == 0 then Right(()) else Left(s"$command failed with status $status:\n${String(Files.readAllBytes(output), UTF_8)}")
 
 object Clang:
+  private val runtimeName = "runtime.c"
+
+  /** Variables that change what clang does. */
+  private val variables = List("SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "CCC_OVERRIDE_OPTIONS")
+
   /** The part of every program that is written in C, as one file. */
   private lazy val runtime: Array[Byte] =
     List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "avro/codecs.c", "avro/schema.c", "avro/read.c", "avro/write.c", "avro/avro.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c").map(read).reduce(_ ++ _)
