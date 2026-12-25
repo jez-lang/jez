@@ -493,8 +493,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     statement match
       case Definition.Record(_, name, typeParams, params, parents, members, annotations) =>
         source(DataKind.Record, name, typeParams, List(CaseSource(name, Some(params), statement.span)), parents, members, annotations)
-      case Definition.Class(_, name, typeParams, params, parents, members) =>
-        source(DataKind.Class, name, typeParams, List(CaseSource(name, Some(params), statement.span)), parents, members)
+      case Definition.Class(_, name, typeParams, params, parents, members, annotations) =>
+        source(DataKind.Class, name, typeParams, List(CaseSource(name, Some(params), statement.span)), parents, members, annotations)
       case Definition.Enum(_, name, typeParams, parents, members, annotations) =>
         val cases = members.collect { case one: Definition.EnumCase => CaseSource(one.name, one.params, one.span, one.annotations) }
         source(DataKind.Enum, name, typeParams, cases, parents, members, annotations)
@@ -586,6 +586,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     val fieldNames = if data.isEnum then Set.empty else (data.cases.flatMap(_.parameters.map(_.name)) ++ data.fields.map(_.name)).toSet
     data.methods = signatures(methods, Place.Method(data), typeNames, fieldNames)
     for method <- methods do checkMethod(method, data, typeNames)
+    if data.path.isDefined || data.methods.values.exists(_.route.isDefined) then whenKnown(Routes(errors).checkController(data, source.span))
 
     for member <- source.members do
       member match
@@ -806,6 +807,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       origin = origin,
       receiverName = receiverName
     )
+    Annotations(errors).readFunction(signature, function)
     later += { () =>
       val locals = entriesOf(signature)
       val ending = Some(Ending(Some(signature.result)))

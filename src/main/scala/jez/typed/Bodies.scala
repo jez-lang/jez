@@ -1183,6 +1183,8 @@ private final class Bodies(
           case None                  => Meaning.Value(invalid("a time limit for 'await' needs an import of 'jez.time'", call.span))
       case other => other
     found match
+      case Meaning.Function(function, Some(receiver), _) if !typer.isLibrary && Routes.isServer(function) =>
+        routeCall(function, receiver, call, scope).getOrElse(invoke(function, Some(receiver), isExact = false, typeArgs, Some(call.args), call.span, hint, scope))
       case Meaning.Function(function, receiver, isExact) if function.params.isDefined =>
         // In `json.where(_.done == yes)`, the parameter is a `Json` if nothing says something else.
         val types = typeArgs.orElse(Option.when(receiver.exists(steps.canStep) && (name == "where" || name == "update") && call.args.lastOption.exists(_.value match
@@ -1223,6 +1225,71 @@ private final class Bodies(
       case Meaning.Function(_, _, _) | Meaning.Create(_) =>
         errors.report(s"'$name' is called without parentheses", call.span)
         ignoreArguments(call.args, scope)
+
+  // Routes of a server
+
+  private val routes = Routes(errors)
+
+  /** `server.get("/users/{id}", find)` and `server.add(Users())`. Empty if the arguments don't fit, which the usual check then reports. */
+  private def routeCall(function: Signature, receiver: Expr, call: syntax.Expr.Call, scope: Scope): Option[Expr] =
+    val names = function.parameters.map(_.name)
+    val (unnamed, named) = call.args.span(_.name.isEmpty)
+    val given_ = (names.zip(unnamed) ++ named.flatMap(arg => arg.name.map(_ -> arg))).toMap
+    val isRight = !call.args.exists(_.spread) && named.forall(_.name.exists(names.contains)) && given_.size == call.args.length
+      && function.parameters.forall(p => p.hasDefault || given_.contains(p.name))
+    def text(name: String): Expr = check(given_(name).value, Type.String, scope)
+    if !isRight then None
+    else if function.name == "add" then
+      val controller = infer(given_("controller").value, None, scope)
+      val under = given_.get("under").map(arg => check(arg.value, Type.String, scope)).getOrElse(Expr.Text(""))
+      Some(if List(receiver, controller, under).exists(isUnknown) then Expr.Invalid else routes.add(receiver, controller, under, call.span))
+    else
+      val texts = names.init.map(text)
+      def written(name: String) = names.indexOf(name) match
+        case -1    => None
+        case index => Some(texts(index)).collect { case Expr.Text(value) => value }
+      val method = if function.name == "route" then written("method") else Some(function.name.toUpperCase)
+      val (setup, handler) = routeHandler(given_("answer").value, scope)
+      Some(
+        if (receiver :: texts).exists(isUnknown) then Expr.Invalid
+        else handler.flatMap(routes.answerer(_, method, written("path"), given_("answer").span)).fold(Expr.Invalid) { answer =>
+          val args = function.parameters.zip(texts :+ answer).map(Argument(_, _))
+          val made = Expr.Call(function, Nil, Some(receiver), args, isExact = false)(call.span)
+          if setup.isEmpty then made else Expr.Block(setup, made)
+        }
+      )
+
+  /** The function that answers requests, and what has to run once before that. */
+  private def routeHandler(source: syntax.Expr, scope: Scope): (List[Statement], Option[Routes.Handler]) =
+    def ofRequest = Some(Type.Function(List(Routes.request), inference.open(TypeParam("_", Variance.Exact), source.span)))
+    def ofValue(value: Expr): (List[Statement], Option[Routes.Handler]) = value.tpe.known match
+      case Type.Unknown => (Nil, None)
+      case Type.Function(inputs, result) =>
+        val params = value match
+          case Expr.Lambda(variables, _) => variables.map(v => Parameter(v, hasDefault = false))
+          case _                         => inputs.map(tpe => Parameter(Variable("_", tpe, mutable = false), hasDefault = false))
+        val (setup, function) = value match
+          case _: Expr.Lambda => (Nil, value)
+          case _              => this.named(value)
+        (setup, Some(Routes.Handler(params, inputs, result, _ => None, args => Expr.CallValue(function, args, result))))
+      case other =>
+        errors.report(s"a route needs a function, not ${JsonCode.article(other)}", source.span)
+        (Nil, None)
+    source match
+      case syntax.Expr.Block(List(only: syntax.Expr)) => routeHandler(only, scope)
+      case syntax.Expr.Lambda(List(param), _) if param.tpe.isEmpty => ofValue(infer(source, ofRequest, scope))
+      case syntax.Expr.ShortLambda(1, _) | _: syntax.Expr.MatchLambda => ofValue(infer(source, ofRequest, scope))
+      case _: syntax.Expr.Name | _: syntax.Expr.Select =>
+        meaning(source, None, scope) match
+          case Meaning.Function(function, receiver, isExact) if function.params.isDefined && function.ownTypeParams.isEmpty && !function.isLibrary =>
+            checkAccess(function, source.span, scope)
+            if receiver.exists(isUnknown) then (Nil, None)
+            else
+              val (setup, read) = receiver.fold((Nil, None))(value => { val (setup, read) = this.named(value); (setup, Some(read)) })
+              (setup, Some(Routes.Handler.of(function, read, isExact, source.span)))
+          case Meaning.Value(value) => ofValue(value)
+          case _                    => ofValue(infer(source, ofRequest, scope))
+      case _ => ofValue(infer(source, None, scope))
 
   // Arrays and strings
 

@@ -1,6 +1,6 @@
 # Plan: jez.http
 
-A server and a client for HTTP, on the `Future`s and the JSON that jez has. Stages 0 to 3 are done.
+A server and a client for HTTP, on the `Future`s and the JSON that jez has. Stages 0 to 4 are done.
 
 ## Decisions
 
@@ -178,6 +178,18 @@ Checked on 2026-12-25, only on the Mac:
 - 121,000 requests per second with 64 connections and 52 routes, for a path without a route. The client was on the same computer.
 - A client on its own made 24,000 requests with JSON per second one after the other, and 82,000 with 64 `Future`s at once.
 
+## What stage 4 built
+
+Functions for paths can have parameters and results of their own, and `server.add` takes controllers. `Routes.scala` makes the code from the names and types, and `http/routes.jez` has what that code calls. The page `library/http` of the docs describes both.
+
+- **The rules above hold,** with these additions: `Bytes` as a parameter is the whole body, `@name` gives a parameter another name, and an error needs `fn status: Int`. A `GET` request has no body, so a parameter that would need one is an error of the program.
+- **Collections in the query,** such as `?tag=a&tag=b`, aren't built. `request.queries` has them.
+- **All mistakes in a request** are in one answer, from the path, the query, headers, cookies and the body.
+- **A controller is one object for all requests.** The compiler rejects one with a field that can change.
+- **Annotations** can now stand before classes, functions and their parameters. `@name` works for parameters too, and all others only where they mean something. The grammars for editors didn't need a change.
+
+Checked on 2026-12-25, only on the Mac: `ControllerSuite` has the arguments, the results and the errors of the compiler. ThreadSanitizer found no races with 6 `Future`s that use one controller. A controller that reads a number from the query and answers with JSON gave 140,000 requests per second with 64 connections.
+
 ## Stages
 
 | Stage | Content | Done when |
@@ -186,7 +198,7 @@ Checked on 2026-12-25, only on the Mac:
 | 1, done | `jez.net`: connections, listeners, names of hosts, time limits, cancelling | 10,000 open connections, no races, on both systems |
 | 2, done | HTTP/1.1: reading and writing messages, bodies in chunks, limits | Agrees with other servers on hostile messages too |
 | 3, done | `Server` with functions for paths, and `Client`, both without TLS | They talk to each other and to `curl` |
-| 4 | Annotations on classes, methods and parameters, `Controller` | The example above runs |
+| 4, done | Annotations on classes, methods and parameters, `Controller` | The example above runs |
 | 5 | https for both | Certificates are checked, also wrong, old and foreign ones |
 | 6 | Steps around each request (logs, sign-in, CORS), files, gzip, cookies, forms, server-sent events, JSONL bodies, a clean end, OpenAPI | |
 | 7 | HTTP/2 | The same programs run with it |

@@ -9,6 +9,7 @@ import jez.time.*
 class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: HttpLimits = HttpLimits(), vl connections: Int = 10000) {
   vl _state = Shared._create(_ServerState())
 
+  // The functions can have other parameters and results too, for which the compiler makes the code.
   // In a path, '{id}' stands for any one part, and '{rest*}' at the end for all parts that are left.
   fn get(path: String, answer: Request => Response): Unit = route("GET", path, answer)
   fn post(path: String, answer: Request => Response): Unit = route("POST", path, answer)
@@ -33,6 +34,14 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
       }
     }
     if (!problem.isEmpty) _stop(problem)
+  }
+
+  // Adds all routes of a controller, with paths that start with 'under'. The compiler replaces this.
+  fn add(controller: Controller, under: String = ""): Unit = _fail("'add' needs the class of the controller")
+  fn _addRoute(method: String, under: String, path: String, answer: Request => Response): Unit = {
+    vl start = if (under.endsWith("/")) under.take(under.size - 1) else under
+    vl all = start + path
+    route(method, if (all.isEmpty) "/" else all, answer)
   }
 
   // Takes the port, and gives back the address. 'run' does this too if it hasn't happened yet.

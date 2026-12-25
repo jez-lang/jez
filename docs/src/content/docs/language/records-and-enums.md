@@ -165,7 +165,7 @@ fn main(): Unit = {
 
 ## Names in files
 
-A field often has another name in a file than in the program. Annotations say so. Only jez defines them, and they stand before a record, an enum, a field or a case. The program itself uses the names that you wrote.
+A field often has another name in a file than in the program. Annotations say so. Only jez defines them, and they stand before a record, an enum, a field or a case. ([Controllers](/jez/library/http/#controllers) have others, for classes and functions.) The program itself uses the names that you wrote.
 
 ```jez
 @names(snakeCase)
@@ -187,7 +187,7 @@ For this record, the columns of a CSV file are `id`, `full_name` and `e-mail` or
 
 | Annotation | Before | Meaning |
 | --- | --- | --- |
-| `@name("e-mail")` | A field or a case | Its name in files |
+| `@name("e-mail")` | A field or a case | Its name in files. Before a parameter of a [route](/jez/library/http/#parameters), its name in the request |
 | `@names(snakeCase)` | A record or an enum | A rule for all names in it that have no `@name`, also for the fields of cases. `fullName` becomes `full_name` with `snakeCase`, `full-name` with `kebabCase`, `fullName` with `camelCase` and `FULL_NAME` with `upperCase`. |
 | `@alias("mail")` | A field or a case | One more name to accept when reading. There can be several. |
 | `@skip` | A field with a default value | Leaves the field out. After reading, it has its default value. |

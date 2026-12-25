@@ -15,7 +15,7 @@ class ParserSuite extends munit.FunSuite:
   private def statementsIn(body: String)(using munit.Location): List[Statement] =
     // The first statement keeps `{ x => ... }` from being read as a function.
     parsed(s"fn test(): Unit = {\n()\n$body\n}").statements match
-      case List(Definition.Function(_, _, _, _, _, Some(Block(_ :: statements)))) => statements
+      case List(Definition.Function(_, _, _, _, _, Some(Block(_ :: statements)), _)) => statements
       case other => fail(s"unexpected tree: $other")
 
   private def only[T](items: List[T])(using munit.Location): T = items match
@@ -72,7 +72,7 @@ class ParserSuite extends munit.FunSuite:
       case Import(path, List(ImportSelector.Named(name))) => (path :+ name).mkString("import ", ".", "")
       case Definition.Record(_, name, _, _, _, members, _)  => s"record $name ${members.length}"
       case Definition.Enum(_, name, _, _, members, _)       => s"enum $name ${members.length}"
-      case Definition.Function(_, name, _, _, _, _)       => s"fn $name"
+      case Definition.Function(_, name, _, _, _, _, _)     => s"fn $name"
       case other                                          => other.toString
     }
     assertEquals(

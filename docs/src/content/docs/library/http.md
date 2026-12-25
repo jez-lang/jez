@@ -1,9 +1,9 @@
 ---
 title: HTTP
-description: Servers with a function for each path, and clients.
+description: Servers with functions for paths or controllers, and clients.
 ---
 
-`jez.http` has servers with a function for each path, and clients. They speak HTTP/1.1. https, annotations for routes and HTTP/2 are planned.
+`jez.http` has servers and clients. The routes of a server are functions for paths, or classes with annotations. Both speak HTTP/1.1. https and HTTP/2 are planned.
 
 ```jez
 import jez.http.*
@@ -16,35 +16,38 @@ class Store {
   mt users = Map(1 -> User(1, "Anna"))
 }
 
-fn find(store: Shared[Store], id: Int): Response = store.use { s => s.users.get(id) } match {
-  case Some(user) => Response.ofJson(user)
-  case None       => HttpError(404, "there is no user $id").toResponse
-}
+@path("/users")
+class Users(store: Shared[Store]) extends Controller {
+  @get("/{id}")
+  fn find(id: Int): User+ = store.use { s => s.users.get(id) }
 
-fn create(store: Shared[Store], request: Request): Response = request.json[NewUser]() match {
-  case Err(e)   => e.toResponse
-  case Ok(made) =>
-    vl user = store.use { s =>
-      vl user = User(s.users.size + 1, made.name)
-      s.users = s.users.updated(user.id, user)
-      user
+  @get
+  fn search(name: String+, limit: Int = 20): Vector[User] =
+    store.use { s => s.users.values.toVector }.filter(u => name.isEmpty || name == Some(u.name)).take(limit)
+
+  @post
+  fn create(user: NewUser): Created[User] = {
+    vl made = store.use { s =>
+      vl one = User(s.users.size + 1, user.name)
+      s.users = s.users.updated(one.id, one)
+      one
     }
-    Response.ofJson(user, 201)
+    Created(made, Some("/users/${made.id}"))
+  }
 }
 
 fn main(): Result[Unit, Error] = {
-  vl store = Shared(Store())
   vl server = Server(port = 0)
-  server.get("/health") { r => Response.ofText("ok") }
-  server.get("/users/{id}") { r => find(store, r.params["id"].toInt.getOrElse(0)) }
-  server.post("/users") { r => create(store, r) }
+  server.add(Users(Shared(Store())))
+  server.get("/health") { () => "ok" }
+  server.get("/twice/{n}") { (n: Int) => n * 2 }
   vl address = server.open()?
   vl running = Future { server.run() }
 
   vl api = Client("http://$address")
-  print(api.get("/health")?.text)
+  print(api.get("/twice/21")?.text)
   print(api.post("/users", NewUser("Bo")).json[User]())
-  print(api.get("/users/2").json[User]())
+  print(api.get("/users", Vector("name" -> "Bo")).json[Vector[User]]())
   print(api.get("/users/3"))
   server.stop()
   running.await()?
@@ -53,9 +56,9 @@ fn main(): Result[Unit, Error] = {
 ```
 
 ```text title="Output"
-Ok(ok)
+Ok(42)
 Ok(User(2, Bo))
-Ok(User(2, Bo))
+Ok(Vector(User(2, Bo)))
 Err(HttpError(404, GET /users/3: 404 Not Found))
 ```
 
@@ -67,14 +70,15 @@ A program that is only a server needs neither `open` nor a `Future`: `server.run
 
 | | |
 | --- | --- |
-| `server.get(path) { request => … }` | Answers `GET` for this path, and `HEAD` too. There are also `post`, `put`, `patch` and `delete` |
-| `server.route(method, path) { request => … }` | The same for any method |
+| `server.get(path) { … }` | Answers `GET` for this path with a function, and `HEAD` too. There are also `post`, `put`, `patch` and `delete` |
+| `server.route(method, path) { … }` | The same for any method |
+| `server.add(controller, under = "")` | Adds all routes of a [controller](#controllers). With `under = "/api"`, their paths start with that |
 | `server.open()` | Takes the port and gives back the address. `run` does this too |
 | `server.run()` | Answers requests until `stop`. It is an error if the port isn't free |
 | `server.stop()` | Ends `run` and all connections, also those with a request that isn't answered yet |
 | `server.answer(request)` | What the server would answer, without a connection. This is useful for tests |
 
-A path can have names for its parts, and `request.params` has what was there:
+A path can have names for its parts:
 
 | Path | Fits |
 | --- | --- |
@@ -82,7 +86,7 @@ A path can have names for its parts, and `request.params` has what was there:
 | `/users/{id}` | Any one part that isn't empty. `%20` and the like are already read |
 | `/files/{path*}` | All parts that are left, also none |
 
-If several fit, a written part goes before `{id}`, and that before `{path*}`. The order of the routes doesn't matter. Two routes for the same requests stop the program, and so does a route that comes after the start. `/users` and `/users/` are different paths.
+If several fit, a written part goes before `{id}`, and that before `{path*}`. The order of the routes doesn't matter. Two routes for the same requests stop the program, unless the compiler already sees them in one controller, and so does a route that comes after the start. `/users` and `/users/` are different paths.
 
 The server answers these itself, with JSON such as `{"title":"Not Found","status":404,"detail":"…"}` (RFC 9457):
 
@@ -94,7 +98,74 @@ The server answers these itself, with JSON such as `{"title":"Not Found","status
 
 Over the limit of `connections`, a new one gets 503 and ends.
 
-Many requests run at the same time, so a route can only use what can't change, and `Shared`. That is the rule of a [`Future`](/jez/library/concurrency/). A stop of the program in a route, for example for a wrong index, ends the whole server. Return an `HttpError` with `toResponse` for errors that you expect.
+Many requests run at the same time, so a route can only use what can't change, and `Shared`. That is the rule of a [`Future`](/jez/library/concurrency/). A stop of the program in a route, for example for a wrong index, ends the whole server. Return a `Result` for errors that you expect.
+
+### Parameters
+
+The compiler sees the names and types of a function's parameters, and makes the code that reads them. The function can be written in the call, or be one with a name, as in `server.get("/users/{id}", find)`. A parameter gets its value from the first of these that fits:
+
+| Parameter | Value |
+| --- | --- |
+| Has `@header("X-Reason")` or `@cookie("session")` before it | That header or cookie |
+| Is a `Request` | All of the request. A function that has only this one can leave out its type: `r => …` |
+| Has the name of a part of the path | That part |
+| Is a number, `Bool`, text, date, or an enum whose cases have no fields | From the query, as in `?limit=5` |
+| Is `Bytes` | The body as it is |
+| Is anything else | The body, from JSON |
+
+An optional one can be missing, and one with a default too. `@name("page-size")` before a parameter gives it another name in the query or the path. Annotations are only possible in functions with a name.
+
+If values are missing or wrong, the client gets the status 400 with all of these mistakes at once. A body without `Content-Type: application/json` gives 415. A page of a stranger can make a browser send a body, but not with this type.
+
+It is an error of the program, which the compiler reports, if a part of the path has no parameter, if two parameters would be the body, or if a type can't be read. For this, the path has to be written in the call.
+
+### Results
+
+| Result | Answer |
+| --- | --- |
+| `String`, `Bytes` | 200 with the text or the bytes |
+| `T+` | 404 for `None` |
+| `Unit` | 204 without a body |
+| `Created[T]` | 201 with the value as JSON. `Created(user, Some("/users/7"))` also sends the address as `Location` |
+| `Result[T, E]` | The answer for the value, or for the error |
+| `Response` | Exactly this |
+| Anything else | 200 with JSON |
+
+An error needs `fn status: Int`, or it is an `HttpError`. If it has a `message`, the client gets that, so it should say nothing secret:
+
+```jez
+import jez.http.*
+
+enum ShopError extends Error {
+  case Closed, SoldOut
+  fn status: Int = this match { case Closed => 503; case SoldOut => 409 }
+  fn message: String = this match { case Closed => "we open at 9"; case SoldOut => "nothing is left" }
+}
+
+fn buy(item: String, count: Int = 1): Result[String, ShopError] =
+  if (count > 5) Err(ShopError.SoldOut) else Ok("$count x $item")
+
+fn main(): Unit = {
+  vl server = Server()
+  server.post("/buy/{item}", buy)
+  for (target : Vector("/buy/tea", "/buy/tea?count=9", "/buy/tea?count=many")) {
+    vl answer = server.answer(Request("POST", target))
+    print("${answer.status} ${answer.text.getOrElse("")}")
+  }
+}
+```
+
+```text title="Output"
+200 1 x tea
+409 {"title":"Conflict","status":409,"detail":"nothing is left"}
+400 {"title":"Bad Request","status":400,"detail":"count: expected a whole number, found \"many\""}
+```
+
+### Controllers
+
+A controller is a class that extends `Controller`. Its routes are the methods with one of the annotations `@get`, `@post`, `@put`, `@patch` and `@delete`. They have a path, or answer at the path of the class. `@path("/users")` before the class is what all of its paths start with.
+
+What the class needs are its arguments, as in `Users(store)`, so `main` shows how the parts of a program belong together. One object answers all requests, also at the same time. So it can't have fields that change, only `Shared`, and the compiler checks that.
 
 ## Clients
 
@@ -124,7 +195,8 @@ All but `send` give an `HttpError` for a status from 400 on. Its `response` is w
 | `request.path`, `request.queryText` | The two parts of `target`, still with `%` for special characters |
 | `request.query("name")` | The first value with this name in the query, or `None`. `queries` has all pairs |
 | `request.params["id"]` | A part of the path, in a server with routes |
-| `request.json[NewUser]()` | The body from JSON. The error is 400 with all mistakes, or 415 without `Content-Type: application/json`. A page of a stranger can make a browser send a body, but not with this type |
+| `request.cookie("session")` | The first cookie with this name |
+| `request.json[NewUser]()` | The body from JSON. The error is 400 with all mistakes, or 415 without `Content-Type: application/json` |
 | `Response(status, headers, body)` | `isSuccess` is true from 200 to 299 |
 | `Response.ofText(text, status = 200)` | An answer with text in UTF-8 |
 | `Response.ofJson(value, status = 200)` | An answer with JSON |

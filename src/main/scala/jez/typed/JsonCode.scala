@@ -493,4 +493,4 @@ private[jez] object JsonCode:
 
   private[typed] def article(tpe: Type): String =
     val name = tpe.show
-    if "AEIOU".contains(name.head) then s"an $name" else s"a $name"
+    if "AEIO".contains(name.head) then s"an $name" else s"a $name"

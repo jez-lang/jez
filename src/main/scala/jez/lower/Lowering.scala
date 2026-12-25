@@ -633,6 +633,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           visit(function.parameters.filter(p => !args.exists(_.parameter eq p)).map(_.default))
         visit(receiver)
         visit(args)
+      // A function inside a function can use something from around it in a default.
+      case Expr.DefaultArgument(parameter, _, _) => visit(parameter.default)
       case Expr.Assign(variable, value) =>
         used += variable
         visit(value)
@@ -697,6 +699,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         else Core.Make(layoutOf(data), dataCase.index, values)
       }
 
+    case Expr.DefaultArgument(parameter, function, typeArgs) =>
+      val types = typeArgs.map(actual)
+      default(parameter, nameOf(function, types), function.typeParams.zip(types).toMap)
     case Expr.Default(field, dataCase, typeArgs) =>
       val data = Type.Data(dataCase.definition, typeArgs.map(actual))
       default(field, s"${keyOf(data)}.object.${dataCase.name}", dataCase.definition.typeParams.zip(data.args).toMap)
@@ -818,7 +823,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     }
     if function.isLibrary && function.name == "_create" && function.owner.exists(_.isChannel) then sent += types.head -> call.span
     // In a lambda, the checks see where a function value comes from.
-    val args = if isolation.exists(kind => kind != Isolation.InFuture && kind != Isolation.ForShared) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
+    def isUnnamed(value: Expr) = !value.isInstanceOf[Expr.Read]
+    // For the work of a server, only if that doesn't evaluate anything again for each request.
+    val isAgain = isolation.exists(kind => kind == Isolation.InServe || kind == Isolation.InRoute) && call.args.lastOption.exists(arg => isUnnamed(arg.value))
+    val args = if !isAgain && isolation.exists(kind => kind != Isolation.InFuture && kind != Isolation.ForShared) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
     val known = if function.isLibrary then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
     val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
     for kind <- isolation; (_, work) <- known do

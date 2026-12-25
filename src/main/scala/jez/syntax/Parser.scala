@@ -202,16 +202,15 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
 
   private def rejectAnnotations(annotations: List[Annotation], what: String): Unit =
     for first <- annotations.headOption do
-      fail(s"an annotation can't stand before $what, only before a record, an enum, a field or a case", first.span)
+      fail(s"an annotation can't stand before $what, only before a record, an enum, a class, a function, a parameter, a field or a case", first.span)
 
   private def member(place: Place, annotations: List[Annotation] = Nil): Statement =
-    if !isKeyword("record") && !isKeyword("enum") && !isKeyword("private") then
-      if kind == TokenKind.End || isSymbol("}") then
-        for last <- annotations.lastOption do fail("an annotation needs a record, an enum, a field or a case after it", last.span)
-      rejectAnnotations(annotations, kind.describe)
+    if kind == TokenKind.End || isSymbol("}") then
+      for last <- annotations.lastOption do fail("an annotation needs a record, an enum, a class, a function, a field or a case after it", last.span)
     val start = annotations.headOption.fold(here)(_.span.start)
     val modifiers = readModifiers(place)
     val keyword = current.span
+    if !List("record", "enum", "class", "fn").exists(isKeyword) then rejectAnnotations(annotations, kind.describe)
     def allowed(places: Place*)(what: String): Unit =
       if !places.contains(place) then undecided(s"$what in ${place.name}", keyword)
 
@@ -221,7 +220,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
         if place == Place.InRecord && isKeyword("mt") then fail("a record can't be changed, so it can't have a 'mt'", keyword)
         allowed(Place.File, Place.InObject, Place.InClass, Place.InRecord)("a value")
         value(start, modifiers)
-      case Keyword("fn") => function(start, modifiers, place)
+      case Keyword("fn") => function(start, modifiers, place, annotations)
       case Keyword("object") if peek(1) == Symbol("{") =>
         if !place.isType then fail("an 'object' needs a name here, because it is not inside a type", keyword)
         if modifiers.nonEmpty then undecided("a companion 'object' with a modifier", Span(start, keyword.end))
@@ -238,11 +237,10 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
         if text == "extension" && modifiers.nonEmpty then
           undecided("an extension with a modifier", Span(start, keyword.end))
         advance()
-        if text != "record" && text != "enum" then rejectAnnotations(annotations, s"'$text'")
         text match
           case "type"      => alias(start, modifiers)
           case "record"    => record(start, modifiers, annotations)
-          case "class"     => classDefinition(start, modifiers)
+          case "class"     => classDefinition(start, modifiers, annotations)
           case "trait"     => traitDefinition(start, modifiers)
           case "enum"      => enumDefinition(start, modifiers, annotations)
           case "object"    => objectDefinition(start, modifiers)
@@ -344,7 +342,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     advance()
     node(start)(Pattern.Wildcard())
 
-  private def function(start: Int, modifiers: Set[Modifier], place: Place): Definition =
+  private def function(start: Int, modifiers: Set[Modifier], place: Place, annotations: List[Annotation]): Definition =
     advance()
     val nameSpan = current.span
     val (functionName, isOperator) = functionNameOrOperator()
@@ -372,7 +370,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
       else if continues("{") then fail("a function body needs '=' before it", current.span)
       else if place == Place.InTrait then None
       else fail(s"'$functionName' needs '=' and a body. Only traits can leave it out", nameSpan)
-    node(start)(Definition.Function(modifiers, functionName, types, params, result, functionBody))
+    node(start)(Definition.Function(modifiers, functionName, types, params, result, functionBody, annotations))
 
   private def functionNameOrOperator(): (String, Boolean) = kind match
     case Symbol("[") if peek(1) == Symbol("]") =>
@@ -398,7 +396,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
   private def param(what: String): Param =
     val start = here
     val annotations = readAnnotations()
-    if what != "a record field" && what != "an enum field" then rejectAnnotations(annotations, what)
+    if what == "a class parameter" || what == "an extended value" then rejectAnnotations(annotations, what)
     val field = paramField(what)
     val paramName = name("a parameter name")
     expect(":", s"and the type of '$paramName'")
@@ -484,7 +482,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     val members = optionalBody(Place.InRecord)
     node(start)(Definition.Record(modifiers, recordName, types, params, traits, members, annotations))
 
-  private def classDefinition(start: Int, modifiers: Set[Modifier]): Definition =
+  private def classDefinition(start: Int, modifiers: Set[Modifier], annotations: List[Annotation]): Definition =
     val className = name("a name for the class")
     val types = typeParams()
     val params =
@@ -492,7 +490,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
       else Nil
     val traits = parents()
     val members = optionalBody(Place.InClass)
-    node(start)(Definition.Class(modifiers, className, types, params, traits, members))
+    node(start)(Definition.Class(modifiers, className, types, params, traits, members, annotations))
 
   private def traitDefinition(start: Int, modifiers: Set[Modifier]): Definition =
     val traitName = name("a name for the trait")

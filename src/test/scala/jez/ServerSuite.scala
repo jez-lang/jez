@@ -88,8 +88,13 @@ class ServerSuite extends WorkerChecks:
       """server.get("/a?b", ok)""" -> "the path '/a?b' can't have '?', '#' or '%'",
       """server.route("A B", "/", ok)""" -> "'A B' is not a method of HTTP"
     )
+    // The compiler sees what is written in the call, and the running program anything else.
     for (call, message) <- wrong do
-      val outcome = run(s"import jez.http.*\n\nfn ok(r: Request): Response = Response(200)\nfn main(): Unit = {\n  vl server = Server()\n  $call\n}\n", BuildMode.Development)
+      def program(call: String) = s"import jez.http.*\n\nfn ok(r: Request): Response = Response(200)\nfn main(): Unit = {\n  vl server = Server()\n  $call\n}\n"
+      if !call.contains("A B") then
+        val error = inFolder(folder => Compiler().compile("a.jez", program(call), BuildMode.Development, folder.resolve("program"))).swap.toOption.get
+        assert(error.contains(message), error)
+      val outcome = run(program(call.replace("\", ok", "\".trim, ok")), BuildMode.Development)
       assertEquals(outcome.status != 0, true)
       assert(outcome.errors.contains(message), outcome.errors)
     val twice = run("import jez.http.*\n\nfn ok(r: Request): Response = Response(200)\nfn main(): Unit = {\n  vl server = Server()\n  server.get(\"/{a}\", ok)\n  server.get(\"/{b}\", ok)\n}\n", BuildMode.Development)

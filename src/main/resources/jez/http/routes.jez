@@ -1,0 +1,80 @@
+// A part of the package 'jez.http': what the compiler uses for routes whose
+// functions have parameters and results of their own. 'Routes.scala' makes the calls.
+
+import jez.json.{Json, JsonError, _Readable, _Written, toJson, toJsonBytes}
+
+// A class with routes, which are methods with annotations such as '@get("/{id}")'.
+// 'server.add' takes its objects.
+trait Controller
+
+// As the result of a route, this is an answer with the status 201. 'location' is the address of what is new.
+record Created[T](value: T, location: String+ = None)
+
+// Collects all mistakes in a request, so that the client gets them at once.
+class _Input(vl request: Request) {
+  mt problems: String = ""
+  mt status: Int = 400
+}
+
+fn _inputOf(request: Request): _Input = _Input(request)
+fn _isWrong(input: _Input): Bool = !input.problems.isEmpty
+fn _wrongInput(input: _Input): Response = HttpError(input.status, input.problems).toResponse
+fn _addProblem(input: _Input, problem: String): Unit = input.problems = if (input.problems.isEmpty) problem else "${input.problems}\n$problem"
+
+// A value from the text in a part of the request. 'None' is also the result of a mistake.
+// 'expected' describes what isn't in quotes in JSON, and is empty for the rest.
+fn _argument[T: _Readable](input: _Input, kind: String, name: String, expected: String, isNeeded: Bool): T+ = {
+  vl request = input.request
+  vl text = kind match {
+    case "path"   => request.params.get(name)
+    case "query"  => request.query(name)
+    case "header" => request.headers.get(name)
+    case _        => request.cookie(name)
+  }
+  vl place = if (kind == "query" || kind == "path") name else "the $kind $name"
+  text match {
+    case Some(found) =>
+      if (found.isEmpty && !expected.isEmpty) {
+        _addProblem(input, "$place: this needs a value")
+        None
+      } else Json.read[T](if (expected.isEmpty) found.toJson() else found) match {
+        case Ok(value) => Some(value)
+        case Err(e) =>
+          vl reason = if (!expected.isEmpty && e.reason.startsWith("expected")) "expected $expected, found ${found.toJson()}" else e.reason
+          _addProblem(input, "$place: $reason")
+          None
+      }
+    case None =>
+      if (isNeeded) _addProblem(input, "$place is missing")
+      None
+  }
+}
+
+fn _bodyArgument[T: _Readable](input: _Input, isNeeded: Bool): T+ =
+  if (input.request.body.isEmpty) {
+    if (isNeeded) _addProblem(input, "the body is missing")
+    None
+  } else input.request.json[T]() match {
+    case Ok(value) => Some(value)
+    case Err(e) =>
+      input.status = e.status
+      _addProblem(input, e.message)
+      None
+  }
+
+fn _bytesArgument(input: _Input, isNeeded: Bool): Bytes+ =
+  if (input.request.body.isEmpty && !isNeeded) None else Some(input.request.body)
+
+fn _noContent(): Response = Response(204)
+fn _nothingFound(): Response = HttpError(404, "there is nothing at this address").toResponse
+fn _textAnswer(text: String): Response = Response.ofText(text)
+fn _bytesAnswer(bytes: Bytes): Response = Response(200, Headers._create("Content-Type" -> "application/octet-stream"), bytes)
+fn _jsonAnswer[T: _Written](value: T): Response = Response.ofJson[T](value)
+fn _errorAnswer(status: Int, message: String): Response = HttpError(status, if (message.isEmpty) _http_status_text(status) else message).toResponse
+fn _createdAnswer[T: _Written](created: Created[T]): Response = {
+  vl response = Response.ofJson[T](created.value, 201)
+  created.location match {
+    case Some(address) => Response(201, response.headers.add("Location", address), response.body)
+    case None          => response
+  }
+}

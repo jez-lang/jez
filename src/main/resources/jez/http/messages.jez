@@ -130,6 +130,15 @@ record Request(
   // The first value with this name.
   fn query(name: String): String+ = queries.find(pair => pair[0] == name).map(pair => pair[1])
 
+  fn cookie(name: String): String+ = {
+    mt result: String+ = None
+    for (header : headers.all("Cookie"), part : header.split(";")) part.indexOf("=") match {
+      case Some(index) if result.isEmpty && part.take(index).trim == name => result = Some(part.drop(index + 1).trim)
+      case _                                                             => ()
+    }
+    result
+  }
+
   fn text: Result[String, Error] = body.toText
 
   // The body from JSON. The error has all mistakes. A page of a stranger can make a

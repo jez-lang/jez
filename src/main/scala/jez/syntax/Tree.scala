@@ -11,9 +11,9 @@ final case class SourceFile(statements: List[Statement])(using val span: Span) e
   /** The names that other files can use, and whether they are private. Each file can have a `main` of its own. */
   lazy val definitions: Map[String, Boolean] =
     val found = statements.collect {
-      case Definition.Function(modifiers, name, _, _, _, _) if name != "main" => name -> modifiers
+      case Definition.Function(modifiers, name, _, _, _, _, _) if name != "main" => name -> modifiers
       case Definition.Record(modifiers, name, _, _, _, _, _)                   => name -> modifiers
-      case Definition.Class(modifiers, name, _, _, _, _)                      => name -> modifiers
+      case Definition.Class(modifiers, name, _, _, _, _, _)                   => name -> modifiers
       case Definition.Trait(modifiers, name, _, _, _)                         => name -> modifiers
       case Definition.Enum(modifiers, name, _, _, _, _)                        => name -> modifiers
       case Definition.Alias(modifiers, name, _, _)                            => name -> modifiers
@@ -25,7 +25,7 @@ final case class SourceFile(statements: List[Statement])(using val span: Span) e
   /** The names of the methods that extensions add, and whether all methods with this name are private. */
   lazy val extensionMethods: Map[String, Boolean] =
     val found = statements.collect { case extension: Definition.Extension => extension.members }.flatten
-      .collect { case Definition.Function(modifiers, name, _, _, _, _) => name -> modifiers(Modifier.Private) }
+      .collect { case Definition.Function(modifiers, name, _, _, _, _, _) => name -> modifiers(Modifier.Private) }
     found.groupMapReduce(_._1)(_._2)(_ && _)
 
 /** What may stand on its own line: an `Import`, a `Definition` or an `Expr`. */
@@ -61,7 +61,8 @@ enum Definition extends Statement:
       typeParams: List[TypeParam],
       params: Option[List[Param]],
       result: Type,
-      body: Option[Expr]
+      body: Option[Expr],
+      annotations: List[Annotation] = Nil
   )(using val span: Span)
   case Alias(modifiers: Set[Modifier], name: String, typeParams: List[TypeParam], tpe: Type)(using val span: Span)
   case Record(
@@ -79,7 +80,8 @@ enum Definition extends Statement:
       typeParams: List[TypeParam],
       params: List[Param],
       parents: List[Type],
-      members: List[Statement]
+      members: List[Statement],
+      annotations: List[Annotation] = Nil
   )(using val span: Span)
   case Trait(
       modifiers: Set[Modifier],
@@ -124,7 +126,7 @@ final case class Param(
 )(using val span: Span)
     extends Node
 
-/** `@name("e-mail")` before a record, an enum, a field or a case. */
+/** `@name("e-mail")` before a type, a function, a parameter, a field or a case. */
 final case class Annotation(name: String, args: List[Argument])(using val span: Span) extends Node
 
 enum ParamKind:

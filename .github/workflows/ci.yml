@@ -27,7 +27,14 @@ jobs:
           cache: sbt
       - uses: sbt/setup-sbt@v1
       - run: clang --version
-      - run: sbt test
+      - run: |
+          set -o pipefail
+          sbt test 2>&1 | tee test.log
+      # Annotations show the failed tests without opening the log.
+      - if: failure()
+        run: |
+          sed 's/\x1b\[[0-9;]*m//g' test.log | grep -A 25 '==> X' | head -c 3000 | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }' | sed 's/^/::error title=Failed tests::/'
+          echo
 
   docs:
     runs-on: ubuntu-latest

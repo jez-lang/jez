@@ -59,6 +59,10 @@ object Expr:
   final case class Default(field: Parameter, dataCase: DataCase, typeArgs: List[Type]) extends Expr:
     def tpe = field.variable.tpe.replace(dataCase.definition.typeParams.zip(typeArgs).toMap)
 
+  /** The default value of a function's parameter. */
+  final case class DefaultArgument(parameter: Parameter, function: Signature, typeArgs: List[Type]) extends Expr:
+    def tpe = parameter.variable.tpe.replace(function.typeParams.zip(typeArgs).toMap)
+
   /** A record like `original`, except for the fields in `args`. */
   final case class Copy(original: Expr, dataCase: DataCase, args: List[Argument]) extends Expr:
     def tpe = original.tpe

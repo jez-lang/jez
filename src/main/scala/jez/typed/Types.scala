@@ -223,6 +223,9 @@ final class DataType(
   /** The type as its own members see it. */
   val self: Type.Data = Type.Data(this, typeParams.map(Type.Param(_)))
 
+  /** What the paths of a controller start with. */
+  var path: Option[String] = None
+
   /** Stands for the type that extends this trait, in the trait's own methods. */
   lazy val extender: TypeParam =
     val param = TypeParam(name, jez.syntax.Variance.Exact)
@@ -389,6 +392,9 @@ final class Parameter(val variable: Variable, val hasDefault: Boolean, val kind:
   /** Annotations of a field change this. */
   var naming: Naming = Naming(name)
 
+  /** Where a route finds the value, if an annotation says it. */
+  var origin: Option[RequestPart] = None
+
   /** Filled in once all definitions are known. */
   var default: Option[Expr] = None
 
@@ -430,6 +436,9 @@ final class Signature(
       Some(Variable(receiverName.getOrElse("this"), tpe, mutable = false))
     case Place.Extended(extension) => Some(Variable(receiverName.getOrElse("this"), extension.target, mutable = false))
     case _ => None
+
+  /** Which requests a method of a controller answers. */
+  var route: Option[Route] = None
 
   private var checkedBody: Expr = Expr.Invalid
   @volatile private var bodyCheck: Option[() => Expr] = None

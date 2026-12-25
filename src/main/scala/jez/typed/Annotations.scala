@@ -15,7 +15,10 @@ private final class Annotations(errors: Errors):
 
   /** Applies the annotations of a type to its cases and their fields. */
   def read(data: DataType, ofType: List[Annotation], cases: List[(DataCase, List[Annotation], List[syntax.Param])]): Unit =
-    if ofType.nonEmpty || cases.exists((_, ofCase, params) => ofCase.nonEmpty || params.exists(_.annotations.nonEmpty)) then
+    if data.isClass then
+      checkPlaces(ofType, Place.Class)
+      data.path = ofType.find(_.name == "path").flatMap(path)
+    else if ofType.nonEmpty || cases.exists((_, ofCase, params) => ofCase.nonEmpty || params.exists(_.annotations.nonEmpty)) then
       val place = if data.isEnum then Place.Enum else Place.Record
       val rule = one(ofType, place, "names").flatMap(rename)
       val renamed = rule.getOrElse(identity[String])
@@ -38,6 +41,32 @@ private final class Annotations(errors: Errors):
         if field.naming.name == data.tag || field.naming.aliases.contains(data.tag) then
           errors.report(s"the tag '${data.tag}' is also the name of a field of '${one.name}'", annotation.span)
 
+  /** Applies the annotations of a function and its parameters. */
+  def readFunction(signature: Signature, source: syntax.Definition.Function): Unit =
+    if source.annotations.nonEmpty then
+      checkPlaces(source.annotations, Place.Function)
+      source.annotations.filter(one => methods.contains(one.name)) match
+        case first :: second :: _ if second.name != first.name => errors.report(s"a function can't have both '@${first.name}' and '@${second.name}'", second.span)
+        case first :: _ if !signature.place.isInstanceOf[jez.typed.Place.Method] => errors.report(Routes.needsController, first.span)
+        case first :: _ => signature.route = path(first).map(Route(methods(first.name), _, first.span))
+        case Nil        => ()
+    for (parameter, param) <- signature.parameters.zip(source.params.getOrElse(Nil)) if param.annotations.nonEmpty do
+      checkPlaces(param.annotations, Place.Parameter)
+      def named(name: String) = param.annotations.find(_.name == name).flatMap(text)
+      for name <- named("name") do parameter.naming = Naming(name)
+      parameter.origin = named("header").map(RequestPart.Header(_)).orElse(named("cookie").map(RequestPart.Cookie(_)))
+      for other <- param.annotations.lift(1) if known.contains(other.name) && other.name != param.annotations.head.name do
+        errors.report(s"a parameter can't have both '@${param.annotations.head.name}' and '@${other.name}'", other.span)
+
+  /** The path of an annotation. Without one, a method answers at the path of its class. */
+  private def path(annotation: Annotation): Option[String] =
+    if annotation.args.isEmpty && annotation.name != "path" then Some("")
+    else text(annotation).filter { path =>
+      val problem = Routes.problemIn(path)
+      for message <- problem do errors.report(message, annotation.span)
+      problem.isEmpty
+    }
+
   private def naming(name: String, annotations: List[Annotation], place: Place, hasDefault: Boolean, renamed: String => String): Naming =
     val own = one(annotations, place, "name").flatMap(text)
     val aliases = annotations.filter(_.name == "alias").flatMap(text)
@@ -51,16 +80,20 @@ private final class Annotations(errors: Errors):
   /** The annotation with this name. Also reports what can't stand in this place. */
   private def one(annotations: List[Annotation], place: Place, name: String): Option[Annotation] =
     // Every place asks for one of these exactly once.
-    if name == "name" || name == "names" then
-      for annotation <- annotations do
-        known.get(annotation.name) match
-          case None => errors.report(s"there is no annotation '@${annotation.name}'. jez has ${known.keys.map(name => s"'@$name'").mkString(", ")}", annotation.span)
-          case Some(places) if !places.contains(place) =>
-            errors.report(s"'@${annotation.name}' can't stand before ${place.name}, only before ${places.map(_.name).mkString(" or ")}", annotation.span)
-          case _ => ()
-      for repeated <- annotations.filter(one => known.contains(one.name) && one.name != "alias").groupBy(_.name).values; second <- repeated.lift(1) do
-        errors.report(s"'@${second.name}' is written twice", second.span)
+    if name == "name" || name == "names" then checkPlaces(annotations, place)
     annotations.find(_.name == name).filter(_ => known(name).contains(place))
+
+  private def checkPlaces(annotations: List[Annotation], place: Place): Unit =
+    for annotation <- annotations do
+      known.get(annotation.name) match
+        case None => errors.report(s"there is no annotation '@${annotation.name}'. jez has ${known.keys.map(name => s"'@$name'").mkString(", ")}", annotation.span)
+        case Some(places) if !places.contains(place) =>
+          val names = places.map(_.name)
+          val shown = if names.length == 1 then names.head else s"${names.init.mkString(", ")} or ${names.last}"
+          errors.report(s"'@${annotation.name}' can't stand before ${place.name}, only before $shown", annotation.span)
+        case _ => ()
+    for repeated <- annotations.filter(one => known.contains(one.name) && one.name != "alias").groupBy(_.name).values; second <- repeated.lift(1) do
+      errors.report(s"'@${second.name}' is written twice", second.span)
 
   private def text(annotation: Annotation): Option[String] = annotation.args match
     case List(syntax.Argument(None, syntax.Expr.Text(List(TextPiece.Characters(value))), false)) if value.exists(_ < ' ') =>
@@ -103,17 +136,31 @@ private[jez] object Annotations:
     case Enum extends Place("an enum")
     case Field extends Place("a field")
     case Case extends Place("a case")
+    case Class extends Place("a class")
+    case Function extends Place("a function")
+    case Parameter extends Place("a parameter")
+
+  /** What the annotations of routes stand for in HTTP. */
+  private val methods = Map("get" -> "GET", "post" -> "POST", "put" -> "PUT", "patch" -> "PATCH", "delete" -> "DELETE")
 
   private val known = scala.collection.immutable.ListMap(
-    "name" -> List(Place.Field, Place.Case),
+    "name" -> List(Place.Field, Place.Case, Place.Parameter),
     "names" -> List(Place.Record, Place.Enum),
     "alias" -> List(Place.Field, Place.Case),
     "skip" -> List(Place.Field),
     "tag" -> List(Place.Enum),
-    "decimal" -> List(Place.Field)
+    "decimal" -> List(Place.Field),
+    "path" -> List(Place.Class),
+    "get" -> List(Place.Function),
+    "post" -> List(Place.Function),
+    "put" -> List(Place.Function),
+    "patch" -> List(Place.Function),
+    "delete" -> List(Place.Function),
+    "header" -> List(Place.Parameter),
+    "cookie" -> List(Place.Parameter)
   )
 
-  private val examples = Map("name" -> "e-mail", "alias" -> "mail", "tag" -> "kind")
+  private val examples = Map("name" -> "e-mail", "alias" -> "mail", "tag" -> "kind", "header" -> "X-Id", "cookie" -> "session") ++ ("path" :: methods.keys.toList).map(_ -> "/users")
 
   private val rules: Map[String, String => String] = Map(
     "snakeCase" -> (words(_).map(_.toLowerCase).mkString("_")),
