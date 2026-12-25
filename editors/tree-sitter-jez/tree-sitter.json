@@ -1,0 +1,11 @@
+{
+  "grammars": [
+    { "name": "jez", "camelcase": "Jez", "scope": "source.jez", "path": ".", "file-types": ["jez"], "highlights": "../zed/languages/jez/highlights.scm" }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MPL-2.0",
+    "description": "The syntax of the jez programming language",
+    "links": { "repository": "https://github.com/jez-lang/jez" }
+  }
+}

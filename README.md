@@ -63,7 +63,7 @@ Without installing it, `sbt "run run fib.jez"` does the same as `jez run fib.jez
 
 Without `--release`, a whole number that gets too big stops the program. With it, the number wraps around.
 
-The folder [`editors/vscode`](editors/vscode) has an extension that colors jez code in VS Code.
+The folders [`editors/vscode`](editors/vscode) and [`editors/zed`](editors/zed) have extensions that color jez code in VS Code and Zed.
 
 ## Documentation
 

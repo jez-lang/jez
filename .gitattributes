@@ -1,0 +1,4 @@
+# Made from grammar.js
+editors/tree-sitter-jez/src/parser.c linguist-generated
+editors/tree-sitter-jez/src/*.json linguist-generated
+editors/tree-sitter-jez/src/tree_sitter/* linguist-generated
