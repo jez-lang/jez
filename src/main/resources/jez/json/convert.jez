@@ -64,6 +64,9 @@ fn _readText(reader: Array[Byte]): String+ = {
   if (_json_failed(reader)) None else Some(value)
 }
 
+// A 'Duration' or a 'Period' in HOCON can be written as '10s' or '2 weeks'.
+fn _lengthText(reader: Array[Byte], text: String, isPeriod: Boolean): String = if (_json_is_lenient(reader)) _json_length(text, isPeriod) else text
+
 fn _readCharacter(reader: Array[Byte]): Char+ = _character(reader, _json_text(reader))
 fn _readKeyCharacter(reader: Array[Byte]): Char+ = _character(reader, _json_key(reader))
 

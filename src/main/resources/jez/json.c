@@ -33,6 +33,7 @@ typedef struct {
   int32_t depth, limit, detail, key_hash;
   bool fresh, strict, last_wins;
   bool special;  // whether NaN and infinite numbers can be there, as in YAML
+  bool lenient;  // whether a text can be read as a number and the other way around, as in HOCON
   JsonProblem problem;
   JsonExpected expected;
   int32_t reason_length;
@@ -57,7 +58,7 @@ static inline void json_open(JsonReader *r, const char *start, const char *end, 
   r->fresh = false;
   r->strict = strict;
   r->last_wins = last_wins;
-  r->special = false;
+  r->special = r->lenient = false;
   r->problem = JSON_OK;
   r->number_start = r->number_end = r->at;
   r->key_hash = 0;
@@ -146,7 +147,42 @@ int32_t jez_json_peek(Array *reader) {
   return json_byte(r);
 }
 
+// Turns '{"0":a,"1":b}' into '[    a,    b]' if all keys are numbers. They are in order, and the text is only for this.
+static void json_as_list(JsonReader *r) {
+  for (int pass = 0; pass < 2; pass++) {
+    char *at = (char *)r->at;
+    int32_t depth = 0;
+    bool is_key = false;
+    for (; at < r->end; at++) {
+      char c = *at;
+      if (c == '"') {
+        char *start = at++;
+        bool is_number = *at != '"';
+        for (; *at != '"'; at++) {
+          if (*at == '\\') at++;
+          is_number = is_number && *at >= '0' && *at <= '9';
+        }
+        if (!is_key) continue;
+        is_key = false;
+        if (!is_number) return;
+        if (pass == 1) memset(start, ' ', (size_t)(at + 2 - start));
+        at++;
+      } else if (c == '{' || c == '[') is_key = depth++ == 0;
+      else if (c == ',') is_key = depth == 1;
+      else if ((c == '}' || c == ']') && --depth == 0) {
+        if (is_key) return;  // it is empty
+        if (pass == 1) {
+          *(char *)r->at = '[';
+          *at = ']';
+        }
+        break;
+      }
+    }
+  }
+}
+
 static bool json_begin(JsonReader *r, int opening) {
+  if (r->lenient && opening == '[' && json_byte(r) == '{') json_as_list(r);
   if (json_byte(r) != opening) return json_expected(r, opening == '{' ? JSON_OBJECT : JSON_LIST, r->at);
   if (r->depth == r->limit) {
     json_problem(r, JSON_DEPTH, r->at);
@@ -340,6 +376,12 @@ static inline Text *json_take_text(JsonReader *r, bool key) {
       return !key || json_colon(r) ? text_of(start, stop - start) : json_empty();
     }
   }
+  if (r->lenient && !key && json_byte(r) != '"' && json_byte(r) != 'n' && json_byte(r) != '{' && json_byte(r) != '[') {
+    // A number or 'true', as it was written.
+    const char *start = r->last = r->at;
+    while (r->at < r->end && *r->at != ',' && *r->at != ']' && *r->at != '}') r->at++;
+    return text_of(start, r->at - start);
+  }
   return json_take_escaped(r, key);
 }
 
@@ -485,6 +527,16 @@ bool jez_json_null(Array *reader) {
 }
 
 static bool json_boolean(JsonReader *r) {
+  if (r->lenient && json_byte(r) == '"') {
+    static const char *const words[] = {"\"true\"", "\"yes\"", "\"on\"", "\"false\"", "\"no\"", "\"off\""};
+    for (int i = 0; i < 6; i++) {
+      size_t length = strlen(words[i]);
+      if ((size_t)(r->end - r->at) < length || memcmp(r->at, words[i], length) != 0) continue;
+      r->last = r->at;
+      r->at += length;
+      return i < 3;
+    }
+  }
   switch (json_byte(r)) {
     case 't': return json_literal(r, "true", 4, JSON_TRUE);
     case 'f': json_literal(r, "false", 5, JSON_FALSE); return false;
@@ -524,9 +576,135 @@ static bool json_special_number(JsonReader *r, double *value) {
   return true;
 }
 
+// Goes to the number in a text such as "8080", and over the zeros before a number.
+static void json_unquote(JsonReader *r) {
+  if (json_byte(r) == '"') {
+    char *start = (char *)r->at, *at = start + 1;
+    while (*at == ' ') at++;
+    char *first = at;
+    if (*at == '-') at++;
+    while (json_digit(*at) || *at == '.' || *at == 'e' || *at == 'E' || *at == '-' || *at == '+') at++;
+    char *last = at;
+    while (*at == ' ') at++;
+    if (*at != '"' || last == first || !json_digit(last[-1])) return;
+    // The text is only for this reader, so it can change.
+    *start = *at = ' ';
+    r->at = first;
+  }
+  while (r->end - r->at > 1 && *r->at == '0' && json_digit(r->at[1])) r->at++;
+}
+
+// The part of a text before its unit, and the unit. '1.5 GB' is 1.5 and 'GB'.
+static bool json_split_unit(const char *text, const char *end, const char **number_end, const char **unit) {
+  while (end > text && end[-1] == ' ') end--;
+  const char *at = text;
+  if (at < end && *at == '-') at++;
+  const char *first = at;
+  while (at < end && (json_digit(*at) || *at == '.')) at++;
+  if (at == first || !json_digit(*first) || !json_digit(at[-1])) return false;
+  *number_end = at;
+  while (at < end && *at == ' ') at++;
+  *unit = at;
+  for (; at < end; at++)
+    if (!((*at >= 'a' && *at <= 'z') || (*at >= 'A' && *at <= 'Z'))) return false;
+  return true;
+}
+
+static bool json_is_unit(const char *unit, size_t length, const char *names) {
+  while (*names != 0) {
+    size_t size = strcspn(names, " ");
+    if (size == length && memcmp(names, unit, size) == 0) return true;
+    names += size + (names[size] == ' ');
+  }
+  return false;
+}
+
+// Multiplies the digits of a number with a unit. Returns false if that doesn't fit.
+static bool json_times(const char *text, const char *end, int64_t unit, int64_t *value) {
+  bool is_negative = *text == '-', has_point = memchr(text, '.', (size_t)(end - text)) != NULL;
+  if (has_point) {
+    char copy[64];
+    if (end - text >= (int64_t)sizeof copy) return false;
+    memcpy(copy, text, (size_t)(end - text));
+    copy[end - text] = 0;
+    double result = strtod(copy, NULL) * (double)unit;
+    if (!(result > -9.2e18 && result < 9.2e18)) return false;
+    *value = (int64_t)result;
+    return true;
+  }
+  int64_t whole = 0;
+  for (const char *at = text + is_negative; at < end; at++)
+    if (__builtin_mul_overflow(whole, 10, &whole) || __builtin_add_overflow(whole, *at - '0', &whole)) return false;
+  return !__builtin_mul_overflow(is_negative ? -whole : whole, unit, value);
+}
+
+// A size such as "5 MB", as a number of bytes. Returns whether this is one.
+static bool json_size(JsonReader *r, int32_t bits, int64_t *value) {
+  static const char *const units[] = {
+    "B b byte bytes", "kB kilobyte kilobytes", "MB megabyte megabytes", "GB gigabyte gigabytes", "TB terabyte terabytes", "PB petabyte petabytes", "EB exabyte exabytes",
+    "K k Ki KiB kibibyte kibibytes", "M m Mi MiB mebibyte mebibytes", "G g Gi GiB gibibyte gibibytes", "T t Ti TiB tebibyte tebibytes", "P p Pi PiB pebibyte pebibytes", "E e Ei EiB exbibyte exbibytes"
+  };
+  const char *start = r->at + 1, *end = memchr(start, '"', (size_t)(r->end - start)), *number_end, *unit;
+  while (start < end && *start == ' ') start++;
+  if (end == NULL || !json_split_unit(start, end, &number_end, &unit)) return false;
+  const char *unit_end = end;
+  while (unit_end > unit && unit_end[-1] == ' ') unit_end--;
+  if (unit_end == unit) return false;
+  int index = 0;
+  while (index < 13 && !json_is_unit(unit, (size_t)(unit_end - unit), units[index])) index++;
+  if (index == 13) return false;
+  int64_t size = 1;
+  for (int i = 0; i < (index < 7 ? index : index - 6); i++) size *= index < 7 ? 1000 : 1024;
+  r->last = r->at;
+  if (!json_times(start, number_end, size, value) || *value != (int64_t)((uint64_t)*value << (64 - bits)) >> (64 - bits)) {
+    r->detail = bits;
+    json_problem(r, JSON_BITS, r->at);
+    *value = 0;
+  }
+  r->at = end + 1;
+  return true;
+}
+
+bool jez_json_is_lenient(Array *reader) { return json_reader(reader)->lenient; }
+void jez_json_allow_lenient(Array *reader) { json_reader(reader)->lenient = true; }
+
+// Turns '10s' into 'PT10S', or '2 weeks' into 'P2W'. Anything else stays as it is.
+Text *jez_json_length(const Text *text, bool is_period) {
+  static const char *const periods[] = {"d day days", "w week weeks", "m mo month months", "y year years"};
+  static const char *const units[] = {
+    "ns nano nanos nanosecond nanoseconds", "us micro micros microsecond microseconds", "ms milli millis millisecond milliseconds",
+    "s second seconds", "m minute minutes", "h hour hours", "d day days"
+  };
+  static const int64_t sizes[] = {1, 1000, 1000000, 1000000000, 60000000000, 3600000000000, 86400000000000};
+  const char *start = text->bytes, *end = start + text->length, *number_end, *unit;
+  while (start < end && *start == ' ') start++;
+  if (!json_split_unit(start, end, &number_end, &unit)) return text_of(text->bytes, text->length);
+  while (end > unit && end[-1] == ' ') end--;
+  size_t length = (size_t)(end - unit);
+  char made[64];
+  int size = 0;
+  if (is_period) {
+    int index = 0;
+    while (length > 0 && index < 4 && !json_is_unit(unit, length, periods[index])) index++;
+    if (index < 4 && number_end - start < 20 && memchr(start, '.', (size_t)(number_end - start)) == NULL)
+      size = snprintf(made, sizeof made, "%sP%.*s%c", *start == '-' ? "-" : "", (int)(number_end - start) - (*start == '-'), start + (*start == '-'), "DWMY"[index]);
+  } else {
+    int index = 0;
+    while (length > 0 && index < 7 && !json_is_unit(unit, length, units[index])) index++;
+    if (length == 0) index = 2;
+    int64_t nanos;
+    if (index < 7 && json_times(start, number_end, sizes[index], &nanos) && nanos != INT64_MIN) {
+      int64_t whole = nanos < 0 ? -nanos : nanos;
+      size = snprintf(made, sizeof made, "%sPT%lld.%09lldS", nanos < 0 ? "-" : "", (long long)(whole / 1000000000), (long long)(whole % 1000000000));
+    }
+  }
+  return size > 0 ? text_of(made, size) : text_of(text->bytes, text->length);
+}
+
 static bool json_read_number(JsonReader *r, JsonNumber *number) {
   double value;
   if (number == NULL && json_special_number(r, &value)) return true;
+  if (r->lenient) json_unquote(r);
   const char *start = r->at;
   const char *end = r->end;
   if (start == end) return json_expected(r, JSON_NUMBER, start);
@@ -585,6 +763,11 @@ int64_t jez_json_whole(Array *reader, int32_t bits) {
   JsonReader *r = json_reader(reader);
   if (r->problem) return 0;
   r->at = json_spaces(r->at, r->end);
+  if (r->lenient && json_byte(r) == '"') {
+    int64_t size;
+    if (json_size(r, bits, &size)) return size;
+    json_unquote(r);
+  }
   if (json_byte(r) != '-' && !json_digit((char)json_byte(r))) {
     json_expected(r, JSON_WHOLE, r->at);
     return 0;
@@ -993,7 +1176,7 @@ static void json_found(const JsonReader *r) {
 }
 
 static JsonReader json_replay(const JsonReader *r, const char *at) {
-  return (JsonReader){.start = r->start, .at = at, .last = at, .end = r->end, .limit = r->limit, .special = r->special};
+  return (JsonReader){.start = r->start, .at = at, .last = at, .end = r->end, .limit = r->limit, .special = r->special, .lenient = r->lenient};
 }
 
 Text *jez_json_reason(Array *reader) {

@@ -50,6 +50,7 @@ export default defineConfig({
             'library/files',
             'library/json',
             'library/yaml',
+            'library/hocon',
             'library/concurrency',
             'library/time',
             'library/random-math',

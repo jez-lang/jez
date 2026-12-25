@@ -14,6 +14,7 @@ jez.collections collections/RangeMap.jez
 jez.collections collections/RangeSet.jez
 jez.collections collections/Span.jez
 jez.graph graph.jez
+jez.hocon hocon/hocon.jez
 jez.io io.jez
 jez.json json/convert.jez
 jez.json json/formats.jez

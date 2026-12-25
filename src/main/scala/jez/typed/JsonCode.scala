@@ -179,7 +179,9 @@ final class JsonCode(keyOf: Type => String):
   /** Reads a type of the library that has a text of its own, such as `Date`. */
   private def parsed(data: Type.Data, text: Expr, reader: Expr): Expr =
     val parse = parserOf(data)
-    val result = Expr.Call(parse, Nil, None, List(Argument(parse.parameters.head, text)), isExact = false)(nowhere)
+    val name = data.definition.name
+    val input = if name == "Duration" || name == "Period" then call("_lengthText", reader, text, Expr.Bool(name == "Period")) else text
+    val result = Expr.Call(parse, Nil, None, List(Argument(parse.parameters.head, input)), isExact = false)(nowhere)
     val value = Variable("value", data, mutable = false)
     val List(ok, err) = DataType.Result.cases: @unchecked
     val failed = Expr.Block(List(Statement.Run(call("_json_fail", reader, Expr.Format(List(PrintPiece.Characters(s"this is not a ${data.definition.name}: "), PrintPiece.Value(text)))))), none(data))
