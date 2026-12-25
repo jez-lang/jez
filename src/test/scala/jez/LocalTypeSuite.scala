@@ -1,20 +1,9 @@
 package jez
 
-import java.nio.file.Files
-
 import jez.lower.BuildMode
 
 /** Types inside functions, patterns in front of values, ranges of `Long` and inherited defaults. */
 class LocalTypeSuite extends ProgramChecks:
-
-  private def testErrors(name: String, source: String)(expected: String*)(using munit.Location): Unit =
-    test(s"error: $name") {
-      val executable = Files.createTempFile("jez-test", "")
-      val errors =
-        try Compiler().compile("test.jez", source, BuildMode.Development, executable, Packages.none).left.getOrElse("")
-        finally Files.deleteIfExists(executable): Unit
-      assertEquals(errors.split("\n\n").toList.map(_.linesIterator.nextOption().getOrElse("")), expected.toList)
-    }
 
   testProgram(
     "types in functions, patterns in front of values, ranges of Long",
@@ -89,7 +78,7 @@ class LocalTypeSuite extends ProgramChecks:
     "2002 2003 1"
   )
 
-  testErrors(
+  testMistakes(
     "wrong types and patterns",
     """vl (b, Some(c)) = (1, Some(2))
       |vl (d, e): (Int, Int) = (1, "x")

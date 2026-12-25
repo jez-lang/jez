@@ -140,6 +140,32 @@ HEY
 Good day
 ```
 
+### Comparing values of a trait
+
+Two values with the type of a trait are equal if the same type is behind both and says so. A trait can define its own `==`, which then counts for everything that extends it:
+
+```jez
+trait Shape {
+  fn area: Double
+  fn ==(other: Shape): Bool = area == other.area
+}
+record Square(side: Double) extends Shape { fn area: Double = side * side }
+record Rect(width: Double, height: Double) extends Shape { fn area: Double = width * height }
+
+fn main(): Unit = {
+  vl square: Shape = Square(2)
+  print(square == Rect(1, 4))
+  print(Square(3) == Square(-3))
+}
+```
+
+```text title="Output"
+true
+true
+```
+
+A type can replace it with `override fn ==(other: Shape)`.
+
 ### Finding the type behind a trait
 
 `case c: Circle` fits if the value is a `Circle`. It needs a `case _`, because other types can extend the trait.

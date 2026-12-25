@@ -63,6 +63,9 @@ object Members:
       candidates.find(_.signature.isFinished).orElse(candidates.headOption)
     }
 
+  /** The `==` that a type defines or gets from a trait. */
+  def equality(data: Type.Data): Option[Method] = if data.definition.isLibrary then None else method(data, "==")
+
   /** Whether a type has a case, a function or a value with this name that needs no value of the type. */
   def isStatic(data: DataType, name: String): Boolean =
     !(data.isLibrary && name.startsWith("_")) && (data.isEnum && data.findCase(name).isDefined
@@ -73,8 +76,8 @@ object Members:
   def fieldFor(data: Type.Data, name: String): Option[String] =
     val definition = data.definition
     val fields =
-      if definition.isRecord then definition.cases.head.parameters.map(_.name)
-      else definition.fields.filter(_.access != Access.Unmarked).map(_.name)
+      (if definition.isRecord then definition.cases.head.parameters.map(_.name) else Nil)
+        ++ definition.fields.filter(_.access != Access.Unmarked).map(_.name)
     Option.when(!definition.methods.contains(name) && fields.contains(name))(name)
 
   /** What the first type parameters of a method stand for when it is called on a receiver of this type. */

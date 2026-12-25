@@ -76,6 +76,4 @@ A `weak` field has an optional type, and is `None` once the object is gone. Here
 
 An object lives at least until the end of the block of every variable that holds it, so a `weak` field can't become `None` before that.
 
-:::caution
-The type of a `weak` field has to be a class. A trait can't be compiled there yet.
-:::
+The type of a `weak` field is a class, or a trait that only classes extend.

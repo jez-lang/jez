@@ -9,13 +9,13 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | --- | --- | --- |
 | [Basics](/jez/language/basics/) | Numbers, also [small ones](/jez/language/basics/#small-numbers) such as `Byte` and `UInt`, `Bool`, `vl`, `mt`, values outside functions, blocks, `if`, tuples | |
 | [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, partly applied functions, functions inside functions, `xs: Int*`, `body: => T`, `main` with arguments or a `Result`, types inside functions | |
-| [Records and enums](/jez/language/records-and-enums/) | `copy`, also with paths, annotations for names in files, `==`, methods, companions, `match`, `Color.values` | `vl` in a record body |
-| [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super`, extensions, single objects | Adding a trait to a type of the library, `==` in a trait |
+| [Records and enums](/jez/language/records-and-enums/) | `copy`, also with paths, values in the body, annotations for names in files, `==`, methods, companions, shared fields of an enum, `match`, `Color.values` | |
+| [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super`, extensions, single objects | Adding a trait to a type of the library |
 | [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out`, type aliases | Using a `Box[Circle]` as a `Box[Shape]` |
 | [Loops](/jez/language/loops/) | `for`, `while`, ranges, `yield` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports of definitions, whole packages and what is in types | |
-| [Memory](/jez/language/memory/) | Reference counting, changes in place, `weak` fields with a class | `weak` fields with a trait |
+| [Memory](/jez/language/memory/) | Reference counting, changes in place, `weak` fields | |
 | [Arrays](/jez/library/arrays/) | All of it | |
 | [Exact numbers](/jez/library/decimal/) | `Decimal` with 38 digits, `Rounding`, in JSON, YAML, HOCON, CSV and Datasets | |
 | [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods, `Bytes`, `input` | |

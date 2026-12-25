@@ -77,6 +77,31 @@ false
 
 A method without parentheses, such as `isZero`, is also called without them. `!=` follows from `==`.
 
+### Values in the body
+
+A `vl` in the body is worked out once, when the record is created. It can use the fields and the values above it.
+
+```jez
+record Rect(width: Double, height: Double) {
+  vl area = width * height
+}
+
+fn main(): Unit = {
+  vl rect = Rect(3, 4)
+  print(rect.area)
+  print(rect.copy(width = 10).area)
+  print(rect)
+}
+```
+
+```text title="Output"
+12.0
+40.0
+Rect(3.0, 4.0)
+```
+
+Such a value follows from the fields, so `==`, `print`, `copy` and files leave it out. It takes memory in every record. If it is cheap to work out or seldom needed, use a method instead: `fn area: Double = width * height`.
+
 ### Companions
 
 An unnamed `object` inside a type holds functions that belong to the type and not to one value of it. A type can have one of them. It works in records, classes, traits and enums.
@@ -139,6 +164,32 @@ fn main(): Unit = print(Color.values)
 ```text title="Output"
 Vector(Red, Green, Blue)
 ```
+
+Fields after the name of the enum are there for every case. Each case gives their values after `extends`:
+
+```jez
+enum Planet(mass: Double, moons: Int = 0) {
+  case Venus extends Planet(4.87)
+  case Earth extends Planet(5.97, 1)
+  case Other(size: Double, moonCount: Int) extends Planet(size * 5.5, moons = moonCount)
+
+  fn describe: String = "$mass with $moons moons"
+}
+
+fn main(): Unit = {
+  print(Planet.Earth.mass)
+  print(Planet.Venus.describe)
+  print(Planet.Other(2, 12).describe)
+}
+```
+
+```text title="Output"
+5.97
+4.87 with 0 moons
+11.0 with 12 moons
+```
+
+jez works out a shared field each time you read it. `==`, `print`, patterns and files only know the fields of the case itself.
 
 An enum can have methods and can contain itself:
 

@@ -545,13 +545,70 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         dataTypes.addShared(keyOf(data), storedFields(data.definition).map(field => fieldType(field, field.tpe.get.replace(types))))
       case DataKind.Array => throw IllegalArgumentException("an array has no layout")
       case DataKind.Record | DataKind.Enum =>
-        dataTypes.add(keyOf(data), data.definition.cases.map(_.fieldTypes(data.args).map(coreType)))
+        dataTypes.add(keyOf(data), data.definition.cases.map(_.fieldTypes(data.args).map(coreType) ++ bodyTypes(data).map(coreType)))
 
   private def layoutOf(function: Type.Function): String =
     shown(List(function), current)
     dataTypes.addOpen(keyOf(function))
 
-  private def fieldType(field: ObjectField, tpe: Type): core.Type = if field.isWeak then core.Type.Weak(observed(tpe)) else coreType(tpe)
+  private def fieldType(field: ObjectField, tpe: Type): core.Type =
+    if !field.isWeak then coreType(tpe)
+    else weakTrait(tpe).fold(core.Type.Weak(observed(tpe)))(data => core.Type.Data(weakLayout(data, field.span)))
+
+  /** The trait that a weak field refers to, if its type is one. */
+  private def weakTrait(tpe: Type): Option[Type.Data] = actual(tpe) match
+    case Type.Data(_, List(value: Type.Data)) if value.definition.isTrait => Some(value)
+    case _                                                                => None
+
+  /** Data for a weak reference to any type behind a trait. The first case refers to nothing, and then there is one for each type. */
+  private def weakLayout(data: Type.Data, span: Span): String =
+    val name = dataTypes.addOpen(s"${keyOf(data)} (weak)")
+    if weakTraits.add(name) then
+      dataTypes.addCase(name, Nil): Unit
+      weakSpans(name) = span
+    name
+
+  private val weakTraits = mutable.Set.empty[String]
+  private val weakSpans = mutable.Map.empty[String, Span]
+
+  /** Adds the cases for all types behind a trait, and returns the types. */
+  private def weakCases(data: Type.Data, layout: String): Vector[Type] =
+    val types = behind(data)
+    for tpe <- types.drop(dataTypes.countCases(layout) - 1) do
+      tpe match
+        case one: Type.Data if one.definition.isClass && !one.definition.isLibrary =>
+          val target = layoutOf(one)
+          dataTypes.observe(target)
+          dataTypes.addCase(layout, List(core.Type.Weak(target))): Unit
+        case other =>
+          throw Mistake(SourceError(s"a 'weak' field needs an object of a class, but ${other.show}, which extends ${data.show}, isn't one", weakSpans(layout)))
+    types
+
+  /** The function that makes a weak reference to what is behind a trait. */
+  private def toWeak(data: Type.Data, layout: String): String =
+    val name = s"${keyOf(data)} (to weak)"
+    requestOver(name) {
+      val params = List(core.Param("value", coreType(data)))
+      val place = Core.Local("value")
+      val choices = weakCases(data, layout).indices.map(index => Core.Make(layout, index + 1, List(Core.WeakTo(Core.Field(place, index, 0)))))
+      core.Function(name, params, core.Type.Data(layout), choosing(place, choices, name, params))
+    }
+
+  /** The function that gives what such a reference refers to, if it still exists. */
+  private def fromWeak(data: Type.Data, layout: String): String =
+    val name = s"${keyOf(data)} (from weak)"
+    requestOver(name) {
+      val params = List(core.Param("value", core.Type.Data(layout)))
+      val place = Core.Local("value")
+      val option = layoutOf(Type.option(data).asInstanceOf[Type.Data])
+      val List(some, none) = DataType.Option.cases: @unchecked
+      val nothing = Core.Make(option, none.index, Nil)
+      val choices = weakCases(data, layout).zipWithIndex.map { (tpe, index) =>
+        val link = Core.Field(place, index + 1, 0)
+        Core.If(Core.Exists(link), Core.Make(option, some.index, List(asTrait(tpe, data, Core.Strong(link)))), nothing)
+      }
+      core.Function(name, params, core.Type.Data(option), choosing(place, nothing +: choices, name, params))
+    }
 
   /** The layout of what a weak field with this type refers to. */
   private def observed(tpe: Type): String =
@@ -564,6 +621,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private def readObject(place: Core, field: ObjectField, index: Int, tpe: Type): Core =
     val read = if field.mutable then Core.Load(place, 0, index) else Core.Field(place, 0, index)
     if !field.isWeak then read
+    else if weakTrait(tpe).isDefined then
+      val data = weakTrait(tpe).get
+      Core.Call(fromWeak(data, weakLayout(data, field.span)), List(read))
     else
       at(read) { link =>
         val option = layoutOf(dataOf(tpe))
@@ -578,10 +638,29 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       once(value) { option =>
         val some = DataType.Option.cases.head
         val exists = Core.Binary(BinaryOp.Equal, Core.CaseOf(option), Core.Int32Const(some.index))
-        Core.If(exists, Core.WeakTo(Core.Field(option, some.index, 0)), Core.WeakToNothing(observed(tpe)))
+        val target = Core.Field(option, some.index, 0)
+        weakTrait(tpe) match
+          case None => Core.If(exists, Core.WeakTo(target), Core.WeakToNothing(observed(tpe)))
+          case Some(data) =>
+            val layout = weakLayout(data, field.span)
+            Core.If(exists, Core.Call(toWeak(data, layout), List(target)), Core.Make(layout, 0, Nil))
       }
 
   private def storedFields(definition: DataType): List[ObjectField] = definition.fields.filter(_.isStored)
+
+  /** The types of the values in the body of a record, which stand after its fields. */
+  private def bodyTypes(data: Type.Data): List[Type] =
+    if !data.definition.isRecord then Nil
+    else storedFields(data.definition).map(_.tpe.get.replace(data.definition.typeParams.zip(data.args).toMap))
+
+  /** Where the data of a type holds a field. */
+  private def indexOf(definition: DataType, field: ObjectField): Int =
+    storedFields(definition).indexOf(field) + (if definition.isRecord then definition.cases.head.parameters.length else 0)
+
+  /** Creates a record from its fields. That works out the values in its body. */
+  private def makeRecord(data: Type.Data, values: List[Core], span: Span): Core =
+    if data.definition.fields.isEmpty then Core.Make(layoutOf(data), 0, values)
+    else Core.Call(constructor(data), values ++ Option.when(stops.canStop(data.definition))(callPlace(span)))
 
   // Expressions
 
@@ -705,6 +784,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       withArguments(dataCase.parameters, args)(default(_, s"${keyOf(data)}.object.${dataCase.name}", params)) { values =>
         if data.definition.isTransparent then values.head
         else if data.definition.isClass then Core.Call(constructor(data), values ++ Option.when(stops.canStop(data.definition))(callPlace(span)))
+        else if data.definition.isRecord then makeRecord(data, values, span)
         else Core.Make(layoutOf(data), dataCase.index, values)
       }
 
@@ -716,10 +796,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       default(field, s"${keyOf(data)}.object.${dataCase.name}", dataCase.definition.typeParams.zip(data.args).toMap)
 
     case Expr.Copy(original, dataCase, args) =>
-      val layout = layoutOf(dataOf(original.tpe))
       once(expr(original)) { record =>
         withArguments(dataCase.parameters, args)(p => Core.Field(record, dataCase.index, dataCase.parameters.indexOf(p))) { values =>
-          Core.Make(layout, dataCase.index, values)
+          makeRecord(dataOf(original.tpe), values, Span(0, 0))
         }
       }
 
@@ -738,7 +817,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Expr.Field(target, dataCase, _, _) if dataCase.definition.isTransparent => expr(target)
     case Expr.Field(target, dataCase, index, _) => at(expr(target))(Core.Field(_, dataCase.index, index))
     case Expr.ReadObject(target, field, tpe) =>
-      val index = storedFields(dataOf(target.tpe).definition).indexOf(field)
+      val index = indexOf(dataOf(target.tpe).definition, field)
       at(expr(target))(readObject(_, field, index, tpe))
     case Expr.ChangeObject(target, field, value) =>
       val index = storedFields(dataOf(target.tpe).definition).indexOf(field)
@@ -991,7 +1070,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case basic: Type.Basic                                             => basic == Type.String
     case data @ Type.Data(definition, args) if definition.isRecord && !visiting(data) =>
       visiting += data
-      val result = definition.cases.head.fieldTypes(args).exists(holdsReferences) || countValues(data) > DataTypes.mostInPlace
+      val result = (definition.cases.head.fieldTypes(args) ++ bodyTypes(data)).exists(holdsReferences) || countValues(data) > DataTypes.mostInPlace
       visiting -= data
       result
     case _ => true
@@ -1000,7 +1079,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
   private val visiting = mutable.Set.empty[Type]
 
   private def countValues(tpe: Type): Int = tpe match
-    case Type.Data(definition, args) if definition.isRecord => definition.cases.head.fieldTypes(args).map(countValues).sum
+    case data @ Type.Data(definition, args) if definition.isRecord => (definition.cases.head.fieldTypes(args) ++ bodyTypes(data)).map(countValues).sum
     case _                                                  => 1
 
   private def makeArray(element: Type, elements: List[Expr]): Core =
@@ -1300,7 +1379,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   private def readColumns(columns: Columns, place: RowPlace): Core = columns match
     case Columns.One(index, _)       => Core.Element(Core.Field(place.columns, 0, index), place.index)
-    case Columns.Several(tpe, parts) => Core.Make(layoutOf(tpe), 0, parts.map(readColumns(_, place)))
+    case Columns.Several(tpe, parts) => makeRecord(tpe, parts.map(readColumns(_, place)), Span(0, 0))
 
   /** A row that is read by column, or a field in one. */
   private object InRow:
@@ -1906,7 +1985,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   // Classes
 
-  /** The function that creates an object. */
+  /** The function that creates an object, or a record with values in its body. */
   private def constructor(data: Type.Data): String =
     requestOnce(s"${keyOf(data)} (new)") {
       val definition = data.definition
@@ -1921,7 +2000,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       }
       val self = nameFor(constructor.self.get)
       val after = constructor.after.map(statement)
-      val fields = if values.isEmpty then List(Core.UnitConst) else values
+      val fields =
+        if definition.isRecord then params.map(p => Core.Local(nameFor(p))) ++ values
+        else if values.isEmpty then List(Core.UnitConst)
+        else values
       val made = Core.Let(self, Core.Make(layoutOf(data), 0, fields), after.foldRight(Core.Local(self): Core)(_(_)))
       core.Function(
         s"${keyOf(data)} (new)",
@@ -2149,11 +2231,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   private def readField(data: Type.Data, name: String, place: Core): Core =
     val definition = data.definition
-    if definition.isRecord then Core.Field(place, 0, definition.cases.head.parameters.indexWhere(_.name == name))
-    else
-      val fields = storedFields(definition)
-      val index = fields.indexWhere(_.name == name)
-      readObject(place, fields(index), index, fields(index).tpe.get.replace(definition.typeParams.zip(data.args).toMap))
+    storedFields(definition).find(_.name == name) match
+      case Some(field) => readObject(place, field, indexOf(definition, field), field.tpe.get.replace(definition.typeParams.zip(data.args).toMap))
+      case None        => Core.Field(place, 0, definition.cases.head.parameters.indexWhere(_.name == name))
 
   /** The function that tells whether a type is behind a trait. */
   private def typeTest(data: Type.Data, tpe: Type.Data): String =
@@ -2255,8 +2335,13 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     * types behind them decide.
     */
   private def equal(tpe: Type, left: Core, right: Core): Core = tpe match
-    case Type.Data(definition, args) if definition.methods.contains("==") =>
-      Core.Call(request(definition.methods("=="), args), List(left, right))
+    case data: Type.Data if Members.equality(data).isDefined =>
+      val found = Members.equality(data).get
+      val args = if found.owner.definition.isTrait then data :: found.owner.args else found.owner.args
+      val target = Members.parameters(found).head match
+        case tpe: Type.Data if tpe.definition.isTrait => asTrait(data, tpe, right)
+        case _                                        => right
+      callFunction(found.signature, args, List(left, target))
     case Type.Data(DataType.Array, List(element)) => Core.Call(arrayEquality(element), List(left, right))
     case Type.Data(DataType.List, args)      => callLibrary("_sameLists", args, left, right)
     case Type.Data(DataType.Map | DataType.MtMap, args)   => callLibrary("_sameTables", args, left, right)
@@ -2363,7 +2448,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case data @ Type.Data(definition, _) =>
         if definition.isChangeable then throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because its content can change")
         else if definition.isCollection || (definition eq DataType.Exact) then callMethod(data, "_hash", value)
-        else if definition.methods.contains("==") then
+        else if Members.equality(data).isDefined then
           throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because it has its own '=='")
         else if definition.isClass then at(value)(place => mixed(Core.AddressOf(place)))
         else if definition.isTrait then
@@ -2406,7 +2491,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         if definition.isChangeable then unsupported("their content can change")
         else if definition.isUnordered then callMethod(data, "_longHashInAnyOrder", value)
         else if definition.isCollection || (definition eq DataType.Exact) then callMethod(data, "_longHash", value)
-        else if definition.methods.contains("==") then unsupported("it has its own '=='")
+        else if Members.equality(data).isDefined then unsupported("it has its own '=='")
         else if definition.isClass then unsupported("they are objects")
         else
           val name = s"${keyOf(data)} (long hash)"

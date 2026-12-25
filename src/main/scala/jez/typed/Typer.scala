@@ -665,7 +665,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
         errors.report("a class parameter can't be evaluated only when used", param.span)
     for one <- source.cases; param <- one.params.getOrElse(Nil) if !data.isClass || param.field.isDefined do
       checkVariance(param.tpe, typeNames, if param.field.exists(_.mutable) then Variance.Exact else Variance.Out)
-    if data.isClass then fillInClass(source, typeNames)
+    if data.isClass || data.isRecord && !data.isObject then fillInFields(source, typeNames)
 
     val methods = source.members.collect { case function: Definition.Function => function }
     val fieldNames = if data.isEnum then Set.empty else (data.cases.flatMap(_.parameters.map(_.name)) ++ data.fields.map(_.name)).toSet
@@ -685,15 +685,15 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
             errors.report(s"${Bodies.describe(other)} has to stand outside of objects", other.span)
         case _: Definition.Function | _: Definition.EnumCase => ()
         case _: Definition.Value | _: syntax.Expr if data.isClass => ()
-        case _: Definition.Value if data.isObject => ()
+        case _: Definition.Value if data.isRecord => ()
         case other if data.isObject || data.isClass => errors.report(s"${Bodies.describe(other)} has to stand outside of ${if data.isObject then "objects" else "types"}", other.span)
-        case value: Definition.Value => errors.notYet("a 'vl' in a type", value.span)
         case other                   => errors.notYet(s"${Bodies.describe(other)} in a type", other.span)
 
-  private def fillInClass(source: DataSource, typeNames: TypeNames): Unit =
+  /** The fields of a class, or the values in the body of a record. */
+  private def fillInFields(source: DataSource, typeNames: TypeNames): Unit =
     val data = source.data
     val values = source.members.collect { case value: Definition.Value => value }
-    val params = source.cases.flatMap(_.params.getOrElse(Nil)).zip(data.cases.head.parameters).map { (param, typed) =>
+    val params = source.cases.filter(_ => data.isClass).flatMap(_.params.getOrElse(Nil)).zip(data.cases.head.parameters).map { (param, typed) =>
       val access = param.field.fold(Access.Unmarked)(field => if field.isPrivate then Access.Private else Access.Public)
       val field = ObjectField(param.name, param.field.exists(_.mutable), access)
       field.tpe = Some(typed.variable.tpe)
@@ -703,23 +703,24 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       for tpe <- value.tpe do checkVariance(tpe, typeNames, if value.mutable then Variance.Exact else Variance.Out)
       val access = if value.modifiers(Modifier.Private) then Access.Private else Access.Public
       val isWhole = value.target.isInstanceOf[syntax.Pattern.Bind]
-      if value.modifiers(Modifier.Weak) && !isWhole then errors.report("a value that is taken apart can't be 'weak'", value.span)
+      if value.modifiers(Modifier.Weak) && data.isRecord then errors.report("only a field of a class can be 'weak'", value.span)
+      else if value.modifiers(Modifier.Weak) && !isWhole then errors.report("a value that is taken apart can't be 'weak'", value.span)
       value.target.names.map { name =>
-        val field = ObjectField(name, value.mutable, access, isWeak = isWhole && value.modifiers(Modifier.Weak))
+        val field = ObjectField(name, value.mutable, access, isWeak = isWhole && data.isClass && value.modifiers(Modifier.Weak), value.span)
         if isWhole then field.tpe = value.tpe.map(typeOf(_, typeNames))
         (field, value)
       }
     }
     data.fields = params
     for (field, value) <- others do
-      if data.fields.exists(_.name == field.name) then errors.report(s"'${field.name}' is defined twice", value.span)
+      if data.fields.exists(_.name == field.name) || data.isRecord && data.cases.head.parameters.exists(_.name == field.name) then errors.report(s"'${field.name}' is defined twice", value.span)
       else data.fields :+= field
     var isStarted = false
     constructors(data) = { () =>
       if !isStarted then
         isStarted = true
         val code = source.members.collect { case statement: (Definition.Value | syntax.Expr) => statement }
-        bodies.construct(data, code, scopeFor(Place.Method(data), typeNames))
+        if data.isClass || others.nonEmpty then bodies.construct(data, code, scopeFor(Place.Method(data), typeNames))
     }
 
   /** Checks that a type fits together with the traits that it extends. */
@@ -741,9 +742,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
       val span = members.collectFirst { case f: Definition.Function if internalName(f) == name => f.span }.getOrElse(source.span)
       val field =
         if data.isObject then data.values.get(name).map(v => (valueType(v, source.span), if v.isPrivate then Access.Private else Access.Public))
-        else if data.isRecord then data.cases.head.parameters.find(_.name == name).map(p => (p.variable.tpe, Access.Public))
         else
           data.fields.find(f => f.name == name && f.access != Access.Unmarked).map(f => (fieldType(data, f, source.span), f.access))
+            .orElse(data.cases.headOption.filter(_ => data.isRecord).flatMap(_.parameters.find(_.name == name)).map(p => (p.variable.tpe, Access.Public)))
       (data.methods.get(name), field) match
         case (Some(method), _) =>
           if method.isPrivate then errors.report(s"'$shown' can't be private, because '$owner' has it", span)
@@ -814,11 +815,15 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     if data.isTrait then
       if method.body.isEmpty && method.modifiers(Modifier.Private) then
         errors.report(s"'${method.name}' is private, so no other type can define it. It needs a body", method.span)
-      if method.name == "==" then errors.notYet("'==' in a trait", method.span)
-    if method.name == "==" && !data.isTrait then
+    if method.name == "==" then
       for signature <- data.methods.get("==") do
-        val fits = signature.ownTypeParams.isEmpty && signature.result == Type.Bool && signature.parameters.map(_.variable.tpe) == List(data.self)
-        if !fits then errors.report(s"'==' must take one ${data.self.show} and return Bool", method.span)
+        val params = signature.parameters.map(_.variable.tpe)
+        val fits = signature.ownTypeParams.isEmpty && signature.result == Type.Bool && params == List(data.self)
+        // One that replaces the one of a trait takes any value of the trait.
+        if !fits then whenKnown {
+          if !Members.inherited(data.self, "==").exists(one => Members.parameters(one) == params) then
+            errors.report(s"'==' must take one ${data.self.show} and return Bool", method.span)
+        }
       for param <- method.params.getOrElse(Nil); default <- param.default do
         errors.report("the parameter of '==' can't have a default", default.span)
 
@@ -1133,7 +1138,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, shared
     def problem(tpe: Type): Option[String] = tpe.known match
       case _: Type.Function => Some("functions can't be compared")
       case Type.Data(data, _) if data.isChangeable => Some(s"the content of ${tpe.show} can change")
-      case Type.Data(data, _) if !data.isLibrary && data.methods.contains("==") => Some(s"${tpe.show} has its own '=='")
+      case found: Type.Data if Members.equality(found).isDefined => Some(s"${tpe.show} has its own '=='")
       case Type.Data(data, args) if data.isLibrary => args.flatMap(problem).headOption
       case _ => None
     problem(tpe)

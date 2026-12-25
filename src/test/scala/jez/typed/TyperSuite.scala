@@ -223,7 +223,6 @@ class TyperSuite extends munit.FunSuite:
   testError("fn main(): Unit = ()\nrecord P(x: Int) { «fn x: Int = 1 }", "'x' is defined twice")
   testError("fn main(): Unit = ()\nenum E { case A; «case A }", "the case 'A' is defined twice")
   testError("fn main(): Unit = ()\nrecord P(x: Int) { «fn ==(other: Int): Bool = true }", "'==' must take one P and return Bool")
-  testError("fn main(): Unit = ()\nrecord P(x: Int) { «vl y = x }", "a 'vl' in a type can't be compiled yet")
   testError("fn main(): Unit = ()\nrecord P(x: Int) extends «Q", "there is no type 'Q'")
   testError("fn main(): Unit = ()\nrecord P(x: Int) { object { fn f(): Int = «x } }", "'x' is not defined")
 
@@ -341,7 +340,6 @@ class TyperSuite extends munit.FunSuite:
   testDefinitionError("class X { mt a = 1; vl f = () => «a }", "'a' can change, so a function can't use it before every field has a value")
   testDefinitionError("class X { «weak mt a = 1 }", "a 'weak' field needs an optional type, because the object can be gone. Use Int+")
   testDefinitionError("class X { «weak mt a: Int+ = None }", "a 'weak' field needs an object of a class, but Int isn't one")
-  testDefinitionError("class X { «weak mt a: A+ = None }", "a 'weak' field with the type of a trait can't be compiled yet")
   testDefinitionError("class X { vl a = Y().b }\nclass Y { vl b = «X().a }", "the type of 'a' depends on itself here. Write it after the name")
   testDefinitionError("class X extends A, B { override fn f(x: Int): Int = «super.f(x) }", "several traits have a finished 'f'. Write 'super[A].f' or 'super[B].f'")
   testDefinitionError("class X extends C { fn g: Double = «super.g }", "no trait of 'X' has a finished 'g'")

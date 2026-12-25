@@ -2544,7 +2544,7 @@ private final class Bodies(
 
   // Classes
 
-  /** Types the body of a class. Until every field has a value, code can use the
+  /** Types the body of a class or a record. Until every field has a value, code can use the
     * parameters and the fields above it, but not the object itself.
     */
   def construct(data: DataType, code: List[syntax.Statement], scope: Scope): Unit =
@@ -2555,9 +2555,9 @@ private final class Bodies(
     val before = List.newBuilder[Statement]
     val after = List.newBuilder[Statement]
     val params = data.cases.head.parameters
-    val paramFields = data.fields.take(params.length)
-    val valueNames = data.fields.drop(params.length).map(_.name)
-    var names = valueNames.map(_ -> Entry.Later).toMap[String, Entry]
+    val (paramFields, valueFields) = data.fields.splitAt(if data.isClass then params.length else 0)
+    var names = valueFields.map(_.name -> Entry.Later).toMap[String, Entry]
+    if data.isRecord then names ++= params.map(param => param.name -> (if param.variable.tpe.known == Type.Unknown then Entry.Broken else Entry.Defined(param.variable)))
     var changeable = Set.empty[Variable]
     def add(field: ObjectField, variable: Variable): Unit =
       constructor.values += field -> variable
@@ -2618,7 +2618,7 @@ private final class Bodies(
       value.known match
         case Type.Unknown => ()
         case Type.Data(definition, _) if definition.isClass && !definition.isLibrary => ()
-        case Type.Data(definition, _) if definition.isTrait => errors.notYet("a 'weak' field with the type of a trait", span)
+        case Type.Data(definition, _) if definition.isTrait => () // whether only classes are behind it shows once everything is known
         case other => errors.report(s"a 'weak' field needs an object of a class, but ${other.show} isn't one", span)
     case other => errors.report(s"a 'weak' field needs an optional type, because the object can be gone. Use ${other.show}+", span)
 

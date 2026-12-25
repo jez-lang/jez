@@ -47,6 +47,8 @@ private final class Sharing(
           // Records of the library's packages can hold functions of the program.
           case Type.Data(definition, args) if definition.isLibrary =>
             first(args).orElse(definition.cases.iterator.flatMap(_.fieldTypes(args)).flatMap(find(_, true)).nextOption())
-          case Type.Data(definition, args) => first(definition.cases.flatMap(_.fieldTypes(args)))
+          case Type.Data(definition, args) =>
+            val inBody = definition.fields.flatMap(_.tpe).map(_.replace(definition.typeParams.zip(args).toMap))
+            first(definition.cases.flatMap(_.fieldTypes(args)) ++ inBody)
           case _ => None
     find(use.tpe, use.isInLibrary)

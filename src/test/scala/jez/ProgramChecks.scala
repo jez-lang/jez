@@ -41,6 +41,16 @@ trait ProgramChecks extends munit.FunSuite:
 
   protected def lines(expected: Seq[String]): String = expected.map(_ + "\n").mkString
 
+  /** Compares the first line of every error. */
+  protected def testMistakes(name: String, source: String)(expected: String*)(using munit.Location): Unit =
+    test(s"error: $name") {
+      val executable = Files.createTempFile("jez-test", "")
+      val errors =
+        try Compiler().compile("test.jez", source, BuildMode.Development, executable, Packages.none).left.getOrElse("")
+        finally Files.deleteIfExists(executable): Unit
+      assertEquals(errors.split("\n\n").toList.map(_.linesIterator.nextOption().getOrElse("")), expected.toList)
+    }
+
   /** Runs both kinds of build, which must print the same. The hashes of objects become `@#`. */
   protected def testProgram(name: String, source: String)(expected: String*)(using munit.Location): Unit =
     test(name) {

@@ -397,13 +397,13 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
   private def param(what: String): Param =
     val start = here
     val annotations = readAnnotations()
-    if what == "a class parameter" || what == "an extended value" then rejectAnnotations(annotations, what)
+    if Set("a class parameter", "an extended value", "a shared field")(what) then rejectAnnotations(annotations, what)
     val field = paramField(what)
     val paramName = name("a parameter name")
     expect(":", s"and the type of '$paramName'")
     val arrow = current.span
     val onDemand = accept(Symbol("=>"))
-    if onDemand && (field.isDefined || what == "a record field" || what == "an enum field") then
+    if onDemand && (field.isDefined || Set("a record field", "an enum field", "a shared field")(what)) then
       fail("a field can't be evaluated only when used", arrow)
     val tpe = typeExpr()
     val star = current.span
@@ -504,11 +504,62 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     val nameSpan = current.span
     val enumName = name("a name for the enum")
     val types = typeParams()
-    if continues("(") then undecided("an enum with parameters", current.span)
+    val shared = if continues("(") then { advance(); functionParams("a shared field") } else Nil
     val traits = parents()
+    val outer = sharedValues
+    sharedValues = Map.empty
     val members = body(Place.InEnum)
-    if !members.exists(_.isInstanceOf[Definition.EnumCase]) then fail(s"'$enumName' needs at least one 'case'", nameSpan)
-    node(start)(Definition.Enum(modifiers, enumName, types, traits, members, annotations))
+    val written = sharedValues
+    sharedValues = outer
+    val cases = members.collect { case one: Definition.EnumCase => one }
+    if cases.isEmpty then fail(s"'$enumName' needs at least one 'case'", nameSpan)
+    for one <- cases; (name, _, span) <- written.get(one) if name != enumName || shared.isEmpty do
+      fail(if name == enumName then s"'$enumName' has no fields for its cases. Write them after its name, as in 'enum $enumName(size: Int)'" else s"a case can only extend its own enum, '$enumName'", span)
+    val fields = sharedFields(enumName, shared, cases, written)
+    node(start)(Definition.Enum(modifiers, enumName, types, traits, members ++ fields, annotations))
+
+  /** What the cases of an enum write after `extends`: the name, the arguments and where. */
+  private var sharedValues = Map.empty[Definition.EnumCase, (String, List[Argument], Span)]
+
+  /** Each shared field of an enum becomes a method that has a value for every case. */
+  private def sharedFields(
+      enumName: String,
+      shared: List[Param],
+      cases: List[Definition.EnumCase],
+      written: Map[Definition.EnumCase, (String, List[Argument], Span)]
+  ): List[Definition.Function] =
+    val values = cases.map { one =>
+      val args = written.get(one).fold(Nil)(_._2)
+      for arg <- args if arg.spread do fail("a shared field takes one value", arg.span)
+      val (named, others) = args.partition(_.name.isDefined)
+      for arg <- others.drop(shared.length) do fail(s"'$enumName' has ${shared.length} shared ${if shared.length == 1 then "field" else "fields"}", arg.span)
+      for arg <- named if !shared.drop(others.length).exists(p => arg.name.contains(p.name)) do
+        fail(if shared.exists(p => arg.name.contains(p.name)) then s"'${arg.name.get}' has two values" else s"'$enumName' has no shared field '${arg.name.get}'", arg.span)
+      for twice <- named.diff(named.distinctBy(_.name)) do fail(s"'${twice.name.get}' has two values", twice.span)
+      val byName = shared.zip(others).map((param, arg) => param.name -> arg.value).toMap ++ named.map(arg => arg.name.get -> arg.value)
+      for param <- shared if !byName.contains(param.name) && param.default.isEmpty do
+        fail(s"'${one.name}' needs a value for '${param.name}', as in 'case ${one.name} extends $enumName(${shared.map(_.name).mkString(", ")})'", one.span)
+      // The values are the bodies of methods, where the name of a field is the field itself.
+      for param <- shared; value <- byName.get(param.name) if !one.params.exists(_.exists(_.name == param.name)) && mentions(value, param.name) do
+        fail(s"'${param.name}' needs itself here", value.span)
+      one -> byName
+    }
+    shared.map { param =>
+      val span = param.span
+      val choices = values.map { (one, byName) =>
+        val pattern = one.params match
+          case None         => Pattern.Reference(List(one.name))(using one.span)
+          case Some(params) => Pattern.Constructor(List(one.name), params.map(p => Pattern.Bind(p.name)(using p.span)))(using one.span)
+        MatchCase(pattern, None, byName.getOrElse(param.name, param.default.get))(using one.span)
+      }
+      Definition.Function(Set.empty, param.name, Nil, None, param.tpe, Some(Expr.Match(Expr.This()(using span), choices)(using span)))(using span)
+    }
+
+  private def mentions(part: Any, name: String): Boolean = part match
+    case Expr.Name(found)   => found == name
+    case parts: Iterable[?] => parts.exists(mentions(_, name))
+    case part: Product      => part.productIterator.exists(mentions(_, name))
+    case _                  => false
 
   /** Reads `case Circle(r: Double)`, or `case Red, Green`, which gives a node for each name. */
   private def enumCases(annotations: List[Annotation]): List[Definition] =
@@ -519,14 +570,22 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     while
       val nameStart = here
       val caseName = name("a name for the case")
-      if continues("[") then undecided("a 'case' with type parameters", current.span)
+      if continues("[") then fail(s"a 'case' can't have type parameters of its own. Give them to the enum, or use a trait and a record for each case", current.span)
       val params =
         if sameLine && accept(Symbol("(")) then Some(functionParams("an enum field"))
         else None
-      if sameLine && isKeyword("extends") then undecided("a 'case' with 'extends'", current.span)
-      if params.isDefined && (continues(",") || caseStart != start) then
-        fail("a 'case' with fields needs its own line and its own 'case'", Span(nameStart, previousEnd))
-      cases += node(caseStart)(Definition.EnumCase(caseName, params, annotations))
+      val parent = Option.when(sameLine && isKeyword("extends")) {
+        advance()
+        val parentStart = here
+        val parentName = name("the name of the enum")
+        val args = if continues("(") then { advance(); commaSeparated(")")(argument()) } else Nil
+        (parentName, args, Span(parentStart, previousEnd))
+      }
+      if (params.isDefined || parent.isDefined) && (continues(",") || caseStart != start) then
+        fail("a 'case' with fields or 'extends' needs its own line and its own 'case'", Span(nameStart, previousEnd))
+      val made = node(caseStart)(Definition.EnumCase(caseName, params, annotations))
+      for found <- parent do sharedValues += made -> found
+      cases += made
       val comma = current.span
       val more = sameLine && accept(Symbol(","))
       if more && annotations.nonEmpty then fail("a 'case' with an annotation needs its own line and its own 'case'", comma)

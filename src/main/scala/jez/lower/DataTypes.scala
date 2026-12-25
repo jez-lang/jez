@@ -65,6 +65,7 @@ private final class DataTypes:
     cases(name) = cases(name) :+ fields
     cases(name).length - 1
 
+  def countCases(name: String): Int = cases(name).length
   def fieldsOf(name: String, caseIndex: Int): List[Type] = cases(name)(caseIndex)
 
   def layouts: List[Layout] =

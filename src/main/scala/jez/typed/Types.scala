@@ -1,6 +1,6 @@
 package jez.typed
 
-import jez.syntax.ParamKind
+import jez.syntax.{ParamKind, Span}
 
 /** The type of an expression. */
 sealed abstract class Type:
@@ -356,8 +356,10 @@ enum Access:
   /** A class parameter without `vl` or `mt`. */
   case Unmarked
 
-/** An object doesn't keep alive what a weak field refers to. Such a field is `None` once that is gone. */
-final class ObjectField(val name: String, val mutable: Boolean, val access: Access, val isWeak: Boolean = false):
+/** A field of a class, or a value in the body of a record. An object doesn't keep alive
+  * what a weak field refers to. Such a field is `None` once that is gone.
+  */
+final class ObjectField(val name: String, val mutable: Boolean, val access: Access, val isWeak: Boolean = false, val span: Span = Span(0, 0)):
   /** Empty until the value of a field without a written type is checked. */
   var tpe: Option[Type] = None
 
