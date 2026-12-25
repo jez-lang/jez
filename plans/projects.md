@@ -1,0 +1,81 @@
+# Projects, packages and tests
+
+Decided on 2026-12-26. Comes after [the language gaps](language.md).
+
+## Decisions
+
+| Question | Decision |
+| --- | --- |
+| File | `project.jp` in the top folder, written in HOCON. The lock file is `project.lock`. |
+| Sources of packages | Git addresses with version tags, folders, and an index: a public Git repository that maps short names to addresses |
+| Versions | The newest that fits all, held in place by the lock file. Different major versions can exist side by side. |
+| Tests | Functions with `@test`, with optional `given`, `when` and `then` |
+
+```hocon
+name = shop
+version = 1.2.0
+main = src/main.jez
+
+dependencies {
+  money = "2.1"                 # from the index
+  charts { git = "https://github.com/ann/charts", version = "0.4" }
+  tools { folder = ../tools }
+}
+
+folders { source = src, test = test }
+```
+
+```jez
+@test
+fn discountForLargeOrders(): Unit = {
+  given("an order over the limit") {
+    vl order = Order(1, 250.0)
+  }
+  when {
+    vl price = order.discounted
+  }
+  then {
+    price == 225.0
+    price < order.total
+  }
+}
+```
+
+## Stages
+
+| Stage | What |
+| --- | --- |
+| 1 | `project.jp`, and `jez new`, `run`, `build` and `check` without a file. A single file keeps working as today. |
+| 2 | `@test`, `check`, `given`/`when`/`then`, `jez test` |
+| 3 | Dependencies from folders and Git, `project.lock`, `jez add`, `remove`, `update` |
+| 4 | The index, with its layout, checks and `jez add money` |
+
+## Rules worked out from the decisions
+
+**Projects**
+
+- The commands look for `project.jp` in the current folder and those above it.
+- The compiler reads the file itself, in Scala, with the part of HOCON that a project needs: objects, lists, strings, comments and references inside the file. No includes and no environment, so a build doesn't depend on the computer.
+- An unknown key is an error with its place.
+
+**Packages**
+
+- The name in `dependencies` is the first part of the path of an import: `import money.Amount`. It can't be `jez` or a folder of the project.
+- Each package only sees its own dependencies, so two versions of one package don't get in each other's way.
+- `"2.1"` means at least 2.1 and below 3. Below 1.0, the second number counts as the major one: `"0.4"` stays below 0.5. `"=2.1.3"` is exact.
+- Versions are tags such as `v2.1.0` or `2.1.0`. The lock file has the commit and a SHA-256 of the files. If either doesn't fit, the build stops.
+- Building never runs code of a package, and packages can only contain jez code, no C.
+- Copies are kept in the folder that `JEZ_CACHE` names. `--offline` uses only them.
+- The compiler calls the `git` of the system, so private repositories work with the keys that are already set up.
+
+**The index** is a repository with one HOCON file for each name. I prepare its content and the check for new entries. Creating `jez-lang/index` on GitHub and pushing it is left to the user. `JEZ_INDEX` names another one.
+
+**Tests**
+
+- `given`, `when`, `then` and `check` need no import in a function with `@test`, and have no meaning elsewhere. A definition of the program with the same name counts first.
+- What `given` and `when` define can be used in all later sections.
+- In `then`, each line that is a `Bool` is a check. Elsewhere, `check(…)` is one.
+- A failed check shows the code and the values of both sides, and the test goes on, so that one run shows all of them. A test that returns an `Err` or stops the program has failed.
+- Sections are optional, can have a text and can repeat.
+- Each test runs in a process of its own group, so that one that stops the program doesn't end the others. `jez test name` runs only those that fit.
+- Tests can use what is private in their package.
