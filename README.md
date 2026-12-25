@@ -74,3 +74,13 @@ The documentation is at https://jez-lang.github.io/jez/. The pages in `docs` des
 ## Speed
 
 `benchmarks` has the same programs in jez and Java. `python3 benchmarks/run.py` compares them. Java is timed after it has warmed up, and jez from the start of the program. `python3 benchmarks/math/run.py` compares ways to calculate the functions of `jez.math`, and `benchmarks/math/results.csv` has the numbers behind the current choice.
+
+## License
+
+Copyright 2026 Milosz Szymczak and the contributors to jez.
+
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/. This applies to all files in this repository, except the [code of others](THIRD-PARTY.md).
+
+In short: anyone may use and change jez, also in companies. Whoever distributes jez with changed files has to share the source code of those files under the same license. Programs written in jez belong to their authors, who choose their license, as the [runtime exception](RUNTIME-EXCEPTION.md) says.
+
+The license doesn't cover the name. Please give a changed version that you distribute another name than jez. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to take part.
