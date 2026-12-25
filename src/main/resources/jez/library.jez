@@ -567,6 +567,18 @@ trait _Collection[out T] {
       result
     }
 
+  // The steps after it run for one element after the other, when something needs it.
+  fn lazy: Lazy[T] = {
+    vl items = _toArray
+    Lazy(() => {
+      vl count = _Count(0)
+      () => if (count._value < items.size) {
+        count._value += 1
+        Some(_get(items, count._value - 1))
+      } else None
+    })
+  }
+
   fn toList: List[T] = _listOf(_toArray)
   fn toVector: Vector[T] = Vector(_fresh)
   fn toArray: Array[T] = _fresh
@@ -937,6 +949,18 @@ record Range(_start: Int, _last: Int, _step: Int) extends _Collection[Int] {
   fn _expected: Int = size
   fn isEmpty: Bool = if (_step > 0) _start > _last else _start < _last
   fn [](index: Int): Int = _start + _position(index, size) * _step
+
+  fn lazy: Lazy[Int] = {
+    vl range = this
+    Lazy(() => {
+      vl count = _Count(0)
+      vl size = range.size
+      () => if (count._value < size) {
+        count._value += 1
+        Some(range._start + (count._value - 1) * range._step)
+      } else None
+    })
+  }
 }
 
 // Lists
@@ -1011,6 +1035,191 @@ fn _sameLists[T](first: List[T], second: List[T]): Bool = first match {
       case Nil            => false
     }
   case Nil => second.isEmpty
+}
+
+// Lazy collections
+
+// '_start' begins from the first element. What it returns gives one element after
+// the other, and then 'None'. In a chain such as 'xs.lazy.map(f).sum', the compiler
+// makes one loop instead, see 'OnChain' in 'Lowering.scala'.
+record Lazy[out T](_start: () => () => T+) extends _Collection[T] {
+  fn lazy: Lazy[T] = this
+
+  fn map[B](f: T => B): Lazy[B] = {
+    vl start = _start
+    Lazy(() => {
+      vl next = start()
+      () => next() match {
+        case Some(x) => Some(f(x))
+        case None    => None
+      }
+    })
+  }
+
+  fn filter(f: T => Bool): Lazy[T] = {
+    vl start = _start
+    Lazy(() => {
+      vl next = start()
+      () => _nextWith(next, f)
+    })
+  }
+
+  fn flatMap[B](f: T => _Items[B]): Lazy[B] = {
+    vl start = _start
+    Lazy(() => {
+      vl next = start()
+      vl count = _Count(0)
+      vl current = _Part(_room[B](0))
+      () => {
+        mt goesOn = true
+        while (goesOn && count._value == current._items.size) next() match {
+          case Some(x) => {
+            current._items = f(x)._array
+            count._value = 0
+          }
+          case None => goesOn = false
+        }
+        if (goesOn) {
+          count._value += 1
+          Some(_get(current._items, count._value - 1))
+        } else None
+      }
+    })
+  }
+
+  fn take(count: Int): Lazy[T] = {
+    vl start = _start
+    Lazy(() => {
+      vl next = start()
+      vl left = _Count(count)
+      () => if (left._value > 0) {
+        left._value -= 1
+        next()
+      } else None
+    })
+  }
+
+  fn drop(count: Int): Lazy[T] = {
+    vl start = _start
+    Lazy(() => {
+      vl next = start()
+      vl left = _Count(count)
+      () => {
+        while (left._value > 0) left._value = if (next().isEmpty) 0 else left._value - 1
+        next()
+      }
+    })
+  }
+
+  fn takeWhile(f: T => Bool): Lazy[T] = {
+    vl start = _start
+    Lazy(() => {
+      vl next = start()
+      vl left = _Count(1)
+      () => if (left._value == 0) None else next() match {
+        case Some(x) =>
+          if (f(x)) Some(x)
+          else {
+            left._value = 0
+            None
+          }
+        case None => None
+      }
+    })
+  }
+
+  fn dropWhile(f: T => Bool): Lazy[T] = {
+    vl start = _start
+    Lazy(() => {
+      vl next = start()
+      vl left = _Count(1)
+      () => if (left._value == 0) next() else {
+        left._value = 0
+        _nextWith(next, x => !f(x))
+      }
+    })
+  }
+
+  fn zipWithIndex: Lazy[(T, Int)] = {
+    vl start = _start
+    Lazy(() => {
+      vl next = start()
+      vl count = _Count(0)
+      () => next() match {
+        case Some(x) => {
+          count._value += 1
+          Some((x, count._value - 1))
+        }
+        case None => None
+      }
+    })
+  }
+
+  // Ends with the shorter one.
+  fn zip[B](other: Lazy[B]): Lazy[(T, B)] = {
+    vl start = _start
+    vl startOther = other._start
+    Lazy(() => {
+      vl next = start()
+      vl nextOther = startOther()
+      () => next() match {
+        case Some(x) => nextOther() match {
+          case Some(y) => Some((x, y))
+          case None    => None
+        }
+        case None => None
+      }
+    })
+  }
+
+  // Its steps don't run for this.
+  fn _write(name: String): Unit = printch("Lazy(...)")
+
+  object {
+    // 'start', 'f(start)', 'f(f(start))' and so on, without an end.
+    fn iterate[T](start: T, f: T => T): Lazy[T] = Lazy(() => {
+      vl last = _Outcome(_room[T](1))
+      () => {
+        vl value = if (last._results.size == 0) start else f(_get(last._results, 0))
+        last._results = _arrayWith(value)
+        Some(value)
+      }
+    })
+
+    // What a function gives each time, without an end.
+    fn repeat[T](make: () => T): Lazy[T] = Lazy(() => () => Some(make()))
+
+    // Goes from state to state until there is none. Each time, 'f' gives an element and the next state.
+    fn unfold[S, T](start: S, f: S => (T, S)+): Lazy[T] = Lazy(() => {
+      vl state = _Outcome(_arrayWith(start))
+      () => if (state._results.size == 0) None else f(_get(state._results, 0)) match {
+        case Some(found) => {
+          state._results = _arrayWith(found[1])
+          Some(found[0])
+        }
+        case None => {
+          state._results = _room[S](0)
+          None
+        }
+      }
+    })
+  }
+}
+
+fn _arrayWith[T](value: T): Array[T] = Array.fill(1, value)
+
+fn _lazyOf[T](items: Array[T]): Lazy[T] = Vector(items).lazy
+fn _started[T](values: Lazy[T]): () => T+ = values._start()
+fn _nextOf[T](next: () => T+): T+ = next()
+
+fn _nextWith[T](next: () => T+, f: T => Bool): T+ = {
+  mt result = next()
+  mt goesOn = true
+  while (goesOn) result match {
+    case Some(x) => if (f(x)) goesOn = false else result = next()
+    case None    => goesOn = false
+  }
+  result
 }
 
 // Vectors. Elements are added in place if nothing else refers to the vector.
@@ -3824,7 +4033,7 @@ fn _csv_field_is_null(reader: Array[Byte], field: Int): Bool = _native
 fn _csv_field_text(reader: Array[Byte], field: Int): String = _native
 fn _csv_field_whole(reader: Array[Byte], field: Int, bits: Int): Long = _native
 fn _csv_field_decimal(reader: Array[Byte], field: Int): Double = _native
-fn _csv_field_single(reader: Array[Byte], field: Int): Float = _native
+fn _csv_field_arrayWith(reader: Array[Byte], field: Int): Float = _native
 fn _csv_field_boolean(reader: Array[Byte], field: Int): Bool = _native
 fn _csv_field_character(reader: Array[Byte], field: Int): Char = _native
 fn _csv_writer_size(): Int = _native
@@ -3833,7 +4042,7 @@ fn _csv_put_done(): String = _native
 fn _csv_put_text(writer: Array[Byte], value: String, canMiss: Bool): Unit = _native
 fn _csv_put_whole(writer: Array[Byte], value: Long): Unit = _native
 fn _csv_put_decimal(writer: Array[Byte], value: Double): Unit = _native
-fn _csv_put_single(writer: Array[Byte], value: Float): Unit = _native
+fn _csv_put_arrayWith(writer: Array[Byte], value: Float): Unit = _native
 fn _csv_put_boolean(writer: Array[Byte], value: Bool): Unit = _native
 fn _csv_put_null(writer: Array[Byte]): Unit = _native
 fn _csv_put_row(writer: Array[Byte]): Unit = _native

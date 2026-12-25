@@ -1214,6 +1214,16 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
           val round = once(Core.Field(next, 0, 0))(node => Core.Then(body(Core.Load(node, 0, 0)), Core.Assign(name, Core.Load(node, 0, 1))))
           Core.LetMutable(name, Core.Load(list, 0, 0), Core.While(and(isNode), round))
         }
+      case Type.Data(DataType.Lazy, args) =>
+        val current = nameTemporary()
+        val none = Core.Make(layoutOf(Type.option(args.head).asInstanceOf[Type.Data]), 1, Nil)
+        once(callLibrary("_started", args, values)) { next =>
+          val found = Core.Then(Core.Assign(current, callLibrary("_nextOf", args, next)), Core.Binary(BinaryOp.Equal, Core.CaseOf(Core.Local(current)), Core.Int32Const(0)))
+          val value = nameTemporary()
+          val round = Core.Let(value, Core.Field(Core.Local(current), 0, 0), Core.Then(Core.Assign(current, none), body(Core.Local(value))))
+          // The steps must not run for another element if the loop has all that it needs.
+          Core.LetMutable(current, none, Core.While(both(and(Core.BoolConst(true)), found), round))
+        }
       case data @ Type.Data(definition, _) if definition.isCollection =>
         // The loop holds the array, so the collection can change meanwhile.
         once(callMethod(data, "_toArray", values))(array => once(Core.Length(array))(size => upTo(size)(index => body(Core.Element(array, index)))))
@@ -1372,7 +1382,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
               Some(callOnChain(name, call.function, types, chain.params.map(p => Core.Local(p.name)), known, others, call.span))
           case receiver: Expr.Call =>
             for
-              method <- DataType.Collection.methods.get(call.function.name) if !method.name.startsWith("_parallel")
+              method <- DataType.Collection.methods.get(call.function.name) if !method.name.startsWith("_parallel") && !call.function.owner.exists(_ eq DataType.Lazy)
               passing = collectionMethods.passing(method) if passing != Chains.Passing.Never
               owner <- call.function.owner if owner.isCollection || (owner eq DataType.Collection)
               (source, steps) <- stepsOf(receiver)
@@ -1391,8 +1401,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         case Nil if function.name == Chains.numbering                                      => Some(Step.Number(dataOf(elementTypes(actual(call.tpe)).head)))
         case _                                                                             => None
       step.flatMap { step =>
-        // A collection with a method of its own, such as 'take' of a 'Vector', does that faster.
-        def first = Option.when(function.owner.exists(_ eq DataType.Collection))((before, List(step)))
+        def first = before match
+          // Nothing can change these until the steps run.
+          case Expr.Call(start, _, Some(values), Nil, false) if start.name == "lazy" && isLazy(before.tpe) && !dataOf(values.tpe).definition.isChangeable && !isChain(values) => Some((values, List(step)))
+          // A collection with a method of its own, such as 'take' of a 'Vector', does that faster.
+          case _ => Option.when(function.owner.exists(owner => (owner eq DataType.Collection) || (owner eq DataType.Lazy)))((before, List(step)))
         stepsOf(before).fold(first)((source, steps) => Some((source, steps :+ step)))
       }
     case _ => None
@@ -1419,8 +1432,12 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   /** Whether a type keeps its elements as they are given, which a `Set` doesn't. */
   private def isOrdered(tpe: Type): Boolean = actual(tpe) match
-    case Type.Data(DataType.Vector | DataType.List | DataType.Array | DataType.MtVector, _) => true
+    case Type.Data(DataType.Vector | DataType.List | DataType.Array | DataType.MtVector | DataType.Lazy, _) => true
     case _                                                                                  => false
+
+  private def isLazy(tpe: Type): Boolean = actual(tpe) match
+    case Type.Data(DataType.Lazy, _) => true
+    case _                           => false
 
   private def canStartChain(tpe: Type): Boolean = actual(tpe) match
     case Type.Data(DataType.Dataset | DataType.Option, _) => false
@@ -1460,7 +1477,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     val inputTypes = startType :: others.map(arg => actual(arg.value.tpe)) ++ functions.flatMap(_.tpe.params)
     val inputs = inputTypes.map(Use("", _, isInLibrary = false)) ++ functions.flatMap(_.uses)
     val isWhole = passing == Chains.Passing.Whole && !steps.exists(_.endsEarly)
-    val isPossible = later { answers =>
+    def isPossible = later { answers =>
       // Nobody can see the order of functions that only calculate, as long as all of them run.
       areSimple && (isWhole || alwaysEnd(steps, answers)) && answers.onlyCalculates(name, inputs) || canWait(startType, steps, answers)
     }
@@ -1473,7 +1490,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case field :: more => once(field)(value => withFields(more, values :+ value)(body))
       case Nil           => body(values)
     val together = withFields(steps.flatMap(_.values.map(_._1)), Nil)(fields => callOnChain(name, method, types, from ++ fields, known, others, call.span))
-    Core.If(isPossible, together, directCall(call))
+    // Lazy steps are meant to run like that.
+    if isLazy(data) then together else Core.If(isPossible, together, directCall(call))
 
   private def alwaysEnd(steps: List[Step], answers: Answers): Boolean =
     steps.flatMap(_.function).forall(work => answers.effects.alwaysEnds(work.name))
@@ -1504,7 +1522,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         }
         case _ => withCopies(List(expr(start)))(copies => overChain(Chain(Source.Items(startType, core.Param(copies.head.name, coreType(startType)), ""), steps), body, and))
     }
-    Core.If(later(canWait(startType, steps, _)), together, overElements(actual(values.tpe), directCall(values), body, and))
+    if isLazy(values.tpe) then together
+    else Core.If(later(canWait(startType, steps, _)), together, overElements(actual(values.tpe), directCall(values), body, and))
 
   /** Gives each value a name of its own. */
   private def withCopies(values: List[Core])(body: List[Core.Local] => Core): Core =
@@ -1636,6 +1655,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     case Type.Data(DataType.MtMap, args)  => callLibrary("_mtMapOf", args, expr(array))
     case Type.Data(DataType.Set, args)    => callLibrary("_setOf", args, expr(array))
     case Type.Data(DataType.MtSet, args)  => callLibrary("_mtSetOf", args, expr(array))
+    case Type.Data(DataType.Lazy, args)      => callLibrary("_lazyOf", args, expr(array))
     case Type.Data(DataType.SortedMap, args) => callLibrary("_sortedMapOf", args, expr(array))
     case Type.Data(DataType.SortedSet, args) => callLibrary("_sortedSetOf", args, expr(array))
     case _                                => expr(array) // an array, or a vector, which is stored as one

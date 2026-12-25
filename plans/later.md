@@ -8,7 +8,6 @@ These need compiler work, not a package. `Color.values`, the useful half of C11 
 
 | Feature | Instead of | Why |
 | --- | --- | --- |
-| `xs.lazy` | P04 Lazy views | Already decided for jez, and not built yet. Chains that only calculate already run as one loop. |
 | `xs.toCounter`, `xs.toMultiMap` | I01 Conversions | Extensions are built, also for packages of the library, so this only needs the methods. Until then, `Counter.from(xs)` does it. |
 
 ## 2. jez.sketches

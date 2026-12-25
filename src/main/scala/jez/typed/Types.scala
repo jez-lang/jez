@@ -206,8 +206,8 @@ final class DataType(
   /** Whether it has elements that `for` can go through. */
   def isCollection: Boolean = extendsDirectly(DataType.Collection)
 
-  /** Whether it has slices. In a type that finds values by a key, an index would stand for the key. */
-  def isSequence: Boolean = isCollection && !isUnordered && !extendsDirectly(DataType.Sorted) && !extendsDirectly(DataType.Keyed)
+  /** Whether it has slices. In a type that finds values by a key, an index would stand for the key. A lazy one may have no end. */
+  def isSequence: Boolean = isCollection && !(this eq DataType.Lazy) && !isUnordered && !extendsDirectly(DataType.Sorted) && !extendsDirectly(DataType.Keyed)
 
   /** Whether it is a collection whose elements have no positions. */
   def isUnordered: Boolean = extendsDirectly(DataType.Unordered)
@@ -252,6 +252,9 @@ object DataType:
   val SortedMap: DataType = library("SortedMap", DataKind.Record, "K" -> Fixed, "V" -> Out)
   val SortedSet: DataType = library("SortedSet", DataKind.Record, "T" -> Fixed)
   val MtPriorityQueue: DataType = library("MtPriorityQueue", DataKind.Class, "T" -> Fixed)
+
+  /** Steps such as `map` that run for one element after the other, when something needs it. */
+  val Lazy: DataType = library("Lazy", DataKind.Record, "T" -> Out)
 
   // The names of those that only the library itself can name start with `_`.
 
@@ -313,7 +316,7 @@ object DataType:
   val Decimal: DataType = library("_Decimal", DataKind.Trait)
 
   val known: scala.List[DataType] = scala.List(
-    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, ChunkedDataset, ChunkedGroups, Future, Shared, Channel, Text, Character, Whole, Bytes, Exact, Number, Integer, Decimal
+    Array, Range, Option, Result, Ordered, List, Vector, Map, Set, MtList, MtVector, MtMap, MtSet, SortedMap, SortedSet, MtPriorityQueue, Lazy, Collection, Unordered, Keyed, Sorted, Changeable, Items, Table, Node, Bucket, Dataset, Columns, Grouped, ChunkedDataset, ChunkedGroups, Future, Shared, Channel, Text, Character, Whole, Bytes, Exact, Number, Integer, Decimal
   )
 
   private val transparent = scala.collection.immutable.Set(Vector, Map, Set, MtMap, MtSet, SortedMap, SortedSet, Items, Text, Character, Whole, Bytes)

@@ -163,6 +163,49 @@ class ChainSuite extends ProgramChecks:
     "Vector(1, 2, 9)", "Vector(1, 2, 2, 3)", "b! 1", "1 of 6", "2 of 6"
   )
 
+  testBody(
+    "lazy steps",
+    """print(xs.lazy.map(x => seen(x)).filter(_ > 1).take(1).toVector)
+      |vl steps = xs.lazy.map(x => seen(x) * 10).filter(_ > 10)
+      |print(steps)
+      |print("${steps.headOption} ${steps.isEmpty}")
+      |for (x : steps.takeWhile(_ < 30)) print("each $x")
+      |print("${Vector(1, 2, 0).lazy.map(12 / _).exists(_ == 6)} ${steps.take(0).size}")
+      |vl grown = MtVector(1, 2)
+      |vl later = grown.lazy.map(_ + 1)
+      |grown.add(3)
+      |print("${later.toVector} ${later == xs.lazy.take(2).map(_ + 1)}")"""
+  )(
+    "seen 1", "seen 2", "Vector(2)", "Lazy(...)", "seen 1", "seen 2", "seen 1", "seen 2", "Some(20) false",
+    "seen 1", "seen 2", "each 20", "seen 3", "true 0", "Vector(2, 3) true"
+  )
+
+  testBody(
+    "stored lazy steps",
+    """vl steps = List(3, 1, 2).lazy.flatMap(x => 0 until x)
+      |vl numbered = steps.zipWithIndex
+      |print("${steps.toList} ${steps.drop(4).toVector} ${steps.dropWhile(_ < 2).toVector} ${steps.take(2).sum}")
+      |print("${numbered.last} ${numbered.zip(steps).drop(4).toVector} ${steps.map(x => "n$x").join("-")}")
+      |print("${steps.sorted} ${steps.max} ${steps.parallel.map(_ + 1)} ${steps.toSet.size}")
+      |print("${Map("a" -> 1, "b" -> 2).lazy.filter(_[1] > 1).map(_[0]).toList} ${(5 to 1 by -2).lazy.toVector}")"""
+  )(
+    "List(0, 1, 2, 0, 0, 1) Vector(0, 1) Vector(2, 0, 0, 1) 1",
+    "(1, 5) Vector(((0, 4), 0), ((1, 5), 1)) n0-n1-n2-n0-n0-n1",
+    "Vector(0, 0, 0, 1, 1, 2) 2 Vector(1, 2, 3, 1, 1, 2) 3",
+    "List(b) Vector(5, 3, 1)"
+  )
+
+  testBody(
+    "lazy values without an end",
+    """vl all = Lazy.iterate(1, x => x + 1)
+      |print("${all.head} ${all.find(_ > 9)} ${all.exists(_ == 5)} ${all.contains(7)} ${all.indexOf(4)}")
+      |print(all.filter(n => (2 until n).lazy.takeWhile(d => d * d <= n).forall(n % _ != 0)).drop(1).take(6).toVector)
+      |print(Lazy.unfold((0, 1), s => if (s[0] > 20) None else Some((s[0], (s[1], s[0] + s[1])))).toVector)
+      |vl counter = Counter(0)
+      |print("${Lazy.repeat(() => counter.next()).drop(2).take(2).toVector} ${counter.n}")
+      |print(Vector("a", "b").lazy.zip(all).toVector)"""
+  )("1 Some(10) true true Some(3)", "Vector(2, 3, 5, 7, 11, 13)", "Vector(0, 1, 1, 2, 3, 5, 8, 13)", "Vector(3, 4) 4", "Vector((a, 1), (b, 2))")
+
   // If the compiler looked twice at what comes before each chain, this would take it 2^20 times as long.
   testBody("a long chain", "print(xs" + ".map(_ + 1).distinct" * 20 + ")")("Vector(21, 22, 23, 24, 25, 26)")
 

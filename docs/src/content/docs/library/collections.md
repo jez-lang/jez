@@ -289,4 +289,46 @@ The compiler turns `map`, `filter`, `flatMap`, `take`, `drop`, `takeWhile`, `dro
 
 If an element can stop the program, for example with a division by zero, another element may now be the first to do that. The program still stops before anything else happens.
 
-`xs.lazy`, which will run the steps only when needed, is decided but not built yet.
+### Lazy chains
+
+After `xs.lazy`, each step runs for one element after the other, and only when something needs that element. Use it to stop early, or for steps that print, change something or may fail:
+
+```jez
+fn load(id: Int): Int = { print("loading $id"); id * 100 }
+
+fn main(): Unit = {
+  vl found = Vector(1, 2, 3, 4).lazy.map(id => load(id)).find(_ > 100)
+  print(found)
+}
+```
+
+```text title="Output"
+loading 1
+loading 2
+Some(200)
+```
+
+`map`, `filter`, `flatMap`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip` and `zipWithIndex` give another `Lazy[T]`. For `zip`, the other collection has to be lazy too. All other methods run the steps, and those that give a collection give a `Vector`.
+
+A `Lazy[T]` keeps its steps, not their results. If you use it twice, the steps run twice. Keep the results with `toVector` if you need them again.
+
+It doesn't need to have an end. Three functions make one from nothing:
+
+| Function | Elements |
+| --- | --- |
+| `Lazy.iterate(1, x => x * 2)` | The start, then what the function makes of the last one: 1, 2, 4, 8 |
+| `Lazy.repeat(() => random.int(1 to 6))` | What the function gives each time |
+| `Lazy.unfold(start, f)` | `f` takes a state and gives `Some((element, next state))`, or `None` at the end |
+
+```jez
+vl powers = Lazy.iterate(1, x => x * 2)
+print(powers.filter(_ > 10).take(3).toVector)
+print(powers.takeWhile(_ < 50).sum)
+```
+
+```text title="Output"
+Vector(16, 32, 64)
+63
+```
+
+Methods that need all elements, such as `size` or `sum`, never finish without an end. So use `take` or `takeWhile` first. There are no slices.

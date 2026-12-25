@@ -149,7 +149,7 @@ Built on 2026-12-25, in `Chains.scala` and `Lowering.scala`. `ChainSuite` tests 
 - **Added later the same day:** `take`, `drop`, `takeWhile`, `dropWhile` and `zipWithIndex` in the middle of a chain, loops as in `for (x : xs.map(…))`, and `reduce`, `min` and `max` at the end, which now go through the elements once. `filter(…).reduce(…)` over 5 million numbers takes 3.5 instead of 10.5 ms, and a `for` over `map` and `filter` 0.6 instead of 9 ms. 2,440 random chains gave the same results as their steps one by one. A division by a number other than 0 that stands in the program no longer counts as something that can stop it.
 - **Not joined yet:** a chain in `for … yield`.
 - The new benchmark `pipelines` takes 0.8 ms for each round, and Java's streams 6.2 ms. The other 31 stayed the same.
-- `xs.lazy` is still only decided. Few programs need it now: only for endless sequences, and for stopping early after steps that can stop the program.
+- **`xs.lazy`** was built the same day, as the type `Lazy[T]`, with `Lazy.iterate`, `repeat` and `unfold`. A chain that is written in one piece becomes the same loop as without `lazy`: 0.82 ms for `map`, `filter`, `map` and `sum` over 5 million numbers. If its parts are stored in values, each step is a call: 13 ms. 1,920 random lazy chains gave the same results as normal ones.
 
 ## Stage 7: Use memory again in place
 
