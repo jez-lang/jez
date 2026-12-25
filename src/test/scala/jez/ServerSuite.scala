@@ -197,7 +197,7 @@ class ServerSuite extends WorkerChecks:
       val asked = withAnswers(answers)(port => assertEquals(run(client(port, lines, options), mode), Outcome(0, output.map(_ + "\n").mkString, "")))
       assertEquals(asked, requests.toList)
 
-  private val base = "Host: 127.0.0.1|User-Agent: jez"
+  private val base = "Host: 127.0.0.1|User-Agent: jez|Accept-Encoding: gzip"
 
   test("a client uses connections again") {
     checkClient(List(List(ok("a"), ok("b"), "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnone")), """show(c.get("x")); show(c.get("/y", Vector("q" -> "ä 1"))); show(c.delete("z"))""")(
@@ -235,7 +235,7 @@ class ServerSuite extends WorkerChecks:
     // 'localhost' is another server.
     checkClient(List(List(moved(301, "http://localhost:PORT/a")), List(ok("a"))), """show(c.get("x", headers = Headers("Cookie" -> "mine", "X" -> "1")))""", headers)("200 a")(
       s"0 GET /base/x HTTP/1.1|Cookie: mine|X: 1|Authorization: secret|$base||",
-      "1 GET /a HTTP/1.1|X: 1|Host: localhost|User-Agent: jez||"
+      "1 GET /a HTTP/1.1|X: 1|Host: localhost|User-Agent: jez|Accept-Encoding: gzip||"
     )
     checkClient(List(List(moved(302, "/a"), moved(302, "/a"))), """show(c.get("x"))""", ", redirects = 1")("502 Some()")(
       s"0 GET /base/x HTTP/1.1|$base||",

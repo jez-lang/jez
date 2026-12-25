@@ -127,6 +127,11 @@ class Connection(vl _socket: _Socket, vl timeout: Duration) {
   // Ends all calls that wait for this connection. It also closes when nothing refers to it any more.
   fn close(): Unit = _socket._close()
 
+  // For the clean end of a server, as 'net.c' says.
+  fn _begin(): Bool = _net_begin(_socket._id)
+  fn _rest(): Bool = _net_rest(_socket._id)
+  fn _shouldEnd: Bool = _net_should_end(_socket._id)
+
   // The same connection with another time limit.
   fn within(limit: Duration): Connection = Connection(_socket, limit)
 
@@ -295,6 +300,45 @@ fn _netError(code: Int): NetError = NetError(_problemAt(_net_problem(code)), _ne
 // A use that comes after the others, so that the connection is there until then.
 private fn _keep(connection: Connection): Unit = _net_keep(connection._socket._id)
 
+// Files for 'jez.http'. A '_Socket' closes them.
+fn _openFile(path: String): Long = _net_file(path)
+fn _isFolder(error: Long): Bool = _net_is_folder(error)
+fn _fileSize(file: _Socket): Long = _net_file_size(file._id)
+// When it was last changed, in nanoseconds since 1970.
+fn _fileTime(file: _Socket): Long = _net_file_time(file._id)
+fn _readFile(file: _Socket, from: Long, most: Int): Bytes = {
+  vl bytes = _fullBytes(_net_file_read(file._id, from, most))
+  _net_bytes(bytes)
+  Vector(bytes)
+}
+
+// Waits until the system or Ctrl-C asks the program to end.
+class _Signals(vl _socket: _Socket) {
+  fn _wait(): Bool = Connection(_socket, Duration(_longestWait, 0)).readBytes(1) match {
+    case Ok(Some(_)) => true
+    case _           => false
+  }
+  fn _end(): Unit = _net_signals_end(_socket._id)
+}
+fn _signals(): Result[_Signals, NetError] = {
+  vl id = _net_signals()
+  if (id < 0L) Err(_netError(id.toInt)) else Ok(_Signals(_Socket(id)))
+}
+
+// 'id' has to be the number of a socket that something else still refers to.
+fn _askEnd(id: Long): Unit = _net_ask_end(id)
+
+private fn _net_file(path: String): Long = _native
+private fn _net_is_folder(error: Long): Bool = _native
+private fn _net_file_size(id: Long): Long = _native
+private fn _net_file_time(id: Long): Long = _native
+private fn _net_file_read(id: Long, from: Long, most: Int): Int = _native
+private fn _net_begin(id: Long): Bool = _native
+private fn _net_rest(id: Long): Bool = _native
+private fn _net_should_end(id: Long): Bool = _native
+private fn _net_ask_end(id: Long): Unit = _native
+private fn _net_signals(): Long = _native
+private fn _net_signals_end(id: Long): Unit = _native
 private fn _net_wait(id: Long, writes: Bool, seconds: Long, nanoseconds: Int): Int = _native
 private fn _net_look_up(name: String, port: Int, listens: Bool): Long = _native
 private fn _net_addresses(id: Long): Int = _native

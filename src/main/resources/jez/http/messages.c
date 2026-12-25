@@ -494,15 +494,17 @@ bool jez_http_can_decode(const Text *text) {
 bool jez_http_same_name(const Text *a, const Text *b) { return a->length == b->length && strncasecmp(a->bytes, b->bytes, (size_t)a->length) == 0; }
 
 // The time for 'Date', such as 'Sun, 06 Nov 1994 08:49:37 GMT'.
-Text *jez_http_date(void) {
+Text *jez_http_date_of(int64_t seconds) {
   static const char days[] = "SunMonTueWedThuFriSat", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-  time_t now = time(NULL);
+  time_t now = (time_t)seconds;
   struct tm at;
   gmtime_r(&now, &at);
   char text[64];
   int size = snprintf(text, sizeof text, "%.3s, %02d %.3s %04d %02d:%02d:%02d GMT", days + 3 * at.tm_wday, at.tm_mday, months + 3 * at.tm_mon, at.tm_year + 1900, at.tm_hour, at.tm_min, at.tm_sec);
   return text_of(text, size);
 }
+
+Text *jez_http_date(void) { return jez_http_date_of(time(NULL)); }
 
 // The usual text for a status, or an empty one.
 Text *jez_http_status_text(int32_t status) {
@@ -530,4 +532,121 @@ int32_t jez_http_blank(const Array *array, int32_t at, int32_t end) {
   const unsigned char *bytes = BYTES(array) + at;
   if (at == end || bytes[0] != '\r') return 0;
   return end - at == 1 ? -1 : bytes[1] == '\n' ? 2 : 0;
+}
+
+bool jez_http_same_secret(const Text *a, const Text *b) {
+  // The length isn't secret.
+  if (a->length != b->length) return false;
+  volatile unsigned char differs = 0;
+  for (int32_t i = 0; i < a->length; i++) differs |= (unsigned char)(a->bytes[i] ^ b->bytes[i]);
+  return differs == 0;
+}
+
+// gzip, as in RFC 1952. The result stays with the thread for `jez_http_zip_bytes`, which comes right after.
+
+static _Thread_local ByteBuffer http_zipped;
+
+int32_t jez_http_zip(const Array *bytes) {
+  const unsigned char *from = (const unsigned char *)(bytes + 1);
+  size_t size = (size_t)bytes->length;
+  static const unsigned char head[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff};
+  ByteBuffer out = {0};
+  byte_add(&out, head, sizeof head);
+  deflate(from, size, &out);
+  uint32_t sum = crc32_of(from, size), length = (uint32_t)size;
+  unsigned char tail[8];
+  for (int i = 0; i < 4; i++) {
+    tail[i] = (unsigned char)(sum >> (8 * i));
+    tail[4 + i] = (unsigned char)(length >> (8 * i));
+  }
+  byte_add(&out, tail, sizeof tail);
+  http_zipped = out;
+  return (int32_t)out.length;
+}
+
+// Returns the size, or -1 if the bytes are damaged or would become more than `most`.
+int32_t jez_http_unzip(const Array *bytes, int64_t most) {
+  const unsigned char *b = (const unsigned char *)(bytes + 1);
+  size_t size = (size_t)bytes->length, at = 0;
+  size_t limit = most > INT32_MAX - 64 ? INT32_MAX - 64 : (size_t)most;
+  ByteBuffer out = {0};
+  bool is_right = size > 0;
+  // Several of them can follow each other.
+  while (is_right && at < size) {
+    if (size - at < 18 || b[at] != 0x1f || b[at + 1] != 0x8b || b[at + 2] != 8 || (b[at + 3] & 0xe0) != 0) {
+      is_right = false;
+      break;
+    }
+    int flags = b[at + 3];
+    at += 10;
+    if (flags & 4) at = size - at < 2 ? size : at + 2 + (size_t)(b[at] | b[at + 1] << 8);
+    // The name of a file, and a comment.
+    for (int part = 8; part <= 16; part *= 2)
+      if (flags & part) {
+        while (at < size && b[at] != 0) at++;
+        at++;
+      }
+    if (flags & 2) at += 2;
+    size_t used = 0, start = out.length;
+    if (at >= size || !inflate(b + at, size - at, &out, limit - start, &used) || size - at - used < 8) {
+      is_right = false;
+      break;
+    }
+    at += used;
+    uint32_t sum = 0, length = 0;
+    for (int i = 0; i < 4; i++) {
+      sum |= (uint32_t)b[at + (size_t)i] << (8 * i);
+      length |= (uint32_t)b[at + 4 + (size_t)i] << (8 * i);
+    }
+    at += 8;
+    is_right = length == (uint32_t)(out.length - start) && sum == crc32_of(out.bytes + start, out.length - start);
+  }
+  if (!is_right) {
+    free(out.bytes);
+    return -1;
+  }
+  http_zipped = out;
+  return (int32_t)out.length;
+}
+
+void jez_http_zip_bytes(Array *to) {
+  if (http_zipped.length > 0) memcpy(to + 1, http_zipped.bytes, http_zipped.length);
+  free(http_zipped.bytes);
+  http_zipped = (ByteBuffer){0};
+}
+
+// Forms and cookies
+
+// Where the text starts, not before `from`, or -1.
+int32_t jez_http_find(const Array *bytes, int32_t from, const Text *text) {
+  const char *all = (const char *)(bytes + 1);
+  int32_t last = bytes->length - text->length;
+  while (from <= last) {
+    const char *found = memchr(all + from, text->bytes[0], (size_t)(last - from + 1));
+    if (found == NULL) return -1;
+    if (memcmp(found, text->bytes, (size_t)text->length) == 0) return (int32_t)(found - all);
+    from = (int32_t)(found - all) + 1;
+  }
+  return -1;
+}
+
+// What RFC 6265 allows in the value of a cookie.
+bool jez_http_is_cookie(const Text *text) {
+  for (int32_t i = 0; i < text->length; i++) {
+    unsigned char c = (unsigned char)text->bytes[i];
+    if (c <= ' ' || c >= 0x7f || c == '"' || c == ',' || c == ';' || c == '\\') return false;
+  }
+  return true;
+}
+
+// 32 digits that nobody can guess, for what separates the parts of a form.
+Text *jez_http_random(void) {
+  unsigned char bytes[16];
+  if (getentropy(bytes, sizeof bytes) != 0) {
+    static const char message[] = "the system has no random numbers";
+    jez_stop(message, sizeof message - 1);
+  }
+  char text[33];
+  for (int i = 0; i < 16; i++) snprintf(text + 2 * i, 3, "%02x", bytes[i]);
+  return text_of(text, 32);
 }

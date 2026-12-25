@@ -227,6 +227,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   private val library = Library.standard
   private lazy val json = JsonCode(keyOf)
+  private lazy val components = JsonSchemas.Components()
 
   private val functions = List.newBuilder[core.Function]
   private val requested = mutable.Set.empty[String]
@@ -1757,6 +1758,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Operation.MakeJson(tpe)    => expr(json.make(actual(tpe), arg(0)))
       case Operation.TakeJson(tpe)    => expr(json.take(actual(tpe), arg(0)))
       case Operation.AbsentJson(tpe)  => expr(json.absent(actual(tpe)))
+      case Operation.SchemaPart(tpe)  => expr(Expr.Text(components.part(actual(tpe))))
       case Operation.SchemaJson(tpe)  => expr(Expr.Text(JsonSchemas.of(actual(tpe))))
       case Operation.SchemaAvro(tpe, columns) => expr(Expr.Text(AvroSchemas.of(actual(tpe), columns.map((name, tpe) => name -> actual(tpe)))))
       case Operation.Matches =>

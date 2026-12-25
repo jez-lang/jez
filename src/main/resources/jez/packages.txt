@@ -19,7 +19,12 @@ jez.hocon hocon/hocon.jez
 jez.http http/messages.jez
 jez.http http/connections.jez
 jez.http http/server.jez
+jez.http http/steps.jez
+jez.http http/files.jez
+jez.http http/forms.jez
+jez.http http/events.jez
 jez.http http/routes.jez
+jez.http http/api.jez
 jez.http http/client.jez
 jez.io io.jez
 jez.json json/convert.jez

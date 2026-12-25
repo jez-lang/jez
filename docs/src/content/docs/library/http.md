@@ -1,6 +1,6 @@
 ---
 title: HTTP
-description: Servers with functions for paths or controllers, and clients.
+description: Servers with functions for paths or controllers, files, events, OpenAPI, and clients.
 ---
 
 `jez.http` has servers and clients. The routes of a server are functions for paths, or classes with annotations. Both speak HTTP/1.1, also as [https](#https). HTTP/2 is planned.
@@ -74,9 +74,12 @@ A program that is only a server needs neither `open` nor a `Future`: `server.run
 | `server.route(method, path) { … }` | The same for any method |
 | `server.add(controller, under = "")` | Adds all routes of a [controller](#controllers). With `under = "/api"`, their paths start with that |
 | `server.open()` | Takes the port and gives back the address. `run` does this too |
-| `server.run()` | Answers requests until `stop`. It is an error if the port isn't free |
+| `server.around(step, under = "")` | Puts a [step](#steps-around-requests) around the routes, for example to sign in |
+| `server.files(path, folder)` | Answers with the [files](#files) of a folder |
+| `server.openApi(title)` | Answers with a [description](#openapi) of all routes |
+| `server.run(grace = None)` | Answers requests until `stop`. It is an error if the port isn't free |
 | `server.renew(certificate)` | Uses another certificate for [https](#https) from now on |
-| `server.stop()` | Ends `run` and all connections, also those with a request that isn't answered yet |
+| `server.stop(grace = Duration.zero)` | Ends `run` and all connections, after [this time](#a-clean-end) for requests that aren't answered yet |
 | `server.answer(request)` | What the server would answer, without a connection. This is useful for tests |
 
 A path can have names for its parts:
@@ -168,6 +171,135 @@ A controller is a class that extends `Controller`. Its routes are the methods wi
 
 What the class needs are its arguments, as in `Users(store)`, so `main` shows how the parts of a program belong together. One object answers all requests, also at the same time. So it can't have fields that change, only `Shared`, and the compiler checks that.
 
+## Steps around requests
+
+`server.around(step, under = "")` puts a function around all routes, or those whose path starts with `under`. It gets the request and a function for the rest of the way. So it can answer itself, change the request or change the answer. The first step is around all others.
+
+```jez
+import jez.http.*
+import jez.json.*
+
+record Order(id: Int, tea: String, count: Int = 1)
+
+fn main(): Unit = {
+  vl server = Server()
+  server.around(logRequests(line => print("log: ${line.split(" ").drop(2).take(3).join(" ")}")))
+  server.around(bearerAuth(token => if (sameSecret(token, "t-123")) Some("anna") else None), under = "/orders")
+  server.around((request, next) => next(request).withHeader("X-Shop", "tea"))
+  server.get("/orders/{id}") { (id: Int, request: Request) => Order(id, "for ${request.note("user")}") }
+  server.openApi("Tea shop")
+
+  print(server.answer(Request("GET", "/orders/7")).status)
+  vl answer = server.answer(Request("GET", "/orders/7", Headers("Authorization" -> "Bearer t-123")))
+  print(answer.headers.get("X-Shop"))
+  print(answer.json[Order]())
+  vl api = server.answer(Request("GET", "/openapi.json")).json[Json]().getOrElse(Json.Null)
+  print(api.components.schemas.Order.required)
+}
+```
+
+```text title="Output"
+log: GET /orders/7 401
+401
+log: GET /orders/7 200
+Some(tea)
+Ok(Order(7, for Some(anna), 1))
+log: GET /openapi.json 200
+["id","tea"]
+```
+
+| Step | What it does |
+| --- | --- |
+| `logRequests(write = print)` | Gives `write` a line with the time, the client, the method, the path, the status and how long it took. The query isn't in it, because it can have secrets |
+| `basicAuth((name, password) => …, realm = "jez")` | Asks for a name and a password. Without a right one, the answer is 401. `request.note("user")` is the name |
+| `bearerAuth(token => …)` | The same for a token. The function gives back whose it is, or `None` |
+| `cors(origins, methods, headers, exposed, credentials = false, maxAge = 10.minutes)` | Lets pages of other origins, such as `https://app.example.com`, use the server. `"*"` stands for all |
+| `onlyOwnPages(trusted = Vector())` | Answers 403 if a page of another site has made a browser send a request that changes something. A server that knows its users by a cookie needs this |
+| `compress(least = 1000)` | Sends texts from this size on with gzip, to those who can read it |
+
+`sameSecret(a, b)` compares two texts in a time that doesn't say how much of them is the same. `request.withNote(name, text)` leaves a note for the steps and routes behind, and `request.note(name)` reads it. `request.remote` is the address of the client.
+
+`under` compares the parts of a path as the routes do, so `/%6frders/7` can't get around a step. Steps are used by many requests at once, so the compiler checks them like routes.
+
+## Files
+
+`server.files("/static", "public", maxAge = 1.hours)` answers with the files in the folder `public`. For a folder in it, that is its `index.html`.
+
+- **Browsers ask each time** whether a file has changed, and get 304 if not. With `maxAge`, they don't ask for that long.
+- **Parts:** a client can go on with a download, or jump in a video.
+- **Large files** go out in parts and need no memory for the whole.
+- **Hidden files** such as `.env` aren't there for clients, except in `.well-known`. No path leads out of the folder. But a link in the folder can, if someone has put it there.
+
+`Response.ofFile(path, request, kind = "")` answers with one file. Without `request`, it can't answer with 304 or a part. The `Content-Type` comes from the name, or is `kind`.
+
+## Answers in parts
+
+`Response.inParts(kind) { out => … }` sends what the function gives to `out.send(text)`, `out.sendBytes(bytes)` or `out.sendJson(value)`, at once. These give back false when the client is gone. `out.sendJson` puts each value on a line of its own, so `Response.inParts("application/jsonl")` can send any number of them. For values that are already there, `Response.ofJsonLines(values)` is simpler, and `jsonLines[T]()` reads such a body.
+
+`Response.events { out => … }` is for server-sent events, which a page gets with `EventSource`:
+
+```jez
+import jez.http.*
+import jez.time.*
+
+fn main(): Result[Unit, Error] = {
+  vl server = Server(port = 0)
+  server.get("/clock") { (from: Int) => Response.events { out =>
+    mt n = from
+    while (out.send(Event("$n", "tick", id = "$n"))) {
+      n += 1
+      sleep(10.milliseconds)
+    }
+  } }
+  vl address = server.open()?
+  vl running = Future { server.run() }
+
+  vl api = Client("http://$address")
+  api.events(Request("GET", "/clock?from=5"), event => {
+    print("${event.name} ${event.data}")
+    event.data != "7"
+  })?
+  server.stop(1.seconds)
+  running.await()?
+  Ok(())
+}
+```
+
+```text title="Output"
+tick 5
+tick 6
+tick 7
+```
+
+`Event(data, name = "message", id = "", retry = None)` is one message. After a lost connection, a browser asks again and sends the last `id` in the header `Last-Event-ID`. `out.keepAlive()` sends something that clients ignore, so that others in between don't close the connection in a long silence.
+
+A `Client` reads events with `client.events(request, use)`, and any body in parts with `client.receive(request, use)`, until `use` gives back false. Its `timeout` is then for each part.
+
+## Cookies and forms
+
+`response.withCookie(Cookie("session", token, Some(8.hours)))` sends a cookie, and `response.withoutCookie("session")` makes a browser forget it. `Cookie(name, value, maxAge = None, path = "/", domain = None, isSecure = true, isHidden = true, sameSite = "Lax")` has safe rules by default: it only comes back over https, scripts can't read it, and forms of other sites don't send it. `request.cookie("session")` reads it.
+
+| | |
+| --- | --- |
+| `request.form` | The fields of a form, as pairs of texts |
+| `request.formParts` | All parts of a form with files. A `FormPart` has `name`, `body`, `fileName` and `kind`. `fileName` is what the client says, so it isn't safe as a path |
+| `Request.ofForm(path, "name" -> "Anna")` | A request with a form, for `client.send` |
+| `Request.ofParts(path, FormPart("photo", bytes, Some("a.png"), "image/png"))` | The same with files |
+
+## A clean end
+
+`server.stop()` ends everything at once. `server.stop(10.seconds)` takes no new requests, and gives those that have started this time to finish. `run` gives back when all of them are over.
+
+`server.run(Some(10.seconds))` does the same when the system ends the program (SIGTERM), or for Ctrl-C. So a new version of a server can take over without losing a request. A second Ctrl-C ends the program at once.
+
+## OpenAPI
+
+`server.openApi("Tea shop", version = "1.0.0", path = "/openapi.json")` answers with a description of all routes in OpenAPI 3.1. Other programs make documentation or clients of it. The compiler knows the parameters, bodies and results of the routes, so nothing has to be written twice. Annotations such as `@name` count too.
+
+- **A route that gives back a `Response`** has an unknown answer there.
+- **Files** and the description itself aren't in it.
+- **The names** of functions and methods are the `operationId`, and the class of a controller is the tag.
+
 ## Clients
 
 `Client(base, timeout = 30.seconds, headers = Headers(), limits = HttpLimits(), redirects = 10, trust = None)` puts `base` before each path. A path can also be a complete address, and without a `base` it has to be.
@@ -182,6 +314,7 @@ What the class needs are its arguments, as in `Users(store)`, so `main` shows ho
 All but `send` give an `HttpError` for a status from 400 on. Its `response` is what the server answered. `send` gives back every answer, and only has an error if there is none.
 
 - **Connections stay open** for up to 30 seconds and are used again. Several `Future`s can share a client.
+- **Answers with gzip** are asked for and unpacked, up to the limit `bodySize`.
 - **`timeout` is for all of a request,** with connecting, redirects and the whole answer.
 - **`headers` only go to the server of `base`,** so a key for it is safe there. After a redirect to another server, `Authorization` and `Cookie` aren't sent either.
 - **If a connection that was open already ends without an answer,** the client tries once more with a new one. It doesn't do that for `POST` and `PATCH`, because the server could have done the work.
@@ -232,7 +365,9 @@ https needs OpenSSL 3, as [Network](/jez/library/network/#tls) explains.
 | `response.json[User]()` | The body from JSON, with the error 502 if it is wrong |
 | `text` | The body of either as text, or an error if it isn't UTF-8 |
 
-Headers and body can be left out. A body is always there as a whole, as `Bytes`.
+`response.withHeader(name, value)` gives back the answer with another header.
+
+Headers and body can be left out. The body of a request is always there as a whole, as `Bytes`.
 
 `Headers` keep their order. Small and capital letters are the same in names, and a name can be there several times:
 

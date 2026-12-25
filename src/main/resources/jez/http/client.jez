@@ -31,7 +31,7 @@ class Client(
   fn _ask(request: Request): Result[Response, HttpError] = {
     vl response = send(request)?
     if (response.status < 400) Ok(response)
-    else Err(HttpError(response.status, "${request.method} ${request.target}: ${response.status} ${_http_status_text(response.status)}", Some(response)))
+    else _failed(request, response)
   }
 
   // Sends any request. Only a request without an answer gives an error here. It follows
@@ -66,12 +66,61 @@ class Client(
     }
   }
 
-  // Sends one request, on a connection that is open already if there is one.
-  fn _exchange(address: Url, request: Request, isHome: Bool, watch: Stopwatch): Result[Response, HttpError] = {
-    mt all = request.headers
-    if (isHome) for (pair : headers if !request.headers.contains(pair[0])) all = all.add(pair[0], pair[1])
+  // Gives the parts of an answer to 'use' as they arrive, until that gives back false.
+  // The result has no body, unless it is an error. 'timeout' is for the start of the
+  // answer, and then for each part. This always takes a new connection, and follows no redirects.
+  fn receive(request: Request, use: Bytes => Bool): Result[Response, HttpError] = {
+    vl address = _readUrl(_joined(base, request.target))?
+    vl home = if (base.isEmpty) "" else _readUrl(base)?.origin
+    vl complete = Request(request.method, address.target, _completed(request.headers, address, address.origin == home), request.body)
+    vl connection = _open(address, timeout).mapErr(e => HttpError(0, e.message))?
+    vl http = HttpConnection(connection, HttpLimits(limits.headSize, limits.headerCount, 9000000000000000000L, limits.idle, timeout, timeout))
+    http.send(complete)?
+    vl response = http._readAnswerHead()?
+    if (response.status >= 400) {
+      // Only its start, if it is long.
+      vl all = MtVector(_room[Byte](0))
+      http._useBody(timeout, part => {
+        for (b : part._toArray) all.add(b)
+        all.size < 65536
+      })?
+      connection.close()
+      _failed(request, Response(response.status, response.headers, all.toVector))
+    } else {
+      http._useBody(timeout, use)?
+      connection.close()
+      Ok(response)
+    }
+  }
+
+  // Gives each server-sent event to 'use', until that gives back false or the server
+  // ends the answer. 'timeout' is also the longest silence.
+  fn events(request: Request, use: Event => Bool): Result[Unit, HttpError] = {
+    vl reader = _EventReader(use)
+    receive(if (request.headers.contains("Accept")) request else Request(request.method, request.target, request.headers.add("Accept", "text/event-stream"), request.body), part => reader._add(part))?
+    Ok(())
+  }
+
+  fn _completed(own: Headers, address: Url, isHome: Bool): Headers = {
+    mt all = own
+    if (isHome) for (pair : headers if !own.contains(pair[0])) all = all.add(pair[0], pair[1])
     if (!all.contains("Host")) all = all.add("Host", address.host)
     if (!all.contains("User-Agent")) all = all.add("User-Agent", "jez")
+    all
+  }
+
+  fn _open(address: Url, limit: Duration): Result[Connection, NetError] =
+    if (address.isSecure) Connection.openSecure(address.name, address.port, limit, trust) else Connection.open(address.name, address.port, limit)
+
+  fn _failed(request: Request, response: Response): Result[Response, HttpError] =
+    Err(HttpError(response.status, "${request.method} ${request.target}: ${response.status} ${_http_status_text(response.status)}", Some(response)))
+
+  // Sends one request, on a connection that is open already if there is one.
+  fn _exchange(address: Url, request: Request, isHome: Bool, watch: Stopwatch): Result[Response, HttpError] = {
+    mt all = _completed(request.headers, address, isHome)
+    // Only what this asks for itself is unpacked again.
+    vl unzips = !all.contains("Accept-Encoding")
+    if (unzips) all = all.add("Accept-Encoding", "gzip")
     vl complete = Request(request.method, address.target, all, request.body)
     mt result: Result[Response, HttpError]+ = None
     _takeIdle(address.origin) match {
@@ -83,15 +132,21 @@ class Client(
         if (answer.isOk || !canRepeat || answer.mapErr(e => e.status) != Err(0)) result = Some(answer)
       case None => ()
     }
-    result match {
+    vl answer: Result[Response, HttpError] = result match {
       case Some(answer) => answer
       case None =>
         vl left = timeout - watch.elapsed
         if (left <= Duration.zero) Err(_tooLate)
-        else (if (address.isSecure) Connection.openSecure(address.name, address.port, left, trust) else Connection.open(address.name, address.port, left)) match {
+        else _open(address, left) match {
           case Ok(connection) => _exchangeOn(connection.within(timeout), address, complete, watch)
           case Err(e)         => Err(HttpError(0, e.message))
         }
+    }
+    vl response = answer?
+    if (!unzips || response.body.isEmpty || response.headers.all("Content-Encoding").map(c => c.trim.toLowerCase) != Vector(Array.fill(1, "gzip"))) Ok(response)
+    else _unzipped(response.body, limits.bodySize) match {
+      case Some(body) => Ok(Response(response.status, response.headers.removed("Content-Encoding").removed("Content-Length"), body))
+      case None       => Err(HttpError(502, "the body of the answer is damaged or too large"))
     }
   }
 

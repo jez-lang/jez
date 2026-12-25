@@ -330,6 +330,9 @@ enum Operation:
   /** The JSON Schema of a type, as a text. */
   case SchemaJson(tpe: Type)
 
+  /** The schema for a description in OpenAPI, and behind it a line for each type that it refers to. */
+  case SchemaPart(tpe: Type)
+
   /** The Avro schema of a type, or of rows with some columns. */
   case SchemaAvro(tpe: Type, columns: List[(String, Type)] = Nil)
 

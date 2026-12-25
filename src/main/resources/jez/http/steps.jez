@@ -1,0 +1,146 @@
+// A part of the package 'jez.http': steps for 'server.around'. Each gets a
+// request and a function for the rest of the way, and gives back the answer.
+
+import jez.time.*
+
+// Writes a line for each request. The query isn't in it, because it can have secrets.
+fn logRequests(write: String => Unit = line => print(line)): (Request, Request => Response) => Response = (request, next) => {
+  vl watch = Stopwatch()
+  vl response = next(request)
+  vl nanoseconds = watch.elapsed.toNanos
+  write("${Instant.now()} ${if (request.remote.isEmpty) "-" else request.remote} ${request.method} ${request.path} ${response.status} ${nanoseconds / 1000000L}.${nanoseconds / 100000L % 10L} ms")
+  response
+}
+
+// Lets pages of other origins, such as "https://app.example.com", read the answers.
+// "*" stands for all, but they then can't send who the user is.
+fn cors(
+  origins: Vector[String],
+  methods: Vector[String] = "GET HEAD POST PUT PATCH DELETE".split(" "),
+  headers: Vector[String] = "Content-Type Authorization".split(" "),
+  exposed: Vector[String] = Vector(_room[String](0)),
+  credentials: Bool = false,
+  maxAge: Duration = 10.minutes
+): (Request, Request => Response) => Response = {
+  if (credentials && origins.contains("*")) _stop("'cors' with credentials needs the origins, not \"*\"")
+  for (origin : origins if origin != "*") if (!_isOrigin(origin)) _stop("'$origin' is not an origin such as https://app.example.com")
+  (request, next) => {
+    vl origin = request.headers.get("Origin").getOrElse("")
+    vl isKnown = !origin.isEmpty && (origins.contains("*") || origins.contains(origin))
+    vl isQuestion = request.method == "OPTIONS" && !origin.isEmpty && request.headers.contains("Access-Control-Request-Method")
+    mt response = if (isQuestion) Response(if (isKnown) 204 else 403) else next(request)
+    if (!origins.contains("*")) response = _varying(response, "Origin")
+    if (isKnown) {
+      response = response.withHeader("Access-Control-Allow-Origin", if (origins.contains("*")) "*" else origin)
+      if (credentials) response = response.withHeader("Access-Control-Allow-Credentials", "true")
+      if (isQuestion) response = response.withHeader("Access-Control-Allow-Methods", methods.join(", ")).withHeader("Access-Control-Allow-Headers", headers.join(", ")).withHeader("Access-Control-Max-Age", "${maxAge.toSeconds}")
+      else if (!exposed.isEmpty) response = response.withHeader("Access-Control-Expose-Headers", exposed.join(", "))
+    }
+    response
+  }
+}
+
+private fn _isOrigin(text: String): Bool = text.indexOf("://") match {
+  case Some(index) => index > 0 && index + 3 < text.size && !text.drop(index + 3).contains("/")
+  case None        => false
+}
+
+// Asks for a name and a password, which 'isRight' checks. Browsers show a window for it.
+// The rest finds the name as 'request.note("user")'.
+fn basicAuth(isRight: (String, String) => Bool, realm: String = "jez"): (Request, Request => Response) => Response = (request, next) => {
+  vl pair = _credentials(request, "basic").flatMap(text => Bytes.fromBase64(text).toOption).flatMap(b => b.toText.toOption).getOrElse("")
+  pair.indexOf(":") match {
+    case Some(index) if isRight(pair.take(index), pair.drop(index + 1)) => next(request.withNote("user", pair.take(index)))
+    case _ => HttpError(401, "this needs a name and a password").toResponse.withHeader("WWW-Authenticate", "Basic realm=\"${realm.split("\"").join("'")}\", charset=\"UTF-8\"")
+  }
+}
+
+// Asks for a token, for which 'userOf' says who it belongs to. The rest finds that as 'request.note("user")'.
+fn bearerAuth(userOf: String => String+): (Request, Request => Response) => Response = (request, next) => {
+  vl token = _credentials(request, "bearer")
+  token.flatMap(t => userOf(t)) match {
+    case Some(user) => next(request.withNote("user", user))
+    case None =>
+      HttpError(401, "this needs a valid token").toResponse.withHeader("WWW-Authenticate", if (token.isEmpty) "Bearer" else "Bearer error=\"invalid_token\"")
+  }
+}
+
+private fn _credentials(request: Request, kind: String): String+ = {
+  vl all = request.headers.all("Authorization")
+  if (all.size != 1) None
+  else {
+    vl text = all[0].trim
+    text.indexOf(" ") match {
+      case Some(index) if text.take(index).toLowerCase == kind => Some(text.drop(index + 1).trim)
+      case _                                                   => None
+    }
+  }
+}
+
+// Whether two secrets are the same. The time for this doesn't say how much of them is.
+fn sameSecret(a: String, b: String): Bool = _http_same_secret(a, b)
+
+// Rejects requests that change something if a page of someone else has made a
+// browser send them. Browsers say where a request comes from, and other programs
+// don't, so those aren't rejected. 'trusted' has origins of others that may do it.
+fn onlyOwnPages(trusted: Vector[String] = Vector(_room[String](0))): (Request, Request => Response) => Response = (request, next) => {
+  vl origin = request.headers.get("Origin").getOrElse("")
+  vl site = request.headers.get("Sec-Fetch-Site").getOrElse("")
+  vl isSafe = request.method == "GET" || request.method == "HEAD" || request.method == "OPTIONS"
+  vl isOwn =
+    if (!site.isEmpty) site == "same-origin" || site == "none"
+    else origin.isEmpty || origin.indexOf("://").map(i => origin.drop(i + 3)) == request.headers.get("Host")
+  if (isSafe || isOwn || trusted.contains(origin)) next(request) else HttpError(403, "this request comes from a page of another site").toResponse
+}
+
+// Sends texts of at least this many bytes with gzip, to those who can read it. Someone
+// who can see the size of an answer, and choose a part of it, can guess secrets in it.
+fn compress(least: Int = 1000): (Request, Request => Response) => Response = (request, next) => {
+  vl response = next(request)
+  vl kind = response.headers.get("Content-Type").getOrElse("").split(";")[0].trim.toLowerCase
+  vl isText = kind.startsWith("text/") || kind.endsWith("json") || kind.endsWith("xml") || kind.endsWith("javascript") || kind.endsWith("jsonl")
+  if (response.body.size < least || !isText || response.headers.contains("Content-Encoding") || response.headers.contains("Content-Range")) response
+  else {
+    vl varying = _varying(response, "Accept-Encoding")
+    if (!_acceptsGzip(request)) varying
+    else {
+      // The same tag would stand for two different bodies.
+      vl tagged = varying.headers.get("ETag") match {
+        case Some(tag) if !tag.startsWith("W/") => varying.withHeader("ETag", "W/$tag")
+        case _                                  => varying
+      }
+      Response(tagged.status, tagged.headers.add("Content-Encoding", "gzip"), _zipped(response.body))
+    }
+  }
+}
+
+private fn _acceptsGzip(request: Request): Bool = request.headers.all("Accept-Encoding").join(",").toLowerCase.split(",").exists { part =>
+  vl words = part.split(";").map(w => w.trim)
+  (words[0] == "gzip" || words[0] == "*") && !words.drop(1).exists(w => "q=0 q=0. q=0.0 q=0.00 q=0.000".split(" ").contains(w))
+}
+
+fn _varying(response: Response, name: String): Response =
+  if (response.headers.all("Vary").exists(v => v == "*" || v.split(",").exists(p => p.trim.toLowerCase == name.toLowerCase))) response
+  else Response(response.status, response.headers.add("Vary", name), response.body, response._stream)
+
+fn _zipped(bytes: Bytes): Bytes = {
+  vl result = _fullBytes(_http_zip(bytes._toArray))
+  _http_zip_bytes(result)
+  Vector(result)
+}
+
+// 'None' if the bytes are damaged or would become more than 'most'.
+fn _unzipped(bytes: Bytes, most: Long): Bytes+ = {
+  vl size = _http_unzip(bytes._toArray, most)
+  if (size < 0) None
+  else {
+    vl result = _fullBytes(size)
+    _http_zip_bytes(result)
+    Some(Vector(result))
+  }
+}
+
+private fn _http_same_secret(a: String, b: String): Bool = _native
+private fn _http_zip(bytes: Array[Byte]): Int = _native
+private fn _http_unzip(bytes: Array[Byte], most: Long): Int = _native
+private fn _http_zip_bytes(to: Array[Byte]): Unit = _native

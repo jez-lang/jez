@@ -1,6 +1,6 @@
 # Plan: jez.http
 
-A server and a client for HTTP, on the `Future`s and the JSON that jez has. Stages 0 to 5 are done.
+A server and a client for HTTP, on the `Future`s and the JSON that jez has. Stages 0 to 6 are done.
 
 ## Decisions
 
@@ -153,7 +153,7 @@ The programs of `NetSuite` give the same results on both systems, with 1 to 8 wo
 - **Strict:** what isn't clear is an error. In requests, that is also two equal lengths, and a host in the address that differs from `Host`.
 - **What comes after a body in chunks** is read, checked and dropped. A length, `Connection`, `Host` or `Expect` there is an error, because other servers could follow it. Comparing with Node.js showed that.
 - **Closing waits for the client** for up to 2 seconds. If a server closes while the client still sends, the client can lose the last answer. The tests found that.
-- **Bodies are always whole** when a program gets them. Reading them in parts can come with files in stage 6.
+- **Bodies are always whole** when a program gets them. Since stage 6, a client can read them in parts.
 
 Checked on 2026-12-25, only on the Mac:
 
@@ -170,7 +170,7 @@ Checked on 2026-12-25, only on the Mac:
 - **The compiler checks routes like a `Future`.** Before, it didn't look into records of library packages, so a function in one of them could have hidden changeable data.
 - **JSON needs its `Content-Type`,** or the answer is 415. This keeps pages of strangers from sending it with somebody's browser.
 - **A client keeps connections,** not more than 100 and not longer than 30 seconds. Before it uses one again, it looks whether the server has closed it.
-- **`stop` ends requests that aren't answered yet.** A clean end is part of stage 6.
+- **`stop` ends requests that aren't answered yet.** Since stage 6, it can give them time.
 
 Checked on 2026-12-25, only on the Mac:
 
@@ -203,6 +203,20 @@ Checked on 2026-12-25, only on the Mac: `ControllerSuite` has the arguments, the
 
 Checked on 2026-12-25, only on the Mac with OpenSSL 3.5: `TlsSuite` has old, foreign and wrong certificates, clients and servers in Java with TLS 1.2 and 1.3, connections that are cut off, and 5 MB in both directions at once. ThreadSanitizer found no races, and `curl` agrees. The server gave 112,000 to 121,000 requests per second with 64 connections, and accepted 2,000 new ones in a second from one thread.
 
+## What stage 6 built
+
+The page `library/http` of the docs describes all of it. Except for gzip, dates and the search in forms, it is in jez.
+
+- **A step is a function** from a request and the rest of the way to an answer. `logRequests`, `basicAuth`, `bearerAuth`, `cors`, `onlyOwnPages` and `compress` are such functions, and programs write their own.
+- **`under` compares the parts of a path** after `%` is read, as the routes do. Comparing the text would let `/%61dmin` get around the sign-in for `/admin`.
+- **Answers can go out in parts,** for events, lines of JSON and files. Bodies of requests still have to fit into memory, up to `bodySize`.
+- **Files** are read in parts of 64 KB. Hidden ones, `..` and an encoded `/` get no answer.
+- **A clean end** marks each connection. One without a request closes at once, and the others after their answer. A signal writes a byte to a socket that `run` waits for.
+- **The compiler describes each route** with a function that only runs for `openApi`. Two types with the same name get different ones in the document.
+- **Not built:** requests with bodies in parts, going on with events after a lost connection in the client, texts that explain a route in OpenAPI, and other ways to pack than gzip.
+
+Checked on 2026-12-25, only on the Mac: `WebSuite` has all of it, with damaged forms and gzip, and paths that try to leave the folder. ThreadSanitizer found no races in a clean end, and nothing leaks when the work is cancelled. With three steps, the server gave 122,000 requests per second with 64 connections, and 125,000 without any.
+
 ## Stages
 
 | Stage | Content | Done when |
@@ -213,7 +227,7 @@ Checked on 2026-12-25, only on the Mac with OpenSSL 3.5: `TlsSuite` has old, for
 | 3, done | `Server` with functions for paths, and `Client`, both without TLS | They talk to each other and to `curl` |
 | 4, done | Annotations on classes, methods and parameters, `Controller` | The example above runs |
 | 5, done | https for both | Certificates are checked, also wrong, old and foreign ones |
-| 6 | Steps around each request (logs, sign-in, CORS), files, gzip, cookies, forms, server-sent events, JSONL bodies, a clean end, OpenAPI | |
+| 6, done | Steps around each request (logs, sign-in, CORS), files, gzip, cookies, forms, server-sent events, JSONL bodies, a clean end, OpenAPI | `curl` and the client agree on all of it |
 | 7 | HTTP/2 | The same programs run with it |
 
 Later, if something needs them: WebSockets, gRPC, HOCON's includes from URLs, Avro's registry.

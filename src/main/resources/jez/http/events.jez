@@ -1,0 +1,125 @@
+// A part of the package 'jez.http': server-sent events, and JSON on each line.
+
+import jez.json.{Json, _Readable, _Written, toJsonBytes}
+import jez.net.*
+import jez.time.*
+
+// A message to a page or another client. After a lost connection, a browser asks again
+// after 'retry', and says the last 'id' in the header 'Last-Event-ID'.
+record Event(data: String, name: String = "message", id: String = "", retry: Duration+ = None)
+
+class EventSender(vl _out: Sender) {
+  fn isOpen: Bool = _out.isOpen
+  fn send(event: Event): Bool = {
+    mt text = ""
+    if (event.name != "message") text += "event: ${_oneLine(event.name)}\n"
+    if (!event.id.isEmpty) text += "id: ${_oneLine(event.id)}\n"
+    event.retry match {
+      case Some(time) => text += "retry: ${time.toMillis}\n"
+      case None       => ()
+    }
+    for (line : _linesOf(event.data)) text += "data: $line\n"
+    _out.send("$text\n")
+  }
+  fn sendJson[T: _Written](value: T, name: String = "message"): Bool = send(Event(value.toJsonBytes.toText.getOrElse(""), name))
+
+  // Sends something that clients ignore. After a long silence, this shows whether the
+  // client is still there, and keeps others in between from closing the connection.
+  fn keepAlive(): Bool = _out.send(":\n\n")
+}
+
+private fn _oneLine(text: String): String = _linesOf(text).join(" ")
+private fn _linesOf(text: String): Vector[String] = (if (text.contains("\r")) text.split("\r\n").join("\n").split("\r").join("\n") else text).split("\n")
+
+// Puts the bytes of a stream together to lines, and those to events.
+class _EventReader(vl use: Event => Bool) {
+  private mt _rest = _room[Byte](0)
+  private mt _data = ""
+  private mt _hasData = false
+  private mt _name = ""
+  private mt _id = ""
+  private mt _retry: Duration+ = None
+  private mt _afterReturn = false
+  private mt _isFirst = true
+
+  // Returns whether more is wanted. Lines end with CR, LF or both.
+  fn _add(bytes: Bytes): Bool = {
+    mt goesOn = true
+    for (b : bytes._toArray) if (goesOn) {
+      if (b == 10.toByte && _afterReturn) _afterReturn = false
+      else {
+        _afterReturn = b == 13.toByte
+        if (b == 10.toByte || b == 13.toByte) {
+          vl line = Vector(_rest).toText.getOrElse("")
+          _rest = _room[Byte](0)
+          goesOn = _line(if (_isFirst && line.startsWith("\uFEFF")) line.drop(1) else line)
+          _isFirst = false
+        } else _push(_rest, b)
+      }
+    }
+    goesOn
+  }
+
+  fn _line(line: String): Bool =
+    if (line.isEmpty) {
+      vl event = Event(_data, if (_name.isEmpty) "message" else _name, _id, _retry)
+      vl isThere = _hasData
+      _data = ""
+      _hasData = false
+      _name = ""
+      _retry = None
+      !isThere || use(event)
+    } else {
+      vl split = line.indexOf(":").getOrElse(line.size)
+      vl raw = line.drop(split + 1)
+      vl value = if (raw.startsWith(" ")) raw.drop(1) else raw
+      line.take(split) match {
+        case "data" =>
+          _data = if (_hasData) "$_data\n$value" else value
+          _hasData = true
+        case "event" => _name = value
+        case "id"    => _id = value
+        case "retry" => value.toLong match {
+          case Some(time) if time >= 0L => _retry = Some(time.milliseconds)
+          case _                        => ()
+        }
+        case _ => ()
+      }
+      true
+    }
+}
+
+// A value of JSON on each line. The error has the numbers of the first wrong lines.
+fn _readJsonLines[T: _Readable](bytes: Bytes, status: Int): Result[Vector[T], HttpError] = bytes.toText match {
+  case Err(_) => Err(HttpError(status, "the body is not a text in UTF-8"))
+  case Ok(text) =>
+    mt result = _room[T](0)
+    mt problems = _room[String](0)
+    mt number = 0
+    for (line : text.split("\n")) {
+      number += 1
+      if (!line.trim.isEmpty) Json.read[T](line) match {
+        case Ok(value) => _push(result, value)
+        case Err(e)    => if (problems.size < 20) _push(problems, "line $number: ${e.message}")
+      }
+    }
+    if (problems.size > 0) Err(HttpError(status, Vector(problems).join("\n"))) else Ok(Vector(result))
+}
+
+fn _jsonLines[T: _Written](values: Vector[T]): Bytes = {
+  mt parts = _room[Bytes](values.size)
+  mt size = 0
+  for (value : values) {
+    vl part = value.toJsonBytes
+    _push(parts, part)
+    size += part.size + 1
+  }
+  vl result = _fullBytes(size)
+  mt at = 0
+  for (part : parts) {
+    _http_copy(part._toArray, 0, part.size, result, at)
+    at += part.size + 1
+    _set(result, at - 1, 10.toByte)
+  }
+  Vector(result)
+}

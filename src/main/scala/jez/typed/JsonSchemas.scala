@@ -9,17 +9,34 @@ private[jez] object JsonSchemas:
   import JsonCode.{elementOf, entryOf, hasOnlyNames, hasOwnText, isCollection, isJson, quoted}
 
   def of(tpe: Type): String =
-    val definitions = Definitions(tpe.known)
+    val definitions = Definitions(Some(tpe.known), "#/$defs/")
     val root = definitions.schema(tpe, isRoot = true)
     val others = definitions.all
     val fields = List(""""$schema":"https://json-schema.org/draft/2020-12/schema"""") ++ Option.when(root != "{}")(root.drop(1).dropRight(1))
       ++ Option.when(others.nonEmpty)(others.map((name, schema) => s"${quoted(name)}:$schema").mkString(""""$defs":{""", ",", "}"))
     fields.mkString("{", ",", "}")
 
-  /** Records and enums inside the type get a name in `$defs`, so that they can refer to each other. */
-  private final class Definitions(root: Type):
+  /** Types that several descriptions in one document refer to. */
+  private[jez] final class Components:
+    private val prefix = "#/components/schemas/"
+    private val definitions = Definitions(None, prefix)
+    private val reference = s""""\\Q$prefix\\E(\\w+)"""".r
+
+    /** The schema, and on a line for each type behind it, its name, a space and its schema. */
+    def part(tpe: Type): String =
+      val schema = definitions.schema(tpe)
+      val all = definitions.all.toMap
+      def within(text: String, found: List[String]): List[String] =
+        reference.findAllMatchIn(text).map(_.group(1)).foldLeft(found)((found, name) => if found.contains(name) then found else within(all(name), name :: found))
+      (schema :: within(schema, Nil).reverse.map(name => s"$name ${all(name)}")).mkString("\n")
+
+  /** Records and enums inside the type get a name behind `prefix`, so that they can refer to each other. */
+  private final class Definitions(root: Option[Type], prefix: String):
     private val names = mutable.LinkedHashMap.empty[Type, String]
     private val schemas = mutable.Map.empty[String, String]
+
+    /** `api.jez` has a schema with this name. */
+    private def reserved(name: String): Boolean = root.isEmpty && name == "HttpError"
 
     def all: List[(String, String)] = names.values.toList.map(name => name -> schemas(name))
 
@@ -43,17 +60,17 @@ private[jez] object JsonSchemas:
         entryOf(data) match
           case Some((_, value)) => s"""{"type":"object"${ifAny("additionalProperties", schema(value))}}"""
           case None             => s"""{"type":"array"${ifAny("items", schema(elementOf(data)))}}"""
-      case data: Type.Data if !isRoot && data == root => """{"$ref":"#"}"""
+      case data: Type.Data if !isRoot && root.contains(data) => """{"$ref":"#"}"""
       case data: Type.Data if isRoot                  => own(data)
       case data: Type.Data =>
         val name = names.getOrElse(data, {
-          val short = data.show.map(c => if c.isLetterOrDigit then c else '_').mkString.replaceAll("_+$", "")
-          val free = (short +: LazyList.from(2).map(i => s"$short$i")).find(name => !names.values.exists(_ == name)).get
+          val short = data.show.map(c => if c < 128 && c.isLetterOrDigit then c else '_').mkString.replaceAll("_+$", "")
+          val free = (short +: LazyList.from(2).map(i => s"$short$i")).find(name => name.nonEmpty && !reserved(name) && !names.values.exists(_ == name)).get
           names(data) = free
           schemas(free) = own(data)
           free
         })
-        s"""{"$$ref":${quoted(s"#/$$defs/$name")}}"""
+        s"""{"$$ref":${quoted(s"$prefix$name")}}"""
       case other => throw IllegalArgumentException(s"$other has no form in JSON")
 
     private def ifAny(key: String, schema: String): String = if schema == "{}" then "" else s""","$key":$schema"""

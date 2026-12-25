@@ -10,12 +10,16 @@
 // this file, and has the results below 0.
 
 #include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #else
@@ -43,6 +47,7 @@ typedef struct Socket {
   SSL_CTX *context;  // instead of a file, for TLS on others
   _Atomic(Tls *) tls;  // set once at most, while the file is open
   Address here, there;
+  _Atomic int duty;  // for a server that ends, see `IS_BUSY`
   // How often it has become ready. A call that finds nothing to do waits until
   // this is another number than before, so that nothing gets lost in between.
   _Atomic uint32_t events[2];
@@ -121,6 +126,7 @@ static Socket *new_socket(int file) {
   socket->lookup = NULL;
   socket->context = NULL;
   socket->tls = NULL;
+  socket->duty = 0;
   socket->here = socket->there = (Address){0};
 #ifdef JEZ_THREADS
   pthread_mutex_lock(&socket->lock);
@@ -461,16 +467,21 @@ bool jez_net_is_full(int32_t error) {
   return found == EMFILE || found == ENFILE || found == ENOBUFS || found == ENOMEM;
 }
 
-// Reads at most this many bytes, for `jez_net_bytes`. Returns how many, 0 at the end, or an error.
-int32_t jez_net_read(int64_t id, int32_t most) {
-  Socket *socket = use_socket(id);
-  if (socket == NULL) return IS_CLOSED;
-  set_events_before(socket->events[READING]);
+static char *own_bytes(void) {
   char *bytes = own->net_bytes;
   if (bytes == NULL) {
     bytes = own->net_bytes = malloc(READ_BYTES);
     if (bytes == NULL) out_of_memory();
   }
+  return bytes;
+}
+
+// Reads at most this many bytes, for `jez_net_bytes`. Returns how many, 0 at the end, or an error.
+int32_t jez_net_read(int64_t id, int32_t most) {
+  Socket *socket = use_socket(id);
+  if (socket == NULL) return IS_CLOSED;
+  set_events_before(socket->events[READING]);
+  char *bytes = own_bytes();
   if (most > READ_BYTES) most = READ_BYTES;
   int32_t result;
   Tls *tls = socket->tls;
@@ -626,6 +637,126 @@ void jez_net_drop(int64_t id) {
   Socket *socket = (Socket *)(intptr_t)id;
   if (socket == NULL) return;
   clean_up(socket, atomic_fetch_or(&socket->uses, CLOSED | DROPPED) | CLOSED | DROPPED);
+}
+
+// The clean end of a server: connections that wait for a request are closed, and the
+// others after the answer to the one that they have.
+enum { IS_BUSY = 1, SHOULD_END = 2 };
+
+// A request has started. Returns false if it is too late for that.
+bool jez_net_begin(int64_t id) { return (atomic_fetch_or(&((Socket *)(intptr_t)id)->duty, IS_BUSY) & SHOULD_END) == 0; }
+// The answer is out. Returns whether there can be another request.
+bool jez_net_rest(int64_t id) { return (atomic_fetch_and(&((Socket *)(intptr_t)id)->duty, ~IS_BUSY) & SHOULD_END) == 0; }
+bool jez_net_should_end(int64_t id) { return (((Socket *)(intptr_t)id)->duty & SHOULD_END) != 0; }
+void jez_net_ask_end(int64_t id) {
+  if ((atomic_fetch_or(&((Socket *)(intptr_t)id)->duty, SHOULD_END) & IS_BUSY) == 0) jez_net_close(id);
+}
+
+// Signals that ask the program to end. They write a byte to each of these sockets,
+// because a handler can't do much else.
+enum { SIGNAL_SOCKETS = 16 };
+static _Atomic int signal_files[SIGNAL_SOCKETS];  // one more than the number of the file, or 0
+static _Atomic int signal_count;
+
+static void on_signal(int number) {
+  int error = errno;
+  for (int i = 0; i < SIGNAL_SOCKETS; i++)
+    if (signal_files[i] > 0) (void)!write(signal_files[i] - 1, "", 1);
+  // The second time, the program ends at once.
+  signal(number, SIG_DFL);
+  errno = error;
+}
+
+// Returns a socket that can be read as soon as the system or Ctrl-C asks for the end, or an error.
+int64_t jez_net_signals(void) {
+  int files[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, files) != 0) return system_error(errno);
+  int place = 0, none = 0;
+  while (place < SIGNAL_SOCKETS && !atomic_compare_exchange_strong(&signal_files[place], &none, files[1] + 1)) {
+    place++;
+    none = 0;
+  }
+  if (place == SIGNAL_SOCKETS || !prepare(files[0], false) || !prepare(files[1], false)) {
+    if (place < SIGNAL_SOCKETS) signal_files[place] = 0;
+    close(files[0]);
+    close(files[1]);
+    return system_error(EMFILE);
+  }
+  // `prepare` relies on `accept4` for this on Linux.
+  for (int i = 0; i < 2; i++) {
+    fcntl(files[i], F_SETFL, O_NONBLOCK);
+    fcntl(files[i], F_SETFD, FD_CLOEXEC);
+  }
+  atomic_fetch_add(&signal_count, 1);
+  struct sigaction action = {.sa_handler = on_signal, .sa_flags = SA_RESTART};
+  sigaction(SIGTERM, &action, NULL);
+  sigaction(SIGINT, &action, NULL);
+  Socket *socket = new_socket(files[0]);
+  socket->there.any.sa_family = AF_UNIX;
+  socket->here.v4.sin_port = (in_port_t)place;
+  return (int64_t)(intptr_t)socket;
+}
+
+void jez_net_signals_end(int64_t id) {
+  int place = ((Socket *)(intptr_t)id)->here.v4.sin_port;
+  if (atomic_fetch_sub(&signal_count, 1) == 1) {
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGINT, SIG_DFL);
+  }
+  int file = atomic_exchange(&signal_files[place], 0) - 1;
+  if (file >= 0) close(file);
+}
+
+// Files
+
+// Opens a file for reading. Returns a socket that only has the file, or an error, also for a folder.
+int64_t jez_net_file(const Text *name) {
+  char *path = copy_of(name);
+  errno = ENOENT;
+  // Without O_NONBLOCK, a pipe would make this wait.
+  int file = strlen(path) != (size_t)name->length ? -1 : open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  int error = errno;
+  free(path);
+  if (file < 0) return system_error(error);
+  struct stat about;
+  if (fstat(file, &about) != 0) return fail_with_file(file);
+  if (!S_ISREG(about.st_mode)) {
+    close(file);
+    return system_error(S_ISDIR(about.st_mode) ? EISDIR : ENOENT);
+  }
+  return (int64_t)(intptr_t)new_socket(file);
+}
+
+bool jez_net_is_folder(int64_t error) { return error == system_error(EISDIR); }
+
+int64_t jez_net_file_size(int64_t id) {
+  struct stat about;
+  return fstat(((Socket *)(intptr_t)id)->file, &about) == 0 ? (int64_t)about.st_size : 0;
+}
+
+int64_t jez_net_file_time(int64_t id) {
+  struct stat about;
+  if (fstat(((Socket *)(intptr_t)id)->file, &about) != 0) return 0;
+#ifdef __APPLE__
+  struct timespec time = about.st_mtimespec;
+#else
+  struct timespec time = about.st_mtim;
+#endif
+  return (int64_t)time.tv_sec * 1000000000 + time.tv_nsec;
+}
+
+// Reads for `jez_net_bytes`. Returns how many bytes, or 0 at the end or after an error.
+int32_t jez_net_file_read(int64_t id, int64_t from, int32_t most) {
+  char *bytes = own_bytes();
+  int32_t size = 0;
+  if (most > READ_BYTES) most = READ_BYTES;
+  while (size < most) {
+    ssize_t count = pread(((Socket *)(intptr_t)id)->file, bytes + size, (size_t)(most - size), from + size);
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) break;
+    size += (int32_t)count;
+  }
+  return size;
 }
 
 // Texts

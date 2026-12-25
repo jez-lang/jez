@@ -1,0 +1,118 @@
+// A part of the package 'jez.http': the description of a server in OpenAPI 3.1.
+// 'Routes.scala' makes the calls that describe one route.
+
+import jez.json.toJson
+
+// What the document says about all of the server. The route with it answers with the document.
+record _ApiInfo(title: String, version: String)
+
+// What a function takes and gives back. The texts are JSON.
+class _Operation(vl name: String, vl group: String) {
+  mt pathParams: Map[String, String] = Map(_newTable[String, String](0))
+  mt params: Vector[String] = Vector(_room[String](0))
+  mt body: String = ""
+  mt answers: Vector[String] = Vector(_room[String](0))
+  mt isOpen = false
+  // The types that the others refer to: a name, a space and the schema.
+  mt types: Vector[String] = Vector(_room[String](0))
+
+  // The compiler puts the schema first, and each type on a line behind it.
+  fn _schemaIn(text: String): String = {
+    vl lines = text.split("\n")
+    types = types + lines.drop(1)
+    lines[0]
+  }
+}
+
+fn _typeSchema[T](): String = _schemaPart[T]()
+fn _operation(name: String, group: String): _Operation = _Operation(name, group)
+
+fn _describeInput(operation: _Operation, kind: String, name: String, isNeeded: Bool, schema: String): Unit = {
+  vl own = operation._schemaIn(schema)
+  if (kind == "path") operation.pathParams = operation.pathParams.updated(name, own)
+  else operation.params = operation.params.append(_paramText(kind, name, isNeeded, own))
+}
+
+fn _describeBody(operation: _Operation, kind: String, isNeeded: Bool, schema: String): Unit =
+  operation.body = "{${if (isNeeded) "\"required\":true," else ""}\"content\":{${kind.toJson()}:${_schemaField(operation, schema)}}}"
+
+// Without 'kind', the answer has no body.
+fn _describeAnswer(operation: _Operation, status: Int, kind: String, schema: String): Unit = {
+  vl content = if (kind.isEmpty) "" else ",\"content\":{${kind.toJson()}:${_schemaField(operation, schema)}}"
+  operation.answers = operation.answers.append("\"$status\":{\"description\":${_http_status_text(status).toJson()}$content}")
+}
+
+fn _describeMissing(operation: _Operation): Unit = operation.answers = operation.answers.append("\"404\":${_errorText("Not Found")}")
+
+// The function makes its own answers, so nothing else is known about them.
+fn _describeOpen(operation: _Operation): Unit = operation.isOpen = true
+
+private fn _schemaField(operation: _Operation, schema: String): String = if (schema.isEmpty) "{}" else "{\"schema\":${operation._schemaIn(schema)}}"
+
+private fn _paramText(kind: String, name: String, isNeeded: Bool, schema: String): String =
+  "{\"name\":${name.toJson()},\"in\":\"$kind\"${if (isNeeded) ",\"required\":true" else ""},\"schema\":$schema}"
+
+private fn _errorText(description: String): String =
+  "{\"description\":\"$description\",\"content\":{\"application/problem+json\":{\"schema\":{\"\$ref\":\"#/components/schemas/HttpError\"}}}}"
+
+fn _apiOf(info: _ApiInfo, all: Vector[_Route]): Response = {
+  vl byName = MtMap(_newTable[String, _Route](0))
+  for (route : all) byName["${route.path} ${route.method}"] = route
+  vl routes = byName.keys.toVector.sorted.map(name => byName[name])
+  mt paths = _room[String](0)
+  mt types = MtMap(_newTable[String, String](0))
+  mt names = MtSet(_newTable[String, Unit](0))
+  mt last = ""
+  mt methods = Vector(_room[String](0))
+  for (route : routes) route.describe match {
+    case None => ()
+    case Some(describe) =>
+      vl path = "/${route.parts.map(p => if (p.endsWith("*}")) "${p.take(p.size - 2)}}" else p).join("/")}"
+      if (path != last && !methods.isEmpty) {
+        _push(paths, "${last.toJson()}:{${methods.join(",")}}")
+        methods = Vector(_room[String](0))
+      }
+      last = path
+      // Others have no place in OpenAPI.
+      if ("GET PUT POST DELETE OPTIONS HEAD PATCH TRACE".split(" ").contains(route.method)) {
+        vl operation = describe()
+        methods = methods.append("\"${route.method.toLowerCase}\":${_operationText(operation, route, names)}")
+        for (line : operation.types) {
+          vl end = line.indexOf(" ").getOrElse(0)
+          types[line.take(end)] = line.drop(end + 1)
+        }
+      }
+  }
+  if (!methods.isEmpty) _push(paths, "${last.toJson()}:{${methods.join(",")}}")
+  types["HttpError"] = "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"detail\":{\"type\":\"string\"}},\"required\":[\"title\",\"status\",\"detail\"]}"
+  vl schemas = types.keys.toVector.sorted.map(name => "${name.toJson()}:${types[name]}").join(",")
+  vl text = "{\"openapi\":\"3.1.0\",\"info\":{\"title\":${info.title.toJson()},\"version\":${info.version.toJson()}},\"paths\":{${Vector(paths).join(",")}},\"components\":{\"schemas\":{$schemas}}}"
+  Response(200, Headers._create("Content-Type" -> "application/json"), text.toBytes)
+}
+
+private fn _operationText(operation: _Operation, route: _Route, names: MtSet[String]): String = {
+  mt parts = _room[String](0)
+  if (!operation.group.isEmpty) _push(parts, "\"tags\":[${operation.group.toJson()}]")
+  if (!operation.name.isEmpty) {
+    // Each name can only be there once.
+    vl full = if (operation.group.isEmpty) operation.name else "${operation.group}_${operation.name}"
+    mt name = if (names.contains(operation.name)) full else operation.name
+    mt number = 2
+    while (names.contains(name)) {
+      name = "$full$number"
+      number += 1
+    }
+    names.add(name)
+    _push(parts, "\"operationId\":${name.toJson()}")
+  }
+  vl inPath = for (part : route.parts if part.startsWith("{")) yield {
+    vl name = part.drop(1).take(part.size - (if (part.endsWith("*}")) 3 else 2))
+    _paramText("path", name, true, operation.pathParams.get(name).getOrElse("{\"type\":\"string\"}"))
+  }
+  vl params = inPath + operation.params
+  if (!params.isEmpty) _push(parts, "\"parameters\":[${params.join(",")}]")
+  if (!operation.body.isEmpty) _push(parts, "\"requestBody\":${operation.body}")
+  vl other = if (operation.isOpen) "{\"description\":\"Any answer\"}" else _errorText("An error")
+  _push(parts, "\"responses\":{${operation.answers.append("\"default\":$other").join(",")}}")
+  "{${Vector(parts).join(",")}}"
+}

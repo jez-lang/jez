@@ -17,12 +17,18 @@ private final class Routes(errors: Errors):
   import JsonCode.{ifPresent, inOrder, isOption, some}
   import Routes.*
 
-  /** The function from a `Request` to a `Response` for a route. `method` and `path` are empty if they aren't written there. */
-  def answerer(handler: Handler, method: Option[String], path: Option[String], span: Span): Option[Expr] =
+  /** The function from a `Request` to a `Response` for a route, and before it the one that describes it. `method` and `path` are empty if they aren't written there. */
+  def answerer(handler: Handler, method: Option[String], path: Option[String], span: Span): Option[(Expr, Expr)] =
     val names = path.map(namesIn)
     val problems = path.flatMap(problemIn).toList ++ problemsOf(handler, method, names)
     for problem <- problems do errors.report(problem, span)
-    Option.when(problems.isEmpty)(made(handler, names.getOrElse(Nil)))
+    Option.when(problems.isEmpty)(work(handler, names.getOrElse(Nil), ""))
+
+  private def work(handler: Handler, names: List[String], group: String): (Expr, Expr) = (described(handler, names, group), made(handler, names))
+
+  def added(server: Expr, method: Expr, under: Expr, path: Expr, work: (Expr, Expr), span: Span): Expr =
+    val add = serverType.methods("_addRoute")
+    Expr.Call(add, Nil, Some(server), add.parameters.zip(List(method, under, path, work._1, work._2)).map(Argument(_, _)), isExact = false)(span)
 
   /** `server.add(Users(), under = "/api")` */
   def add(server: Expr, controller: Expr, under: Expr, span: Span): Expr = controller.tpe.known match
@@ -32,13 +38,11 @@ private final class Routes(errors: Errors):
       // Mistakes are reported where the class is.
       if found.isEmpty || found.exists((method, route) => problemsOf(handlerOf(data, method, controller), Some(route.method), Some(namesIn(pathOf(data.definition, route)))).nonEmpty) then Expr.Invalid
       else
-        val add = serverType.methods("_addRoute")
         def variable(name: String, value: Expr) = Variable(name, value.tpe, mutable = false)
         val (onto, behind, object_) = (variable("server", server), variable("under", under), variable(data.definition.name, controller))
         val calls = found.map { (method, route) =>
           val path = pathOf(data.definition, route)
-          val answer = made(handlerOf(data, method, Expr.Read(object_)), namesIn(path))
-          Expr.Call(add, Nil, Some(Expr.Read(onto)), add.parameters.zip(List(Expr.Text(route.method), Expr.Read(behind), Expr.Text(path), answer)).map(Argument(_, _)), isExact = false)(span)
+          added(Expr.Read(onto), Expr.Text(route.method), Expr.Read(behind), Expr.Text(path), work(handlerOf(data, method, Expr.Read(object_)), namesIn(path), data.definition.name), span)
         }
         Expr.Block(List(Statement.Define(onto, server), Statement.Define(object_, controller), Statement.Define(behind, under)), inOrder(calls))
     case data: Type.Data if data.definition.isTrait && isController(data) =>
@@ -173,6 +177,42 @@ private final class Routes(errors: Errors):
         Expr.Block(start :: reads, Expr.If(call("_isWrong", Expr.Read(input)), wrong, complete(inputs, Nil)))
     Expr.Lambda(List(asked), body)
 
+  // The description
+
+  /** A function that makes an `_Operation` with what is known about a route. */
+  private def described(handler: Handler, names: List[String], group: String): Expr =
+    val operation = Variable("operation", Type.Data(typeOf("_Operation"), Nil), mutable = false)
+    def describe(name: String, args: Expr*) = call(name, Expr.Read(operation) +: args*)
+    def schema(tpe: Type) = callOf("_typeSchema", List(tpe))
+    val none = Expr.Text("")
+    val inputs = handler.params.zip(handler.inputs).flatMap { (param, tpe) =>
+      val isNeeded = Expr.Bool(!param.hasDefault && !isOption(tpe))
+      def input(kind: String, name: String) = Some(describe("_describeInput", Expr.Text(kind), Expr.Text(name), isNeeded, schema(inner(tpe))))
+      sourceOf(param, tpe, names) match
+        case Source.Request      => None
+        case Source.Path(name)   => input("path", name)
+        case Source.Query(name)  => input("query", name)
+        case Source.Header(name) => input("header", name)
+        case Source.Cookie(name) => input("cookie", name)
+        case Source.Body         => Some(describe("_describeBody", Expr.Text("application/json"), isNeeded, schema(inner(tpe))))
+        case Source.Bytes        => Some(describe("_describeBody", Expr.Text("application/octet-stream"), isNeeded, none))
+    }
+    def answers(tpe: Type): List[Expr] =
+      def one(status: Int, kind: String, schema: Expr) = List(describe("_describeAnswer", Expr.WholeNumber(status, Type.Int), Expr.Text(kind), schema))
+      tpe.known match
+        case Type.Unit                                          => one(204, "", none)
+        case Type.String                                        => one(200, "text/plain", none)
+        case tpe if tpe == Type.bytes                           => one(200, "application/octet-stream", none)
+        case Type.Unknown                                       => List(describe("_describeOpen"))
+        case tpe if isOwn(tpe, "Response")                      => List(describe("_describeOpen"))
+        case tpe if isOwn(tpe, "HttpError")                     => Nil
+        case Type.Data(DataType.Option, List(inner))            => answers(inner) :+ describe("_describeMissing")
+        case Type.Data(DataType.Result, List(value, error))     => answers(value) ++ Option.when(isOwn(error, "Response"))(describe("_describeOpen"))
+        case Type.Data(_, List(value)) if isOwn(tpe, "Created") => one(201, "application/json", schema(value))
+        case other                                              => one(200, "application/json", schema(other))
+    val start = Statement.Define(operation, call("_operation", Expr.Text(handler.name), Expr.Text(group)))
+    Expr.Lambda(Nil, Expr.Block(List(start, Statement.Run(inOrder(inputs ++ answers(handler.result)))), Expr.Read(operation)))
+
   // Answers
 
   private def answer(value: Expr): Expr = value.tpe.known match
@@ -207,7 +247,7 @@ object Routes:
   private val nowhere = Span(0, 0)
 
   /** A function that answers requests. `inputs` are the types of its parameters. */
-  private[typed] final case class Handler(params: List[Parameter], inputs: List[Type], result: Type, default: Parameter => Option[Expr], call: List[Expr] => Expr)
+  private[typed] final case class Handler(params: List[Parameter], inputs: List[Type], result: Type, default: Parameter => Option[Expr], call: List[Expr] => Expr, name: String = "")
 
   private[typed] object Handler:
     /** For a method, `receiver` is a variable. */
@@ -222,7 +262,8 @@ object Routes:
         function.parameters.map(_.variable.tpe.replace(types)),
         function.result.replace(types),
         parameter => Option.when(parameter.hasDefault)(Expr.DefaultArgument(parameter, function, typeArgs)),
-        args => Expr.Call(function, typeArgs, receiver, function.parameters.zip(args).map(Argument(_, _)), isExact)(span)
+        args => Expr.Call(function, typeArgs, receiver, function.parameters.zip(args).map(Argument(_, _)), isExact)(span),
+        function.name
       )
 
   private def typeOf(name: String): DataType = Library.standard.requirement(path, name)

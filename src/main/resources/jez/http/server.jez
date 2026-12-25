@@ -18,9 +18,12 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
   fn delete(path: String, answer: Request => Response): Unit = route("DELETE", path, answer)
 
   // The order of routes doesn't matter. A written part goes before '{id}', and that before '{rest*}'.
-  fn route(method: String, path: String, answer: Request => Response): Unit = {
+  fn route(method: String, path: String, answer: Request => Response): Unit = _include(_Route(method, path, _partsOf(path), answer))
+
+  fn _include(added: _Route): Unit = {
+    vl method = added.method
+    vl path = added.path
     if (!_http_is_token(method)) _stop("'$method' is not a method of HTTP")
-    vl added = _Route(method, path, _partsOf(path), answer)
     vl problem = _state.use { s =>
       if (s.isRunning) "the server already runs, so '$path' comes too late"
       else {
@@ -38,10 +41,37 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
 
   // Adds all routes of a controller, with paths that start with 'under'. The compiler replaces this.
   fn add(controller: Controller, under: String = ""): Unit = _fail("'add' needs the class of the controller")
-  fn _addRoute(method: String, under: String, path: String, answer: Request => Response): Unit = {
+  // What the compiler calls for all routes. 'describe' is for 'openApi'.
+  fn _addRoute(method: String, under: String, path: String, describe: () => _Operation, answer: Request => Response): Unit = {
     vl start = if (under.endsWith("/")) under.take(under.size - 1) else under
     vl all = start + path
-    route(method, if (all.isEmpty) "/" else all, answer)
+    vl whole = if (all.isEmpty) "/" else all
+    _include(_Route(method, whole, _partsOf(whole), answer, Some(describe)))
+  }
+
+  // Answers with a description of all routes of the program, in OpenAPI 3.1. Other
+  // programs make documentation and clients of it.
+  fn openApi(title: String, version: String = "1.0.0", path: String = "/openapi.json"): Unit =
+    _include(_Route("GET", path, _partsOf(path), r => Response(500), None, Some(_ApiInfo(title, version))))
+
+  // Answers with the files in a folder, and with 'index.html' for a folder in it.
+  // Browsers ask each time whether a file has changed, unless 'maxAge' allows them not to.
+  fn files(path: String, folder: String, maxAge: Duration = Duration.zero): Unit = {
+    vl start = if (path.endsWith("/")) path.take(path.size - 1) else path
+    if (!start.isEmpty) route("GET", start, r => Response(308, Headers._create("Location" -> "$start/")))
+    route("GET", "$start/{path*}", r => _fileIn(folder, r, maxAge))
+  }
+
+  // Puts a step around all requests, or those whose path starts with 'under'. It gets
+  // the request and a function for the rest of the way. The first step is around all others.
+  fn around(step: (Request, Request => Response) => Response, under: String = ""): Unit = {
+    vl parts = if (under.isEmpty || under == "/") Vector(_room[String](0)) else _partsOf(if (under.endsWith("/")) under.take(under.size - 1) else under)
+    if (parts.exists(p => p.startsWith("{"))) _stop("'under' can't have names such as in '$under'")
+    vl isLate = _state.use { s =>
+      if (!s.isRunning) s.steps = s.steps.append(_Step(parts, step))
+      s.isRunning
+    }
+    if (isLate) _stop("the server already runs, so this step comes too late")
   }
 
   // Takes the port, and gives back the address. 'run' does this too if it hasn't happened yet.
@@ -53,19 +83,45 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
       Ok(listener.address)
   }
 
-  // Answers requests until something calls 'stop'.
-  fn run(): Result[Unit, NetError] = {
+  // Answers requests until something calls 'stop'. With 'grace', Ctrl-C and the
+  // system's wish to end the program (SIGTERM) are like 'stop(grace)', and so 'run'
+  // gives back 'Ok' then. The second Ctrl-C ends the program at once.
+  fn run(grace: Duration+ = None): Result[Unit, NetError] = grace match {
+    case None => _run()
+    case Some(time) =>
+      open()?
+      vl signals = _signals()?
+      vl state = _state
+      vl watching = Future._create({ if (signals._wait()) _stopServer(state, time) })
+      vl result = _run()
+      watching.cancel()
+      signals._end()
+      result
+  }
+
+  fn _run(): Result[Unit, NetError] = {
     open()?
-    vl root = _state.use { s =>
+    vl site = _state.use { s =>
       s.isRunning = true
-      s.root
+      s.open = MtSet(_newTable[Long, Unit](0))
+      _Site(s.root, s.steps)
     }
     vl state = _state
     vl most = connections
     vl allowed = limits
     vl listener = _state.use { s => s.listener }
     if (!_state.use { s => s.isStopped }) listener match {
-      case Some(l) => l.serve(connection => _answerAll(connection, root, state, most, allowed))
+      case Some(l) =>
+        // Something has to refer to the 'Future's, or they would be cancelled. The
+        // number of a socket is only used again when the work for it has ended.
+        vl running = _newTable[Long, Future[Unit]](0)
+        mt isOpen = true
+        while (isOpen) l.accept() match {
+          case Err(_) => isOpen = false
+          case Ok(connection) => running._put(connection._socket._id, Future._create({ _answerAll(connection, site, state, most, allowed) }))
+        }
+        _finishAll(state)
+        // Now the rest is cancelled, because 'running' ends here.
       case None    => ()
     }
     Ok(())
@@ -83,31 +139,68 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
     if (!problem.isEmpty) _stop(problem)
   }
 
-  // Ends 'run', and all connections with it.
-  fn stop(): Unit = _state.use { s =>
-    s.isStopped = true
-    s.listener
-  } match {
-    case Some(listener) => listener.close()
-    case None           => ()
-  }
+  // Ends 'run', and all connections with it. Requests that have started get their answer
+  // if that takes no longer than 'grace'. This gives back at once, and 'run' when all is over.
+  fn stop(grace: Duration = Duration.zero): Unit = _stopServer(_state, grace)
 
   // What the server answers to a request, without a connection. This is useful for tests.
-  fn answer(request: Request): Response = _state.use { s => s.root }._answer(request)
+  fn answer(request: Request): Response = _state.use { s => _Site(s.root, s.steps) }._answer(request)
 }
 
 class _ServerState(mt certificate: Certificate+) {
   mt root: _Node = _Node(Map(_newTable[String, _Node](0)), None, None, Vector(_room[_Route](0)))
+  mt steps: Vector[_Step] = Vector(_room[_Step](0))
   mt listener: Listener+ = None
   mt isRunning = false
   mt isStopped = false
-  mt count = 0
+  mt grace: Duration = Duration.zero
+  // The numbers of the sockets of all connections. The connections themselves belong
+  // only to their work, so that they close when that is cancelled.
+  mt open: MtSet[Long] = MtSet(_newTable[Long, Unit](0))
 }
 
-private fn _answerAll(connection: Connection, root: _Node, state: Shared[_ServerState], most: Int, limits: HttpLimits): Unit = {
+private fn _stopServer(state: Shared[_ServerState], grace: Duration): Unit = state.use { s =>
+  if (!s.isStopped) s.grace = grace
+  s.isStopped = true
+  s.listener
+} match {
+  case Some(listener) => listener.close()
+  case None           => ()
+}
+
+// Waits for the requests that have started, for as long as 'stop' has said.
+private fn _finishAll(state: Shared[_ServerState]): Unit = {
+  vl grace = state.use { s => s.grace }
+  if (grace > Duration.zero) {
+    vl watch = Stopwatch()
+    state.use { s => for (id : s.open) _askEnd(id) }
+    while (watch.elapsed < grace && state.use { s => !s.open.isEmpty }) sleep(5.milliseconds)
+  }
+}
+
+// Steps and routes, as they are while the server runs.
+record _Step(under: Vector[String], run: (Request, Request => Response) => Response) {
+  // Compares the parts as the routes do, so that '/%61dmin' is '/admin' here too. A wrong path gets every step.
+  fn _isFor(request: Request): Bool = under.isEmpty || (_readParts(request.path) match {
+    case Some(parts) => parts.take(under.size) == under
+    case None        => true
+  })
+}
+record _Site(root: _Node, steps: Vector[_Step]) {
+  fn _answer(request: Request): Response = if (steps.isEmpty) root._answer(request) else _after(0, request)
+
+  fn _after(at: Int, request: Request): Response =
+    if (at == steps.size) root._answer(request)
+    else {
+      vl step = steps[at]
+      if (step._isFor(request)) step.run(request, r => _after(at + 1, r)) else _after(at + 1, request)
+    }
+}
+
+private fn _answerAll(connection: Connection, site: _Site, state: Shared[_ServerState], most: Int, limits: HttpLimits): Unit = {
   vl (count, certificate) = state.use { s =>
-    s.count += 1
-    (s.count, s.certificate)
+    s.open.add(connection._socket._id)
+    (s.open.size, s.certificate)
   }
   vl isReady = count <= most && (certificate match {
     case Some(c) => connection.within(limits.headTime).secureAs(c).isOk
@@ -118,12 +211,13 @@ private fn _answerAll(connection: Connection, root: _Node, state: Shared[_Server
     connection.close()
   } else {
     vl http = HttpConnection(connection, limits)
+    http._remote = connection.remote.host
     mt goesOn = true
     while (goesOn) http.readRequest() match {
       case Ok(Some(request)) =>
         // A request that comes after 'stop' gets no answer, also if it was there without waiting.
         Future.check()
-        goesOn = http.write(root._answer(request)).isOk && http.isOpen
+        goesOn = http.write(site._answer(request)).isOk && http.isOpen && connection._rest()
       case Ok(None)          => goesOn = false
       case Err(e) =>
         http.reject(e)
@@ -131,11 +225,12 @@ private fn _answerAll(connection: Connection, root: _Node, state: Shared[_Server
     }
     http.close()
   }
-  state.use { s => s.count -= 1 }
+  state.use { s => s.open.remove(connection._socket._id) }
+  ()
 }
 
 // 'parts' are those of the path. '{' starts one with a name.
-record _Route(method: String, path: String, parts: Vector[String], answer: Request => Response)
+record _Route(method: String, path: String, parts: Vector[String], answer: Request => Response, describe: (() => _Operation)+ = None, api: _ApiInfo+ = None)
 
 // All routes whose paths start in the same way: those that go on with a written
 // part, with '{id}' or with '{rest*}', and those that end here.
@@ -180,6 +275,11 @@ record _Node(written: Map[String, _Node], named: _Node+, rest: _Node+, routes: V
       found
     }
 
+  fn _all: Vector[_Route] = {
+    vl none = Vector(_room[_Route](0))
+    routes + written.values.toVector.flatMap(n => n._all) + named.map(n => n._all).getOrElse(none) + rest.map(n => n._all).getOrElse(none)
+  }
+
   // The methods that this path has.
   fn _methods(parts: Vector[String], at: Int): Vector[String] =
     if (at == parts.size) routes.map(r => r.method)
@@ -199,7 +299,10 @@ record _Node(written: Map[String, _Node], named: _Node+, rest: _Node+, routes: V
         mt found = _find(request.method, parts, 0)
         if (found.isEmpty && request.method == "HEAD") found = _find("GET", parts, 0)
         found match {
-          case Some(route) => _call(route, request, parts)
+          case Some(route) => route.api match {
+            case Some(info) => _apiOf(info, _all)
+            case None       => _call(route, request, parts)
+          }
           case None =>
             vl methods = _methods(parts, 0)
             if (methods.isEmpty) HttpError(404, "there is nothing at this address").toResponse
@@ -232,7 +335,7 @@ private fn _call(route: _Route, request: Request, parts: Vector[String]): Respon
   }
   if (isWrong) HttpError(400, "the path is wrong").toResponse
   else if (params.isEmpty) route.answer(request)
-  else route.answer(Request(request.method, request.target, request.headers, request.body, params.toMap))
+  else route.answer(Request(request.method, request.target, request.headers, request.body, params.toMap, request.notes, request.remote))
 }
 
 // The parts between '/'. '.' and '..' could lead out of a folder, so they are wrong.

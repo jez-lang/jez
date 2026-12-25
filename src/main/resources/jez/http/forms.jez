@@ -1,0 +1,167 @@
+// A part of the package 'jez.http': cookies and forms.
+
+import jez.time.*
+
+// A cookie that a server sends. Without 'maxAge', the browser forgets it at its end.
+// It only comes back over https (or from this computer), scripts can't see it, and
+// it isn't sent with forms from pages of others, unless the program says otherwise.
+record Cookie(
+  name: String,
+  value: String,
+  maxAge: Duration+ = None,
+  path: String = "/",
+  domain: String+ = None,
+  isSecure: Bool = true,
+  isHidden: Bool = true,
+  sameSite: String = "Lax"
+)
+
+fn _cookieText(cookie: Cookie): String = {
+  if (!_http_is_token(cookie.name)) _stop("a cookie can't have the name '${cookie.name}'")
+  if (!_http_is_cookie(cookie.value)) _stop("the value of the cookie '${cookie.name}' has a character that isn't allowed. 'Url.encode' makes any text safe")
+  if (cookie.path.contains(";") || cookie.domain.getOrElse("").contains(";")) _stop("the path and the domain of a cookie can't have ';'")
+  if (cookie.sameSite != "Lax" && cookie.sameSite != "Strict" && cookie.sameSite != "None") _stop("'sameSite' is \"Strict\", \"Lax\" or \"None\", not \"${cookie.sameSite}\"")
+  mt result = "${cookie.name}=${cookie.value}; Path=${cookie.path}"
+  cookie.domain match {
+    case Some(domain) => result += "; Domain=$domain"
+    case None         => ()
+  }
+  cookie.maxAge match {
+    case Some(time) => result += "; Max-Age=${time.toSeconds}"
+    case None       => ()
+  }
+  if (cookie.isSecure) result += "; Secure"
+  if (cookie.isHidden) result += "; HttpOnly"
+  "$result; SameSite=${cookie.sameSite}"
+}
+
+// A field of a form, or a file in it. 'fileName' is what the client says, so it can be anything.
+record FormPart(name: String, body: Bytes, fileName: String+ = None, kind: String = "text/plain") {
+  fn text: Result[String, Error] = body.toText
+}
+
+fn _isKind(request: Request, kind: String): Bool = request.headers.get("Content-Type").getOrElse("").split(";")[0].trim.toLowerCase == kind
+
+fn _formOf(request: Request): Result[Vector[(String, String)], HttpError] =
+  if (_isKind(request, "multipart/form-data")) {
+    vl parts = _formPartsOf(request)?
+    mt result = _room[(String, String)](parts.size)
+    for (part : parts if part.fileName.isEmpty) part.text match {
+      case Ok(text) => _push(result, (part.name, text))
+      case Err(_)   => _quit[Unit](HttpError(400, "${part.name}: this is not a text in UTF-8"))?
+    }
+    Ok(Vector(result))
+  }
+  else if (!_isKind(request, "application/x-www-form-urlencoded")) Err(HttpError(415, "the body needs to be a form"))
+  else request.body.toText match {
+    case Err(_)   => Err(HttpError(400, "the form is not a text in UTF-8"))
+    case Ok(text) => Ok(Request("GET", "/?$text").queries)
+  }
+
+fn _formPartsOf(request: Request): Result[Vector[FormPart], HttpError] = {
+  if (!_isKind(request, "multipart/form-data")) _quit[Unit](HttpError(415, "the body needs to be multipart/form-data"))?
+  vl wrong = HttpError(400, "the parts of the form are damaged")
+  vl boundary = _parameterOf(request.headers.get("Content-Type").getOrElse(""), "boundary").getOrElse("")
+  if (boundary.isEmpty || boundary.size > 70) _quit[Unit](wrong)?
+  vl bytes = request.body._toArray
+  vl size = bytes.size
+  vl line = "\r\n--$boundary"
+  mt result = _room[FormPart](0)
+  // The first one is at the start, without the end of a line.
+  mt at = if (_http_find(bytes, 0, "--$boundary") == 0) boundary.toBytes.size + 2 else {
+    vl first = _http_find(bytes, 0, line)
+    if (first < 0) size + 1 else first + line.toBytes.size
+  }
+  mt isOver = false
+  while (!isOver) {
+    if (at + 2 > size) _quit[Unit](wrong)?
+    if (_get(bytes, at) == 45.toByte && _get(bytes, at + 1) == 45.toByte) isOver = true
+    else {
+      vl start = _http_find(bytes, at, "\r\n")
+      vl headEnd = _http_find(bytes, at, "\r\n\r\n")
+      if (start < 0 || headEnd < 0 || headEnd - at > 8192 || result.size >= 1000) _quit[Unit](wrong)?
+      vl end = _http_find(bytes, headEnd + 2, line)
+      if (end < 0) _quit[Unit](wrong)?
+      vl head = _part(bytes, start, headEnd).toText match {
+        case Ok(text) => text
+        case Err(_)   => _quit[String](wrong)?
+      }
+      mt disposition = ""
+      mt kind = "text/plain"
+      for (header : head.split("\r\n")) header.indexOf(":") match {
+        case Some(index) =>
+          vl name = header.take(index).toLowerCase
+          if (name == "content-disposition") disposition = header.drop(index + 1).trim
+          if (name == "content-type") kind = header.drop(index + 1).trim
+        case None => ()
+      }
+      _parameterOf(disposition, "name") match {
+        case Some(name) if disposition.toLowerCase.startsWith("form-data") =>
+          // With an empty body, both ends of lines are the same.
+          _push(result, FormPart(name, _part(bytes, if (headEnd + 4 > end) end else headEnd + 4, end), _parameterOf(disposition, "filename"), kind))
+        case _ => _quit[Unit](wrong)?
+      }
+      at = end + line.toBytes.size
+    }
+  }
+  Ok(Vector(result))
+}
+
+private fn _part(bytes: Array[Byte], start: Int, end: Int): Bytes = {
+  vl result = _fullBytes(end - start)
+  _http_copy(bytes, start, end, result, 0)
+  Vector(result)
+}
+
+// 'form-data; name="a"; filename="b;c"' has the parameters 'name' and 'filename'.
+fn _parameterOf(text: String, name: String): String+ = {
+  mt result: String+ = None
+  mt rest = text.indexOf(";") match {
+    case Some(index) => text.drop(index + 1)
+    case None        => ""
+  }
+  while (!rest.isEmpty && result.isEmpty) {
+    vl split = rest.indexOf("=").getOrElse(rest.size)
+    vl found = rest.take(split).trim.toLowerCase
+    vl value = rest.drop(split + 1)
+    if (value.startsWith("\"")) {
+      vl inside = value.drop(1)
+      vl end = inside.indexOf("\"").getOrElse(inside.size)
+      // Browsers write quotes and ends of lines like this.
+      if (found == name) result = Some(inside.take(end).split("%22").join("\"").split("%0D").join("\r").split("%0A").join("\n"))
+      vl behind = inside.drop(end + 1)
+      rest = behind.drop(behind.indexOf(";").getOrElse(behind.size) + 1)
+    } else {
+      vl end = value.indexOf(";").getOrElse(value.size)
+      if (found == name) result = Some(value.take(end).trim)
+      rest = value.drop(end + 1)
+    }
+  }
+  result
+}
+
+fn _partsRequest(path: String, parts: Vector[FormPart]): Request = {
+  vl boundary = "jez-${_http_random()}"
+  fn quoted(text: String): String = "\"${text.split("\"").join("%22").split("\r").join("%0D").split("\n").join("%0A")}\""
+  mt all = _room[Bytes](0)
+  for (part : parts) {
+    vl file = part.fileName.map(n => "; filename=${quoted(n)}").getOrElse("")
+    _push(all, "--$boundary\r\nContent-Disposition: form-data; name=${quoted(part.name)}$file\r\n${if (part.fileName.isEmpty) "" else "Content-Type: ${_http_value(part.kind)}\r\n"}\r\n".toBytes)
+    _push(all, part.body)
+    _push(all, "\r\n".toBytes)
+  }
+  _push(all, "--$boundary--\r\n".toBytes)
+  mt size = 0
+  for (bytes : all) size += bytes.size
+  vl result = _fullBytes(size)
+  mt at = 0
+  for (bytes : all) {
+    _http_copy(bytes._toArray, 0, bytes.size, result, at)
+    at += bytes.size
+  }
+  Request("POST", path, Headers._create("Content-Type" -> "multipart/form-data; boundary=$boundary"), Vector(result))
+}
+
+private fn _http_find(bytes: Array[Byte], from: Int, text: String): Int = _native
+private fn _http_is_cookie(text: String): Bool = _native
+private fn _http_random(): String = _native

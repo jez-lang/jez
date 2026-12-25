@@ -1107,7 +1107,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaAvro") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1252,9 +1252,8 @@ private final class Bodies(
       val (setup, handler) = routeHandler(given_("answer").value, scope)
       Some(
         if (receiver :: texts).exists(isUnknown) then Expr.Invalid
-        else handler.flatMap(routes.answerer(_, method, written("path"), given_("answer").span)).fold(Expr.Invalid) { answer =>
-          val args = function.parameters.zip(texts :+ answer).map(Argument(_, _))
-          val made = Expr.Call(function, Nil, Some(receiver), args, isExact = false)(call.span)
+        else handler.flatMap(routes.answerer(_, method, written("path"), given_("answer").span)).fold(Expr.Invalid) { work =>
+          val made = routes.added(receiver, if texts.length == 2 then texts.head else Expr.Text(function.name.toUpperCase), Expr.Text(""), texts.last, work, call.span)
           if setup.isEmpty then made else Expr.Block(setup, made)
         }
       )
@@ -1474,6 +1473,7 @@ private final class Bodies(
       case "_makeJson"    => Some(made(Operation.MakeJson(typeArgs.get.head), types("Json").self, value(0)))
       case "_takeJson"    => Some(made(Operation.TakeJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_absentJson"  => Some(made(Operation.AbsentJson(typeArgs.get.head), Type.option(typeArgs.get.head)))
+      case "_schemaPart"  => Some(made(Operation.SchemaPart(typeArgs.get.head), Type.String))
       case "_schemaJson"  => Some(made(Operation.SchemaJson(typeArgs.get.head), Type.String))
       case "_schemaAvro"  => Some(made(Operation.SchemaAvro(typeArgs.get.head), Type.String))
       case "_readJsonKey" => Some(made(Operation.ReadJsonKey(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))

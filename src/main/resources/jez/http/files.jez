@@ -1,0 +1,142 @@
+// A part of the package 'jez.http': files as answers.
+
+import jez.net.*
+import jez.time.*
+
+// The answer with a file, or 404. If the client already has it, it only gets 304,
+// and it can ask for a part, for example to go on with a download.
+fn _fileAnswer(path: String, request: Request, kind: String): Response = {
+  vl id = _openFile(path)
+  if (id < 0L) HttpError(404, "there is nothing at this address").toResponse
+  else {
+    vl file = _Socket(id)
+    vl size = _fileSize(file)
+    vl changed = _http_date_of(_fileTime(file) / 1000000000L)
+    vl tag = "\"${size}-${_fileTime(file)}\""
+    vl headers = Headers._create("Content-Type" -> (if (kind.isEmpty) _kindOf(path) else kind), "ETag" -> tag, "Last-Modified" -> changed, "Accept-Ranges" -> "bytes")
+    vl isKnown = request.headers.get("If-None-Match") match {
+      case Some(tags) => tags.split(",").exists(t => t.trim == "*" || t.trim == tag || t.trim == "W/$tag")
+      case None       => request.headers.get("If-Modified-Since") == Some(changed)
+    }
+    vl canBePart = request.method == "GET" && request.headers.get("If-Range").getOrElse(tag) == tag
+    vl range = if (canBePart) request.headers.get("Range").flatMap(r => _rangeOf(r, size)) else None
+    if (isKnown) Response(304, headers.removed("Content-Type"))
+    else range match {
+      case None => _partOf(file, 200, headers, 0L, size)
+      case Some((start, end)) =>
+        if (start >= end) HttpError(416, "the file has only $size bytes").toResponse.withHeader("Content-Range", "bytes */$size")
+        else _partOf(file, 206, headers.add("Content-Range", "bytes $start-${end - 1L}/$size"), start, end)
+    }
+  }
+}
+
+private vl _filePart = 65536
+
+private fn _partOf(file: _Socket, status: Int, headers: Headers, start: Long, end: Long): Response =
+  // Small ones can go out together with the headers, and 'compress' can make them smaller.
+  if (end - start <= _filePart.toLong) Response(status, headers, _readFile(file, start, (end - start).toInt))
+  else Response(status, headers, Vector(_room[Byte](0)), Some(_Stream(out => {
+    mt at = start
+    while (at < end) {
+      vl part = _readFile(file, at, if (end - at < _filePart.toLong) (end - at).toInt else _filePart)
+      at += part.size.toLong
+      // Without the rest, the connection ends early, and the client sees that.
+      if (part.isEmpty || !out.sendBytes(part)) at = end
+    }
+  }, end - start)))
+
+// The start and the end of 'bytes=0-99'. 'None' if it isn't clear or there are
+// several, so that the client gets all. The start is not before the end if there is no such part.
+private fn _rangeOf(text: String, size: Long): (Long, Long)+ =
+  if (!text.startsWith("bytes=")) None
+  else {
+    vl part = text.drop(6).trim
+    part.indexOf("-") match {
+      case None => None
+      case Some(index) =>
+        vl first = part.take(index)
+        vl last = part.drop(index + 1)
+        if (first.isEmpty) _place(last).map(count => (if (count > size) 0L else size - count, size))
+        else _place(first) match {
+          case None => None
+          case Some(start) =>
+            if (last.isEmpty) Some((start, size))
+            else _place(last) match {
+              case Some(end) if end >= start => Some((start, if (end >= size) size else end + 1L))
+              case _                         => None
+            }
+        }
+    }
+  }
+
+private fn _place(text: String): Long+ = if (text.startsWith("+") || text.startsWith("-")) None else text.toLong
+
+// The answer for a part of a folder. Names that start with a point stay hidden.
+fn _fileIn(folder: String, request: Request, maxAge: Duration): Response = {
+  vl name = request.params["path"]
+  vl parts = name.split("/")
+  vl isHidden = parts.exists(p => p.startsWith(".") && p != ".well-known")
+  // Only the last one can be empty: '/docs/' is a folder.
+  vl isOdd = parts.take(parts.size - 1).exists(p => p.isEmpty)
+  if (isHidden || isOdd) HttpError(404, "there is nothing at this address").toResponse
+  else {
+    vl path = if (name.isEmpty) folder else "$folder/$name"
+    vl isFolder = _openFile(path) match {
+      case id if id >= 0L =>
+        vl _ = _Socket(id)
+        false
+      case id => _isFolder(id)
+    }
+    vl hasSlash = request.path.endsWith("/")
+    if (isFolder && !hasSlash) {
+      // Links in the page would lead to a wrong place otherwise.
+      vl query = request.queryText
+      Response(308, Headers._create("Location" -> "${request.path}/${if (query.isEmpty) "" else "?$query"}"))
+    } else if (hasSlash && !isFolder) HttpError(404, "there is nothing at this address").toResponse
+    else {
+      vl answer = _fileAnswer(if (isFolder) "$path/index.html" else path, request, "")
+      if (answer.status >= 400) answer
+      // 'no-cache' means that a browser asks each time whether it still has the right one.
+      else answer.withHeader("Cache-Control", if (maxAge > Duration.zero) "public, max-age=${maxAge.toSeconds}" else "no-cache").withHeader("X-Content-Type-Options", "nosniff")
+    }
+  }
+}
+
+private fn _kindOf(path: String): String = {
+  vl names = path.split("/")
+  vl parts = names[names.size - 1].split(".")
+  if (parts.size < 2) "application/octet-stream"
+  else parts[parts.size - 1].toLowerCase match {
+    case "html" | "htm"  => "text/html; charset=utf-8"
+    case "css"           => "text/css; charset=utf-8"
+    case "js" | "mjs"    => "text/javascript; charset=utf-8"
+    case "json" | "map"  => "application/json"
+    case "jsonl"         => "application/jsonl"
+    case "txt" | "md"    => "text/plain; charset=utf-8"
+    case "csv"           => "text/csv; charset=utf-8"
+    case "xml"           => "application/xml"
+    case "yaml" | "yml"  => "application/yaml"
+    case "svg"           => "image/svg+xml"
+    case "png"           => "image/png"
+    case "jpg" | "jpeg"  => "image/jpeg"
+    case "gif"           => "image/gif"
+    case "webp"          => "image/webp"
+    case "avif"          => "image/avif"
+    case "ico"           => "image/x-icon"
+    case "woff2"         => "font/woff2"
+    case "woff"          => "font/woff"
+    case "ttf"           => "font/ttf"
+    case "pdf"           => "application/pdf"
+    case "wasm"          => "application/wasm"
+    case "webmanifest"   => "application/manifest+json"
+    case "mp3"           => "audio/mpeg"
+    case "wav"           => "audio/wav"
+    case "mp4"           => "video/mp4"
+    case "webm"          => "video/webm"
+    case "zip"           => "application/zip"
+    case "gz"            => "application/gzip"
+    case _               => "application/octet-stream"
+  }
+}
+
+private fn _http_date_of(seconds: Long): String = _native

@@ -90,13 +90,16 @@ private fn _header(name: String, value: String): (String, String) = {
 }
 
 // 'target' is the address without the host, such as '/users?name=Anna'.
-// 'params' has the parts of the path that a route of a 'Server' has a name for.
+// 'params' has the parts of the path that a route of a 'Server' has a name for. 'notes'
+// is what steps around a route have found out, and 'remote' is the address of the client.
 record Request(
   method: String,
   target: String,
   headers: Headers = Headers._create(),
   body: Bytes = Vector(_room[Byte](0)),
-  params: Map[String, String] = Map(_newTable[String, String](0))
+  params: Map[String, String] = Map(_newTable[String, String](0)),
+  notes: Map[String, String] = Map(_newTable[String, String](0)),
+  remote: String = ""
 ) {
   // The part before the '?' and behind the host, still with '%' for special characters.
   fn path: String = {
@@ -115,6 +118,10 @@ record Request(
         }
     }
   }
+  fn note(name: String): String+ = notes.get(name)
+  // For the rest of the way. Only the program itself can make notes, so they can say who the user is.
+  fn withNote(name: String, value: String): Request = Request(method, target, headers, body, params, notes.updated(name, value), remote)
+
   // All behind the '?', as it was sent.
   fn queryText: String = target.indexOf("?") match {
     case Some(index) => target.drop(index + 1)
@@ -141,6 +148,12 @@ record Request(
 
   fn text: Result[String, Error] = body.toText
 
+  // The fields of a form in the body, without files. A page of a stranger can send
+  // forms too, so a server with cookies needs the step 'onlyOwnPages'.
+  fn form: Result[Vector[(String, String)], HttpError] = _formOf(this)
+  // All parts of a form with files (multipart/form-data).
+  fn formParts: Result[Vector[FormPart], HttpError] = _formPartsOf(this)
+
   // The body from JSON. The error has all mistakes. A page of a stranger can make a
   // browser send a body here, but not with this 'Content-Type', so it has to be there.
   fn json[T: _Readable](strict: Bool = false): Result[T, HttpError] = {
@@ -151,18 +164,74 @@ record Request(
       case Ok(text) => Json.validate[T](text, strict).mapErr(errors => HttpError(400, errors.map(e => e.message).join("\n")))
     }
   }
+
+  // A value of JSON on each line, as 'application/jsonl' or 'application/x-ndjson'.
+  fn jsonLines[T: _Readable](): Result[Vector[T], HttpError] =
+    if (_isKind(this, "application/jsonl") || _isKind(this, "application/x-ndjson")) _readJsonLines[T](body, 400)
+    else Err(HttpError(415, "the body needs the 'Content-Type' application/jsonl"))
+
+  object {
+    // Requests with forms, for 'client.send'.
+    fn ofForm(path: String, fields: (String, String)*): Request =
+      Request("POST", path, Headers._create("Content-Type" -> "application/x-www-form-urlencoded"), Url.query(fields*).toBytes)
+    fn ofParts(path: String, parts: FormPart*): Request = _partsRequest(path, parts)
+  }
 }
 
-record Response(status: Int, headers: Headers = Headers._create(), body: Bytes = Vector(_room[Byte](0))) {
+record Response(status: Int, headers: Headers = Headers._create(), body: Bytes = Vector(_room[Byte](0)), _stream: _Stream+ = None) {
+  // The only header with this name.
+  fn withHeader(name: String, value: String): Response = Response(status, headers.updated(name, value), body, _stream)
+  // Sends a cookie too, or tells the browser to forget one.
+  fn withCookie(cookie: Cookie): Response = Response(status, headers.add("Set-Cookie", _cookieText(cookie)), body, _stream)
+  fn withoutCookie(name: String, path: String = "/"): Response = withCookie(Cookie(name, "", Some(Duration.zero), path))
+  fn _write(name: String): Unit = {
+    printch("Response($status, ")
+    headers._write("")
+    printch(if (_stream.isEmpty) ", ${body.size} bytes)" else ", in parts)")
+  }
+
   // From 200 to 299.
   fn isSuccess: Bool = status >= 200 && status < 300
   fn text: Result[String, Error] = body.toText
   fn json[T: _Readable](strict: Bool = false): Result[T, HttpError] =
     Json.readBytes[T](body, strict).mapErr(e => HttpError(502, "the answer is wrong: ${e.message}", Some(this)))
+  fn jsonLines[T: _Readable](): Result[Vector[T], HttpError] = _readJsonLines[T](body, 502)
 
   object {
     fn ofJson[T: _Written](value: T, status: Int = 200): Response = Response(status, Headers._create("Content-Type" -> "application/json"), value.toJsonBytes)
     fn ofText(text: String, status: Int = 200): Response = Response(status, Headers._create("Content-Type" -> "text/plain; charset=utf-8"), text.toBytes)
+    fn ofJsonLines[T: _Written](values: Vector[T], status: Int = 200): Response = Response(status, Headers._create("Content-Type" -> "application/jsonl"), _jsonLines(values))
+    // Server-sent events, for as long as 'work' goes on.
+    fn events(work: EventSender => Unit): Response =
+      Response(200, Headers._create("Content-Type" -> "text/event-stream", "Cache-Control" -> "no-cache", "X-Accel-Buffering" -> "no"), Vector(_room[Byte](0)), Some(_Stream(out => work(EventSender(out)), -1L)))
+    // The file, or 404. 'request' can ask for a part of it, or whether it has changed. Without
+    // 'kind', the 'Content-Type' comes from the name.
+    fn ofFile(path: String, request: Request = Request("GET", "/"), kind: String = ""): Response = _fileAnswer(path, request, kind)
+    // An answer in parts, which 'work' sends. It only starts when the headers are out,
+    // and the answer ends with it.
+    fn inParts(kind: String, work: Sender => Unit, status: Int = 200): Response =
+      Response(status, Headers._create("Content-Type" -> kind), Vector(_room[Byte](0)), Some(_Stream(work, -1L)))
+  }
+}
+
+// The work that sends a body, and its size, or -1 if nobody knows it before.
+class _Stream(vl _work: Sender => Unit, vl _size: Long)
+
+// Sends the parts of an answer. Each call gives back whether the client is still
+// there. If it isn't, the work has no use any more and should end.
+class Sender(vl _http: HttpConnection) {
+  private mt _isOpen = true
+  mt _sent = 0L
+  fn isOpen: Bool = _isOpen
+  fn send(text: String): Bool = sendBytes(text.toBytes)
+  // A value as JSON on a line of its own, for 'application/jsonl'.
+  fn sendJson[T: _Written](value: T): Bool = sendBytes(_jsonLines(Vector(Array.fill(1, value))))
+  fn sendBytes(bytes: Bytes): Bool = {
+    if (_isOpen) {
+      _isOpen = _http._sendPart(bytes).isOk
+      _sent += bytes.size.toLong
+    }
+    _isOpen
   }
 }
 
