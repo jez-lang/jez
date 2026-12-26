@@ -33,5 +33,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         working-directory: index
         run: |
+          # The first push has no commit before it, so it is compared with an empty tree.
+          git cat-file -e "$BASE^{commit}" 2> /dev/null || BASE=$(git hash-object -t tree /dev/null)
           names=$(git diff --name-only --diff-filter=AMR "$BASE" HEAD -- packages/ | sed -n 's|^packages/\(.*\)\.conf$|\1|p')
           if [ -n "$names" ]; then printf '%s\n' "$names" | xargs ~/.local/bin/jez index .; fi

@@ -71,7 +71,7 @@ fn discountForLargeOrders(): Unit = {
 - Copies are kept in the folder that `JEZ_CACHE` names. `--offline` uses only them.
 - The compiler calls the `git` of the system, so private repositories work with the keys that are already set up.
 
-**The index** is a repository with one HOCON file for each name. I prepare its content and the check for new entries. Creating `jez-lang/index` on GitHub and pushing it is left to the user. `JEZ_INDEX` names another one.
+**The index** is a repository with one HOCON file for each name. Its content and the check for new entries come from the folder `index`, and are on GitHub as `jez-lang/index`. `JEZ_INDEX` names another one.
 
 - `jez index folder` checks the entries of an index. The content of the repository is in `index/`.
 - A version before a release, such as `1.3.0-rc.1`, needs `=`. A package from Git can't depend on a folder.

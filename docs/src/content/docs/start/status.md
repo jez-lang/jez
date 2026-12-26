@@ -16,7 +16,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, loops over them, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports of definitions, whole packages and what is in types | |
 | [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check` and `test` | |
-| [Packages of others](/jez/start/packages/) | From Git and folders, with a lock file, and from an index | The index at `jez-lang/index` isn't there yet |
+| [Packages of others](/jez/start/packages/) | From Git and folders, with a lock file, and from an index | The index at [`jez-lang/index`](https://github.com/jez-lang/index) has no packages yet |
 | [Tests](/jez/start/tests/) | `@test`, `check`, `given`, `when`, `then` | |
 | [Editors](/jez/start/editors/) | `jez lsp` with extensions for VS Code and Zed, `jez format` | The extensions aren't in the stores of the editors yet |
 | [Memory](/jez/language/memory/) | Reference counting, changes in place, `weak` fields | |
