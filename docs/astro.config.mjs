@@ -58,6 +58,7 @@ export default defineConfig({
             'library/streams',
             'library/network',
             'library/http',
+            'library/sql',
             'library/time',
             'library/random-math',
           ],

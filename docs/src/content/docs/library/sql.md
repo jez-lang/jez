@@ -1,0 +1,228 @@
+---
+title: SQL and PostgreSQL
+description: Queries with safe values, rows as records, transactions, and results as streams.
+---
+
+`jez.sql` has queries and what comes back from them. `jez.sql.postgres` connects to PostgreSQL, from version 14 on. The driver is written in jez, so nothing has to be installed for it.
+
+```jez
+import jez.sql.*
+import jez.sql.postgres.Postgres
+
+record User(id: Int, fullName: String, age: Int+)
+
+fn main(): Result[Unit, Error] = {
+  vl db = Postgres.open("postgres://me:secret@localhost/shop")?
+  db.runScript("drop table if exists users; create table users (id int primary key, full_name text not null, age int)")?
+
+  vl name = "Miles O'Brien"
+  db.run("insert into users values (1, $name, 41), (2, 'Ann', null)")?
+
+  print(db.first[User]("select * from users where full_name = $name")?)
+  vl ids = List(1, 2, 3)
+  print(db.all[User]("select * from users where id = any($ids) order by id")?)
+  print(db.one[Long]("select count(*) from users")?)
+  Ok(())
+}
+```
+
+```text title="Output"
+Some(User(1, Miles O'Brien, Some(41)))
+Vector(User(1, Miles O'Brien, Some(41)), User(2, Ann, None))
+2
+```
+
+| Call | Result |
+| --- | --- |
+| `db.first[T](query)` | The first row, or `None` |
+| `db.one[T](query)` | The only row. None or several are an error |
+| `db.all[T](query)` | All rows, as a `Vector` |
+| `db.stream[T](query)` | The rows as they arrive, as a [`Stream`](/jez/library/streams/) |
+| `db.run(query)` | How many rows a command has changed, as a `Long` |
+| `db.runScript(text)` | Runs several commands with `;` between them |
+
+All of them give a `Result` with a `SqlError`.
+
+## Values in queries
+
+A text where a query is expected is a `Sql`. The values in it go to the server apart from the text, so they can't change what the query does. Only a text right there counts. The compiler refuses any other `String`:
+
+```jez
+import jez.sql.*
+
+fn find(db: Database, text: String): Result[Long, SqlError] = db.run(text)
+
+fn main(): Unit = ()
+```
+
+```text title="Compiler error"
+test.jez:3:70: expected Sql, found String. A query has to be a text right here, so that its values can't change what it does. 'Sql.raw' takes any text, but nothing from outside may be in it
+fn find(db: Database, text: String): Result[Long, SqlError] = db.run(text)
+                                                                     ^
+```
+
+A query can consist of parts. A `Sql` in another one is a part of its text:
+
+```jez
+import jez.sql.*
+
+fn main(): Unit = {
+  vl oldest = 30
+  mt filter: Sql = "age < $oldest"
+  filter = filter + " and name <> ${"Ann"}"
+  vl query: Sql = "select * from users where $filter order by ${Sql.name("full_name")}"
+  print(query)
+
+  vl words: Vector[Sql] = Vector("a = ${1}", "b = ${2}")
+  print(Sql.join(words, " or "))
+}
+```
+
+```text title="Output"
+select * from users where age < $1 and name <> $2 order by "full_name"
+a = $1 or b = $2
+```
+
+`Sql.raw(text)` takes any text as it is. Nothing from outside of the program may be in it. `Sql.name(text)` is for the name of a table or a column that is only known while the program runs.
+
+## Rows
+
+The type in brackets says what a row becomes:
+
+- **A record** takes the columns with the names of its fields. `fullName` is the column `full_name`, and `@name("e-mail")` before a field gives it another name. A field with a default value can be missing. Other columns don't matter.
+- **A tuple** takes the columns in their order. Records in a tuple take theirs by name, each from the columns that are left. A record with a `+` is `None` if all its columns are `null`, as after a left join.
+- **Any other type** stands for a single column.
+
+```jez
+import jez.sql.*
+import jez.sql.postgres.Postgres
+
+record Author(id: Int, name: String)
+record Book(id: Int, title: String)
+
+fn main(): Result[Unit, Error] = {
+  vl db = Postgres.open("postgres://me:secret@localhost/shop")?
+  print(db.all[(Author, Book+)]("""
+    select * from (values (1, 'Lem'), (2, 'Nobody')) a (id, name)
+    left join (values (7, 'Solaris', 1)) b (id, title, author) on b.author = a.id
+    order by a.id""")?)
+  print(db.one[(Int, String)]("select 1, 'one'")?)
+  Ok(())
+}
+```
+
+```text title="Output"
+Vector((Author(1, Lem), Some(Book(7, Solaris))), (Author(2, Nobody), None))
+(1, one)
+```
+
+| jez | PostgreSQL |
+| --- | --- |
+| `Int`, `Long`, `Short`, `Byte` and the others | `smallint`, `integer`, `bigint`, or a `numeric` without a fraction. A number that doesn't fit is an error |
+| `Double`, `Float` | `double precision`, `real`. A `Double` also takes whole numbers and `numeric` |
+| `Decimal` | `numeric` |
+| `Bool`, `Bytes` | `boolean`, `bytea` |
+| `String` | `text`, `varchar`, `uuid`, enums and types that jez doesn't know |
+| `Date`, `Time`, `DateTime` | `date`, `time`, `timestamp` |
+| `Instant` | `timestamptz` |
+| `Duration`, `Period` | `interval` |
+| `Json`, records, maps, enums with fields | `jsonb`, `json` |
+| An enum without fields | An enum or `text` with the name of the case |
+| `List`, `Vector` and other collections | An array, or `jsonb` if the elements are records |
+| `T+` | The same, where `null` is `None` |
+
+A `null` for a type without `+` is an error that names the column. The first time that a query runs, its columns are checked against the type.
+
+## Errors
+
+`SqlError` has a `problem` to match on, the message, and what the server says about it: `code`, `detail`, `hint`, `table`, `column` and `constraint`.
+
+```jez
+import jez.sql.*
+import jez.sql.postgres.Postgres
+
+fn main(): Result[Unit, Error] = {
+  vl db = Postgres.open("postgres://me:secret@localhost/shop")?
+  db.runScript("drop table if exists accounts; create table accounts (email text unique)")?
+  for (_ : 1 to 2) db.run("insert into accounts values (${"ann@example.com"})") match {
+    case Ok(_)                                    => print("welcome")
+    case Err(e) if e.problem == SqlProblem.Unique => print("this address is taken (${e.constraint})")
+    case Err(e)                                   => print(e.message)
+  }
+  print(db.one[Int]("select nothing").mapErr(e => e.message))
+  Ok(())
+}
+```
+
+```text title="Output"
+welcome
+this address is taken (accounts_email_key)
+Err(column "nothing" does not exist, at: nothing)
+```
+
+## Transactions
+
+`db.transaction` gives its function a database whose queries count together. They count if the function ends with `Ok`. After an `Err`, or if the `Future` around it is cancelled, nothing of it has happened.
+
+```jez
+import jez.sql.*
+import jez.sql.postgres.Postgres
+
+record NoMoney(message: String) extends Error
+
+fn move(db: Database, from: Int, to: Int, amount: Decimal): Result[Unit, Error] = db.transaction(tx => {
+  tx.run("update wallets set money = money + $amount where id = $to")?
+  vl left = tx.one[Decimal]("update wallets set money = money - $amount where id = $from returning money")?
+  if (left < Decimal(0)) Err(NoMoney("wallet $from has too little")) else Ok(())
+})
+
+fn main(): Result[Unit, Error] = {
+  vl db = Postgres.open("postgres://me:secret@localhost/shop")?
+  db.runScript("drop table if exists wallets; create table wallets (id int, money numeric); insert into wallets values (1, 10), (2, 0)")?
+  print(move(db, 1, 2, Decimal("7.50")))
+  print(move(db, 1, 2, Decimal("7.50")).mapErr(e => e.message))
+  print(db.all[(Int, Decimal)]("select * from wallets order by id")?)
+  Ok(())
+}
+```
+
+```text title="Output"
+Ok(())
+Err(wallet 1 has too little)
+Vector((1, 2.50), (2, 7.50))
+```
+
+A transaction inside of another one is a savepoint, so it can be undone without the rest. `isolation = Isolation.Serializable` and `readOnly = true` are options. If two transactions are in each other's way, the problem is `SqlProblem.Conflict`, and the same one can work if it starts again.
+
+## Large results
+
+`db.stream` asks for 1000 rows at once, or for as many as `rows` says. It gets the next ones while the program works on the last ones. The stream has a connection for itself until it ends.
+
+```jez
+import jez.sql.*
+import jez.sql.postgres.Postgres
+
+fn main(): Result[Unit, Error] = {
+  vl db = Postgres.open("postgres://me:secret@localhost/shop")?
+  print(db.stream[Int]("select generate_series(1, 100000)").filter(n => n % 7 == 0).fold(0, (count, n) => count + 1))
+  Ok(())
+}
+```
+
+```text title="Output"
+Ok(14285)
+```
+
+## Connections
+
+One `Database` is for the whole program, and all `Future`s can use it at once. It opens connections when it needs them, up to 10, or as many as `connections` says. If all are busy, queries share them: they are sent without waiting for the answers before them. A transaction and a stream each have a connection alone, so if they have all of them, others wait.
+
+```text
+postgres://user:password@host:5432/database?sslmode=require&application_name=shop
+```
+
+- Special characters in the password are written as in other addresses, such as `%40` for `@`.
+- Connections use TLS, and the server has to prove who it is. `trust = Some(Trust.read("ca.pem")?)` adds a certificate to those that the system trusts. Only on this computer, it goes without TLS unless the address has `sslmode=require`. `sslmode=disable` always goes without.
+- `timeout` is for each query, 30 seconds unless you say otherwise. `db.within(5.minutes)` is the same database with another limit.
+- The server is told to stop a query that took too long, or whose `Future` was cancelled.
+- If a connection breaks, the queries on it end with `SqlProblem.Connection`, and the next one opens another. jez doesn't send a query again by itself, because the first one could have worked.

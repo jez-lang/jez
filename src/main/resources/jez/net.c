@@ -499,6 +499,43 @@ int32_t jez_net_read(int64_t id, int32_t most) {
   return result;
 }
 
+// The same, but right into the array, from this place on up to its end.
+int32_t jez_net_read_into(int64_t id, Array *to, int32_t from) {
+  Socket *socket = use_socket(id);
+  if (socket == NULL) return IS_CLOSED;
+  set_events_before(socket->events[READING]);
+  char *bytes = (char *)(to + 1) + from;
+  int32_t result;
+  Tls *tls = socket->tls;
+  if (tls != NULL) {
+    pthread_mutex_lock(&tls->lock);
+    result = read_tls(tls, bytes, to->length - from);
+    pthread_mutex_unlock(&tls->lock);
+  } else {
+    ssize_t count;
+    do count = recv(socket->file, bytes, (size_t)(to->length - from), 0);
+    while (count < 0 && errno == EINTR);
+    result = count >= 0 ? (int32_t)count : is_too_early(errno) ? NOT_YET : system_error(errno);
+  }
+  end_use(socket);
+  return result;
+}
+
+// The hash of the other side's certificate, as `certificate_hash` says. Returns how much of the 64 bytes it takes.
+int32_t jez_net_certificate_hash(int64_t id, Array *to) {
+  Socket *socket = use_socket(id);
+  if (socket == NULL) return 0;
+  int32_t size = 0;
+  Tls *tls = socket->tls;
+  if (tls != NULL) {
+    pthread_mutex_lock(&tls->lock);
+    size = certificate_hash(tls, (unsigned char *)(to + 1));
+    pthread_mutex_unlock(&tls->lock);
+  }
+  end_use(socket);
+  return size;
+}
+
 void jez_net_bytes(Array *to) { memcpy(to + 1, own->net_bytes, (size_t)to->length); }
 
 // Writes as much as there is room for. Returns how many bytes, or an error.

@@ -177,7 +177,7 @@ final class JsonCode(keyOf: Type => String):
       ifPresent(call("_readKeyText", reader), Type.String)(text => if hasOwnText(data) then parsed(data, text, reader) else callOwn(namer(data), reader, text))(none(data))
     case other => throw IllegalArgumentException(s"$other can't be a key in JSON")
 
-  private def madeFrom(data: Type.Data, array: Expr): Expr =
+  private[typed] def madeFrom(data: Type.Data, array: Expr): Expr =
     if !data.definition.isImported then Expr.FromArray(array, data)
     else
       val from = data.definition.companion("from")
@@ -209,10 +209,7 @@ final class JsonCode(keyOf: Type => String):
 
   private def byName(data: Type.Data, text: Expr, reader: Expr, unknownName: Expr)(body: DataCase => Expr): Expr =
     val cases = data.definition.cases
-    val expected = cases.map(one => s"\"${one.naming.name}\"") match
-      case List(one)                       => one
-      case several if several.length <= 12 => s"${several.init.mkString(", ")} or ${several.last}"
-      case _                               => s"a name of ${data.definition.name}"
+    val expected = expectedNames(data)
     val unknown = Expr.Format(List(PrintPiece.Characters(s"expected $expected, found \""), PrintPiece.Value(text), PrintPiece.Characters("\"")))
     Expr.Match(text, cases.map { one =>
       Branch(oneOf((one.naming.name :: one.naming.aliases).map(name => Pattern.Is(Expr.Text(name)))), None, body(one))
@@ -397,6 +394,13 @@ private[jez] object JsonCode:
     case Type.Data(DataType.Option, _) => true
     case _                             => false
 
+  /** The names of an enum's cases, for a message. */
+  private[typed] def expectedNames(data: Type.Data): String =
+    data.definition.cases.map(one => s"\"${one.naming.name}\"") match
+      case List(one)                       => one
+      case several if several.length <= 12 => s"${several.init.mkString(", ")} or ${several.last}"
+      case _                               => s"a name of ${data.definition.name}"
+
   /** A text in JSON. */
   private[typed] def quoted(text: String): String =
     val escaped = text.map {
@@ -443,6 +447,7 @@ private[jez] object JsonCode:
   /** What a type parameter requires if values of the type are turned into JSON or read from it. */
   def needs(requirement: DataType): Option[Boolean] =
     if isForAvro(requirement) then Some(requirement.name == "_AvroReadable")
+    else if SqlCode.needs(requirement).isDefined then SqlCode.needs(requirement)
     else if !requirement.isLibrary || requirement.origin != path.mkString(".") then None
     else if requirement.name == "_Written" then Some(false)
     else Option.when(requirement.name == "_Readable")(true)
@@ -453,6 +458,7 @@ private[jez] object JsonCode:
   /** The message for a type that can't be what `requirement` says, if there is a problem. */
   def message(requirement: DataType, tpe: Type): Option[String] =
     if isForAvro(requirement) then AvroSchemas.message(tpe, needs(requirement).get)
+    else if SqlCode.needs(requirement).isDefined then SqlCode.message(requirement, tpe)
     else for reads <- needs(requirement); reason <- problem(tpe, reads) yield
       s"${tpe.show} can't be ${if reads then "read from" else "turned into"} JSON, because $reason"
 

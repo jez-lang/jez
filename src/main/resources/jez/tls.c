@@ -30,6 +30,8 @@ typedef struct ssl_method_st SSL_METHOD;
 typedef struct bio_st BIO;
 typedef struct bio_method_st BIO_METHOD;
 typedef struct X509_VERIFY_PARAM_st X509_VERIFY_PARAM;
+typedef struct x509_st X509;
+typedef struct evp_md_st EVP_MD;
 
 // What this uses of OpenSSL, as its headers say. They don't have to be installed.
 #define SSL_FUNCTIONS(F) \
@@ -60,6 +62,7 @@ typedef struct X509_VERIFY_PARAM_st X509_VERIFY_PARAM;
   F(int, SSL_get_error, const SSL *, int) \
   F(int, SSL_shutdown, SSL *) \
   F(int, SSL_get_shutdown, const SSL *) \
+  F(void *, SSL_get_peer_cert_chain, const SSL *) \
   F(BIO *, SSL_get_rbio, const SSL *) \
   F(int, SSL_set_alpn_protos, SSL *, const unsigned char *, unsigned) \
   F(void, SSL_CTX_set_alpn_select_cb, SSL_CTX *, int (*)(SSL *, const unsigned char **, unsigned char *, const unsigned char *, unsigned, void *), void *) \
@@ -71,6 +74,12 @@ typedef struct X509_VERIFY_PARAM_st X509_VERIFY_PARAM;
   F(const char *, ERR_reason_error_string, unsigned long) \
   F(const char *, X509_verify_cert_error_string, long) \
   F(int, X509_VERIFY_PARAM_set1_ip_asc, X509_VERIFY_PARAM *, const char *) \
+  F(void *, OPENSSL_sk_value, const void *, int) \
+  F(int, X509_get_signature_nid, const X509 *) \
+  F(int, X509_digest, const X509 *, const EVP_MD *, unsigned char *, unsigned *) \
+  F(int, OBJ_find_sigid_algs, int, int *, int *) \
+  F(const char *, OBJ_nid2sn, int) \
+  F(const EVP_MD *, EVP_get_digestbyname, const char *) \
   F(int, BIO_get_new_index, void) \
   F(BIO_METHOD *, BIO_meth_new, int, const char *) \
   F(int, BIO_meth_set_read, BIO_METHOD *, int (*)(BIO *, char *, int)) \
@@ -484,4 +493,22 @@ static Text *tls_reason(int32_t error) {
     reason = text;
   }
   return text_of(reason, (int64_t)strlen(reason));
+}
+
+// The hash of the certificate that the other side has shown, as RFC 5929 says for
+// 'tls-server-end-point'. A password that is proven together with it is of no use to
+// anybody between the two sides. Returns its size, or 0 if there is none. `to` needs 64 bytes.
+static int32_t certificate_hash(Tls *tls, unsigned char *to) {
+  void *chain = ssl.SSL_get_peer_cert_chain(tls->state);
+  const X509 *first = chain == NULL ? NULL : ssl.OPENSSL_sk_value(chain, 0);
+  int digest = 0;
+  if (first == NULL || ssl.OBJ_find_sigid_algs(ssl.X509_get_signature_nid(first), &digest, NULL) != 1 || digest == 0) return 0;
+  const char *name = ssl.OBJ_nid2sn(digest);
+  if (name == NULL) return 0;
+  // The RFC doesn't allow the two that are broken.
+  const EVP_MD *method = ssl.EVP_get_digestbyname(strcmp(name, "MD5") == 0 || strcmp(name, "SHA1") == 0 ? "SHA256" : name);
+  unsigned size = 0;
+  bool is_right = method != NULL && ssl.X509_digest(first, method, to, &size) == 1;
+  ssl.ERR_clear_error();
+  return is_right ? (int32_t)size : 0;
 }

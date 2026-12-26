@@ -23,10 +23,10 @@ vl adults = db.from[User].where(_.age >= 18).orderBy(_.name).take(10).all()?
 
 | Stage | What |
 | --- | --- |
-| 1 | The protocol: connecting, SCRAM-SHA-256 with and without channel binding, MD5, TLS, errors, cancelling |
-| 2 | Queries with `Sql`, prepared statements, rows into records in the binary format |
-| 3 | Transactions with savepoints, the pool, results as a `Stream` |
-| 4 | Speed: several queries on the way at once, measured against pgjdbc, pgx and tokio-postgres |
+| 1 (done) | The protocol: connecting, SCRAM-SHA-256 with and without channel binding, MD5, TLS, errors, cancelling |
+| 2 (done) | Queries with `Sql`, prepared statements, rows into records in the binary format |
+| 3 (done) | Transactions with savepoints, the pool, results as a `Stream` |
+| 4 (done) | Speed: several queries on the way at once, measured against pgjdbc, pgx and tokio-postgres |
 | 5 | `COPY`, also from and to a `Dataset`, and `LISTEN`/`NOTIFY` as a `Stream` |
 | 6 | The query builder |
 | 7 | Migrations, `jez sql migrate`, `jez sql check` |
@@ -48,3 +48,24 @@ vl adults = db.from[User].where(_.age >= 18).orderBy(_.name).take(10).all()?
 - Nothing is sent again by itself after an error, except when a connection from the pool turned out to be closed before anything was sent.
 - Migrations are files such as `001_users.sql`. Each runs in a transaction, a lock stops two programs from doing it at once, and a changed file that was already applied is an error.
 - Tests run against PostgreSQL 14, 17 and 18 in Docker. Without Docker, they are skipped with a message, so that `sbt test` works everywhere. CI has a server as a service.
+
+## How it turned out
+
+### Stages 1 to 4
+
+- An answer goes from the network to the one who asked in the buffer where it arrived, and the code for the record reads it there.
+- If a connection has nothing to do, whoever asks writes the query itself. On a busy one, queries wait for a moment and go out together.
+- Nothing in jez runs when a `Future` is cancelled. So the reader of a connection looks every 0.2 seconds whether somebody still refers to the question or the transaction that is open. If not, it cancels the query on the server and undoes the transaction.
+- Server certificates always have to be right. `sslmode=prefer` and `allow` are refused, because they would go on without TLS if somebody on the way asks for it.
+- `ULong`, `Half`, `Char` and `Zoned` have no type in databases. The compiler says what to use instead.
+- Arrays in queries are sent as text, which works for arrays of all types. Dates, times and `Decimal`s in queries too.
+- A query is prepared again if a table has changed, outside of a transaction. A connection keeps 500 queries.
+- Not there: Unix sockets, `.pgpass`, Kerberos, and passwords that need the normalization of SASLprep.
+
+Measured on a Mac with an M processor and PostgreSQL 17 in Docker, in milliseconds. Each row becomes a record with 5 fields. The server's own work is part of all numbers.
+
+| | jez | tokio-postgres 0.7 | pgx 5 | pgjdbc 42.7.8 |
+| --- | --- | --- | --- | --- |
+| 5000 queries for a row, one after another | 1200 | 1280 | 1110 | 1140 |
+| 96,000 queries, 10 connections, 64 at once (pgjdbc: 10) | 1110 | 960 | 3860 | 3610 |
+| 1,000,000 rows | 220 | 220 | 240 | 240 |

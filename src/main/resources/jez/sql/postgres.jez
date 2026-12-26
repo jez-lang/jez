@@ -1,0 +1,1290 @@
+// The package 'jez.sql.postgres': connections to PostgreSQL from version 14 on. The
+// functions without code are in 'postgres.c'.
+//
+// Each connection has one 'Future' that reads. Whoever asks writes the query itself if
+// the system takes it at once, and leaves the rest to another 'Future' otherwise. So
+// several can ask on the same connection without waiting for each other's answers,
+// which come in the order of the queries. The first time that a connection gets a
+// query, the server prepares it, and says which types it has.
+
+import jez.net.*
+import jez.sql.*
+import jez.time.*
+
+private vl _room64 = 65536
+private vl _mostPlans = 500
+
+object Postgres {
+  // The address is like 'postgres://user:password@host:5432/database'. '%40' stands for
+  // a '@' in a password. Without '?sslmode=disable' the connection uses TLS, and the
+  // server needs a certificate that the system or 'trust' knows. Only on this computer,
+  // it does without unless the address says '?sslmode=require'.
+  //
+  // 'timeout' is for connecting and for each query. 'connections' is how many there can
+  // be at once. They are opened when they are needed.
+  fn open(address: String, timeout: Duration = 30.seconds, connections: Int = 10, trust: Trust+ = None): Result[Database, SqlError] = {
+    if (connections < 1) _stop("a database needs at least 1 connection, not $connections")
+    vl server = _readAddress(address, trust)?
+    vl pool = _Pool(server, connections)
+    // The first one shows whether the address is right.
+    pool.open(_newSignal(), timeout, false)?
+    Ok(Database(_PoolDriver(pool, timeout)))
+  }
+}
+
+// Where the server is, and who asks it
+
+record _Server(host: String, port: Int, user: String, password: String, database: String, isSecure: Bool, application: String, trust: Trust+) {
+  fn place: String = "the database '$database' at ${Address(host, port)}"
+}
+
+private fn _addressError(reason: String): SqlError = SqlError(SqlProblem.Connection, "this is not an address like 'postgres://user:password@host/database': $reason")
+
+// Doesn't show the address in an error, because it can have a password.
+private fn _readAddress(address: String, trust: Trust+): Result[_Server, SqlError] = {
+  vl rest = if (address.startsWith("postgres://")) address.drop(11) else if (address.startsWith("postgresql://")) address.drop(13) else ""
+  if (rest.isEmpty) Err(_addressError("it has to start with 'postgres://'"))
+  else {
+    vl (start, options) = _cut(rest, "?")
+    vl (login, path) = _cut(start, "/")
+    // A password can have a '@' that isn't written as '%40'.
+    vl parts = login.split("@")
+    vl (user, password) = _cut(if (parts.size > 1) parts.take(parts.size - 1).join("@") else "", ":")
+    vl place = parts[parts.size - 1]
+    vl inBrackets = place.startsWith("[")
+    vl (host, port) = if (inBrackets) {
+      vl (inside, behind) = _cut(place.drop(1), "]")
+      (inside, behind.drop(1))
+    } else _cut(place, ":")
+    mt mode = ""
+    mt application = "jez"
+    mt problem = ""
+    if (!options.isEmpty) for (option : options.split("&")) {
+      vl (name, value) = _cut(option, "=")
+      if (name == "sslmode") {
+        mode = value
+        if (value == "prefer" || value == "allow") problem = "'sslmode=$value' would go on without TLS if somebody on the way asks for that. Use 'require' or 'disable'"
+        else if (!"disable require verify-ca verify-full".split(" ").contains(value)) problem = "there is no 'sslmode=$value'"
+      } else if (name == "application_name") application = _pg_decoded(value)
+      else problem = "there is no option '$name'. jez knows 'sslmode' and 'application_name'"
+    }
+    vl number = if (port.isEmpty) Some(5432) else port.toInt
+    if (user.isEmpty) problem = "it has no user"
+    if (host.isEmpty) problem = "it has no host"
+    vl isHere = host == "localhost" || host == "::1" || host.startsWith("127.")
+    vl name = _pg_decoded(user)
+    number match {
+      case Some(n) if n > 0 && n < 65536 && problem.isEmpty =>
+        Ok(_Server(_pg_decoded(host), n, name, _pg_decoded(password), if (path.isEmpty) name else _pg_decoded(path), if (mode.isEmpty) !isHere else mode != "disable", application, trust))
+      case _ => Err(_addressError(if (problem.isEmpty) "'$port' is not a port" else problem))
+    }
+  }
+}
+
+private fn _cut(text: String, by: String): (String, String) = text.indexOf(by) match {
+  case Some(at) => (text.take(at), text.drop(at + by.size))
+  case None     => (text, "")
+}
+
+// Errors
+
+private fn _fromNet(error: NetError, server: _Server): SqlError =
+  SqlError(if (error.problem == NetProblem.TimedOut) SqlProblem.TimedOut else SqlProblem.Connection, "no connection to ${server.place}: ${error.message}")
+
+private vl _ended = SqlError(SqlProblem.Connection, "the server has ended the connection")
+private fn _tooLate(limit: Duration): SqlError = SqlError(SqlProblem.TimedOut, "the query took longer than $limit")
+private vl _isClosed = SqlError(SqlProblem.Connection, "this database is closed")
+
+private fn _problemOf(code: String): SqlProblem =
+  if (code == "23505" || code == "23P01") SqlProblem.Unique
+  else if (code == "23503") SqlProblem.ForeignKey
+  else if (code == "23502") SqlProblem.NotNull
+  else if (code == "23514") SqlProblem.Check
+  else if (code.startsWith("40") || code == "55P03") SqlProblem.Conflict
+  else if (code == "57014") SqlProblem.Cancelled
+  else if (code.startsWith("28")) SqlProblem.Refused
+  else if (code.startsWith("08") || code.startsWith("57P") || code == "53300") SqlProblem.Connection
+  else if (code.startsWith("42") || code == "3F000" || code == "3D000") SqlProblem.Query
+  else SqlProblem.Other
+
+// The message about an error that starts here. 'query' is the text that it is about.
+private fn _errorAt(bytes: Array[Byte], start: Int, query: String): SqlError = {
+  vl end = start + 1 + _pg_get_int(bytes, start + 1)
+  mt at = start + 5
+  vl fields = MtMap(_newTable[Int, String](0))
+  while (at < end && bytes[at].toInt != 0) {
+    vl text = _pg_get_text(bytes, at + 1, end)
+    fields[bytes[at].toInt] = text
+    at = _pg_after(bytes, at + 1, end)
+  }
+  fn field(kind: Int): String = fields.get(kind).getOrElse("")
+  vl place = field(80).toInt.getOrElse(0)
+  vl rest = if (place < 1 || query.isEmpty) "" else query.drop(place - 1).split("\n")[0]
+  vl message = field(77) + (if (rest.isEmpty) "" else ", at: ${rest.take(40)}")
+  vl code = field(67)
+  SqlError(_problemOf(code), message, code, field(68), field(72), field(116), field(99), field(110))
+}
+
+// Messages
+
+private fn _finished(): Array[Byte] = {
+  vl bytes = _fullBytes(_pg_place())
+  _pg_done(bytes)
+  bytes
+}
+
+private fn _putSync(): Unit = _pg_end(_pg_message(83))
+
+// A message with one text, such as the simple form of a query.
+private fn _simple(kind: Int, text: String): Array[Byte] = {
+  _pg_start()
+  vl place = _pg_message(kind)
+  _pg_put_name(text)
+  _pg_end(place)
+  _finished()
+}
+
+private fn _prepareMessage(number: Int, query: Sql): Array[Byte] = {
+  _pg_start()
+  vl parse = _pg_message(80)
+  _pg_put_name("s$number")
+  _pg_put_query(query._text)
+  _pg_put_short(0)
+  _pg_end(parse)
+  vl describe = _pg_message(68)
+  _pg_put_byte(83)
+  _pg_put_name("s$number")
+  _pg_end(describe)
+  _putSync()
+  _finished()
+}
+
+private fn _putBind(portal: String, plan: _Plan, query: Sql, choice: _Choice, forms: Array[Int]): Unit = {
+  vl bind = _pg_message(66)
+  _pg_put_name(portal)
+  _pg_put_name("s${plan.number}")
+  _pg_put_short(forms.size)
+  for (form : forms) _pg_put_short(if (form == 1) 1 else 0)
+  _pg_put_short(forms.size)
+  for (i : 0 until forms.size) _putValue(query._values[i], plan.values[i], forms[i])
+  _pg_put_short(choice.formats.size)
+  for (format : choice.formats) _pg_put_short(format)
+  _pg_end(bind)
+}
+
+private fn _putExecute(portal: String, most: Int): Unit = {
+  vl execute = _pg_message(69)
+  _pg_put_name(portal)
+  _pg_put_int(most)
+  _pg_end(execute)
+}
+
+private fn _putValue(value: _Value, kind: Int, form: Int): Unit = value match {
+  case Empty            => _pg_put_int(-1)
+  case Whole(x)         => if (form == 1) _pg_put_whole(kind, x) else _pg_put_sized("$x")
+  case Real(x)          => if (form == 1) _pg_put_real(x) else _pg_put_sized("$x")
+  case Flag(x)          => _pg_put_flag(x)
+  case Words(x)         => _pg_put_sized(x)
+  case Raw(x)           => _pg_put_sized_bytes(x._toArray)
+  case Literal(_, text) => _pg_put_sized(text)
+  case Many(items) =>
+    vl place = _pg_place()
+    _pg_put_int(0)
+    _putItems(items)
+    _pg_fill(place)
+}
+
+// An array as text, such as '{1,2}'
+private fn _putItems(items: Array[_Value]): Unit = {
+  _pg_put_byte(123)
+  for (i : 0 until items.size) {
+    if (i > 0) _pg_put_byte(44)
+    _get(items, i) match {
+      case Empty            => _pg_put_text("NULL")
+      case Whole(x)         => _pg_put_text("$x")
+      case Real(x)          => _pg_put_text("$x")
+      case Flag(x)          => _pg_put_text(if (x) "t" else "f")
+      case Words(x)         => _pg_put_element(x)
+      case Raw(x)           => _pg_put_hex_element(x._toArray)
+      case Literal(_, text) => _pg_put_element(text)
+      case Many(inside)     => _putItems(inside)
+    }
+  }
+  _pg_put_byte(125)
+}
+
+// How each value goes to the server: 1 in the binary format, 2 as text.
+private fn _formsOf(plan: _Plan, query: Sql): Result[Array[Int], SqlError] = {
+  vl values = query._values
+  mt forms = _room[Int](values.size)
+  mt problem = if (values.size == plan.values.size) "" else "the query needs ${_counted(plan.values.size, "value")}, but has ${values.size}. Only '\$' in a text of the program makes them"
+  for (i : 0 until (if (problem.isEmpty) values.size else 0)) {
+    vl kind = plan.values[i]
+    vl value = values[i]
+    vl form = value match {
+      case Empty => 1
+      case Many(items) =>
+        // The server knows arrays of its own types itself.
+        vl element = _pg_element(kind)
+        mt isRight = element != 0 || kind >= 16384 || _pg_writes(kind, 115) == 2 && items.size == 0
+        for (item : items) if (element != 0 && item._kind != 0 && item._kind != 97 && _pg_writes(element, item._kind) == 0) isRight = false
+        if (isRight) 2 else 0
+      case _ => _pg_writes(kind, value._kind)
+    }
+    vl fits = value match {
+      case Whole(x) => _pg_fits(kind, x)
+      case _        => true
+    }
+    if (form == 0) problem = "the value \$${i + 1} is ${_nameOf(value)}, but the query needs ${_pg_type_name(kind)} there"
+    else if (!fits) problem = "the value \$${i + 1} is too large for ${_pg_type_name(kind)}"
+    _push(forms, form)
+  }
+  if (problem.isEmpty) Ok(forms) else Err(SqlError(SqlProblem.WrongType, problem))
+}
+
+private fn _nameOf(value: _Value): String = value match {
+  case Empty      => "null"
+  case Whole(_)   => "a whole number"
+  case Real(_)    => "a Double"
+  case Flag(_)    => "a Bool"
+  case Words(_)   => "a String"
+  case Raw(_)     => "Bytes"
+  case Many(_)    => "a collection"
+  case Literal(kind, _) =>
+    if (kind == 120) "a Decimal" else if (kind == 100) "a Date" else if (kind == 116) "a Time" else if (kind == 117) "a DateTime"
+    else if (kind == 122) "an Instant" else if (kind == 112) "a Duration or a Period" else "JSON"
+}
+
+// What the server says about a query that it has prepared: the types of the values that
+// it needs, and the types and names of the columns.
+record _Plan(number: Int, values: Array[Int], types: Array[Int], names: Array[String])
+
+private fn _planFrom(number: Int, pieces: Array[_SqlPiece]): _Plan = {
+  mt values = _room[Int](0)
+  mt types = _room[Int](0)
+  mt names = _room[String](0)
+  for (piece : pieces) {
+    vl bytes = piece.bytes
+    vl needed = _pg_find(bytes, piece.start, piece.end, 116)
+    if (needed >= 0) for (i : 0 until _pg_get_short(bytes, needed + 5)) _push(values, _pg_get_int(bytes, needed + 7 + 4 * i))
+    vl columns = _pg_find(bytes, piece.start, piece.end, 84)
+    if (columns >= 0) {
+      mt at = columns + 7
+      for (_ : 0 until _pg_get_short(bytes, columns + 5)) {
+        _push(names, _pg_get_text(bytes, at, piece.end))
+        at = _pg_after(bytes, at, piece.end)
+        _push(types, _pg_get_int(bytes, at + 6))
+        at += 18
+      }
+    }
+  }
+  _Plan(number, values, types, names)
+}
+
+// Finds the columns for the fields of a type. Each line of 'fields' is about one: its
+// kind, whether it is an array ('a'), can be null ('n') or has a default value ('d'),
+// its type in the program, and its name, or none if only the order counts.
+private fn _choose(plan: _Plan, fields: String): Result[_Choice, SqlError] = {
+  mt columns = _room[Int](0)
+  mt formats = Array.fill(plan.types.size, 1)
+  mt isUsed = Array.fill(plan.types.size, false)
+  mt problem = ""
+  mt byOrder = true
+  vl lines = if (fields.isEmpty) Vector(_room[String](0)) else fields.split("\n")
+  for (line : lines if problem.isEmpty) {
+    vl parts = line.split(" ")
+    vl name = parts[3]
+    if (name.nonEmpty) byOrder = false
+    mt found = -1
+    for (i : 0 until plan.types.size) if (found < 0 && !isUsed[i] && (name.isEmpty || plan.names[i] == name)) found = i
+    if (found < 0 && !parts[1].contains("d"))
+      problem = if (name.isEmpty) "the query gives ${_counted(plan.types.size, "column")}, but the type in the program needs more"
+      else "the query gives no column '$name', only ${plan.names.join(", ")}"
+    if (found >= 0) {
+      isUsed[found] = true
+      vl kind = plan.types[found]
+      vl wanted = _characterCode(parts[0])
+      vl element = _pg_element(kind)
+      vl way = if (!parts[1].contains("a")) _pg_reads(kind, wanted) else if (element == 0) (if (kind >= 16384) 1 else 0) else _pg_reads(element, wanted)
+      if (way == 0) problem = "the column '${plan.names[found]}' is ${_pg_type_name(kind)}, which can't be ${parts[2].replace("_", " ")}"
+      if (way == 2) formats[found] = 0
+    }
+    _push(columns, found)
+  }
+  if (problem.isEmpty && byOrder && lines.nonEmpty && columns.size < plan.types.size) problem = "the query gives ${_counted(plan.types.size, "column")}, but the type in the program has room for ${columns.size}"
+  if (problem.isEmpty) Ok(_Choice(columns, plan.types, plan.names, formats)) else Err(SqlError(SqlProblem.WrongType, problem))
+}
+
+private fn _counted(count: Int, what: String): String = if (count == 1) "1 $what" else "$count ${what}s"
+
+private fn _characterCode(text: String): Int = _get(text.toBytes._toArray, 0).toInt
+
+// Connections
+
+// A question, whose answer consists of pieces of what has arrived.
+class _Question(vl signal: Array[Long], vl isQuiet: Bool) {
+  mt pieces = _room[_SqlPiece](0)
+  mt isDone = false
+  mt hasError = false
+  mt wantsData = false
+}
+
+record _Answer(pieces: Array[_SqlPiece], hasError: Bool, problem: SqlError+)
+
+// What all who use a connection know about it. Nobody waits while using it.
+class _LinkState(vl isSecure: Bool, vl load: Array[Long]) {
+  // The questions without an answer have the numbers from 'front' to 'next'. The answers
+  // stay here until those who have asked take them.
+  mt questions = MtMap(_newTable[Long, _Question](0))
+  mt front = 0L
+  mt next = 0L
+
+  // What the system hasn't taken yet. It waits while 'isHeld'.
+  mt out = _room[_SqlPiece](0)
+  mt isWriting = false
+  mt isHeld = false
+  mt writer: Array[Long]+ = None
+
+  mt problem: SqlError+ = None
+  mt lease = _room[Array[Long]](0)  // what a transaction has to show, if one has the connection
+  mt isCancelled = false
+  mt lastUse = Stopwatch()
+
+  mt plans = MtMap(_newTable[String, _Plan](0))
+  mt order = _room[String](0)
+  mt choices = MtMap(_newTable[(Int, String), _Choice](0))
+  mt count = 0
+
+  // Tells the pool how many wait for an answer: -1 if the connection is of no use, and -2 if it is somebody's.
+  fn publish(): Unit = _pg_publish(load, if (problem.nonEmpty) -1L else if (lease.size > 0) -2L else next - front)
+
+  fn wakeWriter(): Unit = writer match {
+    case Some(signal) =>
+      writer = None
+      _future_finish(signal)
+    case None => ()
+  }
+
+  fn send(id: Long, message: Array[Byte]): Unit =
+    if (isWriting || isHeld) _push(out, _SqlPiece(message, 0, message.size))
+    // Others wait for the server too. So this can wait until more queries go out with it.
+    else if (next - front > 1L) {
+      _push(out, _SqlPiece(message, 0, message.size))
+      isWriting = true
+      wakeWriter()
+    } else {
+      vl sent = _net_write(id, message, 0)
+      // An error shows when the other 'Future' writes, or when nothing can be read.
+      if (isSecure || sent < message.size) {
+        _push(out, _SqlPiece(message, if (sent > 0) sent else 0, message.size))
+        isWriting = true
+        wakeWriter()
+      }
+    }
+
+  // Returns the number of the question.
+  fn ask(id: Long, message: Array[Byte], signal: Array[Long], isQuiet: Bool): Long = {
+    vl number = next
+    next += 1L
+    questions[number] = _Question(signal, isQuiet)
+    publish()
+    send(id, message)
+    number
+  }
+
+  fn finishFront(): Unit = {
+    questions.get(front) match {
+      case Some(question) =>
+        question.isDone = true
+        _future_finish(question.signal)
+        if (question.isQuiet || _pg_is_alone(question.signal)) questions.remove(front)
+      case None => ()
+    }
+    front += 1L
+    publish()
+    isCancelled = false
+    if (front == next) lastUse = Stopwatch()
+  }
+
+  fn fail(error: SqlError): Unit = if (problem.isEmpty) {
+    problem = Some(error)
+    publish()
+    for (question : questions.values) if (!question.isDone) _future_finish(question.signal)
+    wakeWriter()
+  }
+
+  // Forgets how the server has prepared a query.
+  fn forget(text: String): Unit = plans.get(text) match {
+    case Some(plan) =>
+      plans.remove(text)
+      for (key : choices.keys.toVector) if (key[0] == plan.number) choices.remove(key)
+    case None => ()
+  }
+}
+
+// A connection. 'free' has the signals of those that wait until one has nothing to do.
+class _Link(vl server: _Server, vl connection: Connection, vl process: Int, vl key: Bytes, vl free: Shared[_Waiting]) {
+  vl _load = _newSignal()
+  vl _state = Shared._create(_LinkState(server.isSecure, _load))
+  vl _id = connection._socket._id
+
+  // Asks without waiting. 'lease' is what a transaction has to show. The result is -1 if
+  // the connection is of no use, and -2 if it is a transaction's.
+  fn _start(message: Array[Byte], signal: Array[Long], lease: Array[Long]+, isQuiet: Bool): Long = {
+    vl id = _id
+    _state.use { s =>
+      if (s.problem.nonEmpty) -1L
+      else if (!_mayUse(s, lease)) -2L
+      else s.ask(id, message, signal, isQuiet)
+    }
+  }
+
+  fn _wait(number: Long, signal: Array[Long], limit: Duration): Result[_Answer, SqlError] = {
+    if (limit > Duration.zero) _future_wait(signal, limit._seconds, limit._nanos)
+    vl answer = _state.use { s => s.questions.get(number) match {
+      case None => Some(_Answer(_room[_SqlPiece](0), false, s.problem))
+      case Some(question) =>
+        if (question.isDone || s.problem.nonEmpty || question.wantsData) {
+          if (!question.wantsData || question.isDone) s.questions.remove(number)
+          Some(_Answer(question.pieces, question.hasError, if (question.isDone || question.wantsData) None else s.problem))
+        } else None
+    } }
+    // Once the signal is gone, the reader sees that nobody waits, and ends the query.
+    answer match {
+      case Some(found) => found.problem match {
+        case Some(e) => Err(e)
+        case None    => Ok(found)
+      }
+      case None => Err(_tooLate(limit))
+    }
+  }
+
+  // Asks and waits. An error of the server is one here too.
+  fn _ask(message: Array[Byte], lease: Array[Long]+, limit: Duration, query: String): Result[Array[_SqlPiece], SqlError] = {
+    vl signal = _newSignal()
+    vl number = _start(message, signal, lease, false)
+    if (number < 0L) Err(_state.use { s => s.problem }.getOrElse(_taken))
+    else {
+      vl answer = _wait(number, signal, limit)?
+      if (answer.hasError) Err(_errorIn(answer.pieces, query)) else Ok(answer.pieces)
+    }
+  }
+
+  // How the server has prepared the query, on this connection.
+  fn _planOf(query: Sql, lease: Array[Long]+, limit: Duration): Result[_Plan, SqlError] = {
+    vl text = query._text
+    _state.use { s => s.plans.get(text) } match {
+      case Some(plan) => Ok(plan)
+      case None =>
+        vl number = _state.use { s =>
+          s.count += 1
+          s.count
+        }
+        vl plan = _planFrom(number, _ask(_prepareMessage(number, query), lease, limit, _sql_shown(text))?)
+        vl id = _id
+        _state.use { s =>
+          if (!s.plans.contains(text)) _push(s.order, text)
+          s.plans[text] = plan
+          // Texts that a program puts together could be of any number.
+          if (s.order.size > _mostPlans) {
+            vl oldest = _get(s.order, 0)
+            mt rest = _room[String](s.order.size)
+            for (i : 1 until s.order.size) _push(rest, _get(s.order, i))
+            s.order = rest
+            s.plans.get(oldest) match {
+              case Some(old) =>
+                s.forget(oldest)
+                if (s.problem.isEmpty) s.send(id, _closeMessage(old.number))
+              case None => ()
+            }
+          }
+        }
+        Ok(plan)
+    }
+  }
+
+  fn _choiceOf(plan: _Plan, fields: String): Result[_Choice, SqlError] = {
+    vl key = (plan.number, fields)
+    _state.use { s => s.choices.get(key) } match {
+      case Some(choice) => Ok(choice)
+      case None =>
+        vl choice = _choose(plan, fields)?
+        _state.use { s => s.choices[key] = choice }
+        Ok(choice)
+    }
+  }
+
+  // Asks a prepared query. If the server doesn't know it any more, or its table has other
+  // columns now, this prepares it again. That is only possible outside of a transaction.
+  fn _query(query: Sql, fields: String, most: Int, lease: Array[Long]+, limit: Duration): Result[_Rows, SqlError] = {
+    vl isKnown = _state.use { s => s.plans.contains(query._text) }
+    vl first = _queryOnce(query, fields, most, lease, limit)
+    first match {
+      // Without a code, this side has found that the columns don't fit, and nothing was sent.
+      case Err(e) if isKnown && (e.code == "26000" || e.code == "0A000" && e.message.contains("cached plan") || e.code.isEmpty && e.problem == SqlProblem.WrongType) =>
+        _state.use { s => s.forget(query._text) }
+        if (lease.isEmpty || e.code.isEmpty) _queryOnce(query, fields, most, lease, limit) else first
+      case _ => first
+    }
+  }
+
+  fn _queryOnce(query: Sql, fields: String, most: Int, lease: Array[Long]+, limit: Duration): Result[_Rows, SqlError] = {
+    vl plan = _planOf(query, lease, limit)?
+    vl choice = _choiceOf(plan, fields)?
+    vl forms = _formsOf(plan, query)?
+    _pg_start()
+    _putBind("", plan, query, choice, forms)
+    _putExecute("", most)
+    _putSync()
+    Ok(_Rows(_ask(_finished(), lease, limit, _sql_shown(query._text))?, choice))
+  }
+
+  // Takes the connection for one user, if nobody else has it.
+  fn _take(token: Array[Long]): Bool = _state.use { s =>
+    vl isFree = s.problem.isEmpty && s.lease.size == 0
+    if (isFree) {
+      _push(s.lease, token)
+      s.publish()
+    }
+    isFree
+  }
+
+  // A connection that did nothing for long could be dead without a sign, for example behind
+  // a firewall. Then it is of no use any more.
+  fn _isFresh(): Bool = {
+    vl isOld = _state.use { s => s.front == s.next && s.lease.size == 0 && s.lastUse.elapsed > 10.minutes }
+    if (isOld) connection.close()
+    !isOld
+  }
+
+  // Gives it back, after a last command that nobody waits for.
+  fn _give(token: Array[Long], last: String): Unit = {
+    vl id = _id
+    _state.use { s => if (_mayUse(s, Some(token))) {
+      if (last.nonEmpty && s.problem.isEmpty) s.ask(id, _simple(81, last), _newSignal(), true)
+      s.lease = _room[Array[Long]](0)
+      s.publish()
+    } }
+    _wakeNext(free)
+  }
+
+  fn _end(error: SqlError): Unit = {
+    _state.use { s => s.fail(error) }
+    connection.close()
+    _wakeNext(free)
+  }
+
+  // Writes what others have left.
+  fn _writeAll(): Unit = {
+    vl id = _id
+    mt goesOn = true
+    while (goesOn) {
+      vl signal = _newSignal()
+      vl (work, isOver) = _state.use { s =>
+        // Nothing outside may refer to 'out' while others can add to it.
+        vl work = if (s.isHeld || s.out.size == 0) _room[_SqlPiece](0) else s.out
+        if (work.size > 0) s.out = _room[_SqlPiece](0)
+        else {
+          s.isWriting = false
+          s.writer = Some(signal)
+        }
+        (Vector(work), s.problem.nonEmpty)
+      }
+      if (isOver) goesOn = false
+      else if (work.isEmpty) _future_wait(signal, -1L, 0)
+      else for (piece : _inOne(work)) if (goesOn) {
+        vl bytes = piece.bytes
+        connection._written(bytes.size - piece.start, from => _net_write(id, bytes, piece.start + from)) match {
+          case Ok(_) => ()
+          case Err(e) =>
+            goesOn = false
+            _end(_fromNet(e, server))
+        }
+      }
+    }
+  }
+
+  // Reads all answers, for as long as the connection is open.
+  fn _readAll(): Unit = {
+    vl id = _id
+    mt buffer = _fullBytes(_room64)
+    mt start = 0   // of what nobody has yet
+    mt seen = 0    // up to here there are whole messages
+    mt end = 0
+    mt goesOn = true
+    while (goesOn) {
+      vl count = _net_read_into(id, buffer, end)
+      if (count == -1) {
+        // Somebody could have stopped to wait for an answer.
+        vl isIdle = _state.use { s => s.front == s.next && s.lease.size == 0 && s.lastUse.elapsed > 10.seconds }
+        connection._socket._wait(false, if (isIdle) 5.seconds else 200.milliseconds) match {
+          case Some(e) if e.problem != NetProblem.TimedOut => ()
+          case Some(_) => _look()
+          case None    => ()
+        }
+      } else if (count <= 0) {
+        goesOn = false
+        // The server can say why it ends the connection.
+        vl told = _state.use { s => s.questions.get(s.front) match {
+          case Some(question) => Vector(question.pieces)
+          case None           => Vector(_room[_SqlPiece](0))
+        } }.append(_SqlPiece(buffer, start, seen))
+        vl reason = _errorIn(told._toArray, "")
+        _end(if (reason != _ended || count == 0) reason else _fromNet(_netError(count), server))
+      } else {
+        end += count
+        vl state = _hand(buffer, start, seen, end)
+        start = state[0]
+        seen = state[1]
+        if (seen < 0) {
+          goesOn = false
+          _end(SqlError(SqlProblem.Connection, "the server sent something that is not the protocol of PostgreSQL"))
+        } else if (buffer.size - end < 8192) {
+          // Others still read from this buffer, so the rest goes to a new one.
+          if (seen > start) _state.use { s => s.questions.get(s.front) match {
+            case Some(question) => _push(question.pieces, _SqlPiece(buffer, start, seen))
+            case None           => ()
+          } }
+          vl needed = _pg_needs(buffer, seen, end)
+          // A long answer comes in larger parts.
+          vl usual = if (seen - start > _room64 / 2) 1048576 else _room64
+          vl larger = _fullBytes(if (needed + 8192 > usual) needed + 8192 else usual)
+          _pg_move(buffer, seen, end, larger)
+          end -= seen
+          buffer = larger
+          start = 0
+          seen = 0
+        }
+      }
+    }
+  }
+
+  // Gives whole answers to those who have asked. Returns what is left.
+  fn _hand(buffer: Array[Byte], from: Int, seenBefore: Int, end: Int): (Int, Int) = {
+    vl id = _id
+    vl waiting = free
+    _state.use { s =>
+      mt start = from
+      mt seen = seenBefore
+      mt goesOn = true
+      while (goesOn) {
+        vl found = _pg_scan(buffer, seen, end)
+        vl what = (found >> 32).toInt
+        seen = (found % 4294967296L).toInt
+        if (what >= 8) s.questions.get(s.front) match {
+          case Some(question) => question.hasError = true
+          case None           => ()
+        }
+        vl kind = what % 8
+        if (kind == 1) {
+          s.questions.get(s.front) match {
+            case Some(question) => _push(question.pieces, _SqlPiece(buffer, start, seen))
+            case None           => ()
+          }
+          start = seen
+          s.finishFront()
+        } else if (kind == 2) seen += _pg_needs(buffer, seen, end)
+        else if (kind == 3) {
+          // The server only goes on after an answer, and this query has no data.
+          s.send(id, _noData())
+        } else goesOn = false
+        if (kind == 4) seen = -1
+      }
+      // Nobody has asked for what is there.
+      if (s.front == s.next && seen > start && _pg_find(buffer, start, seen, 69) < 0) start = seen
+      (start, seen)
+    }
+  }
+
+  // Ends the query that is running if nobody waits for its answer any more, and the
+  // transaction of somebody who is gone.
+  fn _look(): Unit = {
+    vl id = _id
+    vl cancels = _state.use { s =>
+      vl isAlone = s.questions.get(s.front) match {
+        case Some(question) => !question.isQuiet && _pg_is_alone(question.signal)
+        case None           => false
+      }
+      vl isGone = s.lease.size > 0 && _pg_is_alone_at(s.lease, 0)
+      // Answers that came after somebody had stopped to wait.
+      for (number : s.questions.keys.toVector) s.questions.get(number) match {
+        case Some(question) => if (question.isDone && _pg_is_alone(question.signal)) s.questions.remove(number)
+        case None           => ()
+      }
+      if (isGone) {
+        s.ask(id, _simple(81, "rollback"), _newSignal(), true)
+        s.lease = _room[Array[Long]](0)
+        s.publish()
+      }
+      // The others behind it would lose their queries if it ended in between.
+      vl cancels = isAlone && !s.isCancelled && (isGone || s.next == s.front + 1L)
+      if (cancels) {
+        s.isHeld = true
+        s.isCancelled = true
+      }
+      (cancels, isGone)
+    }
+    if (cancels[0]) {
+      _cancelOn(server, process, key)
+      _state.use { s =>
+        s.isHeld = false
+        if (s.out.size > 0) {
+          s.isWriting = true
+          s.wakeWriter()
+        }
+      }
+    }
+    if (cancels[1]) _wakeNext(free)
+  }
+}
+
+// Joins small messages, because each write takes time.
+private fn _inOne(pieces: Vector[_SqlPiece]): Vector[_SqlPiece] = {
+  mt size = 0L
+  for (piece : pieces) size += (piece.end - piece.start).toLong
+  if (pieces.size == 1 || size > 1048576L) pieces
+  else {
+    vl all = _fullBytes(size.toInt)
+    mt at = 0
+    for (piece : pieces) {
+      _pg_copy(piece.bytes, piece.start, piece.end, all, at)
+      at += piece.end - piece.start
+    }
+    Vector(Array.fill(1, _SqlPiece(all, 0, at)))
+  }
+}
+
+private vl _taken = SqlError(SqlProblem.Other, "the transaction has ended, so nothing can use it any more")
+
+private fn _mayUse(s: _LinkState, lease: Array[Long]+): Bool = lease match {
+  case None        => s.lease.size == 0
+  case Some(token) => s.lease.size > 0 && _pg_is_same(_get(s.lease, 0), token)
+}
+
+private fn _errorIn(pieces: Array[_SqlPiece], query: String): SqlError = {
+  mt result = _ended
+  for (piece : pieces) {
+    vl at = _pg_find(piece.bytes, piece.start, piece.end, 69)
+    if (at >= 0) result = _errorAt(piece.bytes, at, query)
+  }
+  result
+}
+
+private fn _closeMessage(number: Int): Array[Byte] = {
+  _pg_start()
+  vl close = _pg_message(67)
+  _pg_put_byte(83)
+  _pg_put_name("s$number")
+  _pg_end(close)
+  _finished()
+}
+
+private fn _noData(): Array[Byte] = {
+  _pg_start()
+  vl fail = _pg_message(102)
+  _pg_put_name("this query needs data. Use 'copyInto' for it")
+  _pg_end(fail)
+  _putSync()
+  _finished()
+}
+
+// Opening a connection
+
+// A connection before anybody can ask something.
+private class _Greeting(vl connection: Connection, vl server: _Server) {
+  mt bytes = _room[Byte](0)
+  mt at = 0
+
+  // The next message, from its kind on.
+  fn read(): Result[Array[Byte], SqlError] = {
+    mt problem: SqlError+ = None
+    while (problem.isEmpty && !isThere) connection.readBytes() match {
+      case Ok(Some(more)) =>
+        mt rest = _room[Byte](bytes.size - at + more.size)
+        for (i : at until bytes.size) _push(rest, _get(bytes, i))
+        for (b : more._toArray) _push(rest, b)
+        bytes = rest
+        at = 0
+        if (bytes.size >= 5 && _pg_scan(bytes, 0, bytes.size) >> 32 == 4L) problem = Some(_strange(server))
+      case Ok(None) => problem = Some(SqlError(SqlProblem.Connection, "no connection to ${server.place}: the server has ended it"))
+      case Err(e)   => problem = Some(_fromNet(e, server))
+    }
+    problem match {
+      case Some(e) => Err(e)
+      case None =>
+        vl size = _pg_needs(bytes, at, bytes.size)
+        vl message = _fullBytes(size)
+        _pg_move(bytes, at, at + size, message)
+        at += size
+        if (message[0].toInt == 69) Err(_errorAt(message, 0, "")) else Ok(message)
+    }
+  }
+
+  fn isThere: Bool = {
+    vl size = _pg_needs(bytes, at, bytes.size)
+    size > 0 && at + size <= bytes.size
+  }
+
+  fn write(message: Array[Byte]): Result[Unit, SqlError] = connection.writeBytes(Vector(message)).mapErr(e => _fromNet(e, server))
+}
+
+private fn _strange(server: _Server): SqlError = SqlError(SqlProblem.Connection, "no connection to ${server.place}: what answers there is not PostgreSQL")
+
+// A connection to the server, with TLS if it needs that.
+private fn _connect(server: _Server, limit: Duration): Result[Connection, SqlError] = {
+  vl watch = Stopwatch()
+  vl plain = Connection.open(server.host, server.port, limit).mapErr(e => _fromNet(e, server))?
+  if (!server.isSecure) Ok(plain)
+  else {
+    _pg_start()
+    vl place = _pg_message(0)
+    _pg_put_int(80877103)
+    _pg_end(place)
+    plain.writeBytes(Vector(_finished())).mapErr(e => _fromNet(e, server))?
+    // Only one byte, because the next ones are for TLS. Anything more could be from somebody on the way.
+    vl answer = plain.readBytes().mapErr(e => _fromNet(e, server))?
+    vl first = answer match {
+      case Some(bytes) if bytes.size == 1 => bytes[0].toInt
+      case _                              => 0
+    }
+    if (first == 78) Err(SqlError(SqlProblem.Connection, "no connection to ${server.place}: the server has no TLS. '?sslmode=disable' behind the address goes on without, so that others on the way can read everything"))
+    else if (first != 83) Err(_strange(server))
+    else plain.within(limit - watch.elapsed).secure(server.host, server.trust).mapErr(e => _fromNet(e, server))
+  }
+}
+
+private fn _openLink(server: _Server, limit: Duration, free: Shared[_Waiting]): Result[_Link, SqlError] = {
+  vl connection = _connect(server, limit)?.within(limit)
+  vl greeting = _Greeting(connection, server)
+  _pg_start()
+  vl place = _pg_message(0)
+  _pg_put_int(196608)
+  _putSetting("user", server.user)
+  _putSetting("database", server.database)
+  _putSetting("application_name", server.application)
+  _putSetting("client_encoding", "UTF8")
+  _pg_put_byte(0)
+  _pg_end(place)
+  greeting.write(_finished())?
+  mt process = 0
+  mt key: Bytes = Vector(_room[Byte](0))
+  mt isReady = false
+  while (!isReady) {
+    vl message = greeting.read()?
+    vl kind = message[0].toInt
+    if (kind == 82) _prove(greeting, server, message)?
+    else if (kind == 75) {
+      process = _pg_get_int(message, 5)
+      vl rest = _fullBytes(message.size - 9)
+      _pg_move(message, 9, message.size, rest)
+      key = Vector(rest)
+    }
+    else if (kind == 90) isReady = true
+  }
+  Ok(_Link(server, connection, process, key, free))
+}
+
+private fn _putSetting(name: String, value: String): Unit = {
+  _pg_put_name(name)
+  _pg_put_name(value)
+}
+
+// Answers when the server asks who this is.
+private fn _prove(greeting: _Greeting, server: _Server, message: Array[Byte]): Result[Unit, SqlError] = {
+  vl method = _pg_get_int(message, 5)
+  if (method == 0) Ok(())
+  else if (server.password.isEmpty) Err(SqlError(SqlProblem.Refused, "no connection to ${server.place}: the server wants a password for '${server.user}', and the address has none"))
+  else if (method == 5) {
+    vl salt = _fullBytes(4)
+    _pg_move(message, 9, 13, salt)
+    greeting.write(_simple(112, _pg_md5(server.user, server.password, salt)))
+  } else if (method == 3 && server.isSecure) greeting.write(_simple(112, server.password))
+  else if (method == 3) Err(SqlError(SqlProblem.Refused, "no connection to ${server.place}: the server wants the password in plain text, and that only works with TLS"))
+  else if (method == 10) _proveSecretly(greeting, server, message)
+  else Err(SqlError(SqlProblem.Refused, "no connection to ${server.place}: the server wants a way to log in that jez doesn't know"))
+}
+
+// SCRAM-SHA-256, as in RFC 5802 and RFC 7677. The server proves that it knows the password too.
+private fn _proveSecretly(greeting: _Greeting, server: _Server, message: Array[Byte]): Result[Unit, SqlError] = {
+  mt methods = _room[String](0)
+  mt at = 9
+  while (at < message.size && message[at].toInt != 0) {
+    _push(methods, _pg_get_text(message, at, message.size))
+    at = _pg_after(message, at, message.size)
+  }
+  vl all = Vector(methods)
+  // With this, the proof is only right for this one connection with TLS.
+  vl hash = _fullBytes(64)
+  vl size = if (all.contains("SCRAM-SHA-256-PLUS")) _net_certificate_hash(greeting.connection._socket._id, hash) else 0
+  if (size == 0 && !all.contains("SCRAM-SHA-256")) Err(SqlError(SqlProblem.Refused, "no connection to ${server.place}: the server wants a way to log in that jez doesn't know: ${all.join(", ")}"))
+  else {
+    vl start = if (size > 0) "p=tls-server-end-point,," else "n,,"
+    vl random = _fullBytes(18)
+    _pg_random(random)
+    vl own = Vector(random).toBase64()
+    vl first = "n=,r=$own"
+    _pg_start()
+    vl place = _pg_message(112)
+    _pg_put_name(if (size > 0) "SCRAM-SHA-256-PLUS" else "SCRAM-SHA-256")
+    _pg_put_sized("$start$first")
+    _pg_end(place)
+    greeting.write(_finished())?
+
+    vl challenge = _continued(greeting, server, 11)?
+    vl nonce = _part(challenge, "r")
+    vl salt = Bytes.fromBase64(_part(challenge, "s")).getOrElse(Vector(_room[Byte](0)))
+    vl rounds = _part(challenge, "i").toInt.getOrElse(0)
+    if (!nonce.startsWith(own) || nonce == own || salt.isEmpty || rounds < 1 || rounds > 10000000) Err(_strange(server))
+    else {
+      mt binding = _room[Byte](0)
+      for (b : start.toBytes._toArray) _push(binding, b)
+      for (i : 0 until size) _push(binding, _get(hash, i))
+      vl last = "c=${Vector(binding).toBase64()},r=$nonce"
+      vl proof = _pg_proof(server.password, salt._toArray, rounds, "$first,$challenge,$last").split("\n")
+      _pg_start()
+      vl answer = _pg_message(112)
+      _pg_put_text("$last,p=${proof[0]}")
+      _pg_end(answer)
+      greeting.write(_finished())?
+      vl end = _continued(greeting, server, 12)?
+      if (_part(end, "v") == proof[1]) Ok(())
+      else Err(SqlError(SqlProblem.Refused, "no connection to ${server.place}: the server doesn't know the password itself, so it isn't the right one"))
+    }
+  }
+}
+
+private fn _continued(greeting: _Greeting, server: _Server, method: Int): Result[String, SqlError] = {
+  vl message = greeting.read()?
+  if (message[0].toInt != 82 || _pg_get_int(message, 5) != method) Err(_strange(server))
+  else Ok(_pg_get_text(message, 9, message.size))
+}
+
+// The value behind 'name=' in a list with commas
+private fn _part(text: String, name: String): String = {
+  mt result = ""
+  for (part : text.split(",")) if (part.startsWith("$name=")) result = part.drop(name.size + 1)
+  result
+}
+
+// Asks the server on another connection to end what this one does. The server closes it
+// once it has done that.
+private fn _cancelOn(server: _Server, process: Int, key: Bytes): Unit = _connect(server, 5.seconds) match {
+  case Err(_) => ()
+  case Ok(connection) =>
+    _pg_start()
+    vl place = _pg_message(0)
+    _pg_put_int(80877102)
+    _pg_put_int(process)
+    _pg_put_bytes(key._toArray)
+    _pg_end(place)
+    connection.writeBytes(Vector(_finished()))
+    connection.readBytes()
+    connection.close()
+}
+
+// The connections of a database
+
+// Those who wait until a connection has nothing to do.
+class _Waiting {
+  mt signals = _room[Array[Long]](0)
+}
+
+private fn _wakeNext(free: Shared[_Waiting]): Unit = free.use { w =>
+  mt rest = _room[Array[Long]](0)
+  mt isDone = false
+  for (i : 0 until w.signals.size) if (isDone) _push(rest, _get(w.signals, i))
+  else if (!_pg_is_alone_at(w.signals, i)) {
+    _future_finish(_get(w.signals, i))
+    isDone = true
+  }
+  w.signals = rest
+}
+
+// The 'Future's work for as long as something refers to them.
+record _OpenLink(link: _Link, reader: Future[Unit], writer: Future[Unit])
+
+class _PoolState {
+  mt links = MtVector(_room[_OpenLink](0))
+  mt opening = _room[Array[Long]](0)  // one for each connection that somebody opens
+  mt isClosed = false
+}
+
+class _Pool(vl server: _Server, vl most: Int) {
+  vl _free = Shared._create(_Waiting())
+  vl _state = Shared._create(_PoolState())
+
+  // Opens a connection. 'token' is there for as long as somebody does this. With
+  // 'takes', it is then for the owner of the token only.
+  fn open(token: Array[Long], limit: Duration, takes: Bool): Result[_Link, SqlError] = {
+    vl opened = _openLink(server, limit, _free)
+    _state.use { s => s.opening = _without(s.opening, token) }
+    if (!opened.isOk) _wakeNext(_free)
+    vl link = opened?
+    if (takes) link._take(token)
+    vl open = _OpenLink(link, Future._create({ link._readAll() }), Future._create({ link._writeAll() }))
+    vl isClosed = _state.use { s =>
+      if (!s.isClosed) s.links.add(open)
+      s.isClosed
+    }
+    if (isClosed) Err(_isClosed) else Ok(link)
+  }
+
+  // The connection that has the least to do, or a new one if all are busy and there can
+  // be more. With 'takes', it is for the owner of the token only.
+  fn choose(token: Array[Long], limit: Duration, takes: Bool): Result[_Link, SqlError] = {
+    vl watch = Stopwatch()
+    mt result: Result[_Link, SqlError]+ = None
+    while (result.isEmpty) {
+      vl signal = _newSignal()
+      vl limitOfAll = most
+      vl waiting = _free
+      vl (found, isNew, isClosed) = _state.use { s =>
+        mt best: _Link+ = None
+        mt least = 9223372036854775807L
+        mt i = 0
+        while (i < s.links.size && least > 0L) {
+          vl link = s.links[i].link
+          vl load = _pg_published(link._load)
+          if (load == -1L || load == 0L && !link._isFresh()) s.links.removeAt(i)
+          else {
+            i += 1
+            if (load >= 0L && load < least) {
+              least = load
+              best = Some(link)
+            }
+          }
+        }
+        s.opening = _living(s.opening)
+        vl canOpen = s.links.size + s.opening.size < limitOfAll
+        vl isNew = !s.isClosed && least > 0L && canOpen
+        if (isNew) _push(s.opening, token)
+        else best match {
+          case Some(link) => if (takes && !link._take(token)) best = None
+          case None       => ()
+        }
+        // This has to be known before anybody can give a connection back.
+        if (!isNew && best.isEmpty) waiting.use { w => _push(w.signals, signal) }
+        (best, isNew, s.isClosed)
+      }
+      if (isClosed) result = Some(Err(_isClosed))
+      else if (isNew) result = Some(open(token, limit - watch.elapsed, takes))
+      else found match {
+        case Some(link) => result = Some(Ok(link))
+        case None =>
+          vl left = limit - watch.elapsed
+          vl status = if (left > Duration.zero) _future_wait(signal, left._seconds, left._nanos) else 0
+          if (status == 0) result = Some(Err(SqlError(SqlProblem.TimedOut, "no connection to ${server.place} was free within $limit, because transactions and streams have all $most")))
+      }
+    }
+    result.getOrElse(Err(_isClosed))
+  }
+
+  fn close(): Unit = {
+    vl links = _state.use { s =>
+      s.isClosed = true
+      vl all = s.links.toVector
+      s.links.clear()
+      all
+    }
+    for (open : links) open.link._end(_isClosed)
+  }
+}
+
+private fn _without(all: Array[Array[Long]], token: Array[Long]): Array[Array[Long]] = {
+  mt rest = _room[Array[Long]](all.size)
+  for (one : all) if (!_pg_is_same(one, token)) _push(rest, one)
+  rest
+}
+private fn _living(all: Array[Array[Long]]): Array[Array[Long]] = {
+  mt rest = _room[Array[Long]](all.size)
+  for (i : 0 until all.size) if (!_pg_is_alone_at(all, i)) _push(rest, _get(all, i))
+  rest
+}
+
+class _PoolDriver(vl _pool: _Pool, vl _limit: Duration) extends _Driver {
+  // Another one can take the connection for a transaction in between, so this tries again then.
+  fn _on[R](work: _Link => Result[R, SqlError]): Result[R, SqlError] = {
+    mt result: Result[R, SqlError]+ = None
+    while (result.isEmpty) {
+      vl made = work(_pool.choose(_newSignal(), _limit, false)?)
+      made match {
+        case Err(e) if e == _taken => ()
+        case _                     => result = Some(made)
+      }
+    }
+    result.getOrElse(Err(_isClosed))
+  }
+
+  fn _query(query: Sql, fields: String, most: Int): Result[_Rows, SqlError] = _on(link => link._query(query, fields, most, None, _limit))
+  fn _run(query: Sql): Result[Long, SqlError] = _on(link => link._query(query, "", 0, None, _limit)).map(r => _changedBy(r))
+  fn _script(text: String): Result[Unit, SqlError] = _on(link => link._ask(_simple(81, text), None, _limit, text)).map(r => ())
+
+  fn _begin(options: String): Result[_Driver, SqlError] = {
+    vl lease = _taking()?
+    // Nobody waits for the answer. If it is an error, the next query has one too.
+    lease.link._start(_simple(81, "begin $options"), _newSignal(), Some(lease.token), true)
+    Ok(_LeaseDriver(lease, _limit, 0))
+  }
+
+  fn _taking(): Result[_Lease, SqlError] = {
+    vl token = _newSignal()
+    Ok(_Lease(_pool.choose(token, _limit, true)?, token))
+  }
+
+  fn _commit(): Result[Unit, SqlError] = Ok(())
+  fn _undo(): Unit = ()
+  fn _cursor(query: Sql, fields: String, count: Int): Result[_Cursor, SqlError] = {
+    vl inside = _begin("read only")?
+    inside._cursor(query, fields, count)
+  }
+  fn _within(limit: Duration): _Driver = _PoolDriver(_pool, limit)
+  fn _close(): Unit = _pool.close()
+}
+
+// The right to use a connection alone. When nothing has the token any more, for example
+// because a 'Future' was cancelled, the reader of the connection notices that.
+record _Lease(link: _Link, token: Array[Long])
+
+private vl _undone = SqlError(SqlProblem.Conflict, "nothing of the transaction has happened, because one of its queries had an error")
+
+class _LeaseDriver(vl _lease: _Lease, vl _limit: Duration, vl _depth: Int) extends _Driver {
+  fn _query(query: Sql, fields: String, most: Int): Result[_Rows, SqlError] = _lease.link._query(query, fields, most, Some(_lease.token), _limit)
+  fn _run(query: Sql): Result[Long, SqlError] = _lease.link._query(query, "", 0, Some(_lease.token), _limit).map(r => _changedBy(r))
+  fn _script(text: String): Result[Unit, SqlError] = _command(text).map(r => ())
+  fn _command(text: String): Result[Array[_SqlPiece], SqlError] = _lease.link._ask(_simple(81, text), Some(_lease.token), _limit, text)
+
+  fn _begin(options: String): Result[_Driver, SqlError] = {
+    _command("savepoint jez${_depth + 1}")?
+    Ok(_LeaseDriver(_lease, _limit, _depth + 1))
+  }
+
+  fn _commit(): Result[Unit, SqlError] =
+    if (_depth > 0) _command("release savepoint jez$_depth").map(r => ())
+    else {
+      vl answer = _command("commit")
+      _lease.link._give(_lease.token, "")
+      // The server says 'ROLLBACK' if a query had an error before.
+      if (_tagOf(answer?).startsWith("ROLLBACK")) Err(_undone) else Ok(())
+    }
+
+  fn _undo(): Unit =
+    if (_depth > 0) _command("rollback to savepoint jez$_depth; release savepoint jez$_depth")
+    else _lease.link._give(_lease.token, "rollback")
+
+  fn _cursor(query: Sql, fields: String, count: Int): Result[_Cursor, SqlError] = {
+    vl link = _lease.link
+    vl plan = link._planOf(query, Some(_lease.token), _limit)?
+    vl choice = link._choiceOf(plan, fields)?
+    vl forms = _formsOf(plan, query)?
+    vl portal = "c${link._state.use { s =>
+      s.count += 1
+      s.count
+    }}"
+    _pg_start()
+    _putBind(portal, plan, query, choice, forms)
+    _putExecute(portal, count)
+    _putSync()
+    vl cursor = _PortalCursor(this, portal, choice, count, _sql_shown(query._text))
+    cursor.ask(_finished())?
+    Ok(cursor)
+  }
+
+  fn _within(limit: Duration): _Driver = _LeaseDriver(_lease, limit, _depth)
+  fn _close(): Unit = _stop("a transaction can't close its database")
+}
+
+// Rows that come in parts. The next part is on its way while the program uses the last one.
+class _PortalCursor(vl driver: _LeaseDriver, vl portal: String, vl choice: _Choice, vl count: Int, vl query: String) extends _Cursor {
+  mt number = -1L
+  mt signal = _newSignal()
+  mt isOver = false
+
+  fn ask(message: Array[Byte]): Result[Unit, SqlError] = {
+    signal = _newSignal()
+    number = driver._lease.link._start(message, signal, Some(driver._lease.token), false)
+    if (number < 0L) Err(if (number == -1L) _ended else _taken) else Ok(())
+  }
+
+  fn _next(): Result[_Rows+, SqlError] =
+    if (isOver) Ok(None)
+    else {
+      vl answer = driver._lease.link._wait(number, signal, driver._limit)?
+      if (answer.hasError) _failed(_errorIn(answer.pieces, query))?
+      // The server says whether there could be more.
+      vl last = answer.pieces[answer.pieces.size - 1]
+      if (_pg_find(last.bytes, last.start, last.end, 115) >= 0) {
+        _pg_start()
+        _putExecute(portal, count)
+        _putSync()
+        ask(_finished())?
+      } else {
+        isOver = true
+        if (driver._depth == 0) driver._lease.link._give(driver._lease.token, "commit")
+      }
+      Ok(Some(_Rows(answer.pieces, choice)))
+    }
+
+  fn _failed(error: SqlError): Result[Unit, SqlError] = {
+    isOver = true
+    if (driver._depth == 0) driver._undo()
+    Err(error)
+  }
+}
+
+private fn _tagOf(pieces: Array[_SqlPiece]): String = {
+  mt result = ""
+  for (piece : pieces) {
+    vl at = _pg_find(piece.bytes, piece.start, piece.end, 67)
+    if (at >= 0) result = _pg_get_text(piece.bytes, at + 5, piece.end)
+  }
+  result
+}
+
+// The number at the end of what the server says, such as 'UPDATE 3'
+private fn _changedBy(rows: _Rows): Long = {
+  vl parts = _tagOf(rows.pieces).split(" ")
+  parts[parts.size - 1].toLong.getOrElse(0L)
+}
+
+private fn _pg_start(): Unit = _native
+private fn _pg_place(): Int = _native
+private fn _pg_done(to: Array[Byte]): Unit = _native
+private fn _pg_message(kind: Int): Int = _native
+private fn _pg_end(place: Int): Unit = _native
+private fn _pg_fill(place: Int): Unit = _native
+private fn _pg_put_text(text: String): Unit = _native
+private fn _pg_put_name(text: String): Unit = _native
+private fn _pg_put_sized(text: String): Unit = _native
+private fn _pg_put_sized_bytes(bytes: Array[Byte]): Unit = _native
+private fn _pg_put_query(text: String): Unit = _native
+private fn _pg_put_byte(value: Int): Unit = _native
+private fn _pg_put_short(value: Int): Unit = _native
+private fn _pg_put_int(value: Int): Unit = _native
+private fn _pg_put_bytes(bytes: Array[Byte]): Unit = _native
+private fn _pg_put_whole(kind: Int, value: Long): Unit = _native
+private fn _pg_put_real(value: Double): Unit = _native
+private fn _pg_put_flag(value: Bool): Unit = _native
+private fn _pg_put_element(text: String): Unit = _native
+private fn _pg_put_hex_element(bytes: Array[Byte]): Unit = _native
+private fn _pg_element(kind: Int): Int = _native
+private fn _pg_reads(kind: Int, wanted: Int): Int = _native
+private fn _pg_writes(kind: Int, given_: Int): Int = _native
+private fn _pg_fits(kind: Int, value: Long): Bool = _native
+private fn _pg_scan(bytes: Array[Byte], from: Int, to: Int): Long = _native
+private fn _pg_needs(bytes: Array[Byte], from: Int, to: Int): Int = _native
+private fn _pg_find(bytes: Array[Byte], from: Int, to: Int, kind: Int): Int = _native
+private fn _pg_get_int(bytes: Array[Byte], at: Int): Int = _native
+private fn _pg_get_short(bytes: Array[Byte], at: Int): Int = _native
+private fn _pg_get_text(bytes: Array[Byte], at: Int, end: Int): String = _native
+private fn _pg_after(bytes: Array[Byte], at: Int, end: Int): Int = _native
+private fn _pg_move(from: Array[Byte], start: Int, end: Int, to: Array[Byte]): Unit = _native
+private fn _pg_copy(from: Array[Byte], start: Int, end: Int, to: Array[Byte], at: Int): Unit = _native
+private fn _pg_publish(number: Array[Long], value: Long): Unit = _native
+private fn _pg_published(number: Array[Long]): Long = _native
+private fn _pg_is_alone(signal: Array[Long]): Bool = _native
+private fn _pg_is_alone_at(signals: Array[Array[Long]], index: Int): Bool = _native
+private fn _pg_is_same(a: Array[Long], b: Array[Long]): Bool = _native
+private fn _pg_random(to: Array[Byte]): Unit = _native
+private fn _pg_proof(password: String, salt: Array[Byte], rounds: Int, messages: String): String = _native
+private fn _pg_md5(user: String, password: String, salt: Array[Byte]): String = _native
+private fn _pg_decoded(text: String): String = _native

@@ -47,6 +47,8 @@ jez.math.vector vector.jez
 jez.net net.jez
 jez.random random.jez
 jez.sketches sketches.jez
+jez.sql sql/sql.jez
+jez.sql.postgres sql/postgres.jez
 jez.stream streams.jez
 jez.time time/lengths.jez
 jez.time time/dates.jez

@@ -1,6 +1,7 @@
 package jez.typed
 
 import scala.annotation.tailrec
+import scala.collection.mutable
 
 import jez.syntax
 import jez.syntax.{Definition, Modifier, ParamKind, Span, TextPiece, Variance}
@@ -307,6 +308,7 @@ private final class Bodies(
     val isOpen = expected.known.isInstanceOf[Type.Open]
     expr match
       case _: (syntax.Expr.Lambda | syntax.Expr.ShortLambda) if JsonCode.isOwn(expected, "JsonPath") => jsonPath(expr, scope)
+      case text: syntax.Expr.Text if SqlCode.isSql(expected) => sql(text, scope)
       case syntax.Expr.If(condition, thenBranch, Some(elseBranch)) if !isOpen =>
         Expr.If(
           check(condition, Type.Bool, scope),
@@ -325,6 +327,8 @@ private final class Bodies(
       val hint = source match
         case syntax.Expr.If(_, _, None)                         => ". An 'if' without 'else' has no value"
         case _ if (tpe.isNumeric || tpe.isExact) && (expected.isNumeric || expected.isExact) => s". Convert it with '.to${expected.show}'"
+        case _ if SqlCode.isSql(expected) && tpe == Type.String =>
+          ". A query has to be a text right here, so that its values can't change what it does. 'Sql.raw' takes any text, but nothing from outside may be in it"
         case _                                                  => ""
       val what = expected.known match
         case Type.Data(DataType.Items, List(element)) =>
@@ -1264,7 +1268,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro" | "_sqlFields" | "_readRow") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1631,6 +1635,8 @@ private final class Bodies(
       case "_makeJson"    => Some(made(Operation.MakeJson(typeArgs.get.head), types("Json").self, value(0)))
       case "_takeJson"    => Some(made(Operation.TakeJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_absentJson"  => Some(made(Operation.AbsentJson(typeArgs.get.head), Type.option(typeArgs.get.head)))
+      case "_sqlFields"   => Some(made(Operation.SqlFields(typeArgs.get.head), Type.String))
+      case "_readRow"     => Some(made(Operation.ReadRow(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_schemaPart"  => Some(made(Operation.SchemaPart(typeArgs.get.head), Type.String))
       case "_schemaJson"  => Some(made(Operation.SchemaJson(typeArgs.get.head), Type.String))
       case "_schemaAvro"  => Some(made(Operation.SchemaAvro(typeArgs.get.head), Type.String))
@@ -1647,6 +1653,30 @@ private final class Bodies(
         val array = value(0)
         Some(Expr.FromArray(array, Type.Same(Type.Data(DataType.SortedMap, List(Type.Unit, Type.Unit)), element(array))))
       case _ => None
+
+  /** A text where a query is expected. Its values go to the database apart from it. */
+  private def sql(text: syntax.Expr.Text, scope: Scope): Expr =
+    val sources = text.parts.collect { case TextPiece.Value(value) => value }
+    val texts = mutable.ListBuffer("")
+    for part <- text.parts do
+      part match
+        case TextPiece.Characters(characters) => texts(texts.length - 1) += characters
+        case _: TextPiece.Value               => texts += ""
+    for index <- SqlCode.hidden(texts.toList) do
+      errors.report("a value in quotes or in a comment is not a value for the database. Leave out the quotes, also for a text", sources(index).span)
+    val pieces = text.parts.map {
+      case TextPiece.Characters(characters) => PrintPiece.Characters(characters)
+      case TextPiece.Value(source) =>
+        val value = infer(source, None, scope)
+        if !isUnknown(value) && !SqlCode.isSql(value.tpe) then
+          typer.whenKnown(for problem <- SqlCode.problem(value.tpe, isRow = false) do errors.report(problem, source.span))
+        PrintPiece.Value(value)
+    }
+    val isBroken = pieces.exists {
+      case PrintPiece.Value(value) => isUnknown(value)
+      case _                       => false
+    }
+    if isBroken then Expr.Invalid else SqlCode.query(pieces)
 
   /** The text that a string with values in it stands for. */
   private def format(value: syntax.Expr, scope: Scope): Expr =

@@ -13,7 +13,7 @@ import jez.syntax.Parser
   * The titles that readers see above the code blocks say what a sample must
   * do. `docs/README.md` explains them.
   */
-class DocsSuite extends ProgramChecks:
+class DocsSuite extends Databases:
   import DocsSuite.*
 
   private val folder = Path.of("docs/src/content/docs")
@@ -38,7 +38,9 @@ class DocsSuite extends ProgramChecks:
   }
 
   private def check(sample: Block, after: Option[Block], packages: Packages): Unit =
-    val source = if definesMain(sample.code) then sample.code else s"fn main(): Unit = {\n${sample.code}\n}\n"
+    // The database of the samples is one that only the tests have.
+    val code = if sample.code.contains(shop) then sample.code.replace(shop, address(17)) else sample.code
+    val source = if definesMain(code) then code else s"fn main(): Unit = {\n$code\n}\n"
     if sample.title.contains(planned) then checkPlanned(source, sample.parses)
     else if sample.code.linesIterator.exists(_.startsWith("@test")) then
       assertNoDiff(testsIn(sample.code, packages), after.filter(_.title.contains("jez test")).fold("")(_.code))
@@ -93,6 +95,9 @@ class DocsSuite extends ProgramChecks:
 object DocsSuite:
 
   private val planned = "Doesn't run yet"
+
+  /** Where the database of the samples is, as readers see it. */
+  private val shop = "postgres://me:secret@localhost/shop"
 
   /** A fenced block of code. `line` is where it starts in the page. */
   private final case class Block(language: String, title: Option[String], code: String, line: Int, parses: Boolean)

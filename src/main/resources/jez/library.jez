@@ -4847,6 +4847,13 @@ fn _run_task(task: _Task): Unit = {
   task._work()
 }
 
+// The state of a 'Future' without work, for one that waits until another one finishes it.
+fn _newSignal(): Array[Long] = {
+  vl signal = Array.fill(4, 0L)
+  _share(signal)
+  signal
+}
+
 fn _future_start(task: _Task, state: Array[Long]): Unit = _native
 fn _future_wait(state: Array[Long], seconds: Long, nanoseconds: Int): Int = _native
 fn _future_check(): Unit = _native

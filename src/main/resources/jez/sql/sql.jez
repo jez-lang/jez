@@ -1,0 +1,382 @@
+// The package 'jez.sql': queries for databases, and their rows as values of the
+// program. 'jez.sql.postgres' has the connection to PostgreSQL.
+//
+// '_sqlFields', '_readRow' and '_sqlValue' stand for code that the compiler makes for
+// each type, in 'SqlCode.scala'. That code calls many functions here. Rows are read
+// from the bytes that have arrived, by 'postgres.c', without values in between.
+
+import jez.json.{JsonLimits, _json_done, _json_start, _readAll}
+import jez.stream.{Stream, _Next, _Item, _Over}
+import jez.time.*
+
+// What the type parameters below require. The compiler checks it by looking at the type.
+trait _SqlRow
+trait _SqlValue
+
+// The text of a query, in which U+0001 stands for each of the values. The compiler
+// makes one of a text where a 'Sql' is expected: "... where id = $id". So a value
+// is never a part of the text.
+record Sql(_text: String, _values: Array[_Value]) {
+  fn +(other: Sql): Sql = {
+    mt parts = _room[Sql](2)
+    _push(parts, this)
+    _push(parts, other)
+    _sqlOf(parts)
+  }
+  fn isEmpty: Bool = _text.isEmpty
+  fn nonEmpty: Bool = !_text.isEmpty
+
+  // As the database gets it.
+  fn _write(name: String): Unit = printch(_sql_shown(_text))
+
+  object {
+    // Takes any text as it is. Whoever writes the text can do anything in the
+    // database, so nothing from outside of the program may be in it.
+    fn raw(text: String): Sql = Sql(text, _room[_Value](0))
+    fn empty: Sql = Sql("", _room[_Value](0))
+
+    // The name of a table or a column that is only known while the program runs.
+    fn name(text: String): Sql = raw("\"${text.replace("\"", "\"\"")}\"")
+
+    fn join(parts: _Items[Sql], by: Sql = Sql(", ", _room[_Value](0))): Sql = {
+      mt all = _room[Sql](0)
+      for (part : parts._array) {
+        if (all.size > 0) _push(all, by)
+        _push(all, part)
+      }
+      _sqlOf(all)
+    }
+  }
+}
+
+fn _sqlOf(parts: Array[Sql]): Sql = {
+  mt values = _room[_Value](0)
+  for (part : parts) for (value : part._values) _push(values, value)
+  Sql(Vector(parts).map(p => p._text).join(""), values)
+}
+fn _sqlWith(text: String, values: Array[_Value]): Sql = Sql(text, values)
+
+// A value for a query. 'Literal' has the text that PostgreSQL reads for a type:
+// 'x' an exact number, 'd' a date, 't' a time, 'u' both, 'z' a moment, 'p' a length
+// of time and 'j' JSON.
+enum _Value {
+  case Empty
+  case Whole(value: Long)
+  case Real(value: Double)
+  case Flag(value: Bool)
+  case Words(text: String)
+  case Raw(bytes: Bytes)
+  case Literal(kind: Int, text: String)
+  case Many(items: Array[_Value])
+
+  fn _kind: Int = this match {
+    case Empty            => 0
+    case Whole(_)         => 119
+    case Real(_)          => 114
+    case Flag(_)          => 98
+    case Words(_)         => 115
+    case Raw(_)           => 121
+    case Literal(kind, _) => kind
+    case Many(_)          => 97
+  }
+}
+
+// Called by the compiler's code
+fn _emptyValue(): _Value = _Value.Empty
+fn _wholeValue(value: Long): _Value = _Value.Whole(value)
+fn _realValue(value: Double): _Value = _Value.Real(value)
+fn _flagValue(value: Bool): _Value = _Value.Flag(value)
+fn _wordsValue(value: String): _Value = _Value.Words(value)
+fn _rawValue(value: Bytes): _Value = _Value.Raw(value)
+fn _exactValue(value: Decimal): _Value = _Value.Literal(120, "$value")
+fn _dateValue(value: Date): _Value = _Value.Literal(100, "$value")
+fn _timeValue(value: Time): _Value = _Value.Literal(116, "$value")
+fn _dateTimeValue(value: DateTime): _Value = _Value.Literal(117, "$value")
+fn _instantValue(value: Instant): _Value = _Value.Literal(122, "$value")
+fn _durationValue(value: Duration): _Value = _Value.Literal(112, "${value._seconds} seconds ${value._nanos / 1000} microseconds")
+fn _periodValue(value: Period): _Value = _Value.Literal(112, "${value._months} months ${value._days} days")
+fn _jsonValue(text: String): _Value = _Value.Literal(106, text)
+fn _roomForValues(): Array[_Value] = _room[_Value](0)
+fn _manyValues(items: Array[_Value]): _Value = _Value.Many(items)
+
+enum SqlProblem {
+  case Connection    // The server can't be reached, or the connection has ended.
+  case Refused       // The server doesn't accept the user or the password.
+  case TimedOut
+  case Cancelled
+  case Query         // The query itself is wrong.
+  case Unique        // The row would be there twice.
+  case ForeignKey
+  case NotNull
+  case Check
+  case Conflict      // Two transactions were in each other's way. The same one can work now.
+  case WrongType     // The rows don't fit the type in the program.
+  case NotFound      // 'one' found nothing.
+  case TooMany       // 'one' found several rows.
+  case Other
+}
+
+// 'code' has the five characters that PostgreSQL lists in its appendix A, or is empty.
+record SqlError(
+  problem: SqlProblem,
+  message: String,
+  code: String = "",
+  detail: String = "",
+  hint: String = "",
+  table: String = "",
+  column: String = "",
+  constraint: String = ""
+) extends Error
+
+// What an answer consists of: messages of the server, in pieces of what has arrived.
+record _SqlPiece(bytes: Array[Byte], start: Int, end: Int)
+
+// Which column of a query is for which field, and which type each column has.
+record _Choice(columns: Array[Int], types: Array[Int], names: Array[String], formats: Array[Int])
+
+record _Rows(pieces: Array[_SqlPiece], choice: _Choice)
+
+// What a connection to a database has to do. 'fields' describes the type of the rows,
+// and is empty if nobody reads them. 'most' is how many rows are of use, or 0 for all.
+trait _Driver {
+  fn _query(query: Sql, fields: String, most: Int): Result[_Rows, SqlError]
+  fn _run(query: Sql): Result[Long, SqlError]
+  fn _script(text: String): Result[Unit, SqlError]
+  fn _begin(options: String): Result[_Driver, SqlError]
+  // Ends what '_begin' has given.
+  fn _commit(): Result[Unit, SqlError]
+  fn _undo(): Unit
+  fn _cursor(query: Sql, fields: String, count: Int): Result[_Cursor, SqlError]
+  fn _within(limit: Duration): _Driver
+  fn _close(): Unit
+}
+
+trait _Cursor {
+  // 'None' after the last rows.
+  fn _next(): Result[_Rows+, SqlError]
+}
+
+enum Isolation {
+  case ReadCommitted, RepeatableRead, Serializable
+}
+
+// A database, or a transaction in it. Several 'Future's can use it at the same time.
+// Rows become values of the type in brackets: a record by the names of its fields, so
+// that 'createdAt' is the column 'created_at', a tuple by the order of the columns,
+// or any other type for a single column.
+class Database(vl _driver: _Driver) {
+  // The first row, or 'None' if there is none.
+  fn first[T: _SqlRow](query: Sql): Result[T+, SqlError] = {
+    vl rows = _rowsOf[T](_driver._query(query, _sqlFields[T](), 1)?)?
+    Ok(if (rows.size == 0) None else Some(rows[0]))
+  }
+
+  fn all[T: _SqlRow](query: Sql): Result[Vector[T], SqlError] =
+    _rowsOf[T](_driver._query(query, _sqlFields[T](), 0)?)
+
+  // The only row. It is an error if there is none, or more than one.
+  fn one[T: _SqlRow](query: Sql): Result[T, SqlError] = {
+    vl rows = _rowsOf[T](_driver._query(query, _sqlFields[T](), 2)?)?
+    if (rows.size == 1) Ok(rows[0])
+    else if (rows.size == 0) Err(SqlError(SqlProblem.NotFound, "the query found no row"))
+    else Err(SqlError(SqlProblem.TooMany, "the query found more than one row"))
+  }
+
+  // Runs a command, and gives back how many rows it has changed.
+  fn run(query: Sql): Result[Long, SqlError] = _driver._run(query)
+
+  // Runs several commands with ';' between them, for example from a file. All of them
+  // count, or none.
+  fn runScript(text: String): Result[Unit, SqlError] = _driver._script(text)
+
+  // The rows as they arrive, for results that are too large to have in memory at once.
+  // It has a connection for itself until it ends. 'rows' is how many it asks for each time.
+  fn stream[T: _SqlRow](query: Sql, rows: Int = 1000): Stream[T] = {
+    if (rows < 1) _stop("a stream needs at least 1 row at once, not $rows")
+    vl driver = _driver
+    Stream(() => {
+      vl state = _RowReader[T](driver, query, rows)
+      () => state.next()
+    })
+  }
+
+  // Everything that 'work' does with its database counts together, once 'work' gives
+  // 'Ok'. After 'Err', or if its 'Future' is cancelled, nothing of it has happened. A
+  // transaction in another one can be undone without the rest.
+  fn transaction[R](work: Database => Result[R, Error], isolation: Isolation = Isolation.ReadCommitted, readOnly: Bool = false): Result[R, Error] = {
+    vl level = isolation match {
+      case ReadCommitted  => "read committed"
+      case RepeatableRead => "repeatable read"
+      case Serializable   => "serializable"
+    }
+    vl inside = _driver._begin("isolation level $level${if (readOnly) " read only" else ""}")?
+    work(Database(inside)) match {
+      case Ok(result) =>
+        inside._commit()?
+        Ok(result)
+      case Err(e) =>
+        inside._undo()
+        Err(e)
+    }
+  }
+
+  // The same database, where each query can only take this long.
+  fn within(limit: Duration): Database = Database(_driver._within(limit))
+
+  // Ends all connections. That also happens when nothing refers to the database any more.
+  fn close(): Unit = _driver._close()
+}
+
+private class _RowReader[T](vl driver: _Driver, vl query: Sql, vl count: Int) {
+  mt cursor: _Cursor+ = None
+  mt rows: Vector[T] = Vector(_room[T](0))
+  mt at = 0
+  mt isOver = false
+
+  fn next(): _Next[T] = {
+    mt error: SqlError+ = None
+    while (at == rows.size && !isOver) more() match {
+      case Err(e) =>
+        error = Some(e)
+        isOver = true
+      case Ok(found) =>
+        rows = found
+        at = 0
+    }
+    if (at < rows.size) {
+      at += 1
+      _Item(rows[at - 1])
+    } else error match {
+      case Some(e) => _Over(Some(e))
+      case None    => _Over(None)
+    }
+  }
+
+  fn more(): Result[Vector[T], SqlError] = {
+    vl open = cursor match {
+      case Some(found) => found
+      case None =>
+        vl made = driver._cursor(query, _sqlFields[T](), count)?
+        cursor = Some(made)
+        made
+    }
+    open._next()? match {
+      case Some(found) => _rowsOf[T](found)
+      case None =>
+        isOver = true
+        cursor = None
+        Ok(Vector(_room[T](0)))
+    }
+  }
+}
+
+// Reading rows
+
+fn _rowsOf[T](rows: _Rows): Result[Vector[T], SqlError] = {
+  vl choice = rows.choice
+  vl reader = _fullBytes(_sql_size(choice.types.size, choice.columns.size))
+  _sql_open(reader, choice.types, choice.columns)
+  mt all = _room[T](0)
+  for (piece : rows.pieces) {
+    _sql_piece(reader, piece.bytes, piece.start, piece.end)
+    while (_sql_next(reader, piece.bytes)) _readRow[T](reader) match {
+      case Some(row) => _push(all, row)
+      case None      => ()
+    }
+    // The reader has the address of the bytes, which must live until here.
+    _sql_keep(piece.bytes)
+  }
+  if (_sql_is_right(reader)) Ok(Vector(all)) else Err(_rowError(reader, choice))
+}
+
+private fn _rowError(reader: Array[Byte], choice: _Choice): SqlError = {
+  vl field = _sql_failed(reader)
+  vl column = if (field < 0 || choice.columns[field] < 0) "" else choice.names[choice.columns[field]]
+  vl kind = _pg_type_name(_sql_failed_type(reader))
+  vl what = if (column.isEmpty) "a value" else "the column '$column'"
+  vl message = _sql_problem(reader) match {
+    case 1 => "$what is null, but the type in the program doesn't allow that. Write a '+' behind the type"
+    case 2 => "$what has a value of the type $kind that doesn't fit the type in the program"
+    case 4 => "$what: ${_sql_reason()}"
+    case _ => "the server sent $what in a form that isn't $kind"
+  }
+  SqlError(SqlProblem.WrongType, message, column = column)
+}
+
+// Called by the compiler's code
+
+fn _sqlExact(rows: Array[Byte], field: Int): Decimal = {
+  _sql_exact(rows, field)
+  _exactResult()
+}
+fn _sqlBytes(rows: Array[Byte], field: Int): Bytes = {
+  vl bytes = _fullBytes(_sql_bytes_size(rows, field))
+  _sql_bytes(rows, field, bytes)
+  Vector(bytes)
+}
+fn _sqlDate(rows: Array[Byte], field: Int): Date = _dateAt(_sql_days(rows, field))
+fn _sqlDateTime(rows: Array[Byte], field: Int): DateTime = {
+  vl micros = _sql_micros(rows, field)
+  _dateTimeAt(_floorDiv(micros, 1000000L), (_floorMod(micros, 1000000L) * 1000L).toInt)
+}
+fn _sqlTime(rows: Array[Byte], field: Int): Time = {
+  vl micros = _sql_micros(rows, field)
+  _dateTimeAt(micros / 1000000L, (micros % 1000000L * 1000L).toInt).time
+}
+fn _sqlInstant(rows: Array[Byte], field: Int): Instant = {
+  vl micros = _sql_micros(rows, field)
+  Instant(_floorDiv(micros, 1000000L), (_floorMod(micros, 1000000L) * 1000L).toInt)
+}
+// PostgreSQL gives the time between two moments as days of 24 hours and a rest.
+fn _sqlDuration(rows: Array[Byte], field: Int): Duration = {
+  if (_sql_length(rows, field, 0) != 0L) _sql_fail(rows, field, "it has months, which have no certain length. Use a Period for it")
+  vl micros = _sql_length(rows, field, 2)
+  _duration(_sql_length(rows, field, 1) * 86400L + _floorDiv(micros, 1000000L), _floorMod(micros, 1000000L) * 1000L)
+}
+fn _sqlPeriod(rows: Array[Byte], field: Int): Period = {
+  if (_sql_length(rows, field, 2) != 0L) _sql_fail(rows, field, "it has hours, minutes or seconds, which a Period can't have. Use a Duration for it")
+  Period(_sql_length(rows, field, 0).toInt, _sql_length(rows, field, 1).toInt)
+}
+fn _sqlJson[T](rows: Array[Byte], field: Int): T+ = _readAll[T](_sql_text(rows, field), false, false, JsonLimits()) match {
+  case Ok(value) => Some(value)
+  case Err(e) =>
+    _sql_fail(rows, field, e.message)
+    None
+}
+fn _unknownCase(rows: Array[Byte], field: Int, expected: String, found: String): Unit = _sql_fail(rows, field, "expected $expected, found \"$found\"")
+
+fn _jsonTextOf[T](value: T): String = {
+  _json_start()
+  _writeJson[T](value, false)
+  _json_done()
+}
+
+fn _sql_shown(text: String): String = _native
+fn _sql_size(columns: Int, fields: Int): Int = _native
+fn _sql_open(rows: Array[Byte], types: Array[Int], chosen: Array[Int]): Unit = _native
+fn _sql_piece(rows: Array[Byte], bytes: Array[Byte], start: Int, end: Int): Unit = _native
+fn _sql_next(rows: Array[Byte], bytes: Array[Byte]): Bool = _native
+fn _sql_changed(rows: Array[Byte]): Long = _native
+fn _sql_problem(rows: Array[Byte]): Int = _native
+fn _sql_failed(rows: Array[Byte]): Int = _native
+fn _sql_failed_type(rows: Array[Byte]): Int = _native
+fn _sql_is_right(rows: Array[Byte]): Bool = _native
+fn _sql_has(rows: Array[Byte], field: Int): Bool = _native
+fn _sql_are_null(rows: Array[Byte], from: Int, to: Int): Bool = _native
+fn _sql_is_null(rows: Array[Byte], field: Int): Bool = _native
+fn _sql_whole(rows: Array[Byte], field: Int, bits: Int): Long = _native
+fn _sql_real(rows: Array[Byte], field: Int): Double = _native
+fn _sql_flag(rows: Array[Byte], field: Int): Bool = _native
+fn _sql_text(rows: Array[Byte], field: Int): String = _native
+fn _sql_bytes_size(rows: Array[Byte], field: Int): Int = _native
+fn _sql_bytes(rows: Array[Byte], field: Int, to: Array[Byte]): Unit = _native
+fn _sql_exact(rows: Array[Byte], field: Int): Unit = _native
+fn _sql_days(rows: Array[Byte], field: Int): Long = _native
+fn _sql_micros(rows: Array[Byte], field: Int): Long = _native
+fn _sql_length(rows: Array[Byte], field: Int, part: Int): Long = _native
+fn _sql_items(rows: Array[Byte], field: Int): Int = _native
+fn _sql_next_item(rows: Array[Byte]): Bool = _native
+fn _sql_keep(bytes: Array[Byte]): Unit = _native
+fn _sql_fail(rows: Array[Byte], field: Int, reason: String): Unit = _native
+fn _sql_reason(): String = _native
+fn _pg_type_name(kind: Int): String = _native

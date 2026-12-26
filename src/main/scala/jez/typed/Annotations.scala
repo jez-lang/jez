@@ -5,9 +5,9 @@ import jez.syntax.{Annotation, Span, TextPiece}
 
 /** What a field or a case is called outside the program, for example in a file. `aliases` are more names to accept when
   * reading. What is skipped is neither read nor written. `digits` are how many a `Decimal` has in Avro, in all and behind
-  * the point.
+  * the point. `isGiven` tells whether an annotation says the name.
   */
-final case class Naming(name: String, aliases: List[String] = Nil, isSkipped: Boolean = false, digits: Option[(Int, Int)] = None)
+final case class Naming(name: String, aliases: List[String] = Nil, isSkipped: Boolean = false, digits: Option[(Int, Int)] = None, isGiven: Boolean = false)
 
 /** Reads annotations such as `@name("e-mail")`. Only jez itself defines them. */
 private final class Annotations(errors: Errors):
@@ -78,7 +78,7 @@ private final class Annotations(errors: Errors):
       if annotation.args.nonEmpty then errors.report("'@skip' takes no arguments", annotation.span)
       else if !hasDefault then errors.report(s"'@skip' needs a default value for '$name', because nothing else gives it one", annotation.span)
       else for other <- annotations.find(_.name != "skip") do errors.report(s"'$name' has '@skip', so it needs no '@${other.name}'", other.span)
-    Naming(own.getOrElse(renamed(name)), aliases, skip.isDefined, one(annotations, place, "decimal").flatMap(digits))
+    Naming(own.getOrElse(renamed(name)), aliases, skip.isDefined, one(annotations, place, "decimal").flatMap(digits), isGiven = own.isDefined || renamed(name) != name)
 
   /** The annotation with this name. Also reports what can't stand in this place. */
   private def one(annotations: List[Annotation], place: Place, name: String): Option[Annotation] =

@@ -229,6 +229,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
 
   private val library = Library.standard
   private lazy val json = JsonCode(keyOf)
+  private lazy val sql = SqlCode(json)
   private lazy val components = JsonSchemas.Components()
 
   private val functions = List.newBuilder[core.Function]
@@ -1849,6 +1850,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
         requestOnce(name)(core.Function(name, Nil, coreType(tpe), Core.Then(Core.Stop("this can't be reached"), Core.Call(name, Nil))))
         Core.Then(Core.Call(Runtime.stop, List(Core.Local(placeParam), expr(arg(0)))), Core.Call(name, Nil))
       case Operation.ToChar => expr(arg(0))
+      case Operation.SqlFields(tpe)   => expr(sql.fields(actual(tpe)))
+      case Operation.ReadRow(tpe)     => expr(sql.read(actual(tpe), arg(0)))
+      case Operation.SqlValue(tpe)    => expr(sql.value(actual(tpe), arg(0)))
       case Operation.WriteJson(tpe)   => expr(json.write(actual(tpe), arg(0), arg(1)))
       case Operation.ReadJson(tpe)    => expr(json.read(actual(tpe), arg(0)))
       case Operation.CheckJson(tpe)   => expr(json.check(actual(tpe), arg(0), arg(1)))

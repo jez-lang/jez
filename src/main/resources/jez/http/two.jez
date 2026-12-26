@@ -1000,12 +1000,6 @@ class _TwoReader(vl two: _Two, mt bytes: Array[Byte], vl answer: Request => Resp
 
 private fn _least(a: Duration, b: Duration): Duration = if (a < b) a else b
 
-fn _newSignal(): Array[Long] = {
-  vl signal = Array.fill(4, 0L)
-  _share(signal)
-  signal
-}
-
 private fn _fullTable(): Array[Long] = {
   vl table = Array.fill(_http2_table_size(), 0L)
   _http2_table(table)

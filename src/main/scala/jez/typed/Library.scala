@@ -130,7 +130,7 @@ final class Stops private[typed] (signatures: List[Signature]):
     visit(code)
 
     private def visit(part: Any): Unit = part match
-      case Expr.Builtin(Operation.Stop | Operation.StopAt | Operation.Fail | Operation.Add | Operation.TooBig(_) | _: Operation.WriteJson | _: Operation.ReadJson | _: Operation.CheckJson | _: Operation.ReadJsonKey | _: Operation.MakeJson, _, _) => stops = true
+      case Expr.Builtin(Operation.Stop | Operation.StopAt | Operation.Fail | Operation.Add | Operation.TooBig(_) | _: Operation.WriteJson | _: Operation.ReadJson | _: Operation.CheckJson | _: Operation.ReadJsonKey | _: Operation.MakeJson | _: Operation.ReadRow | _: Operation.SqlValue, _, _) => stops = true
       case call: Expr.Call =>
         parts += call.function
         parts ++= behind(call.function)

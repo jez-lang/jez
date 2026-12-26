@@ -324,6 +324,11 @@ enum Operation:
   /** The same for neighboring rows, which are gone from where they were. */
   case MoveRows
 
+  /** What a row of a database needs for this type, the row as a value, and a value for a query. `SqlCode` makes the code. */
+  case SqlFields(tpe: Type)
+  case ReadRow(tpe: Type)
+  case SqlValue(tpe: Type)
+
   /** Turns a value of the type into JSON, or reads one, or the key of an object. `JsonCode` makes the code for it. */
   case WriteJson(tpe: Type)
   case ReadJson(tpe: Type)
