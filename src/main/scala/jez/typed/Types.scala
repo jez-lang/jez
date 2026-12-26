@@ -404,6 +404,9 @@ final class DataCase(val definition: DataType, val name: String, val index: Int,
   def parameters: List[Parameter] = params.getOrElse(Nil)
   var naming: Naming = Naming(name)
 
+  /** What defines it: a record and its case are the same. */
+  def defined: DataType | DataCase = if definition.isEnum then this else definition
+
   /** How the case is written outside its enum. */
   def fullName: String = if definition.isEnum && !definition.isLibrary then s"${definition.name}.$name" else name
 

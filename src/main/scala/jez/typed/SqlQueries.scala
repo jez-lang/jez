@@ -15,6 +15,8 @@ private object SqlQueries:
       || isOwn(definition, "Table") && (operations(name) || name == "update")
       || isOwn(definition, "QueryGroups") && name == "agg"
 
+  def operationsOf(definition: DataType): Set[String] = (operations ++ Set("update", "agg")).filter(isOperation(definition, _))
+
   def isQuery(tpe: Type): Boolean = tpe.known match
     case Type.Data(definition, _) => List("Query", "Table", "QueryGroups").exists(isOwn(definition, _))
     case _                        => false
@@ -372,6 +374,7 @@ private final class SqlQueries(bodies: Bodies, datasets: Datasets, errors: Error
         case _ => List(withType(value, textOf(value, env), env))
     case _ =>
       if isConstant(value, env) then
+        if value.tpe.known == Type.Unit then impossible("this has no value")
         if shapeOf(value.tpe).isInstanceOf[Shape.Group] then impossible("a record of the program can't be a part of the result of a query")
         List(withType(value, textOf(value, env), env))
       else

@@ -67,6 +67,7 @@ private[jez] object AvroSchemas:
               record(name, fields(one, data), s""","tag":${quoted(definition.tag)}$label${aliases(one.naming)}""")
             }
           }.mkString("[", ",", "]")
+      case Type.Unknown => "\"null\"" // An error is known already.
       case other => throw IllegalArgumentException(s"$other has no form in Avro")
 
     /** Each case of an enum is a type of its own, so `index` tells them apart. */

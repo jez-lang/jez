@@ -19,6 +19,9 @@ object Lifting:
   /** The name of a type as its definition has it. */
   def shown(name: String): String = clean(name.drop(name.lastIndexOf('.') + 1))
 
+  /** Whether this is the name of a type in a function. */
+  def isLifted(name: String): Boolean = name.indexOf(mark) >= 0
+
   /** Removes the numbers from the names in a message. */
   def clean(message: String): String = if message.indexOf(mark) < 0 then message else message.replaceAll(s"$mark\\d+", "")
 

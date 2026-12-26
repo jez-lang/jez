@@ -9,7 +9,7 @@ import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-import jez.syntax.{Import, ImportSelector, Node, Parser, Source, SourceError, SourceFile, Sources, TextPiece}
+import jez.syntax.{Import, ImportSelector, Node, Parser, Source, SourceError, SourceFile, Sources, Span, TextPiece}
 import jez.typed.{Library, ProgramFile, TypeImport, UnreadFile}
 
 /** Where a program finds its other files. */
@@ -25,11 +25,11 @@ object Packages:
   val none: Packages = _ => Nil
 
   /** The folder of the main file, and those below it. */
-  def around(main: Path): Packages = path =>
+  def around(main: Path, read: Path => String = read): Packages = path =>
     filesIn(Option(main.getParent).getOrElse(Path.of("")), path).filter(!Files.isSameFile(_, main)).map(file => file.toString -> read(file))
 
-  /** Several folders, whose files belong together if they have the same path. */
-  def in(roots: List[Path]): Packages = path =>
+  /** Several folders, whose files belong together if they have the same path. An editor can have newer texts of them. */
+  def in(roots: List[Path], read: Path => String = read): Packages = path =>
     roots.flatMap(filesIn(_, path)).map(file => Project.shown(file) -> read(file))
 
   private def filesIn(root: Path, path: List[String]): List[Path] =
@@ -42,8 +42,9 @@ object Packages:
   /** What isn't valid UTF-8 becomes a character that the lexer rejects, so such a file only matters if it is needed. */
   def read(file: Path): String = String(Files.readAllBytes(file), UTF_8)
 
-/** The files of a program. The main one comes first. */
-final case class Loaded(sources: Sources, files: Either[List[SourceError], List[ProgramFile]])
+/** The files of a program. The main one comes first. `errors` are about their syntax and their imports. */
+final case class Loaded(sources: Sources, all: List[ProgramFile], errors: List[SourceError], broken: List[Span] = Nil, isIncomplete: Boolean = false):
+  def files: Either[List[SourceError], List[ProgramFile]] = if errors.isEmpty then Right(all) else Left(errors)
 
 /** Finds the files that a program needs. From a package, it takes only those
   * that define a name which the program mentions, so a folder can hold several
@@ -55,6 +56,10 @@ object Loader:
 
   /** Loads all files of these packages, whether something needs them or not. */
   def loadAll(packages: Packages, paths: List[List[String]]): Loaded = Loader(packages).loadAll(paths)
+
+  /** The same for an editor, with trees also for files with errors. */
+  def recoverAll(packages: Packages, paths: List[List[String]]): Loaded = Loader(packages, recovers = true).loadAll(paths)
+  def recover(name: String, text: String, packages: Packages): Loaded = Loader(packages, recovers = true).load(name, text, Nil)
 
   /** Every name in a file, whatever it stands for. */
   private def mentions(file: SourceFile): Set[String] =
@@ -68,11 +73,11 @@ object Loader:
     visit(file)
     found.toSet
 
-private final class Loader(packages: Packages):
+private final class Loader(packages: Packages, recovers: Boolean = false):
   import Loader.*
 
   private final class File(val source: Source, val path: List[String]):
-    val tree: Either[SourceError, SourceFile] = Parser.parse(source.text, source.start).map { tree =>
+    val tree: Either[SourceError, SourceFile] = parse(source).map { tree =>
       tree.copy(statements = tree.statements.map {
         case one: Import => located(one, path)
         case other       => other
@@ -91,6 +96,17 @@ private final class Loader(packages: Packages):
     def offers(name: String, from: List[String]): Boolean =
       defines(name, from) || extensionMethods.get(name).exists(isPrivate => !isPrivate || from == path)
 
+  private def parse(source: Source): Either[SourceError, SourceFile] =
+    if !recovers then Parser.parse(source.text, source.start)
+    else
+      val found = Parser.recover(source.text, source.start)
+      errors ++= found.errors
+      broken ++= found.broken
+      isIncomplete ||= found.isIncomplete
+      Right(found.tree)
+
+  private val broken = ListBuffer.empty[Span]
+  private var isIncomplete = false
   private val sources = ListBuffer.empty[Source]
   private val opened = mutable.Map.empty[List[String], List[File]]
   private val errors = ListBuffer.empty[SourceError]
@@ -149,7 +165,7 @@ private final class Loader(packages: Packages):
           val unread = candidates.flatMap(other => other.tree.left.toOption.map(UnreadFile(other.source.text, _)))
           result += ProgramFile(tree, file.source.name, file.path, unread, packages = whole.toMap, fromTypes = fromTypes, source = Some(file.source))
     val found = errors.toList.distinct.sortBy(_.span.start)
-    Loaded(Sources(sources.toList), if found.isEmpty then Right(result.toList) else Left(found))
+    Loaded(Sources(sources.toList), result.toList, found, broken.toList, isIncomplete)
 
   private def isLibrary(path: List[String]): Boolean = path.headOption.contains("jez")
 

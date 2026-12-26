@@ -21,30 +21,63 @@ private[syntax] object Lexer:
   )
 
   /** Returns the tokens of a whole file, closed by an `End`. Spans count from `base`. */
-  def tokens(source: String, base: Int): Vector[Token] = Lexer(source, base).untilEnd()
+  def tokens(source: String, base: Int): Vector[Token] = Lexer(source, base, None).untilEnd()
 
-private final class Lexer(source: String, base: Int):
+  /** The same for a file with errors, which `recovery` gets. A string with one has no content. */
+  def tokens(source: String, base: Int, recovery: Recovery): Vector[Token] = Lexer(source, base, Some(recovery)).untilEnd()
+
+private final class Lexer(source: String, base: Int, recovery: Option[Recovery]):
   private var offset = 0
+
+  /** Where the current token starts, and whether that is on a new line. */
+  private var tokenStart = 0
+  private var tokenStartsLine = false
 
   /** The span between two offsets in `source`. */
   private def place(start: Int, end: Int): Span = Span(base + start, base + end)
 
   private def untilEnd(): Vector[Token] =
     val result = Vector.newBuilder[Token]
-    var token = next()
+    var token = nextOrSkip()
     while token.kind != End do
       result += token
-      token = next()
+      token = nextOrSkip()
     (result += token).result()
+
+  /** Goes on after an error if that is possible. */
+  private def nextOrSkip(): Token =
+    tokenStart = offset
+    try next()
+    catch
+      case failure: SyntaxFailure if recovery.isDefined =>
+        recovery.get.errors += failure.error
+        val (start, startsLine) = (tokenStart, tokenStartsLine)
+        if source.startsWith("/*", offset) || source.startsWith("/*", start) || source.startsWith("\"\"\"", start) then offset = source.length
+        else if start < source.length && (source.charAt(start) == '"' || source.charAt(start) == '\'') then
+          offset = source.indexOf('\n', start) match
+            case -1  => source.length
+            case end => end
+        else offset = offset.max(start + 1).min(source.length)
+        if offset == source.length && start == offset then Token(End, place(offset, offset), startsLine) else Token(Text(Nil), place(start, offset), startsLine)
 
   private def peek(ahead: Int = 0): Char =
     if offset + ahead < source.length then source.charAt(offset + ahead) else '\u0000'
 
   private def atEnd: Boolean = offset >= source.length
 
+  /** Reads a token inside a string, which counts as a part of it. */
+  private def inner(): Token =
+    val outer = (tokenStart, tokenStartsLine)
+    try next()
+    finally
+      tokenStart = outer._1
+      tokenStartsLine = outer._2
+
   private def next(): Token =
     val startsLine = skipBlanks()
     val start = offset
+    tokenStart = start
+    tokenStartsLine = startsLine
     val kind =
       if atEnd then End
       else if peek().isDigit then number()
@@ -275,7 +308,7 @@ private final class Lexer(source: String, base: Int):
       val result = Vector.newBuilder[Token]
       var depth = 1
       while depth > 0 do
-        val token = next()
+        val token = inner()
         token.kind match
           case End         => fail("this '${' is never closed", place(start, start + 2))
           case Symbol("{") => depth += 1
@@ -284,7 +317,7 @@ private final class Lexer(source: String, base: Int):
         result += (if depth == 0 then token.copy(kind = End) else token)
       result.result()
     else
-      val token = if startsName(offset) then Some(next()) else None
+      val token = if startsName(offset) then Some(inner()) else None
       token match
         case Some(t @ Token(Identifier(_), span, _)) =>
           Vector(t, Token(End, Span(span.end, span.end), false))

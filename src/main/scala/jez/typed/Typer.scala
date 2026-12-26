@@ -66,9 +66,18 @@ object Typer:
   /** Checks files that don't have to be a program. */
   def checkFiles(files: List[ProgramFile]): Either[List[SourceError], Unit] = checked(files, _ => ()).map(_ => ())
 
+  /** Checks files, and writes down what an editor wants to know. */
+  private[jez] def examine(files: List[ProgramFile], notes: Notes): List[SourceError] =
+    if files.isEmpty then Nil else checked(files, _ => (), notes = Some(notes)).left.getOrElse(Nil)
+
   /** `finish` gets the first file, once everything is known. */
-  private def checked[A](files: List[ProgramFile], finish: Typer => A, before: List[Typer] => Unit = _ => ()): Either[List[SourceError], (A, List[List[String]], List[SourceError])] =
-    val shared = Shared()
+  private def checked[A](
+      files: List[ProgramFile],
+      finish: Typer => A,
+      before: List[Typer] => Unit = _ => (),
+      notes: Option[Notes] = None
+  ): Either[List[SourceError], (A, List[List[String]], List[SourceError])] =
+    val shared = Shared(notes)
     val lifted = files.map { file =>
       val (tree, types) = Lifting.lift(file.tree)
       file.copy(tree = tree, localTypes = types)
@@ -85,7 +94,7 @@ object Typer:
     * functions is only checked when something reads it, so `fail` can also be called later.
     */
   private[typed] def library(files: List[ProgramFile], others: List[LibraryFile], fail: List[SourceError] => Nothing): List[LibraryFile] =
-    val shared = Shared()
+    val shared = Shared(Some(Library.notes))
     shared.fail = fail
     val typers = files.map(file => Typer(file, isMain = file.path.isEmpty, shared, None))
     define(typers, shared, others.map(_.typer))
@@ -125,7 +134,7 @@ object Typer:
     shared.finish()
 
   /** What the files of a program have in common. */
-  private[typed] final class Shared:
+  private[typed] final class Shared(val notes: Option[Notes]):
     val errors = Errors()
 
     /** What can only be checked once all definitions are known. */
@@ -211,6 +220,7 @@ object Typer:
 private final class Typer(private val file: ProgramFile, isMain: Boolean, private[typed] val shared: Typer.Shared, standard: Option[Library]):
   import Typer.*
   import shared.{atEnd, constructors, errors, later}
+  private[typed] val notes: Option[Notes] = shared.notes
 
   /** Whether this checks the library itself. */
   val isLibrary: Boolean = standard.isEmpty
@@ -248,16 +258,21 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       if ownTypes.contains(name) then errors.report(s"'$name' is defined twice", source.span)
       else if isBuiltIn(name) then errors.report(s"'$name' is already a type of jez", source.span)
       else ownTypes += name -> source.data
+      for notes <- notes do notes.define(source.data, name, source.span)
     for case source: Definition.Alias <- statements do
       if ownTypes.contains(source.name) || ownAliases.contains(source.name) then errors.report(s"'${source.name}' is defined twice", source.span)
       else if isBuiltIn(source.name) then errors.report(s"'${source.name}' is already a type of jez", source.span)
-      else ownAliases += source.name -> Alias(this, source)
+      else
+        ownAliases += source.name -> Alias(this, source)
+        for notes <- notes do notes.define(ownAliases(source.name), source.name, source.span)
 
   /** Finds the values outside of functions. `fillInValues` looks at what the source says about them. */
   private def declareValues(): Unit =
     for case definition: Definition.Value <- statements; name <- definition.target.names do
       if ownTypes.contains(name) || ownAliases.contains(name) || ownValues.contains(name) then errors.report(s"'$name' is defined twice", definition.span)
-      else ownValues += name -> FileValue(name, origin, isLibrary, definition.span)
+      else
+        ownValues += name -> FileValue(name, origin, isLibrary, definition.span)
+        for notes <- notes do notes.define(ownValues(name), name, definition.span)
 
   private def isBuiltIn(name: String): Boolean = basicTypes.contains(name) || name == DataType.Array.name && !isLibrary
 
@@ -444,14 +459,18 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       val (forTrait, others) = one.functions.partition(function => one.inTraits(internalName(function)))
       for added <- one.partly do
         added.methods = signatures(forTrait, Place.Extended(one.extension), one.names, Set.empty, Some(target.name), forTrait = true)
+        added.methods.values.foreach(noteTarget(_, target))
       for case Type.Data(data, _) <- List(one.extension.target) if forTrait.nonEmpty && one.partly.isEmpty do
         val fieldNames = if data.isEnum then Nil else data.cases.flatMap(_.parameters.map(_.name)) ++ data.fields.map(_.name)
         val (existing, added) = forTrait.partition(f => data.methods.contains(internalName(f)) || fieldNames.contains(f.name))
         for function <- existing do errors.report(s"'${data.name}' already has '${function.name}'", function.span)
         data.methods ++= signatures(added, Place.Method(data), one.names, Set.empty, Some(target.name))
-        for function <- added do checkMethod(function, data, one.names)
+        for function <- added do
+          checkMethod(function, data, one.names)
+          for method <- data.methods.get(internalName(function)) do noteTarget(method, target)
       for function <- others do
         val made = signature(function, Place.Extended(one.extension), namesOf(one.extension.typeParams), Some(target.name))
+        noteTarget(made, target)
         val known = ownExtensions.getOrElse(made.name, Nil)
         val isTwice = known.exists { other =>
           other.place match
@@ -466,6 +485,10 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
         }
       for other <- one.source.members if !other.isInstanceOf[Definition.Function] do
         errors.notYet(s"${Bodies.describe(other)} in an extension", other.span)
+
+  /** The extended value has its own name in each method. */
+  private def noteTarget(method: Signature, target: syntax.Param): Unit =
+    for notes <- notes; self <- method.self do notes.defineLocal(self, target.name, target.span)
 
   private def rejectCircles(): Unit =
     for source <- sources do
@@ -521,6 +544,26 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       ++ ownFunctions
     values = (for case (name, List(found)) <- outside; value <- found.typer.ownValues.get(found.name) yield name -> value)
       ++ ownValues
+    for notes <- notes if !isLibrary do noteImports(notes)
+
+  /** Writes down what the names in the imports stand for. */
+  private def noteImports(notes: Notes): Unit =
+    def named(imports: List[Import]) = for
+      one <- imports
+      selector <- one.selectors
+      (name, alias) <- selector match
+        case ImportSelector.Named(name)          => List((name, name))
+        case ImportSelector.Renamed(name, alias) => List((name, alias))
+        case _                                   => Nil
+    yield (one, name, alias, selector.span)
+    for (_, _, alias, span) <- named(file.imports) do
+      val found = outside.getOrElse(alias, Nil).headOption.flatMap(one => one.typer.definitionOf(one.name))
+      for what <- found.orElse(visibleExtensions.flatMap(_.getOrElse(alias, Nil)).headOption) do notes.use(what, span, Notes.Position.Path)
+    for one <- file.fromTypes; data <- types.get(one.typeName); (_, name, _, span) <- named(List(one.source)) do
+      for what <- data.findCase(name).orElse(data.companion.get(name)).orElse(data.values.get(name)).orElse(data.methods.get(name)) do notes.use(what, span, Notes.Position.Path)
+
+  private def definitionOf(name: String): Option[AnyRef] =
+    ownTypes.get(name).orElse(ownAliases.get(name)).orElse(ownFunctions.get(name)).orElse(ownValues.get(name))
 
   private def fillInValues(): Unit =
     for case definition: Definition.Value <- statements do
@@ -560,7 +603,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       for name <- definition.target.names do
         if result.contains(name) || (if data.isObject then data.methods else data.companion).contains(name) || data.isEnum && data.findCase(name).isDefined then
           errors.report(s"'$name' is defined twice", definition.span)
-        else result += name -> FileValue(s"${data.name}.$name", place, isLibrary, definition.span, definition.modifiers(Modifier.Private))
+        else
+          result += name -> FileValue(s"${data.name}.$name", place, isLibrary, definition.span, definition.modifiers(Modifier.Private))
+          for notes <- notes do notes.define(result(name), name, definition.span)
       def scope = scopeFor(if data.isObject then Place.Method(data) else Place.Companion(data), Map.empty).copy(self = self)
       val named = result
       fillInValue(definition, named.get(_).filter(_.span == definition.span), place, scope, { code =>
@@ -709,7 +754,11 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
   private def openTypeParams(params: List[syntax.TypeParam]): List[TypeParam] =
     for duplicate <- params.diff(params.distinctBy(_.name)) do
       errors.report(s"the type parameter '${duplicate.name}' is defined twice", duplicate.span)
-    params.map(param => TypeParam(param.name, param.variance))
+    params.map { param =>
+      val made = TypeParam(param.name, param.variance)
+      for notes <- notes do notes.defineLocal(made, param.name, param.span)
+      made
+    }
 
   private def namesOf(params: List[TypeParam]): TypeNames = params.map(p => p.name -> p).toMap
 
@@ -778,6 +827,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     data.cases = source.cases.zipWithIndex.map { (one, index) =>
       DataCase(data, one.name, index, one.params.map(parameters(_, typeNames, scopeFor(Place.File, typeNames))))
     }
+    for notes <- notes; (made, one) <- data.cases.zip(source.cases) if data.isEnum do notes.define(made, one.name, one.span)
     Annotations(errors).read(data, source.annotations, data.cases.zip(source.cases).map((made, one) => (made, one.annotations, one.params.getOrElse(Nil))))
     if data.isClass then
       for one <- source.cases; param <- one.params.getOrElse(Nil) if param.kind == ParamKind.OnDemand do
@@ -816,6 +866,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       val access = param.field.fold(Access.Unmarked)(field => if field.isPrivate then Access.Private else Access.Public)
       val field = ObjectField(param.name, param.field.exists(_.mutable), access)
       field.tpe = Some(typed.variable.tpe)
+      for notes <- notes do notes.define(field, param.name, param.span)
       field
     }
     val others = values.flatMap { value =>
@@ -827,6 +878,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       value.target.names.map { name =>
         val field = ObjectField(name, value.mutable, access, isWeak = isWhole && data.isClass && value.modifiers(Modifier.Weak), value.span)
         if isWhole then field.tpe = value.tpe.map(typeOf(_, typeNames))
+        for notes <- notes do notes.define(field, name, value.span)
         (field, value)
       }
     }
@@ -1060,6 +1112,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       receiverName = receiverName
     )
     Annotations(errors).readFunction(signature, function)
+    for notes <- notes do notes.define(signature, function.name, function.span)
     later += { () =>
       val locals = entriesOf(signature)
       val ending = Some(Ending(Some(signature.result)))
@@ -1069,7 +1122,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
         case None       => scopeFor(place, typeNames).copy(names = locals, self = signature.self, ending = ending)
       val complete = scope.copy(typeParams = signature.typeParams)
       if signature.testText.isDefined then checkTest(function, signature)
-      for body <- function.body do
+      for body <- function.body if notes.forall(_.needs(function.span)) do
         def checked =
           if signature.testText.isDefined then bodies.testBody(body, signature.result, complete)
           else bodies.complete(body, signature.result, complete)
@@ -1103,6 +1156,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       val around = scope.copy(names = outer, typeNames = typeNames, typeParams = scope.typeParams ++ typeParams, placeholders = Nil, outside = scope.outside ++ changeable, ending = None, rows = None)
       val params = function.params.map(parameters(_, typeNames, around, checks))
       val signature = Signature(function.name, Place.Local(scope.typeParams), typeParams, params, typeOf(function.result, typeNames), isPrivate = false, isInfix = false, isOverride = false, isFinished = true, origin = origin)
+      for notes <- notes do notes.defineLocal(signature, function.name, function.span)
       (function, signature, around)
     }
     for (function, index) <- functions.zipWithIndex if scope.names.get(function.name).exists(_ != Entry.Later) || functions.take(index).exists(_.name == function.name) do
@@ -1141,6 +1195,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
         case ParamKind.Repeated           => Type.Data(DataType.Vector, List(written))
         case ParamKind.OnDemand           => Type.Function(Nil, written)
       val result = Parameter(Variable(param.name, tpe, mutable = false), param.default.isDefined, param.kind)
+      for notes <- notes do notes.define(result.variable, param.name, param.span)
       for default <- param.default do
         val value = if param.kind == ParamKind.OnDemand then Bodies.onDemand(default) else default
         checks += (() => result.default = Some(bodies.complete(value, result.variable.tpe, scope)))
@@ -1184,7 +1239,36 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
           for name <- name if !Members.isStatic(data, name) && !isJoined(s"${one.typeName}.$name") do errors.report(s"'${data.name}' has no '$name'", selector.span)
         case None => errors.report(s"'${one.names.mkString(".")}' is not a type", one.source.span)
 
-  def typeOf(tpe: syntax.Type, typeNames: TypeNames): Type = tpe match
+  def typeOf(tpe: syntax.Type, typeNames: TypeNames): Type =
+    for notes <- notes do noteType(tpe, typeNames, notes)
+    typeIn(tpe, typeNames)
+
+  private def noteType(tpe: syntax.Type, typeNames: TypeNames, notes: Notes): Unit = tpe match
+    case syntax.Type.Named(path, _) =>
+      val name = path.mkString(".")
+      if notes.isMarked(name) then notes.offer(typeCandidates(name, typeNames))
+      for what <- typeNames.get(name).orElse(aliases.get(name)).orElse(types.get(name)) do notes.use(what, tpe.span, Notes.Position.Path)
+      if path.length > 1 then
+        for outer <- types.get(path.init.mkString(".")) do notes.use(outer, Span(tpe.span.start, tpe.span.start + path.init.mkString(".").length), Notes.Position.Path)
+    case _ => ()
+
+  /** The types that could stand where the name has the marker at its end. */
+  private[typed] def typeCandidates(name: String, typeNames: TypeNames): List[Notes.Candidate] =
+    import Notes.{Candidate, Kind}
+    val before = name.take(name.lastIndexOf('.') + 1)
+    def inside(names: Iterable[(String, AnyRef)]) = names.toList.collect {
+      case (name, what) if name.startsWith(before) && !name.drop(before.length).contains('.') && !name.contains('_') && !Lifting.isLifted(name) => Candidate(name.drop(before.length), Kind.Type, "", Some(what))
+    }
+    val basic = if before.nonEmpty then Nil else basicTypes.keys.toList.map(Candidate(_, Kind.Type, "")) ++ file.packages.keys.map(Candidate(_, Kind.Package, ""))
+    inside(typeNames) ++ inside(types) ++ inside(aliases) ++ basic
+
+  /** The names of all methods of extensions that this file can use. */
+  private[typed] def extensionNames: List[String] = visibleExtensions.flatMap(_.keys).distinct
+
+  /** The packages that this file knows by a name. */
+  private[typed] def packageNames: List[String] = file.packages.keys.toList
+
+  private def typeIn(tpe: syntax.Type, typeNames: TypeNames): Type = tpe match
     case syntax.Type.Named(path, args) if path.length > 1 && isJoined(path.mkString(".")) => typeOf(syntax.Type.Named(List(path.mkString(".")), args)(using tpe.span), typeNames)
     case syntax.Type.Named(List(name), args) if typeNames.contains(name) =>
       if args.nonEmpty then errors.report(s"'$name' takes no type arguments", tpe.span)

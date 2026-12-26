@@ -27,8 +27,8 @@ object Dependency:
 final class Modules(project: Project, packages: Map[String, Modules.Module]):
 
   /** With `withTests`, the files in the test folder belong to the packages of the project too. */
-  def files(withTests: Boolean): Packages =
-    val own = Packages.in(project.source :: Option.when(withTests)(project.test).toList)
+  def files(withTests: Boolean, read: Path => String = Packages.read): Packages =
+    val own = Packages.in(project.source :: Option.when(withTests)(project.test).toList, read)
     new Packages:
       def files(path: List[String]): List[(String, String)] = path match
         case name :: rest if packages.contains(name) && name.nonEmpty => Packages.in(List(packages(name).source)).files(rest)

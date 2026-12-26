@@ -71,6 +71,7 @@ private[jez] object JsonSchemas:
           free
         })
         s"""{"$$ref":${quoted(s"$prefix$name")}}"""
+      case Type.Unknown => "{}" // An error is known already.
       case other => throw IllegalArgumentException(s"$other has no form in JSON")
 
     private def ifAny(key: String, schema: String): String = if schema == "{}" then "" else s""","$key":$schema"""

@@ -14,10 +14,10 @@ Decided on 2026-12-26. The last part, so that it is built once for the final syn
 
 | Stage | What |
 | --- | --- |
-| 1 | A parser that goes on after a mistake, and a tree of types with places that keeps what is known when there are errors |
-| 2 | `jez lsp`: errors, hover, go to definition, symbols |
-| 3 | Completion, help with parameters |
-| 4 | References, rename, inlay hints, exact colors |
+| 1 (done) | A parser that goes on after a mistake, and a tree of types with places that keeps what is known when there are errors |
+| 2 (done) | `jez lsp`: errors, hover, go to definition, symbols |
+| 3 (done) | Completion, help with parameters |
+| 4 (done) | References, rename, inlay hints, exact colors |
 | 5 | The formatter and `jez format`, with `--check` for CI |
 | 6 | Quick fixes: a missing import, missing cases, methods of a trait |
 | 7 | The extensions for VS Code and Zed |
@@ -31,3 +31,10 @@ Decided on 2026-12-26. The last part, so that it is built once for the final syn
 - Inlay hints also show where `out` makes a copy.
 - **How the formatter is tested:** all jez code of the library, tests and docs has the same tree before and after, and formatting twice changes nothing.
 - The extensions are built here. Publishing them needs accounts, so that is left to the user.
+- Measured on a project of 10,500 lines: about 0.1 s for a whole check, so everything is checked each time.
+- Files outside of `source` and `test` of a project are checked on their own, with the files next to them.
+- An unsaved `project.jp` only shows its own mistakes. The packages change once it is saved, because they can come from the network.
+- After a mistake in the syntax, type errors in the definition around it aren't shown, and none at all if a definition could be missing.
+- A rename needs a program without errors. It checks the program with the new name before it answers, so nothing changes its meaning.
+- Another name in an import (`as`) stays when the definition gets a new one.
+- Definitions of the library open as read-only copies in the cache folder.

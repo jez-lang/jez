@@ -362,7 +362,7 @@ private[jez] object SqlCode:
     val inner = tpe.known match
       case Type.Data(DataType.Option, List(inner)) => inner
       case other                                   => other
-    val (kind, isArray) = kindOf(inner).getOrElse(throw IllegalArgumentException(s"$tpe has no form in SQL"))
+    val (kind, isArray) = kindOf(inner).orElse(Option.when(inner.known == Type.Unknown)('s' -> false)).getOrElse(throw IllegalArgumentException(s"$tpe has no form in SQL"))
     Field(name, kind, isArray, tpe, parameter)
 
   /** What a type parameter requires, if it is for rows (true) or for values of a query. */

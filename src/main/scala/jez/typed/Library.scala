@@ -168,7 +168,7 @@ object Library:
   private val sources = mutable.ListBuffer.empty[Source]
 
   private def parse(file: String, path: List[String]): ProgramFile =
-    val text = String(Using.resource(getClass.getResourceAsStream(s"/jez/$file"))(_.readAllBytes()), UTF_8)
+    val text = textOf(file)
     val source = Source(file, text, sources.lastOption.fold(0)(_.next))
     sources += source
     Parser.parse(text, source.start).fold(error => fail(List(error)), ProgramFile(_, path.mkString("."), path))
@@ -176,5 +176,16 @@ object Library:
   /** An error in the library is one of the compiler. */
   private def fail(errors: List[SourceError]): Nothing =
     throw IllegalStateException(errors.map(Sources(sources.toList).render).mkString("\n\n"))
+
+  /** Where the definitions of the library are. */
+  private[jez] val notes: Notes = Notes(onlyDefinitions = true)
+
+  /** The files that have been read so far. */
+  private[jez] def readSources: List[Source] = synchronized(sources.toList)
+
+  /** The packages with the texts of their files. */
+  private[jez] def packageTexts: Map[List[String], List[String]] = packageFiles.view.mapValues(_.map(textOf)).toMap
+
+  private def textOf(file: String): String = String(Using.resource(getClass.getResourceAsStream(s"/jez/$file"))(_.readAllBytes()), UTF_8)
 
   lazy val standard: Library = synchronized(Library(Typer.library(List(parse("library.jez", Nil)), Nil, fail).head))

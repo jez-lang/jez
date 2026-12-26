@@ -41,6 +41,7 @@ final class JsonCode(keyOf: Type => String):
     case data: Type.Data if isJson(data)                => call("_writeJsonValue", value)
     case data: Type.Data if hasOwnText(data)            => call("_json_put_text", textOf(value))
     case data: Type.Data                                => callOwn(writer(data), value, nulls)
+    case Type.Unknown                                   => Expr.Invalid // An error is known already.
     case other                                          => throw IllegalArgumentException(s"$other has no form in JSON")
 
   /** Writes the key of an object, with its quotes. */
@@ -165,6 +166,7 @@ final class JsonCode(keyOf: Type => String):
           val element = elementOf(data)
           ifPresent(callOf("_readItems", List(element), reader), Type.array(element))(found => some(madeFrom(data, found)))(none(data))
     case data: Type.Data => callOwn(readerFor(data), reader)
+    case Type.Unknown    => Expr.Invalid // An error is known already.
     case other           => throw IllegalArgumentException(s"$other can't be read from JSON")
 
   /** Reads the key of an object. */
@@ -175,6 +177,7 @@ final class JsonCode(keyOf: Type => String):
       ifPresent(call("_readKeyWhole", reader, number(whole.signedBits)), Type.Long)(found => some(fromLong(found, whole)))(none(whole))
     case data: Type.Data =>
       ifPresent(call("_readKeyText", reader), Type.String)(text => if hasOwnText(data) then parsed(data, text, reader) else callOwn(namer(data), reader, text))(none(data))
+    case Type.Unknown => Expr.Invalid // An error is known already.
     case other => throw IllegalArgumentException(s"$other can't be a key in JSON")
 
   private[typed] def madeFrom(data: Type.Data, array: Expr): Expr =

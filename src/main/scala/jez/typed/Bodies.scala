@@ -96,7 +96,7 @@ private object Bodies:
   /** The methods of collections whose elements have positions. */
   private val needsPositions = Set("indexOf", "reversed", "sorted", "distinct")
 
-  private val conversions = (Type.wholes ++ List(Type.Half, Type.Float, Type.Double)).map(tpe => s"to${tpe.name}" -> tpe).toMap
+  private[typed] val conversions = (Type.wholes ++ List(Type.Half, Type.Float, Type.Double)).map(tpe => s"to${tpe.name}" -> tpe).toMap
 
   private val arithmetic = Map(
     "+" -> ArithmeticOp.Add,
@@ -371,6 +371,8 @@ private final class Bodies(
         typer.whenKnown {
           for found <- Members.fixed(inner.tpe, general) do
             errors.report(s"${inner.tpe.show} can't be used as ${general.show}, because that takes a copy, and an object of ${found.definition.name} can't be copied", span)
+          for notes <- typer.notes; case Type.Data(definition, _) <- List(general.known) if definition.isCollection && !definition.isTrait && span.end > span.start do
+            notes.copies += span -> general
         }
       case _ => ()
     value
@@ -418,6 +420,7 @@ private final class Bodies(
       case syntax.Expr.Select(target, name) =>
         joined(target, scope) match
           case syntax.Expr.Name(first) if (typer.isJoined(s"$first.$name") || typer.isPackage(first)) && !scope.names.contains(first) && !scope.self.exists(self => hasMember(self.tpe, first)) =>
+            for notes <- typer.notes; data <- types.get(first) do notes.use(data, target.span, Notes.Position.Last)
             syntax.Expr.Name(s"$first.$name")
           case same if same eq target => expr
           case other                  => syntax.Expr.Select(other, name)
@@ -593,7 +596,9 @@ private final class Bodies(
         Type.Unknown
       }
       for expected <- needed if written.isDefined do inference.same(tpe, expected): Unit
-      Variable(name.getOrElse("_"), tpe, mutable = false)
+      val variable = Variable(name.getOrElse("_"), tpe, mutable = false)
+      for notes <- typer.notes; name <- name do notes.defineLocal(variable, name, place)
+      variable
     }
     val named = params.zip(variables).collect { case ((Some(name), _, place), variable) => (name, variable, place) }
     for (name, _, place) <- named.diff(named.distinctBy(_._1)) do errors.report(s"the parameter '$name' is defined twice", place)
@@ -831,7 +836,35 @@ private final class Bodies(
   /** Finds out what a name or a member refers to. Reports what doesn't exist.
     * If `hint` is an enum, its cases can be named without it.
     */
-  private def meaning(expr: syntax.Expr, hint: Option[Type], scope: Scope): Meaning = expr match
+  private def meaning(expr: syntax.Expr, hint: Option[Type], scope: Scope): Meaning = typer.notes match
+    case None => meaningOf(expr, hint, scope)
+    case Some(notes) =>
+      expr match
+        case syntax.Expr.Name(name) if notes.isMarked(name) => notes.offer(completions.visible(name, hint, scope))
+        case _                                              => ()
+      val result = meaningOf(expr, hint, scope)
+      if expr.isInstanceOf[syntax.Expr.Name | syntax.Expr.Select] then
+        result match
+          case Meaning.Value(value)             => for what <- definitionOf(value) do notes.use(what, expr.span, Notes.Position.Last, Some(value.tpe))
+          case Meaning.Function(function, _, _) => notes.use(function, expr.span, Notes.Position.Last)
+          case Meaning.Create(dataCase)         => notes.use(dataCase.defined, expr.span, Notes.Position.Last)
+          case Meaning.NewCollection(data)      => notes.use(data, expr.span, Notes.Position.Last)
+          case _                                => ()
+      result
+
+  /** The definition that a value reads. */
+  private def definitionOf(value: Expr): Option[AnyRef] = value match
+    case Expr.Read(variable)                      => Some(variable)
+    case Expr.CallValue(Expr.Read(variable), _, _) => Some(variable)
+    case Expr.ReadValue(value, _)                 => Some(value)
+    case Expr.ReadObject(_, field, _)             => Some(field)
+    case Expr.Field(_, dataCase, index, _)        => Some(dataCase.parameters(index).variable)
+    case Expr.Create(dataCase, _, Nil, _)         => Some(dataCase.defined)
+    case _                                        => None
+
+  private lazy val completions = Completions(this, typer, types, functions, values, extensions)
+
+  private def meaningOf(expr: syntax.Expr, hint: Option[Type], scope: Scope): Meaning = expr match
     case syntax.Expr.Name(name) =>
       def ownMember = scope.self.flatMap(self => member(Expr.Read(self), name, expr.span, scope))
       def neededCase = hint.flatMap(caseOf(_, name)).map(Meaning.Create(_))
@@ -878,6 +911,9 @@ private final class Bodies(
     case syntax.Expr.Select(target, name) if isArrayName(target, scope) && (name == "fill" || name == "tabulate") => Meaning.NewArray(name)
     case syntax.Expr.Select(target @ syntax.Expr.Name(typeName), name) if isTypeName(typeName, scope) && !types(typeName).isObject =>
       val data = types(typeName)
+      for notes <- typer.notes do
+        notes.use(data, target.span, Notes.Position.Last)
+        if notes.isMarked(name) then notes.offer(completions.static(data, scope))
       val dataCase = if data.isEnum then data.findCase(name) else None
       def values = Option.when(name == "values" && data.isEnum && (!data.isLibrary || data.isImported || JsonCode.hasOnlyNames(data)))(Meaning.Value(valuesOf(data, expr.span)))
       dataCase.map(Meaning.Create(_)).orElse(Option.when(!isHidden(data, name))(inCompanion(data, name, expr.span, scope)).flatten).orElse(values).getOrElse {
@@ -897,6 +933,7 @@ private final class Bodies(
         case syntax.Expr.Select(source, "parallel") if !typer.isLibrary && !isTypeOf(source, scope) => Some(infer(source, None, scope)).filter(value => isUnknown(value) || canSpread(value.tpe))
         case _                                                                                       => None
       val receiver = spread.getOrElse(infer(target, None, scope))
+      for notes <- typer.notes if notes.isMarked(name) && !isUnknown(receiver) do notes.offer(completions.members(receiver.tpe, scope))
       if isUnknown(receiver) then Meaning.Value(Expr.Invalid)
       else if spread.isDefined then
         if parallel.contains(name) then Meaning.Function(collectionMethod(s"_parallel${name.capitalize}"), Some(receiver), isExact = false)
@@ -970,7 +1007,7 @@ private final class Bodies(
   private def withMethods(value: Expr): Option[Expr] =
     methodsOf(value.tpe).map(data => Expr.Create(data.cases.head, Nil, List(Argument(data.cases.head.parameters.head, value))))
 
-  private def methodsOf(tpe: Type): Option[DataType] = tpe.known match
+  private[typed] def methodsOf(tpe: Type): Option[DataType] = tpe.known match
     case Type.String => Some(DataType.Text)
     case Type.Char   => Some(DataType.Character)
     case Type.Int    => Some(DataType.Whole)
@@ -979,12 +1016,12 @@ private final class Bodies(
 
   // Extensions
 
-  private def extensionOf(method: Signature): Option[Extension] = method.place match
+  private[typed] def extensionOf(method: Signature): Option[Extension] = method.place match
     case Place.Extended(extension) => Some(extension)
     case _                         => None
 
   /** Whether an extension is for a type. With `strictly`, its type parameters must also extend what they require. */
-  private def fits(extension: Extension, tpe: Type, strictly: Boolean): Boolean =
+  private[typed] def fits(extension: Extension, tpe: Type, strictly: Boolean): Boolean =
     tpe.known match
       case _: Type.Open | Type.Unknown => false
       case found =>
@@ -1005,7 +1042,7 @@ private final class Bodies(
       types.values.iterator.filter(one => one.isTrait && one.added.nonEmpty).flatMap(Members.as(tpe, _))
         .flatMap(Members.method(_, name)).map(_.signature).find(!_.isPrivate)
 
-  private def hasExtension(tpe: Type, name: String): Boolean =
+  private[typed] def hasExtension(tpe: Type, name: String): Boolean =
     fromTrait(tpe, name).isDefined || extensions(name).flatten.flatMap(extensionOf).exists(fits(_, tpe, strictly = false))
 
   /** Finds the method of an extension for a value, which it returns as the type that the extension names. */
@@ -1145,7 +1182,7 @@ private final class Bodies(
     record.isLibrary && (!record.isImported || record.cases.head.parameters.exists(_.variable.name.startsWith("_")))
 
   /** Whether a program can't use a member of a type of the library. */
-  private def isHidden(definition: DataType, name: String): Boolean =
+  private[typed] def isHidden(definition: DataType, name: String): Boolean =
     definition.isLibrary && !typer.isLibrary && (name.startsWith("_") || (definition eq DataType.Dataset) && !Datasets.visible(name) || definition.isUnordered && Bodies.needsPositions(name))
 
   private def variable(name: String, span: Span, entry: Entry): Option[Variable] = entry match
@@ -2163,7 +2200,10 @@ private final class Bodies(
           case -1 =>
             errors.report(if before.isEmpty then s"'copy' has no parameter '$name'" else s"${tpe.show} has no field '$name'", span)
             None
-          case index => typeAt(record.fieldTypes(typeArgs)(index), rest, before :+ name, span)
+          case index =>
+            val fieldType = record.fieldTypes(typeArgs)(index)
+            for notes <- typer.notes do notes.use(record.parameters(index).variable, span, Notes.Position.At(before.length), Some(fieldType))
+            typeAt(fieldType, rest, before :+ name, span)
       case (name :: _, found) =>
         if found != Type.Unknown then errors.report(s"'copy' can't change '$name' in '${before.mkString(".")}', because ${found.show} is not a record", span)
         None
@@ -2183,7 +2223,7 @@ private final class Bodies(
       val tpe = if path.isEmpty then None else typeAt(receiver.tpe, path, Nil, arg.span)
       val (before, value) = named(check(arg.value, tpe.getOrElse(Type.Unknown), scope))
       setups ++= before
-      changes += path -> value
+      changes += path -> (if tpe.isEmpty then Expr.Invalid else value)
 
     def copied(place: Expr, changes: List[(List[String], Expr)]): Expr =
       val Type.Data(definition, typeArgs) = place.tpe.known: @unchecked
@@ -2217,6 +2257,7 @@ private final class Bodies(
     val args = if packs then packed(params, written, span) else written
     var filled = Set.empty[String]
     var named = false
+    for notes <- typer.notes do notes.called(Notes.Called(function, params, paramTypes, written.map(arg => (arg.name, arg.span)), span))
     val targets: List[(syntax.Argument, Option[Int])] = args.zipWithIndex.map { (arg, position) =>
       val index = arg.name match
         case _ if arg.spread =>
@@ -2226,6 +2267,7 @@ private final class Bodies(
           named = true
           val index = params.indexWhere(_.name == name)
           if index < 0 then errors.report(s"'$function' has no parameter '$name'", arg.span)
+          else for notes <- typer.notes do notes.use(params(index).variable, arg.span, Notes.Position.Path)
           index
         case None if named =>
           errors.report("an argument without a name can't follow one with a name", arg.span)
@@ -2341,6 +2383,7 @@ private final class Bodies(
   private def operator(symbol: String, value: Expr, operand: Option[syntax.Expr], span: Span, scope: Scope): Expr =
     operatorMethod(if operand.isEmpty then negation else symbol, value, span) match
       case Some((method, receiver)) =>
+        for notes <- typer.notes do notes.use(method, Span(span.start, operand.fold(span.end)(_.span.start)), Notes.Position.Same)
         val args = operand.toList.map(value => syntax.Argument(None, value, spread = false)(using value.span))
         invoke(method, Some(receiver), isExact = false, None, Some(args), span, None, scope)
       case None =>
@@ -2531,6 +2574,15 @@ private final class Bodies(
         errors.report("this case can never be reached, because the ones above it cover everything it does", one.pattern.span)
       if !hasGuard then earlier :+= pattern
     for example <- Coverage.missing(earlier, tpe) do
+      for notes <- typer.notes do
+        val all = tpe.known match
+          case Type.Data(definition, _) if definition.isEnum =>
+            definition.cases.filter { one =>
+              val others = definition.cases.filter(_ ne one).map(other => Pattern.Fits(other, other.parameters.map(_ => Pattern.Anything)))
+              Coverage.missing(earlier ++ others, tpe).isDefined
+            }.map(one => if one.name == "_Cons" then "head :: tail" else one.name + one.params.fold("")(_.map(_.name).mkString("(", ", ", ")")))
+          case _ => List(example)
+        notes.missing += span -> all
       val advice = if example == "_" then "doesn't cover every value. Add a 'case _'" else s"has no case for $example"
       errors.report(s"this 'match' $advice", span)
 
@@ -2541,6 +2593,9 @@ private final class Bodies(
     def bind(name: String, tpe: Type, span: Span): Variable =
       if names.contains(name) then errors.report(s"'$name' is defined twice in this pattern", span)
       val variable = Variable(name, tpe, mutable)
+      for notes <- typer.notes do
+        notes.defineLocal(variable, name, span)
+        if notes.isMarked(name) then notes.offer(completions.patterns(tpe))
       names += name -> (if tpe.known == Type.Unknown then Entry.Broken else Entry.Defined(variable))
       variable
 
@@ -2665,6 +2720,7 @@ private final class Bodies(
       case _ if written.length > 1 && typer.isJoined(name)                    => List(name)
       case _ if written.length > 2 && typer.isJoined(written.init.mkString(".")) => List(written.init.mkString("."), written.last)
       case _                                                                  => written
+    for notes <- typer.notes if notes.isMarked(name) do notes.offer(completions.patterns(matched))
     val found = path match
       case List(single) =>
         val own = scope.owner.filter(_.isEnum).flatMap(_.findCase(single))
@@ -2683,6 +2739,9 @@ private final class Bodies(
           errors.report(s"'${definition.name}' has no case '$single'", span)
         case (_, List(single)) => undefined(single, Some(matched), span): Unit
         case _                                => typer.undefined(if typer.isPackage(written.head) then name else path.head, s"'$name' is not defined", span)
+    for notes <- typer.notes; found <- found do
+      notes.use(found.defined, span, Notes.Position.Path)
+      if written.length > 1 && found.definition.isEnum then notes.use(found.definition, Span(span.start, span.start + written.init.mkString(".").length), Notes.Position.Path)
     found
 
   // Blocks and variables
@@ -2694,6 +2753,7 @@ private final class Bodies(
       variable(name, target.span, scope.names(name)) match
         case None => wrongTarget(assign, scope)
         case Some(variable) =>
+          for notes <- typer.notes do notes.use(variable, target.span, Notes.Position.Last, Some(variable.tpe))
           if !variable.mutable then errors.report(s"'$name' can't be changed. Only an 'mt' can", target.span)
           else if scope.outside(variable) then
             errors.report(s"a function can't change '$name', because it is defined outside it", target.span)
@@ -2815,6 +2875,7 @@ private final class Bodies(
     for (field, param) <- paramFields.zip(params) do
       if field.mutable then
         val variable = Variable(field.name, param.variable.tpe, mutable = true)
+        for notes <- typer.notes do notes.defineLike(variable, field)
         before += Statement.Define(variable, Expr.Read(param.variable))
         add(field, variable)
       else add(field, param.variable)
@@ -2832,6 +2893,7 @@ private final class Bodies(
             if found.tpe.isEmpty then found.tpe = Some(tpe)
             if found.isWeak then checkWeak(tpe, definition.span)
             val variable = Variable(name, tpe, isMutable)
+            for notes <- typer.notes do notes.defineLike(variable, found)
             before += Statement.Define(variable, typed)
             add(found, variable)
         case Definition.Value(_, isMutable, target, written, value) =>
@@ -2924,6 +2986,7 @@ private final class Bodies(
         if tpe.known == Type.Unknown then scope.copy(names = scope.names.updated(name, Entry.Broken))
         else
           val variable = Variable(name, tpe, definition.mutable)
+          for notes <- typer.notes do notes.defineLocal(variable, name, definition.span)
           val (setup, defined) = datasets.define(variable, value)
           setup.foreach(add)
           add(Statement.Define(variable, defined))

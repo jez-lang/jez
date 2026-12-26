@@ -6,6 +6,7 @@ import java.nio.file.{FileSystemException, Files, Path}
 
 import jez.llvm.ObjectCache
 import jez.lower.BuildMode
+import jez.lsp.LanguageServer
 import jez.syntax.Parser
 import jez.typed.Test
 
@@ -31,6 +32,7 @@ object Main:
       |  jez build [--release] file.jez   write the executable to the current folder
       |  jez check file.jez               look for errors in a program
       |  jez test file.jez                run the tests in this file
+      |  jez lsp                          answer the questions of an editor
       |  jez tree file.jez                print the syntax tree
       |  jez help                         print this
       |
@@ -80,6 +82,7 @@ object Main:
           case problems => failure(problems.mkString("\n"))
       case List("sql", "check")                                  => withModules(DatabaseTools.check)
       case List("sql", "migrate")                                => inProject(DatabaseTools.migrate)
+      case List("lsp") if mode == BuildMode.Development          => serveEditor()
       case List("run")                                           => withProject((_, source) => run(source, mode, others))
       case List("build")                                         => withProject(build(_, _, mode))
       case List("check") if mode == BuildMode.Development       => withModules(check)
@@ -110,6 +113,12 @@ object Main:
   /** Finds all packages that the project needs. */
   private def resolved(project: Project, isUpdated: String => Boolean = _ => false)(using access: Access): Either[String, Modules] =
     Dependencies(project, access.cache, Project.address(access.index), access.isLocked, isUpdated).modules()
+
+  /** Only messages of the server can go to the output, so everything else becomes an error message. */
+  private def serveEditor(): Int =
+    val output = java.io.BufferedOutputStream(System.out)
+    System.setOut(System.err)
+    Console.withOut(System.err)(LanguageServer(java.io.BufferedInputStream(System.in), output).run())
 
   private def update(name: String)(using Access): Int = inProject { project =>
     if !project.dependencies.exists(_.name == name) then failure(s"the project '${project.name}' has no dependency '$name'")

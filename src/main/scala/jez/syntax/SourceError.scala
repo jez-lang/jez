@@ -38,6 +38,8 @@ final case class Source(name: String, text: String, start: Int):
 
 /** The texts of a program, which tell where a span is. They are in the order of their offsets, with the main file first. */
 final class Sources(files: List[Source]):
+  def all: List[Source] = files
+
   private val lines = files.map(file => file -> Lines(file.text)).toMap
 
   /** The name of the file that has `main`. */

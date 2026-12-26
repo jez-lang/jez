@@ -12,6 +12,16 @@ object Parser:
     try Right(Parser(Lexer.tokens(source, start), start).sourceFile())
     catch case failure: SyntaxFailure => Left(failure.error)
 
+  /** Returns a tree also if there are errors. Then it goes by how lines are
+    * indented, and an expression that is missing becomes a name without letters.
+    */
+  def recover(source: String, start: Int = 0): Recovered = parse(source, start) match
+    case Right(tree) => Recovered(tree, Nil, Nil, isIncomplete = false)
+    case Left(_) =>
+      val recovery = Recovery(source, start)
+      val tree = Parser(Lexer.tokens(source, start, recovery), start, Some(recovery)).sourceFile()
+      Recovered(tree, recovery.errors.toList.sortBy(_.span.start), recovery.broken.toList, recovery.isIncomplete)
+
   private val assignments = Set("=", "+=", "-=", "*=", "/=", "%=")
   private val definableOperators = Set("+", "-", "*", "/", "%", "==", "<", ">", "<=", ">=")
   private val prefixOperators = Set("-", "!", "~")
@@ -54,7 +64,7 @@ object Parser:
   * Everywhere else the parser asks for the next token without looking at line
   * breaks, which is what lets a line ending in `+` continue.
   */
-private final class Parser(private var tokens: Vector[Token], start: Int):
+private final class Parser(private var tokens: Vector[Token], start: Int, recovery: Option[Recovery] = None):
   import Parser.*
 
   private var index = 0
@@ -92,7 +102,60 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     found
 
   private def expect(text: String, where: String): Unit =
-    if !accept(Symbol(text)) then unexpected(s"'$text' $where")
+    if !accept(Symbol(text)) then
+      if text == ")" || text == "]" || text == "}" then orMissing(s"'$text' $where")(()) else unexpected(s"'$text' $where")
+
+  /** False while the parser tries something out. */
+  private var canRecover = recovery.isDefined
+
+  /** Stops, or goes on with `missing` for what isn't there. */
+  private def orMissing[T](expected: String)(missing: => T): T =
+    if !canRecover then unexpected(expected)
+    else
+      note(SourceError(s"expected $expected, found ${kind.describe}", current.span))
+      missing
+
+  private def note(error: SourceError): Unit = for recovery <- recovery do
+    if recovery.lastError != error.span.start then recovery.errors += error
+    recovery.lastError = error.span.start
+
+  /** Reads one statement of several, with the end of its line. After an error, it goes to the next one. */
+  private def orSkip(place: Place)(read: => Unit): Unit = recovery.filter(_ => canRecover) match
+    case None => read
+    case Some(recovery) =>
+      val (from, before, saved) = (index, recovery.errors.length, placeholders)
+      try
+        read
+        if index == from then skip(from, recovery)
+      catch
+        case failure: SyntaxFailure =>
+          note(failure.error)
+          placeholders = saved
+          if place != Place.InFunction then recovery.isIncomplete = true
+          skip(from, recovery)
+      if place == Place.File && recovery.errors.length > before then recovery.broken += Span(tokens(from).span.start, previousEnd)
+
+  /** Goes to the next line that isn't indented more than the one of the token `from`. */
+  private def skip(from: Int, recovery: Recovery): Unit =
+    val column = recovery.column(tokens(from).span.start)
+    var depth = 0
+    var isDone = false
+    if index == from then advance()
+    while !isDone && kind != TokenKind.End do
+      val here = recovery.column(current.span.start)
+      val isClosing = isSymbol("}") || isSymbol(")") || isSymbol("]")
+      if current.startsLine then
+        depth = 0
+        if here < column || here == column && !isClosing then isDone = true
+      else if isSymbol("{") then depth += 1
+      else if isSymbol("}") then
+        if depth == 0 then isDone = true
+        depth -= 1
+      if !isDone then advance()
+
+  /** Whether a line is indented less than the first one of a block, so that the closing brace is missing. */
+  private def isOutside(first: Token): Boolean =
+    canRecover && first.startsLine && current.startsLine && !isSymbol("}") && recovery.exists(one => one.column(current.span.start) < one.column(first.span.start))
 
   private def unexpected(expected: String): Nothing =
     fail(s"expected $expected, found ${kind.describe}", current.span)
@@ -124,6 +187,8 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
   /** Runs `body` and returns to the current state if it fails. */
   private def attempt[T](body: => T): Either[SyntaxFailure, T] =
     val saved = (tokens, index, placeholders)
+    val couldRecover = canRecover
+    canRecover = false
     try Right(body)
     catch
       case failure: SyntaxFailure =>
@@ -131,6 +196,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
         index = saved._2
         placeholders = saved._3
         Left(failure)
+    finally canRecover = couldRecover
 
   /** Reads items separated by commas up to `close`, whose opening bracket is already read. */
   private def commaSeparated[T](close: String)(item: => T): List[T] = withLines(ignored = true) {
@@ -156,7 +222,9 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     val result = List.newBuilder[Statement]
     var companions = 0
     skipSemicolons()
-    while !isSymbol("}") && kind != TokenKind.End do
+    val first = current
+    def isStray = place == Place.File && canRecover && isSymbol("}")
+    while (!isSymbol("}") || isStray) && kind != TokenKind.End && (place == Place.File || !isOutside(first)) do orSkip(place) {
       val start = current.span
       val annotations = readAnnotations()
       if place == Place.InEnum && isKeyword("case") then result ++= enumCases(annotations)
@@ -167,6 +235,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
           if companions > 1 then fail("a type can have only one companion 'object'", start)
         result += definition
       endStatement()
+    }
     if place == Place.File && kind != TokenKind.End then unexpected("a definition")
     result.result()
 
@@ -326,8 +395,10 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     advance()
     val target = targetPattern()
     val tpe = if accept(Symbol(":")) then Some(typeExpr()) else None
-    expect("=", "and a value")
-    val initial = closedExpr()
+    val hasValue = accept(Symbol("="))
+    val initial =
+      if hasValue then closedExpr()
+      else orMissing("'=' and a value")(Expr.Name("")(using Span(previousEnd, previousEnd)))
     node(start)(Definition.Value(modifiers, mutable, target, tpe, initial))
 
   /** The pattern after `vl`, `mt` or `for (`. A type or a `:` may follow, so it
@@ -946,7 +1017,9 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
       kind match
         case Symbol(".") =>
           advance()
-          val member = name("a member name")
+          val member = kind match
+            case Identifier(_) => name("a member name")
+            case _             => if canRecover then orMissing("a member name")("") else name("a member name")
           result = node(start)(Expr.Select(result, member))
         case Symbol("(") =>
           advance()
@@ -1068,11 +1141,11 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
       case Symbol("{") => blockExpr()
       case Keyword("if" | "for" | "while") =>
         fail(s"put parentheses around this ${kind.describe} to use it inside another expression", current.span)
-      case _ => unexpected("an expression")
+      case _ => orMissing("an expression")(Expr.Name("")(using Span(previousEnd, previousEnd)))
 
   private def textPiece(part: TextPart): TextPiece = part match
     case TextPart.Characters(value) => TextPiece.Characters(value)
-    case TextPart.Code(tokens)      => TextPiece.Value(Parser(tokens, start).insertedValue())
+    case TextPart.Code(tokens)      => TextPiece.Value(Parser(tokens, start, recovery.filter(_ => canRecover)).insertedValue())
 
   private def insertedValue(): Expr =
     ignoreLines = true
@@ -1107,10 +1180,12 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
   private def blockStatements(inCase: Boolean): List[Statement] =
     val result = List.newBuilder[Statement]
     skipSemicolons()
-    def atEnd = isSymbol("}") || kind == TokenKind.End || inCase && isKeyword("case")
-    while !atEnd do
+    val first = current
+    def atEnd = isSymbol("}") || kind == TokenKind.End || inCase && isKeyword("case") || isOutside(first)
+    while !atEnd do orSkip(Place.InFunction) {
       result += blockStatement()
       if !atEnd then endStatement()
+    }
     result.result()
 
   private def blockStatement(): Statement = kind match
@@ -1141,11 +1216,13 @@ private final class Parser(private var tokens: Vector[Token], start: Int):
     advance()
     val matched = pattern()
     val guard = if accept(Keyword("if")) then Some(condition()) else None
-    expect("=>", "after the pattern")
+    val hasBody = accept(Symbol("=>"))
     val bodyStart = here
-    val caseBody = blockStatements(inCase = true) match
-      case List(single: Expr) => single
-      case statements         => node(bodyStart)(Expr.Block(statements))
+    val caseBody =
+      if !hasBody then orMissing("'=>' after the pattern")(Expr.Name("")(using Span(previousEnd, previousEnd)))
+      else blockStatements(inCase = true) match
+        case List(single: Expr) => single
+        case statements         => node(bodyStart)(Expr.Block(statements))
     node(start)(MatchCase(matched, guard, caseBody))
 
   private def pattern(): Pattern =

@@ -814,6 +814,8 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
             Branch(Pattern.Fits(ok, List(Pattern.Bind(value, Pattern.Anything))), None, some(Expr.Read(value))),
             Branch(Pattern.Fits(err, List(Pattern.Anything)), None, failed)
           ))
+      // An error is known already.
+      case Type.Unknown => Expr.Invalid
       case other => throw IllegalArgumentException(s"$other can't be in a file")
 
   /** Types `data.writeCsv(...)`. */
