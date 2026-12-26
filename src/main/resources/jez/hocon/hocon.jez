@@ -1,6 +1,7 @@
 // The package 'jez.hocon'. As in 'jez.yaml', the text becomes JSON in the memory of C, which the reader of 'jez.json'
 // reads. That reader is lenient here: "8080" can be a number, and 10s a 'Duration'.
 
+import jez.io.Path
 import jez.json.{
   Json, JsonError, JsonPath, _Extra, _Reading, _Step, _Written, _Readable, _allMistakes, _jsonOf, _json_done, _json_path, _json_place, _json_reason,
   _json_start, _keyOf, _itemOf, _readAll, _shownPath, _textFrom
@@ -15,11 +16,11 @@ object Hocon {
   // Reads a file, and those that it includes. A reference finds 'variables' and then those of the system if nothing in
   // the files has this name.
   fn load[T: _Readable](
-    path: String,
+    path: Path,
     strict: Bool = false,
     variables: Map[String, String] = Map[String, String](),
     limits: HoconLimits = HoconLimits()
-  ): Result[T, JsonError] = _opened("", path, 1 + 2 + 4, variables, limits, open => _readFrom[T](open, strict))
+  ): Result[T, JsonError] = _opened("", path.text, 1 + 2 + 4, variables, limits, open => _readFrom[T](open, strict))
 
   // Reads a text. It can only include files from 'folder', and only see variables of the system with 'environment'.
   fn read[T: _Readable](

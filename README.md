@@ -48,6 +48,7 @@ jez is still being built. [What works today](https://jez-lang.github.io/jez/star
 - **Databases:** `jez.sql` with packages for PostgreSQL, SQLite, MySQL and MariaDB, whose queries `jez sql check` compares with the database
 - **Services:** `@service` and `inject` create the parts of a program and pass them to each other, all decided by the compiler
 - **Formats:** JSON, YAML, HOCON and CSV, and Avro in `packages/avro`
+- **Files and processes:** folders, streams of large files, safe replacing, and other programs with time limits
 - **Time, math and random numbers:** `jez.time`, `jez.math` and `jez.random`
 - **Tools:** projects, packages, tests, a formatter, and a language server for VS Code, Zed and other editors
 

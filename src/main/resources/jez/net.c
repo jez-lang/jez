@@ -35,6 +35,7 @@ typedef union {
 enum { READING = 0, WRITING = 1 };
 
 typedef struct Lookup Lookup;
+typedef struct Child Child;  // in 'process.c'
 
 typedef struct Socket {
   // How many calls use the socket now, plus these two. After the first one, no new
@@ -45,6 +46,8 @@ typedef struct Socket {
   struct Socket *next;
   Lookup *lookup;    // instead of a file
   SSL_CTX *context;  // instead of a file, for TLS on others
+  Child *child;      // a process, which ends with the socket
+  bool is_pipe;
   _Atomic(Tls *) tls;  // set once at most, while the file is open
   Address here, there;
   _Atomic int duty;  // for a server that ends, see `IS_BUSY`
@@ -125,6 +128,8 @@ static Socket *new_socket(int file) {
   socket->file = file;
   socket->lookup = NULL;
   socket->context = NULL;
+  socket->child = NULL;
+  socket->is_pipe = false;
   socket->tls = NULL;
   socket->duty = 0;
   socket->here = socket->there = (Address){0};
@@ -136,6 +141,8 @@ static Socket *new_socket(int file) {
   socket->uses = 0;
   return socket;
 }
+
+static void leave_child(Child *child);
 
 static void free_lookup(Lookup *lookup) {
   if (lookup->found != NULL) freeaddrinfo(lookup->found);
@@ -159,6 +166,8 @@ static void clean_up(Socket *socket, int64_t uses) {
   socket->lookup = NULL;
   if (socket->context != NULL) ssl.SSL_CTX_free(socket->context);
   socket->context = NULL;
+  if (socket->child != NULL) leave_child(socket->child);
+  socket->child = NULL;
   pthread_mutex_lock(&sockets.lock);
   socket->next = sockets.unused;
   sockets.unused = socket;
@@ -467,6 +476,34 @@ bool jez_net_is_full(int32_t error) {
   return found == EMFILE || found == ENFILE || found == ENOBUFS || found == ENOMEM;
 }
 
+static ssize_t receive(const Socket *socket, char *bytes, size_t size) { return socket->is_pipe ? read(socket->file, bytes, size) : recv(socket->file, bytes, size, 0); }
+
+// If nobody reads a pipe any more, this gives an error instead of the signal that would end the program.
+static ssize_t write_pipe(int file, const char *bytes, size_t size) {
+#ifdef __APPLE__
+  // `new_pipe` has asked for that.
+  ssize_t count;
+  do count = write(file, bytes, size);
+  while (count < 0 && errno == EINTR);
+  return count;
+#else
+  sigset_t pipe, before, waiting;
+  sigemptyset(&pipe);
+  sigaddset(&pipe, SIGPIPE);
+  sigpending(&waiting);
+  bool was_waiting = sigismember(&waiting, SIGPIPE) == 1;
+  pthread_sigmask(SIG_BLOCK, &pipe, &before);
+  ssize_t count;
+  do count = write(file, bytes, size);
+  while (count < 0 && errno == EINTR);
+  int error = errno;
+  if (count < 0 && error == EPIPE && !was_waiting) sigtimedwait(&pipe, NULL, &(struct timespec){0});
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
+  errno = error;
+  return count;
+#endif
+}
+
 static char *own_bytes(void) {
   char *bytes = own->net_bytes;
   if (bytes == NULL) {
@@ -491,7 +528,7 @@ int32_t jez_net_read(int64_t id, int32_t most) {
     pthread_mutex_unlock(&tls->lock);
   } else {
     ssize_t count;
-    do count = recv(socket->file, bytes, (size_t)most, 0);
+    do count = receive(socket, bytes, (size_t)most);
     while (count < 0 && errno == EINTR);
     result = count >= 0 ? (int32_t)count : is_too_early(errno) ? NOT_YET : system_error(errno);
   }
@@ -513,7 +550,7 @@ int32_t jez_net_read_into(int64_t id, Array *to, int32_t from) {
     pthread_mutex_unlock(&tls->lock);
   } else {
     ssize_t count;
-    do count = recv(socket->file, bytes, (size_t)(to->length - from), 0);
+    do count = receive(socket, bytes, (size_t)(to->length - from));
     while (count < 0 && errno == EINTR);
     result = count >= 0 ? (int32_t)count : is_too_early(errno) ? NOT_YET : system_error(errno);
   }
@@ -550,7 +587,7 @@ static int32_t write_some(int64_t id, const char *bytes, int32_t size) {
     result = write_tls(tls, bytes, size);
     pthread_mutex_unlock(&tls->lock);
   } else {
-    ssize_t count = send_now(socket->file, bytes, (size_t)size);
+    ssize_t count = socket->is_pipe ? write_pipe(socket->file, bytes, (size_t)size) : send_now(socket->file, bytes, (size_t)size);
     result = count >= 0 ? (int32_t)count : is_too_early(errno) ? NOT_YET : system_error(errno);
   }
   end_use(socket);
@@ -576,6 +613,8 @@ int32_t jez_net_flush(int64_t id) {
   return result;
 }
 
+void jez_net_close(int64_t id);
+
 // The other side then reads the end, but can still send. Returns 0, NOT_YET, or an error.
 int32_t jez_net_finish(int64_t id) {
   Socket *socket = use_socket(id);
@@ -588,7 +627,9 @@ int32_t jez_net_finish(int64_t id) {
     result = finish_tls(tls);
     pthread_mutex_unlock(&tls->lock);
   }
-  if (result == 0 && shutdown(socket->file, SHUT_WR) != 0) result = system_error(errno);
+  if (result == 0 && !socket->is_pipe && shutdown(socket->file, SHUT_WR) != 0) result = system_error(errno);
+  // A pipe only has this one way.
+  if (socket->is_pipe) jez_net_close(id);
   end_use(socket);
   return result;
 }

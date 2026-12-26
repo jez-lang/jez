@@ -29,7 +29,8 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Graphs](/jez/library/graphs/) | `jez.graph` | |
 | [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, CSV and JSON files, also larger than memory, work on all processor cores | |
 | [Sketches](/jez/library/sketches/) | `HyperLogLog`, `Quantiles`, `HeavyHitters`, `BloomFilter`, `Sample`, estimates in a `Dataset` | |
-| [Files](/jez/library/files/) | `File` with `read`, `write`, `readBytes`, `writeBytes` and `close` | |
+| [Files](/jez/library/files/) | `Path`, `File` and `Folder`, streams of large files, safe replacing, temporary files | |
+| [Processes](/jez/library/processes/) | `Command` with input, output, streams and time limits | |
 | [JSON](/jez/library/json/) | `toJson`, `Json.read`, `Json.parse`, all mistakes at once, bytes, reaching in with dots, changes, schemas, JSON Pointer, JSONPath, patches, reading and writing piece by piece | |
 | [YAML](/jez/library/yaml/) | `Yaml.read`, `Yaml.parse`, several documents, `toYaml`, `YamlDocument`, which keeps comments and layout | |
 | [HOCON](/jez/library/hocon/) | `Hocon.load`, `Hocon.read`, `Hocon.parse`, includes, references, `toHocon`, `HoconDocument`, which keeps comments and layout | |

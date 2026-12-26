@@ -1,5 +1,7 @@
 // The package 'jez.json': reading and writing JSON piece by piece, for texts that are too large to keep.
 
+import jez.io.Path
+
 // A piece of a text, as 'reader.next()' gives them.
 enum JsonPart {
   case ObjectStart
@@ -44,9 +46,9 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
     }
 
     // Reads a file, which it takes in parts.
-    fn file(path: String, depth: Int = 128): Result[JsonReader, Error] = {
+    fn file(path: Path, depth: Int = 128): Result[JsonReader, Error] = {
       vl source = Array.fill(5, 0L)
-      vl problem = _file_open(path, false, source)
+      vl problem = _file_open(path.text, false, source)
       if (problem.nonEmpty) Err(_FileError("can't read '$path': $problem"))
       else {
         // A small file is read at once.
@@ -61,7 +63,7 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
           } else {
             vl left = _get(source, 2) - _get(source, 3)
             vl next = _fullBytes(if (left < 1048576L) left.toInt else 1048576)
-            vl wrong = _file_part(path, source, next, 0, 0, next)
+            vl wrong = _file_part(path.text, source, next, 0, 0, next)
             if (wrong.isEmpty) Ok(Vector(next)) else Err(_FileError("can't read '$path': $wrong"))
           }
         }, depth))
@@ -451,9 +453,9 @@ class JsonWriter(_write: Array[String] => String, _finish: Bool => String, _limi
     fn inMemory(): JsonWriter = JsonWriter(_ => "", _ => "", 2147483647)
 
     // The file gets its name once 'close' is called. Until then, an old one stays as it is.
-    fn file(path: String): Result[JsonWriter, Error] = {
+    fn file(path: Path): Result[JsonWriter, Error] = {
       vl made = Array.fill(2, 0L)
-      vl draft = _file_draft(path, made)
+      vl draft = _file_draft(path.text, made)
       if (_get(made, 0) != 0L) Err(_FileError("can't write '$path': $draft"))
       else {
         vl isDraft = _get(made, 1) == 0L

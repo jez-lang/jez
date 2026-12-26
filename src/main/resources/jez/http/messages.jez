@@ -1,6 +1,7 @@
 // A part of the package 'jez.http': what requests and answers are made of. The
 // functions without code are in 'messages.c'.
 
+import jez.io.Path
 import jez.json.{Json, _Readable, _Written, toJsonBytes}
 import jez.stream.Stream
 import jez.time.*
@@ -264,7 +265,7 @@ record Response(status: Int, headers: Headers = Headers._create(), body: Bytes =
       Response(200, Headers._create("Content-Type" -> "text/event-stream", "Cache-Control" -> "no-cache", "X-Accel-Buffering" -> "no"), Vector[Byte](), Some(_Stream(out => work(EventSender(out)), -1L)))
     // The file, or 404. 'request' can ask for a part of it, or whether it has changed. Without
     // 'kind', the 'Content-Type' comes from the name.
-    fn ofFile(path: String, request: Request = Request("GET", "/"), kind: String = ""): Response = _fileAnswer(path, request, kind)
+    fn ofFile(path: Path, request: Request = Request("GET", "/"), kind: String = ""): Response = _fileAnswer(path.text, request, kind)
     // An answer in parts, which 'work' sends. It only starts when the headers are out,
     // and the answer ends with it.
     fn inParts(kind: String, work: Sender => Unit, status: Int = 200): Response =

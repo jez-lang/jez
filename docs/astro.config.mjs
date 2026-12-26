@@ -52,6 +52,7 @@ export default defineConfig({
             'library/datasets',
             'library/sketches',
             'library/files',
+            'library/processes',
             'library/json',
             'library/yaml',
             'library/hocon',

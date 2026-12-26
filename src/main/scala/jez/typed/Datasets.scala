@@ -41,6 +41,11 @@ private final class Windows(val element: Type, val names: Datasets.Names, val sc
   var results: List[(Variable, Expr)] = Nil
 
 private object Datasets:
+  /** Whether it is a type of `jez.io`, such as `Path`. */
+  def isOfFiles(tpe: Type, name: String): Boolean = tpe.known match
+    case Type.Data(definition, _) => definition.isLibrary && definition.name == name && definition.origin == "jez.io"
+    case _                        => false
+
 
   /** What columns are called, each with the fields that lead to it from a row. */
   type Names = List[(String, List[Int])]
@@ -663,19 +668,17 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
 
   private val columnTypes = "numbers, Decimal, Bool, Char, String, types of jez.time, enums without fields and optional ones of these"
 
-  /** The options in a call of `readCsv` or `writeCsv`. A `File` can stand for its path. */
+  /** The options in a call of `readCsv` or `writeCsv`. A `File` or a `Path` can stand for the text of its path. */
   private def fileOptions(function: Signature, name: String, last: String, written: List[syntax.Argument], span: Span, scope: Scope): List[Argument] =
     val options = function.parameters.takeWhile(_.name != last)
     val args = written.zipWithIndex.map { (arg, index) =>
       val isPath = !arg.spread && arg.name.fold(index == 0)(_ == "path")
-      val isFile = isPath && (arg.value match
-        case _: (syntax.Expr.Name | syntax.Expr.Call | syntax.Expr.Select) =>
-          bodies.infer(arg.value, None, scope).tpe.known match
-            case Type.Data(definition, _) => definition.isLibrary && definition.name == "File" && definition.origin == "jez.io"
-            case _                        => false
-        case _ => false
-      )
-      if isFile then arg.copy(value = syntax.Expr.Select(arg.value, "path")(using arg.value.span))(using arg.span) else arg
+      val fields = arg.value match
+        case _: (syntax.Expr.Name | syntax.Expr.Call | syntax.Expr.Select | syntax.Expr.Infix) if isPath =>
+          val tpe = bodies.infer(arg.value, None, scope).tpe
+          if Datasets.isOfFiles(tpe, "File") then List("path", "text") else if Datasets.isOfFiles(tpe, "Path") then List("text") else Nil
+        case _ => Nil
+      if fields.isEmpty then arg else arg.copy(value = fields.foldLeft(arg.value)((value, field) => syntax.Expr.Select(value, field)(using value.span)))(using arg.span)
     }
     bodies.arguments(name, options, options.map(_.variable.tpe), args, Some(name), span, scope)
 

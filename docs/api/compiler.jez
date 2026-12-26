@@ -227,7 +227,7 @@ class Window {
 // has examples.
 
 // === jez.io
-// Reads and writes files. The [guide](/jez/library/files/) has examples.
+// Paths, files and folders. The [guide](/jez/library/files/) has examples.
 
 // === jez.json
 // Values of the program as JSON and back, JSON without a type, paths, schemas, and texts that are too large to keep.
@@ -249,6 +249,9 @@ class Window {
 // === jez.net
 // Connections over TCP and TLS. Most programs use [`jez.http`](/jez/api/jez.http/) instead. The
 // [guide](/jez/library/network/) has examples.
+
+// === jez.process
+// Runs other programs. The [guide](/jez/library/processes/) has examples.
 
 // === jez.random
 // Random numbers and choices. The [guide](/jez/library/random-math/) has examples. The numbers come from ChaCha8.

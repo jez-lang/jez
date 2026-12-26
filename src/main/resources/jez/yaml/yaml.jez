@@ -5,7 +5,7 @@ import jez.json.{
   Json, JsonError, JsonPath, _Extra, _Reading, _Step, _Work, _Written, _Readable, _allMistakes, _appended, _change, _copyOfSteps, _fromJson,
   _json_done, _json_path, _json_place, _json_reason, _json_start_special, _jsonOf, _ownTextFrom, _readAll, _shownPath, _trails, _keyOf, _itemOf
 }
-import jez.io.File
+import jez.io.{File, Path}
 
 // How deep a text can be nested, how many bytes it can have, and how many all of its aliases
 // together can stand for, before reading it is an error.
@@ -27,7 +27,7 @@ object Yaml {
 
   // The same as 'read' for a file.
   fn load[T: _Readable](
-    path: String,
+    path: Path,
     strict: Bool = false,
     lastWins: Bool = false,
     limits: YamlLimits = YamlLimits()

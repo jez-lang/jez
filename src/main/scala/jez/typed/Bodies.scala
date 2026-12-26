@@ -370,6 +370,9 @@ private final class Bodies(
             val items = DataType.Items.cases.head
             Expr.Create(items, List(element), List(Argument(items.parameters.head, callMethod(value, "_toArray", Nil, Span(0, 0)))))
           }
+        case (Type.String, needed: Type.Data) if Datasets.isOfFiles(needed, "Path") =>
+          val path = needed.definition.cases.head
+          Some(Expr.Create(path, Nil, List(Argument(path.parameters.head, value))))
         case (found, needed: Type.Data) if needed.definition.isTrait =>
           Members.as(found, needed.definition).filter(special(_, needed)).map(_ => Expr.AsGeneral(value, needed))
         case (found: Type.Data, needed: Type.Data) if special(found, needed) => Some(Expr.AsGeneral(value, needed))

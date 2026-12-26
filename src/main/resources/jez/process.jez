@@ -1,0 +1,244 @@
+// The package 'jez.process': other programs. The functions without code are in 'process.c'.
+
+import jez.io.Path
+import jez.net.{Connection, _Socket}
+import jez.stream.*
+import jez.time.*
+
+// What went wrong with another program. 'status' is there if it has ended by itself.
+record ProcessError(message: String, status: Int+) extends Error
+
+// What another program has written until its end. A 'status' of 0 usually means that all went well. If
+// a signal ended it, that is 128 and the number of the signal, as in a shell.
+record Output(status: Int, bytes: Bytes, errorBytes: Bytes) {
+  // The bytes as a text. What isn't UTF-8 becomes U+FFFD.
+  fn output: String = _process_text(bytes._toArray)
+  // What it has written about its errors, as a text like 'output'.
+  fn errors: String = _process_text(errorBytes._toArray)
+}
+
+// Another program and its arguments. Without a '/' in its name, it is looked up in the folders of PATH.
+// The arguments arrive as they are here, because no shell reads them.
+//
+// The program ends with the work that has started it: if that is cancelled, or this program stops, it
+// is killed.
+record Command(program: String, arguments: String*) {
+  // Runs the program and waits for its end. A status other than 0 is an error, whose message has the
+  // end of what the program has written about it. It reads 'input', starts in 'folder', and gets
+  // 'variables' in addition to those of this program. After 'timeout' it is killed, unless that is 0.
+  fn run(folder: Path = "", input: String = "", variables: Map[String, String] = Map[String, String](), timeout: Duration = Duration.zero): Result[Output, Error] = {
+    vl done = finish(folder, input, variables, timeout)?
+    if (done.status == 0) Ok(done) else Err(_endedBadly(this, done.status, done.errors))
+  }
+
+  // The same as 'run', but any status is fine. For programs such as 'grep', for which 1 is an answer.
+  fn finish(folder: Path = "", input: String = "", variables: Map[String, String] = Map[String, String](), timeout: Duration = Duration.zero): Result[Output, Error] = {
+    vl running = _started(this, folder, variables, if (input.isEmpty) 0 else 2)?
+    vl timer = _timerOf(running, timeout)
+    vl writing = running._input.map(to => Future._create({
+      // A program doesn't have to read all of it.
+      vl _ = to.write(input)
+      vl _ = to.finish()
+    }))
+    vl reading = Future._create({ _allOf(running._errors) })
+    vl output = _allOf(running._output)
+    vl errors = reading.await()
+    vl status = running._end()
+    if (running._isLate(timer)) Err(_tooSlow(this, timeout)) else Ok(Output(status, output, errors))
+  }
+
+  // Runs the program with the input and the output of this one, as a shell does, so that people see it
+  // and can answer. A status other than 0 is an error.
+  fn show(folder: Path = "", variables: Map[String, String] = Map[String, String](), timeout: Duration = Duration.zero): Result[Unit, Error] = {
+    vl running = _started(this, folder, variables, 1)?
+    vl timer = _timerOf(running, timeout)
+    vl status = running._end()
+    if (running._isLate(timer)) Err(_tooSlow(this, timeout)) else if (status == 0) Ok(()) else Err(_endedBadly(this, status, ""))
+  }
+
+  // What the program writes, while it runs. It starts when something reads the stream, and is killed if
+  // that stops before the end. A status other than 0 ends the stream with an error.
+  fn stream(folder: Path = "", variables: Map[String, String] = Map[String, String]()): Stream[Bytes] = {
+    vl command = this
+    Stream(() => {
+      vl running = _started(command, folder, variables, 0)
+      vl reading = running match {
+        case Ok(one) => Some(Future._create({ _lastOf(one._errors) }))
+        case Err(_)  => None
+      }
+      () => running match {
+        case Err(e) => _Over(Some(e))
+        case Ok(one) => _partOf(one._output) match {
+          case Some(bytes) => _Item(bytes)
+          case None =>
+            vl errors = reading.map(r => r.await()).getOrElse(Vector(_room[Byte](0)))
+            vl status = one._end()
+            _Over(if (status == 0) None else Some(_endedBadly(command, status, _process_text(errors._toArray))))
+        }
+      }
+    })
+  }
+
+  // The lines that the program writes, while it runs. The rest is as with 'stream'. A line can have up
+  // to 'most' bytes.
+  fn lines(folder: Path = "", variables: Map[String, String] = Map[String, String](), most: Int = 1048576): Stream[String] =
+    stream(folder, variables).lines(most)
+
+  // Starts the program and goes on, for programs to talk with. Something has to read both 'output' and
+  // 'errors', because a program waits when too much of them is unread.
+  fn start(folder: Path = "", variables: Map[String, String] = Map[String, String]()): Result[Process, Error] =
+    _started(this, folder, variables, 2).map(running => Process(running))
+}
+
+// A program that runs. It is killed when nothing refers to this any more.
+class Process(vl _running: _Running) {
+  // The number that the system gives it.
+  fn id: Int = _process_number(_running._socket._id)
+
+  // Writes to its input, and waits until the system has taken all of it.
+  fn write(text: String): Result[Unit, Error] = _running._input match {
+    case Some(to) => to.write(text).mapErr(e => _general(e))
+    case None     => Ok(())
+  }
+  // The same as 'write' for bytes.
+  fn writeBytes(bytes: Bytes): Result[Unit, Error] = _running._input match {
+    case Some(to) => to.writeBytes(bytes).mapErr(e => _general(e))
+    case None     => Ok(())
+  }
+  // Tells the program that nothing more comes. Many only answer then.
+  fn endInput(): Unit = {
+    vl _ = _running._input.map(to => to.finish())
+  }
+
+  // What it writes, and nothing after its end. Several streams share the parts.
+  fn output: Stream[Bytes] = _reading(_running._output)
+  // What it writes about its errors.
+  fn errors: Stream[Bytes] = _reading(_running._errors)
+
+  // Waits for its end, and gives its status.
+  fn await(): Int = _running._end()
+
+  // Asks it to end, with SIGTERM. A program can take its time for that, or ignore it.
+  fn stop(): Unit = _process_signal(_running._socket._id, false)
+  // Ends it at once, with SIGKILL.
+  fn kill(): Unit = _process_signal(_running._socket._id, true)
+}
+
+private vl _always = 9000000000000000L
+
+// '_socket' stands for the process. Reading from it ends when the process does.
+class _Running(vl _socket: _Socket, vl _input: Connection+, vl _output: Connection+, vl _errors: Connection+, vl _late: Shared[_Late]) {
+  fn _end(): Int = {
+    vl waiting = Connection(_socket, Duration(_always, 0))
+    mt goesOn = true
+    while (goesOn) goesOn = waiting.readBytes(1) match {
+      case Ok(Some(_)) => true
+      case _           => false
+    }
+    vl status = _process_status(_socket._id)
+    if (status < 0) 128 - status else status
+  }
+
+  // Others that it has started can still hold its output, so that ends too.
+  fn _expire(): Unit = {
+    _late.use(l => l.isOver = true)
+    _process_signal(_socket._id, true)
+    _close(_input)
+    _close(_output)
+    _close(_errors)
+  }
+
+  fn _isLate(timer: Future[Unit]+): Bool = {
+    timer match {
+      case Some(one) => one.cancel()
+      case None      => ()
+    }
+    _late.use(l => l.isOver)
+  }
+}
+
+class _Late() { mt isOver: Bool = false }
+
+private fn _timerOf(running: _Running, timeout: Duration): Future[Unit]+ =
+  if (timeout > Duration.zero) Some(Future._create({
+    sleep(timeout)
+    running._expire()
+  })) else None
+
+private fn _started(command: Command, folder: Path, variables: Map[String, String], kind: Int): Result[_Running, Error] = {
+  mt all = _room[String](command.arguments.size + 1)
+  _push(all, command.program)
+  for (one : command.arguments) _push(all, one)
+  mt changes = _room[String](variables.size)
+  mt wrong = ""
+  for ((name, value) : variables) {
+    if (name.isEmpty || name.contains("=")) wrong = "a variable can't have the name '$name'"
+    _push(changes, "$name=$value")
+  }
+  vl found = Array.fill(4, 0L)
+  vl problem = if (wrong.isEmpty) _process_start(all, changes, folder.text, kind, found) else wrong
+  if (problem.nonEmpty) Err(ProcessError("can't run '${command.program}': $problem", None))
+  else Ok(_Running(_Socket(_get(found, 0)), _pipeOf(_get(found, 1)), _pipeOf(_get(found, 2)), _pipeOf(_get(found, 3)), Shared._create(_Late())))
+}
+
+private fn _pipeOf(id: Long): Connection+ = if (id == 0L) None else Some(Connection(_Socket(id), Duration(_always, 0)))
+
+private fn _close(one: Connection+): Unit = one match {
+  case Some(connection) => connection.close()
+  case None             => ()
+}
+
+private fn _partOf(from: Connection+): Bytes+ = from match {
+  case Some(connection) => connection.readBytes().getOrElse(None)
+  case None             => None
+}
+
+private fn _allOf(from: Connection+): Bytes = {
+  mt all = _room[Byte](0)
+  mt goesOn = true
+  while (goesOn) _partOf(from) match {
+    case Some(part) => for (byte : part) _push(all, byte)
+    case None       => goesOn = false
+  }
+  Vector(all)
+}
+
+// Only the end, for a message.
+private fn _lastOf(from: Connection+): Bytes = {
+  mt last = Vector(_room[Byte](0))
+  mt goesOn = true
+  while (goesOn) _partOf(from) match {
+    case Some(part) =>
+      last = last + part
+      if (last.size > 65536) last = last.drop(last.size - 65536)
+    case None => goesOn = false
+  }
+  last
+}
+
+private fn _reading(from: Connection+): Stream[Bytes] = Stream(() => () => _partOf(from) match {
+  case Some(bytes) => _Item(bytes)
+  case None        => _Over(None)
+})
+
+private fn _general(error: Error): Error = ProcessError("can't write to the program: ${error.message}", None)
+
+private fn _shownCommand(command: Command): String = {
+  vl whole = "${command.program}${command.arguments.toVector.map(a => " $a").join("")}"
+  if (whole.size > 200) "${whole.take(200)}..." else whole
+}
+
+private fn _tooSlow(command: Command, timeout: Duration): Error = ProcessError("'${_shownCommand(command)}' took longer than $timeout", None)
+
+private fn _endedBadly(command: Command, status: Int, errors: String): Error = {
+  vl told = errors.trim
+  vl end = if (told.size > 2000) "...${told.drop(told.size - 2000)}" else told
+  ProcessError("'${_shownCommand(command)}' ended with $status${if (end.isEmpty) "" else ": $end"}", Some(status))
+}
+
+// 'kind' is 1 to share the input and the output of this program, 2 for an input, and 0 for none.
+private fn _process_start(arguments: Array[String], variables: Array[String], folder: String, kind: Int, to: Array[Long]): String = _native
+private fn _process_signal(id: Long, isHard: Bool): Unit = _native
+private fn _process_status(id: Long): Int = _native
+private fn _process_number(id: Long): Int = _native
+private fn _process_text(bytes: Array[Byte]): String = _native

@@ -1,5 +1,6 @@
 // A part of the package 'jez.http': servers with a function for each path.
 
+import jez.io.Path
 import jez.net.*
 import jez.time.*
 
@@ -64,10 +65,10 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
 
   // Answers with the files in a folder, and with 'index.html' for a folder in it.
   // Browsers ask each time whether a file has changed, unless 'maxAge' allows them not to.
-  fn files(path: String, folder: String, maxAge: Duration = Duration.zero): Unit = {
+  fn files(path: String, folder: Path, maxAge: Duration = Duration.zero): Unit = {
     vl start = if (path.endsWith("/")) path.take(path.size - 1) else path
     if (!start.isEmpty) route("GET", start, r => Response(308, Headers._create("Location" -> "$start/")))
-    route("GET", "$start/{path*}", r => _fileIn(folder, r, maxAge))
+    route("GET", "$start/{path*}", r => _fileIn(folder.text, r, maxAge))
   }
 
   // Speaks WebSocket at this path. 'work' gets the connection, which closes when it ends.

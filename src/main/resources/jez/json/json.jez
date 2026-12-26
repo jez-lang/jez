@@ -1,6 +1,6 @@
 // The package 'jez.json'.
 
-import jez.io.File
+import jez.io.{File, Path}
 
 // Any value of JSON. 'json.user.name' and 'json.items[0]' go into it, and give 'Missing' if nothing
 // is there.
@@ -40,7 +40,7 @@ enum Json {
 
     // The same as 'read' for a file.
     fn load[T: _Readable](
-      path: String,
+      path: Path,
       strict: Bool = false,
       lastWins: Bool = false,
       limits: JsonLimits = JsonLimits()

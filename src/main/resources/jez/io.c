@@ -1,8 +1,10 @@
 // Reads and writes files.
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <pwd.h>
 #include <sys/stat.h>
 
 char *copy_of(const Text *text) {
@@ -289,6 +291,7 @@ typedef struct Draft {
   struct Draft *next;
   const void *writer;
   char *path;
+  bool is_folder;
 } Draft;
 
 static pthread_mutex_t drafts_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -302,16 +305,54 @@ static const void *this_writer(void) {
 #endif
 }
 
+// Deletes a folder with everything in it. `parent` is an open folder, or AT_FDCWD. Links are only deleted
+// themselves, also if something puts them there in the meantime. Returns 0, or the first error.
+static int delete_folder(int parent, const char *name) {
+  int file = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (file < 0) return errno;
+  DIR *folder = fdopendir(file);
+  if (folder == NULL) {
+    int error = errno;
+    close(file);
+    return error;
+  }
+  int first = 0;
+  bool goes_on = true;
+  // Some systems skip names while others are deleted, so this starts again until nothing is left.
+  while (goes_on && first == 0) {
+    goes_on = false;
+    rewinddir(folder);
+    for (struct dirent *one; first == 0 && (one = readdir(folder)) != NULL;) {
+      if (strcmp(one->d_name, ".") == 0 || strcmp(one->d_name, "..") == 0) continue;
+      struct stat about;
+      int error = fstatat(dirfd(folder), one->d_name, &about, AT_SYMLINK_NOFOLLOW) != 0 ? errno
+                  : S_ISDIR(about.st_mode) ? delete_folder(dirfd(folder), one->d_name)
+                  : unlinkat(dirfd(folder), one->d_name, 0) != 0 ? errno : 0;
+      // Somebody else can have deleted it.
+      if (error != 0 && error != ENOENT) first = error;
+      goes_on = true;
+    }
+  }
+  closedir(folder);
+  if (first == 0 && unlinkat(parent, name, AT_REMOVEDIR) != 0) first = errno;
+  return first;
+}
+
+static void delete_draft(const Draft *draft) {
+  if (draft->is_folder) delete_folder(AT_FDCWD, draft->path);
+  else unlink(draft->path);
+}
+
 static void delete_all_drafts(void) {
   pthread_mutex_lock(&drafts_lock);
-  for (Draft *draft = drafts; draft != NULL; draft = draft->next) unlink(draft->path);
+  for (Draft *draft = drafts; draft != NULL; draft = draft->next) delete_draft(draft);
   pthread_mutex_unlock(&drafts_lock);
 }
 
-static void remember_draft(const char *path) {
+static void remember_draft(const char *path, bool is_folder) {
   Draft *draft = malloc(sizeof *draft);
   if (draft == NULL) out_of_memory();
-  *draft = (Draft){.writer = this_writer(), .path = strdup(path)};
+  *draft = (Draft){.writer = this_writer(), .path = strdup(path), .is_folder = is_folder};
   if (draft->path == NULL) out_of_memory();
   static bool is_ready = false;
   pthread_mutex_lock(&drafts_lock);
@@ -329,7 +370,7 @@ static void end_drafts(const void *writer, const char *path) {
   for (Draft *draft = drafts; draft != NULL; draft = next) {
     next = draft->next;
     if (path != NULL ? strcmp(draft->path, path) == 0 : draft->writer == writer) {
-      if (path == NULL) unlink(draft->path);
+      if (path == NULL) delete_draft(draft);
       free(draft->path);
       free(draft);
     } else {
@@ -389,7 +430,7 @@ Text *jez_file_draft(const Text *path, Array *state) {
   else {
     if (exists) fchmod(file, about.st_mode & 07777);
     close(file);
-    remember_draft(draft);
+    remember_draft(draft, false);
   }
   Text *made = file < 0 ? reason_of((int)result[0]) : text_of(draft, (int64_t)(length + DRAFT_ENDING));
   free(draft);
@@ -498,4 +539,302 @@ void jez_file_match_end(Array *state) {
   char **found = (char **)(intptr_t)all[0];
   for (int64_t i = 0; i < all[1]; i++) free(found[i]);
   free(found);
+}
+
+// Paths and folders
+
+// Returns NULL and sets `errno` if the path has a 0 in it, which would cut it short.
+static char *name_of(const Text *path) {
+  char *name = copy_of(path);
+  if (strlen(name) == (size_t)path->length) return name;
+  free(name);
+  errno = ENOENT;
+  return NULL;
+}
+
+static Text *result_of(int error) { return error == 0 ? text_of("", 0) : reason_of(error); }
+
+Text *jez_path_known(bool is_home, Array *found) {
+  char *text = NULL;
+  errno = ENOENT;
+  if (is_home) {
+    const char *home = getenv("HOME");
+    struct passwd user, *known = NULL;
+    char space[4096];
+    if ((home == NULL || *home == 0) && getpwuid_r(getuid(), &user, space, sizeof space, &known) == 0 && known != NULL) home = known->pw_dir;
+    if (home != NULL && *home != 0) text = strdup(home);
+  } else text = getcwd(NULL, 0);
+  int error = text == NULL ? errno : is_utf8((const unsigned char *)text, (int32_t)strlen(text)) ? 0 : EILSEQ;
+  *(int64_t *)(found + 1) = error;
+  Text *result = error == 0 ? text_of(text, (int64_t)strlen(text)) : reason_of(error);
+  free(text);
+  return result;
+}
+
+enum { IS_FILE = 0, IS_FOLDER = 1, IS_LINK = 2, IS_OTHER = 3 };
+static char kind_of(mode_t mode) { return S_ISREG(mode) ? IS_FILE : S_ISDIR(mode) ? IS_FOLDER : S_ISLNK(mode) ? IS_LINK : IS_OTHER; }
+
+// What the functions below need and give, for `block`.
+typedef struct {
+  char *name, *other;
+  bool is_folder, is_deep;
+  int error;
+  struct stat about;
+  char **names;  // each with its kind in front
+  size_t count;
+  bool is_text, was_reading;
+} PathWork;
+
+static void do_info(void *data) {
+  PathWork *work = data;
+  if ((work->is_deep ? stat(work->name, &work->about) : lstat(work->name, &work->about)) != 0) work->error = errno;
+}
+
+Text *jez_path_info(const Text *path, bool follows, Array *to) {
+  PathWork work = {.name = name_of(path), .is_deep = follows};
+  if (work.name == NULL) return reason_of(ENOENT);
+  block(do_info, &work);
+  free(work.name);
+  if (work.error != 0) return reason_of(work.error);
+#ifdef __APPLE__
+  struct timespec time = work.about.st_mtimespec;
+#else
+  struct timespec time = work.about.st_mtim;
+#endif
+  int64_t *all = (int64_t *)(to + 1);
+  all[0] = kind_of(work.about.st_mode);
+  all[1] = (int64_t)work.about.st_size;
+  all[2] = (int64_t)time.tv_sec;
+  all[3] = (int64_t)time.tv_nsec;
+  all[4] = work.about.st_mode & 07777;
+  return text_of("", 0);
+}
+
+static void do_delete(void *data) {
+  PathWork *work = data;
+  struct stat about;
+  if (lstat(work->name, &about) != 0) work->error = errno;
+  else if (!work->is_folder) work->error = S_ISDIR(about.st_mode) ? EISDIR : unlink(work->name) != 0 ? errno : 0;
+  else if (!S_ISDIR(about.st_mode)) work->error = ENOTDIR;
+  else if (work->is_deep) work->error = delete_folder(AT_FDCWD, work->name);
+  else if (rmdir(work->name) != 0) work->error = errno;
+}
+
+Text *jez_path_delete(const Text *path, bool is_folder, bool is_deep) {
+  PathWork work = {.name = name_of(path), .is_folder = is_folder, .is_deep = is_deep};
+  if (work.name == NULL) return reason_of(ENOENT);
+  block(do_delete, &work);
+  free(work.name);
+  return result_of(work.error);
+}
+
+static void do_move(void *data) {
+  PathWork *work = data;
+  struct stat about;
+  if (lstat(work->name, &about) != 0) work->error = errno;
+  else if (S_ISDIR(about.st_mode) != work->is_folder) work->error = work->is_folder ? ENOTDIR : EISDIR;
+  else if (rename(work->name, work->other) != 0) work->error = errno;
+}
+
+Text *jez_path_move(const Text *from, const Text *to, bool is_folder) {
+  PathWork work = {.name = name_of(from), .other = name_of(to), .is_folder = is_folder, .error = ENOENT};
+  if (work.name != NULL && work.other != NULL) {
+    work.error = 0;
+    block(do_move, &work);
+  }
+  free(work.name);
+  free(work.other);
+  return result_of(work.error);
+}
+
+static void do_create_folder(void *data) {
+  PathWork *work = data;
+  struct stat about;
+  // The ones above it first. Each of them can exist, also if somebody else creates it now.
+  for (char *at = work->name + (*work->name == '/'); work->error == 0; at++) {
+    if (*at != '/' && *at != 0) continue;
+    char end = *at;
+    *at = 0;
+    if (*work->name != 0 && mkdir(work->name, 0777) != 0) {
+      int error = errno;
+      if (stat(work->name, &about) != 0) work->error = error;
+      else if (!S_ISDIR(about.st_mode)) work->error = end == 0 ? EEXIST : ENOTDIR;
+    }
+    *at = end;
+    if (end == 0) break;
+  }
+}
+
+Text *jez_folder_create(const Text *path) {
+  PathWork work = {.name = name_of(path)};
+  if (work.name == NULL || *work.name == 0) {
+    free(work.name);
+    return reason_of(ENOENT);
+  }
+  block(do_create_folder, &work);
+  free(work.name);
+  return result_of(work.error);
+}
+
+static int by_name(const void *a, const void *b) { return strcmp(*(char *const *)a + 1, *(char *const *)b + 1); }
+
+static void do_read_folder(void *data) {
+  PathWork *work = data;
+  DIR *folder = opendir(*work->name == 0 ? "." : work->name);
+  if (folder == NULL) {
+    work->error = errno;
+    return;
+  }
+  size_t room = 0;
+  for (;;) {
+    errno = 0;
+    struct dirent *one = readdir(folder);
+    if (one == NULL) {
+      work->error = errno;
+      break;
+    }
+    if (strcmp(one->d_name, ".") == 0 || strcmp(one->d_name, "..") == 0) continue;
+    size_t length = strlen(one->d_name);
+    char kind = one->d_type == DT_REG ? IS_FILE : one->d_type == DT_DIR ? IS_FOLDER : one->d_type == DT_LNK ? IS_LINK : IS_OTHER;
+    if (one->d_type == DT_UNKNOWN) {
+      struct stat about;
+      if (fstatat(dirfd(folder), one->d_name, &about, AT_SYMLINK_NOFOLLOW) != 0) continue;
+      kind = kind_of(about.st_mode);
+    }
+    if (work->count == room) {
+      room = room == 0 ? 16 : room * 2;
+      work->names = realloc(work->names, room * sizeof *work->names);
+      if (work->names == NULL) out_of_memory();
+    }
+    char *name = malloc(length + 2);
+    if (name == NULL) out_of_memory();
+    name[0] = kind;
+    memcpy(name + 1, one->d_name, length + 1);
+    work->names[work->count++] = name;
+    if (!is_utf8((const unsigned char *)one->d_name, (int32_t)length)) work->is_text = false;
+  }
+  closedir(folder);
+  if (work->count > 1) qsort(work->names, work->count, sizeof *work->names, by_name);
+}
+
+static void free_names(char **names, size_t count) {
+  for (size_t i = 0; i < count; i++) free(names[i]);
+  free(names);
+}
+
+Text *jez_folder_read(const Text *path, Array *found) {
+  PathWork work = {.name = name_of(path), .is_text = true};
+  if (work.name == NULL) return reason_of(ENOENT);
+  if (*work.name == 0) work.error = ENOENT;
+  else block(do_read_folder, &work);
+  free(work.name);
+  const char *problem = work.count > INT32_MAX ? "it has too many entries" : !work.is_text ? "a name in it is not text in UTF-8" : NULL;
+  if (work.error != 0 || problem != NULL) {
+    free_names(work.names, work.count);
+    return work.error != 0 ? reason_of(work.error) : text_of(problem, (int64_t)strlen(problem));
+  }
+  int64_t *state = (int64_t *)(found + 1);
+  state[0] = (int64_t)(intptr_t)work.names;
+  state[1] = (int64_t)work.count;
+  return text_of("", 0);
+}
+
+static const char *name_at(const Array *found, int32_t index) { return ((char **)(intptr_t)*(const int64_t *)(found + 1))[index]; }
+
+Text *jez_folder_name(const Array *found, int32_t index) {
+  const char *name = name_at(found, index) + 1;
+  return text_of(name, (int64_t)strlen(name));
+}
+
+int64_t jez_folder_kind(const Array *found, int32_t index) { return name_at(found, index)[0]; }
+
+void jez_folder_end(Array *found) {
+  int64_t *state = (int64_t *)(found + 1);
+  free_names((char **)(intptr_t)state[0], (size_t)state[1]);
+  state[0] = state[1] = 0;
+}
+
+// Creates a file or a folder that only this user can read. It is deleted like a draft.
+Text *jez_path_temporary(bool is_folder, Array *state) {
+  const char *place = getenv("TMPDIR");
+  if (place == NULL || *place == 0 || !is_utf8((const unsigned char *)place, (int32_t)strlen(place))) place = "/tmp";
+  size_t length = strlen(place);
+  char *name = malloc(length + 16);
+  if (name == NULL) out_of_memory();
+  snprintf(name, length + 16, "%s%sjez-XXXXXX", place, place[length - 1] == '/' ? "" : "/");
+  int file = is_folder ? (mkdtemp(name) == NULL ? -1 : 0) : mkstemp(name);
+  int error = file < 0 ? errno : 0;
+  if (error == 0) {
+    if (!is_folder) close(file);
+    remember_draft(name, is_folder);
+  }
+  *(int64_t *)(state + 1) = error;
+  Text *made = error == 0 ? text_of(name, (int64_t)strlen(name)) : reason_of(error);
+  free(name);
+  return made;
+}
+
+static void do_forget(void *data) {
+  PathWork *work = data;
+  // The work can have replaced one by the other.
+  if (unlink(work->name) != 0) delete_folder(AT_FDCWD, work->name);
+}
+
+void jez_path_forget(const Text *path) {
+  PathWork work = {.name = copy_of(path)};
+  block(do_forget, &work);
+  end_drafts(NULL, work.name);
+  free(work.name);
+}
+
+static void do_copy(void *data) {
+  PathWork *work = data;
+  int from = open(work->name, O_RDONLY | O_CLOEXEC);
+  struct stat about;
+  work->was_reading = true;
+  if (from < 0 || fstat(from, &about) != 0) work->error = errno;
+  else if (S_ISDIR(about.st_mode)) work->error = EISDIR;
+  if (work->error == 0) {
+    char *bytes = malloc(1 << 17);
+    if (bytes == NULL) out_of_memory();
+    int to = open(work->other, O_WRONLY | O_CLOEXEC);
+    if (to < 0) {
+      work->error = errno;
+      work->was_reading = false;
+    }
+    while (work->error == 0) {
+      ssize_t count = read(from, bytes, 1 << 17);
+      if (count < 0 && errno == EINTR) continue;
+      if (count < 0) work->error = errno;
+      if (count <= 0) break;
+      for (ssize_t done = 0; done < count && work->error == 0;) {
+        ssize_t written = write(to, bytes + done, (size_t)(count - done));
+        if (written >= 0) done += written;
+        else if (errno != EINTR) {
+          work->error = errno;
+          work->was_reading = false;
+        }
+      }
+    }
+    if (to >= 0 && work->error == 0 && S_ISREG(about.st_mode) && work->is_deep) fchmod(to, about.st_mode & 07777);
+    if (to >= 0 && close(to) != 0 && work->error == 0) {
+      work->error = errno;
+      work->was_reading = false;
+    }
+    free(bytes);
+  }
+  if (from >= 0) close(from);
+}
+
+Text *jez_file_copy(const Text *from, const Text *to, Array *state) {
+  // The permissions only count for a real file, and not for something like /dev/stdout.
+  PathWork work = {.name = name_of(from), .other = copy_of(to), .is_deep = to->length < 5 || memcmp(to->bytes, "/dev/", 5) != 0};
+  if (work.name == NULL) {
+    work.error = ENOENT;
+    work.was_reading = true;
+  } else block(do_copy, &work);
+  free(work.name);
+  free(work.other);
+  if (work.error != 0 && work.was_reading) *(int64_t *)(state + 1) = 1;
+  return result_of(work.error);
 }

@@ -1,51 +1,389 @@
 // The package 'jez.io'. What is private here can't be used by programs. The
 // functions without code are in 'io.c'.
 
+import jez.stream.*
+import jez.time.*
+
+// The name of a file or a folder, and where it is. It only knows the text: 'File' and 'Folder' do the
+// work. A path that doesn't start with '/' counts from the folder in which the program was started.
+//
+// A 'String' fits wherever a 'Path' is needed.
+record Path(text: String) extends Ordered[Path] {
+  // In the order of the texts.
+  fn compare(other: Path): Int = if (text < other.text) -1 else if (text == other.text) 0 else 1
+
+  // This path with another one behind it. If that starts with '/', it counts alone.
+  fn /(next: Path): Path =
+    if (next.isAbsolute || text.isEmpty) next
+    else if (next.text.isEmpty) this
+    else if (text.endsWith("/")) Path("$text${next.text}")
+    else Path("$text/${next.text}")
+
+  // Whether it starts with '/', so that it doesn't matter where the program was started.
+  fn isAbsolute: Bool = text.startsWith("/")
+
+  // The names in it, without the '/' between them.
+  fn parts: Vector[String] = text.split("/").toVector.filter(part => part.nonEmpty)
+
+  // The last name in it, such as 'ann.txt', or nothing if there is none, as in '/'.
+  fn name: String = {
+    vl all = parts
+    if (all.isEmpty) "" else all[all.size - 1]
+  }
+
+  // The name without its ending.
+  fn stem: String = {
+    vl whole = name
+    _dotIn(whole) match {
+      case Some(at) => whole[:at]
+      case None     => whole
+    }
+  }
+
+  // What stands behind the last '.' of the name. A '.' at its start doesn't count, so that '.profile'
+  // has none.
+  fn ending: String+ = {
+    vl whole = name
+    _dotIn(whole).map(at => whole[at + 1:])
+  }
+
+  // The same path with another ending, or without one if 'ending' is empty.
+  fn withEnding(ending: String): Path = {
+    vl changed = if (ending.isEmpty) stem else "$stem.$ending"
+    if (name.isEmpty || name == "." || name == "..") this
+    else parent match {
+      case Some(folder) => folder / changed
+      case None         => Path(changed)
+    }
+  }
+
+  // The path without its last name. 'None' if there is only one, or none.
+  fn parent: Path+ = {
+    vl all = parts
+    if (all.size > 1 || all.size == 1 && isAbsolute) Some(_pathOf(isAbsolute, all.take(all.size - 1))) else None
+  }
+
+  // The shortest path that leads to the same place, without '.', '..' and '//'. It doesn't look at the
+  // files, so a '..' behind a link can lead somewhere else than the system would go.
+  fn normal: Path = {
+    mt kept = _room[String](0)
+    for (part : parts) {
+      if (part == ".." && kept.size > 0 && _get(kept, kept.size - 1) != "..") {
+        vl _ = _take(kept, kept.size - 1)
+        _resize(kept, kept.size - 1)
+      }
+      else if (part != "." && !(part == ".." && isAbsolute)) _push(kept, part)
+    }
+    if (kept.size == 0 && !isAbsolute) Path(".") else _pathOf(isAbsolute, Vector(kept))
+  }
+
+  // Whether it is this folder or something in it. It only compares the names, after 'normal'.
+  fn isIn(folder: Path): Bool = {
+    vl mine = normal._names
+    vl other = folder.normal._names
+    isAbsolute == folder.isAbsolute && mine.size >= other.size && mine.take(other.size) == other && !mine.drop(other.size).contains("..")
+  }
+
+  // The way from a folder to this path, or 'None' if it isn't in there.
+  fn from(folder: Path): Path+ =
+    if (isIn(folder)) Some({
+      vl rest = normal._names.drop(folder.normal._names.size)
+      if (rest.isEmpty) Path(".") else _pathOf(false, rest)
+    }) else None
+
+  fn _names: Vector[String] = parts.filter(part => part != ".")
+  fn _write(name: String): Unit = printch(text)
+
+  object {
+    // The folder in which the program was started.
+    fn current(): Result[Path, Error] = {
+      vl found = Array.fill(1, 0L)
+      vl text = _path_known(false, found)
+      if (_get(found, 0) == 0L) Ok(Path(text)) else Err(_FileError("can't tell the current folder: $text"))
+    }
+
+    // The folder of the user who runs the program, if the system knows one.
+    fn home: Path+ = {
+      vl found = Array.fill(1, 0L)
+      vl text = _path_known(true, found)
+      if (_get(found, 0) == 0L) Some(Path(text)) else None
+    }
+  }
+}
+
+private fn _dotIn(name: String): Int+ = {
+  mt found: Int+ = None
+  for (i : 1 until name.size) if (name[i] == '.') found = Some(i)
+  if (name == "..") None else found
+}
+
+private fn _pathOf(isAbsolute: Bool, parts: Vector[String]): Path = {
+  vl text = parts.join("/")
+  Path(if (isAbsolute) "/$text" else text)
+}
+
+// What a path leads to.
+enum FileKind {
+  case File, Folder, Link, Other
+}
+
+// What the system knows about a file or a folder. 'permissions' are the ones of 'chmod', such as 0o644.
+record FileInfo(kind: FileKind, size: Long, modified: Instant, permissions: Int)
+
+private fn _failed[T](what: String, path: Path, problem: String): Result[T, Error] = Err(_FileError("can't $what '$path': $problem"))
+private fn _done(what: String, path: Path, problem: String): Result[Unit, Error] = if (problem.isEmpty) Ok(()) else _failed(what, path, problem)
+
+private fn _infoOf(path: Path, follows: Bool): Result[FileInfo, Error] = {
+  vl found = Array.fill(5, 0L)
+  vl problem = _path_info(path.text, follows, found)
+  if (problem.nonEmpty) _failed("look at", path, problem)
+  else Ok(FileInfo(_kindOf(_get(found, 0)), _get(found, 1), Instant.epoch + _get(found, 2).seconds + _get(found, 3).nanoseconds, _get(found, 4).toInt))
+}
+
+private fn _kindOf(number: Long): FileKind =
+  if (number == 0L) FileKind.File else if (number == 1L) FileKind.Folder else if (number == 2L) FileKind.Link else FileKind.Other
+
 // The file at a path. Each call opens it and closes it again, so nothing is lost if the program
 // stops, and each error belongs to its call.
-class File(vl path: String) {
-  private mt isOpen = false
-
-  // Each call opens the file and closes it again. So nothing is lost if the
-  // program stops, and every error is reported by the call that it belongs to.
-
+class File(vl path: Path) {
   // The text in the file. It is an error if that isn't UTF-8.
   fn read(): Result[String, Error] = {
-    vl problem = _file_read(path, true)
-    if (problem.isEmpty) Ok(_file_text()) else Err(_FileError("can't read '$path': $problem"))
+    vl problem = _file_read(path.text, true)
+    if (problem.isEmpty) Ok(_file_text()) else _failed("read", path, problem)
   }
 
   // The bytes of the file, whatever is in it.
   fn readBytes(): Result[Bytes, Error] = {
-    vl problem = _file_read(path, false)
-    if (problem.isEmpty) {
-      vl size = _file_size()
-      vl bytes = _room[Byte](size)
-      _resize(bytes, size)
-      _file_bytes(bytes)
-      Ok(Vector(bytes))
-    } else Err(_FileError("can't read '$path': $problem"))
+    vl problem = _file_read(path.text, false)
+    if (problem.isEmpty) Ok(Vector(_bytesRead())) else _failed("read", path, problem)
   }
 
-  // The first 'write' or 'writeBytes' replaces what is in the file, and later ones add to it.
-  fn write(text: String): Result[Unit, Error] = _written(_file_write(path, text, isOpen))
+  // The bytes of the file in parts, for files that are too large to read at once.
+  fn stream(): Stream[Bytes] = _partsOf(path)
+
+  // The lines of a text in UTF-8, without their ends. Only a part of the file is in memory at a time. A
+  // line can have up to 'most' bytes.
+  fn lines(most: Int = 1048576): Stream[String] = _partsOf(path).lines(most)
+
+  // Replaces what is in the file, or creates it. Others see either the old text or the whole new one,
+  // because the text goes into a new file that then takes the place of the old one.
+  fn write(text: String): Result[Unit, Error] = _replace(name => _file_write(name, text, true))
   // The same as 'write' for bytes.
-  fn writeBytes(bytes: Bytes): Result[Unit, Error] = _written(_file_write_bytes(path, bytes._toArray, isOpen))
+  fn writeBytes(bytes: Bytes): Result[Unit, Error] = _replace(name => _file_write_bytes(name, bytes._toArray, true))
 
-  // Adds a text to what is in the file, also to what another program has written.
-  fn append(text: String): Result[Unit, Error] = _written(_file_write(path, text, true))
-  // Adds bytes to what is in the file, also to what another program has written.
-  fn appendBytes(bytes: Bytes): Result[Unit, Error] = _written(_file_write_bytes(path, bytes._toArray, true))
+  // Adds a text to what is in the file, or creates it.
+  fn append(text: String): Result[Unit, Error] = _written(_file_write(path.text, text, true))
+  // Adds bytes to what is in the file, or creates it.
+  fn appendBytes(bytes: Bytes): Result[Unit, Error] = _written(_file_write_bytes(path.text, bytes._toArray, true))
 
-  fn _written(problem: String): Result[Unit, Error] =
-    if (problem.isEmpty) {
-      isOpen = true
-      Ok(())
-    } else Err(_FileError("can't write '$path': $problem"))
+  fn _written(problem: String): Result[Unit, Error] = _done("write", path, problem)
 
-  // Makes the next 'write' replace what is in the file again.
-  fn close(): Unit = isOpen = false
+  fn _replace(write: String => String): Result[Unit, Error] = {
+    vl state = Array.fill(2, 0L)
+    vl draft = _file_draft(path.text, state)
+    if (_get(state, 0) != 0L) _written(draft)
+    else {
+      vl problem = write(draft)
+      // Something like a pipe has no draft.
+      vl last = if (_get(state, 1) == 0L) _file_finish(draft, problem.isEmpty) else ""
+      _written(if (problem.isEmpty) last else problem)
+    }
+  }
+
+  // Whether there is a file at this path. A folder doesn't count.
+  fn exists: Bool = _infoOf(path, true) match {
+    case Ok(info) => info.kind != FileKind.Folder
+    case Err(_)   => false
+  }
+
+  // The kind, size and time of what is there. For a link, that is what it leads to.
+  fn info(): Result[FileInfo, Error] = _infoOf(path, true)
+
+  // Deletes the file. It is an error if there is none. Of a link, only the link is deleted.
+  fn delete(): Result[Unit, Error] = _done("delete", path, _path_delete(path.text, false, false))
+
+  // Gives the file another path, and replaces a file that is there. Both have to be on the same disk.
+  fn moveTo(to: Path): Result[Unit, Error] = _moved(path, to, false)
+
+  // Copies the file with its permissions, and replaces a file that is there as safely as 'write'.
+  fn copyTo(to: Path): Result[Unit, Error] = {
+    vl from = path.text
+    vl state = Array.fill(1, 0L)
+    vl reading = _Cell("")
+    vl written = File(to)._replace(name => {
+      vl problem = _file_copy(from, name, state)
+      if (_get(state, 0) == 1L) reading._value = problem
+      problem
+    })
+    if (reading._value.isEmpty) written else _failed("read", path, reading._value)
+  }
+
+  object {
+    // Creates an empty file for 'work', and deletes it afterwards. That also happens if the work is
+    // cancelled or the program stops.
+    fn temporary[T](work: File => Result[T, Error]): Result[T, Error] = {
+      vl state = Array.fill(1, 0L)
+      vl made = _path_temporary(false, state)
+      if (_get(state, 0) != 0L) Err(_FileError("can't create a temporary file: $made"))
+      else {
+        vl result = work(File(Path(made)))
+        _path_forget(made)
+        result
+      }
+    }
+  }
 }
+
+private fn _moved(from: Path, to: Path, isFolder: Bool): Result[Unit, Error] = {
+  vl problem = _path_move(from.text, to.text, isFolder)
+  if (problem.isEmpty) Ok(()) else Err(_FileError("can't move '$from' to '$to': $problem"))
+}
+
+private fn _bytesRead(): Array[Byte] = {
+  vl size = _file_size()
+  vl bytes = _room[Byte](size)
+  _resize(bytes, size)
+  _file_bytes(bytes)
+  bytes
+}
+
+private vl _partSize = 65536
+
+private fn _partsOf(path: Path): Stream[Bytes] = Stream(() => {
+  vl state = Array.fill(5, 0L)
+  // -1 before the start, and then how much is left.
+  vl left = _Cell(-1L)
+  () => {
+    mt problem = ""
+    mt whole = _room[Byte](0)
+    if (left._value < 0L) {
+      problem = _file_open(path.text, false, state)
+      left._value = _get(state, 2)
+      // A small file is there at once.
+      if (problem.isEmpty && _get(state, 4) != 0L) {
+        whole = _bytesRead()
+        left._value = 0L
+      }
+    }
+    if (problem.isEmpty && left._value > 0L) {
+      vl size = if (left._value < _partSize.toLong) left._value.toInt else _partSize
+      whole = _room[Byte](size)
+      _resize(whole, size)
+      problem = _file_part(path.text, state, whole, 0, 0, whole)
+      left._value -= size.toLong
+    }
+    if (problem.nonEmpty) {
+      left._value = 0L
+      _Over(Some(_FileError("can't read '$path': $problem")))
+    } else if (whole.size == 0) _Over(None)
+    else _Item(Vector(whole))
+  }
+})
+
+private record _Entry(path: Path, kind: FileKind)
+
+// What is directly in a folder, in the order of the names.
+private fn _entriesOf(path: Path): Result[Vector[_Entry], Error] = {
+  vl found = Array.fill(3, 0L)
+  vl problem = _folder_read(path.text, found)
+  if (problem.nonEmpty) _failed("read", path, problem)
+  else {
+    vl count = _get(found, 1).toInt
+    mt all = _room[_Entry](count)
+    for (i : 0 until count) _push(all, _Entry(path / _folder_name(found, i), _kindOf(_folder_kind(found, i))))
+    _folder_end(found)
+    Ok(Vector(all))
+  }
+}
+
+// The folder at a path.
+class Folder(vl path: Path) {
+  // The file with this path in the folder. It doesn't have to exist.
+  fn file(name: Path): File = File(path / name)
+  // The folder with this path in the folder. It doesn't have to exist.
+  fn folder(name: Path): Folder = Folder(path / name)
+
+  // Whether there is a folder at this path.
+  fn exists: Bool = _infoOf(path, true) match {
+    case Ok(info) => info.kind == FileKind.Folder
+    case Err(_)   => false
+  }
+
+  // The time and the permissions of the folder.
+  fn info(): Result[FileInfo, Error] = _infoOf(path, true)
+
+  // Creates the folder, and those above it. If it exists, that is fine too.
+  fn create(): Result[Unit, Error] = _done("create", path, _folder_create(path.text))
+
+  // The paths of everything that is directly in the folder, in the order of the names.
+  fn entries(): Result[Vector[Path], Error] = _entriesOf(path).map(all => all.map(one => one.path))
+  // The files directly in the folder. Links to files count too.
+  fn files(): Result[Vector[File], Error] = _entriesOf(path).map(all => all.filter(one => _leadsTo(one, FileKind.File)).map(one => File(one.path)))
+  // The folders directly in the folder. Links to folders count too.
+  fn folders(): Result[Vector[Folder], Error] = _entriesOf(path).map(all => all.filter(one => _leadsTo(one, FileKind.Folder)).map(one => Folder(one.path)))
+
+  // The paths of everything in the folder and in those below it. A folder comes before what is in it. It
+  // doesn't go into links, so it always ends.
+  fn walk(): Stream[Path] = {
+    vl start = path
+    Stream(() => {
+      vl open = _Cell(_room[_Entry](0))
+      vl isNew = _Cell(true)
+      vl next = _Cell[Path+](Some(start))
+      () => {
+        vl problem = _Cell[Error+](None)
+        next._value match {
+          case Some(folder) => _entriesOf(folder) match {
+            case Ok(all) => for (i : 0 until all.size) _push(open._value, all[all.size - 1 - i])
+            case Err(e)  => problem._value = Some(e)
+          }
+          case None => ()
+        }
+        next._value = None
+        vl left = open._value.size
+        if (problem._value.nonEmpty) {
+          open._value = _room[_Entry](0)
+          _Over(problem._value)
+        } else if (left == 0) _Over(None)
+        else {
+          vl one = _take(open._value, left - 1)
+          _resize(open._value, left - 1)
+          if (one.kind == FileKind.Folder) next._value = Some(one.path)
+          _Item(one.path)
+        }
+      }
+    })
+  }
+
+  // Deletes the folder, which has to be empty.
+  fn delete(): Result[Unit, Error] = _done("delete", path, _path_delete(path.text, true, false))
+  // Deletes the folder with everything in it. Of links, only the links are deleted.
+  fn deleteAll(): Result[Unit, Error] = _done("delete", path, _path_delete(path.text, true, true))
+
+  // Gives the folder another path on the same disk. An empty folder that is there is replaced.
+  fn moveTo(to: Path): Result[Unit, Error] = _moved(path, to, true)
+
+  object {
+    // Creates an empty folder for 'work', and deletes it with all that is in it afterwards. That also
+    // happens if the work is cancelled or the program stops.
+    fn temporary[T](work: Folder => Result[T, Error]): Result[T, Error] = {
+      vl state = Array.fill(1, 0L)
+      vl made = _path_temporary(true, state)
+      if (_get(state, 0) != 0L) Err(_FileError("can't create a temporary folder: $made"))
+      else {
+        vl result = work(Folder(Path(made)))
+        _path_forget(made)
+        result
+      }
+    }
+  }
+}
+
+private fn _leadsTo(one: _Entry, kind: FileKind): Bool =
+  one.kind == kind || one.kind == FileKind.Link && (_infoOf(one.path, true) match {
+    case Ok(info) => info.kind == kind
+    case Err(_)   => false
+  })
 
 // Reads a file and keeps it for '_file_text' or '_file_bytes'. This and the
 // functions that write return an empty string, or what went wrong.
@@ -55,3 +393,20 @@ private fn _file_bytes(to: Array[Byte]): Unit = _native
 private fn _file_text(): String = _native
 private fn _file_write(path: String, text: String, adds: Bool): String = _native
 private fn _file_write_bytes(path: String, bytes: Array[Byte], adds: Bool): String = _native
+
+// The current folder, or the one of the user. 'found' gets an error, if there is one.
+private fn _path_known(isHome: Bool, found: Array[Long]): String = _native
+// The kind, the size, the time in seconds and nanoseconds, and the permissions.
+private fn _path_info(path: String, follows: Bool, to: Array[Long]): String = _native
+private fn _path_delete(path: String, isFolder: Bool, isDeep: Bool): String = _native
+private fn _path_move(from: String, to: String, isFolder: Bool): String = _native
+private fn _path_temporary(isFolder: Bool, state: Array[Long]): String = _native
+private fn _path_forget(path: String): Unit = _native
+// 'state' gets 1 if reading went wrong, and not writing.
+private fn _file_copy(from: String, to: String, state: Array[Long]): String = _native
+private fn _folder_create(path: String): String = _native
+// 'found' stands for the names until '_folder_end', and has their number.
+private fn _folder_read(path: String, found: Array[Long]): String = _native
+private fn _folder_name(found: Array[Long], index: Int): String = _native
+private fn _folder_kind(found: Array[Long], index: Int): Long = _native
+private fn _folder_end(found: Array[Long]): Unit = _native

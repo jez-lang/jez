@@ -5,6 +5,7 @@
 // each type, in 'SqlCode.scala'. That code calls many functions here. Rows are read
 // from the bytes that have arrived, by 'rows.c', without values in between.
 
+import jez.io.Path
 import jez.json.{_Reading, _json_done, _json_start, _readAll}
 import jez.stream.{Stream, _Next, _Item, _Over}
 import jez.time.*
@@ -306,7 +307,7 @@ class Database(vl _driver: _Driver) {
   // Runs all files such as '001_users.sql' in a folder that haven't run on this database
   // yet, in the order of their numbers, and gives back their names. Each one counts as a
   // whole. Several programs can do this at once.
-  fn migrate(folder: String = "migrations"): Result[Vector[String], Error] = _migrate(this, folder)
+  fn migrate(folder: Path = "migrations"): Result[Vector[String], Error] = _migrate(this, folder.text)
 
   // Tells all who listen to a channel. Only PostgreSQL has this. In a transaction, they hear it
   // when that counts.

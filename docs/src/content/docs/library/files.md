@@ -1,6 +1,6 @@
 ---
 title: Files
-description: Reading and writing files.
+description: Paths, files, folders and temporary files.
 ---
 
 `File` is in `jez.io`. Reading and writing can fail, so both give a [`Result`](/jez/language/errors/) with an `Error`.
@@ -31,7 +31,36 @@ Ok(Buy milk)
 Err(can't read 'missing.txt': No such file or directory)
 ```
 
-`File("notes.txt")` only names a file, so it never fails. A path that doesn't start with `/` counts from the folder in which the program is started. `path` gives it back.
+`File("notes.txt")` only names a file, so it never fails. `path` gives its path back.
+
+## Paths
+
+A `Path` is the name of a file or a folder, and where it is. A `String` fits wherever a `Path` is needed, also in functions of your own. `/` puts two together:
+
+```jez
+import jez.io.*
+
+fn backupOf(file: Path): Path = file.parent.getOrElse(".") / "backup" / file.withEnding("bak").name
+
+fn main(): Unit = {
+  vl path = Path("data") / "users" / "ann.txt"
+  print(path)
+  print("${path.name} ${path.stem} ${path.ending} ${path.parent}")
+  print(backupOf("data/ann.txt"))
+  print(Path("data/../x/./y").normal)
+  print(Path("data/users/ann.txt").from("data"))
+}
+```
+
+```text title="Output"
+data/users/ann.txt
+ann.txt ann Some(txt) Some(data/users)
+data/backup/ann.bak
+x/y
+Some(users/ann.txt)
+```
+
+A path that doesn't start with `/` counts from the folder in which the program was started. `Path.current()` gives that folder, and `Path.home` the one of the user. If the part behind `/` starts with `/` itself, it counts alone. For a name from outside, such as from a request, check the result with `path.isIn(folder)`.
 
 ## Reading
 
@@ -39,66 +68,107 @@ Err(can't read 'missing.txt': No such file or directory)
 
 `readBytes()` accepts any file, such as an image, and gives its [`Bytes`](/jez/library/strings/#bytes).
 
+For a large file, `lines()` gives its lines as a [stream](/jez/library/streams/), and `stream()` its bytes in parts. Only a part of the file is in memory at a time:
+
+```jez
+import jez.io.*
+
+fn main(): Result[Unit, Error] = {
+  File("log.txt").write("ok a\nbad b\nok c\nbad d\n")?
+  print(File("log.txt").lines().filter(line => line.startsWith("bad")).toVector()?)
+  Ok(())
+}
+```
+
+```text title="Output"
+Vector(bad b, bad d)
+```
+
 ## Writing
 
-The first `write` creates the file, or replaces what is in it. Further ones on the same `File` add to it. After `close()`, the next `write` starts over:
+`write` creates the file, or replaces what is in it. `append` adds to it. `writeBytes` and `appendBytes` do the same with `Bytes`:
 
 ```jez
 import jez.io.File
 
-fn save(): Result[String, Error] = {
-  vl log = File("log.txt")
-  for (i : 1 to 3) log.write("line $i\n")?
+fn main(): Result[Unit, Error] = {
+  vl log = File("visits.txt")
+  log.write("Ann\n")?
+  log.append("Bob\n")?
   print(log.read()?.trim)
-  log.close()
-  log.write("new")?
-  log.read()
-}
-
-fn main(): Unit = print(save())
-```
-
-```text title="Output"
-line 1
-line 2
-line 3
-Ok(new)
-```
-
-`writeBytes` does the same with `Bytes`:
-
-```jez
-import jez.io.File
-
-fn main(): Unit = {
-  File("data.bin").writeBytes(Bytes(1, 2, 0xFF))
-  print(File("data.bin").readBytes())
+  File("data.bin").writeBytes(Bytes(1, 2, 0xFF))?
+  print(File("data.bin").readBytes()?)
+  Ok(())
 }
 ```
 
 ```text title="Output"
-Ok(Vector(1, 2, 255))
-```
-
-`append` and `appendBytes` keep what is already in the file, also from an earlier run of the program:
-
-```jez
-import jez.io.File
-
-fn main(): Unit = {
-  File("visits.txt").write("Ann\n")
-  File("visits.txt").append("Bob\n")
-  print(File("visits.txt").read())
-}
-```
-
-```text title="Output"
-Ok(Ann
+Ann
 Bob
-)
+Vector(1, 2, 255)
 ```
 
-You don't have to call `close()`. A file is never left open: once `write` gives `Ok`, the system has the text, even if the program stops right after it. That takes some microseconds for each call. For many small parts, first make one text with `join`.
+`write` never leaves half a file behind. It puts the text into a new file in the same folder, which then takes the place of the old one. So other programs see either the old text or the new one, and the program needs the right to create files in that folder. After a power cut, the last changes can still be missing.
+
+You don't have to close anything. A file is only open during a call. That takes some microseconds each time, so first make one text of many small parts with `join`.
+
+`copyTo(path)` and `moveTo(path)` replace a file that is there. Moving only works on the same disk. `delete()` is an error if there is no file. `exists` tells whether there is one, and `info()` gives its kind, size, time and permissions.
+
+## Folders
+
+```jez
+import jez.io.*
+
+fn main(): Result[Unit, Error] = {
+  vl shop = Folder("shop")
+  shop.folder("orders/2026").create()?
+  shop.file("orders/2026/a.txt").write("tea")?
+  shop.file("readme.md").write("The shop")?
+  print(shop.files()?.map(_.path.name))
+  print(shop.folders()?.map(_.path.name))
+  print(shop.walk().filter(path => path.ending == Some("txt")).toVector()?)
+  shop.deleteAll()
+}
+```
+
+```text title="Output"
+Vector(readme.md)
+Vector(orders)
+Vector(shop/orders/2026/a.txt)
+```
+
+| Function | What it does |
+| --- | --- |
+| `entries()` | The paths of everything directly in the folder, in the order of the names |
+| `files()`, `folders()` | Only those, as `File` and `Folder` |
+| `walk()` | A stream of all paths, also deeper. It doesn't go into links. |
+| `create()` | Creates the folder and those above it. It is fine if it exists. |
+| `delete()` | Deletes an empty folder |
+| `deleteAll()` | Deletes the folder and everything in it. Of links, only the links are deleted. |
+
+## Temporary files
+
+`Folder.temporary` and `File.temporary` create something that only this function needs. It is deleted afterwards, also if the function gives an error, is cancelled, or the program stops:
+
+```jez
+import jez.io.*
+
+fn main(): Result[Unit, Error] = {
+  vl size = Folder.temporary(folder => {
+    vl draft = folder.file("draft.txt")
+    draft.write("Hello")?
+    Ok(draft.info()?.size)
+  })?
+  print(size)
+  Ok(())
+}
+```
+
+```text title="Output"
+5
+```
+
+To run other programs, see [processes](/jez/library/processes/).
 
 ## All functions
 

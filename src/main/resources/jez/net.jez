@@ -1,6 +1,7 @@
 // The package 'jez.net': connections over TCP. The functions without code are in
 // 'net.c' and 'tls.c'.
 
+import jez.io.Path
 import jez.time.*
 
 // The kinds of errors, for programs that treat them differently.
@@ -266,10 +267,10 @@ class Listener(vl _socket: _Socket, vl timeout: Duration) {
 class Certificate(vl _files: _Socket) {
   object {
     // Reads two PEM files: the certificates and their key.
-    fn read(certificates: String, key: String): Result[Certificate, NetError] = {
+    fn read(certificates: Path, key: Path): Result[Certificate, NetError] = {
       _checkFile(certificates)?
       _checkFile(key)?
-      vl id = _net_certificates(certificates, key)
+      vl id = _net_certificates(certificates.text, key.text)
       if (id < 0L) Err(_describe(_netError(id.toInt), "can't use the certificate in $certificates with the key in $key")) else Ok(Certificate(_Socket(id)))
     }
   }
@@ -279,17 +280,17 @@ class Certificate(vl _files: _Socket) {
 class Trust(vl _files: _Socket) {
   object {
     // Reads a PEM file with certificates.
-    fn read(certificates: String): Result[Trust, NetError] = {
+    fn read(certificates: Path): Result[Trust, NetError] = {
       _checkFile(certificates)?
-      vl id = _net_certificates(certificates, "")
+      vl id = _net_certificates(certificates.text, "")
       if (id < 0L) Err(_describe(_netError(id.toInt), "can't use the certificates in $certificates")) else Ok(Trust(_Socket(id)))
     }
   }
 }
 
 // OpenSSL's own errors don't say what is wrong with a file.
-private fn _checkFile(name: String): Result[Unit, NetError] = {
-  vl error = _net_file_error(name)
+private fn _checkFile(name: Path): Result[Unit, NetError] = {
+  vl error = _net_file_error(name.text)
   if (error == 0) Ok(()) else Err(_describe(_netError(error), "can't read $name"))
 }
 

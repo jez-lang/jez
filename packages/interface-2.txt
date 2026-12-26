@@ -53,6 +53,7 @@ jez: mt _size: Int
 jez: record _Columns[T]()
 jez: record _FileGroup(_bytes: Array[Byte], _start: Int, _ends: Array[Int], _rest: Int, _problem: String)
 jez: record _FileStart(_from: Int, _lines: Long, _width: Int, _places: Array[Int], _problem: String, _note: String = "")
+jez.io: fn _write(name: String): Unit
 jez.io: fn _written(problem: String): Result[Unit, Error]
 jez.io: private fn _file_bytes(to: Array[Byte]): Unit
 jez.json: enum _Extra { case Nothing } { case Special } { case Lenient }
