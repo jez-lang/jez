@@ -490,6 +490,12 @@ class ServicesSuite extends WorkerChecks:
        |""".stripMargin
   private val start = "import app.Steps\nfn main(): Unit = print(inject[Steps]().names)"
 
+  testFiles("service discovery follows annotation tokens across comments", start)(
+    "app/steps.jez" -> steps,
+    "one/a.jez" -> "import app.Step\n@ /* nested /* comment */ here */ service\nclass First extends Step { fn name: String = \"first\" }",
+    "two/b.jez" -> "// @service\nfn broken( = 1"
+  )("List(first) true")
+
   testFiles("services that nothing mentions", start)(
     "app/steps.jez" -> steps,
     "one/deep/first.jez" -> "import app.Step\nimport one.helper\n@service\nclass First extends Step { fn name: String = helper() }",

@@ -35,6 +35,16 @@ class SqlToolSuite extends Databases, DatabaseCommands:
       |}
       |""".stripMargin
 
+  test("SQL checking keeps parameter markers distinct from quoted text and comments") {
+    val code =
+      """import jez.sql.*
+        |fn read(db: Database, n: Int): Unit = {
+        |  db.one[String]("select '\$10' as \"col\$1\" where $n > 0 /* \$1 */")
+        |}""".stripMargin
+    val queries = Compiler().queriesIn(Loader.load("check.jez", code, Packages.none)).fold(fail(_), identity)
+    assertEquals(queries.flatMap(_.text), List("select '$10' as \"col$1\" where \u0001 > 0 /* $1 */"))
+  }
+
   project.test("migrations and checks") { folder =>
     assume(sys.env.get("DATABASE_URL").isEmpty, "DATABASE_URL would win over the project")
     val create = "create table users (id serial primary key, name text not null, age int);\ninsert into users (name) values ('Ann');\n"

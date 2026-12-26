@@ -139,7 +139,7 @@ final class SqlCode(json: JsonCode):
           call(s"_${name.head.toLower}${name.tail}Value", given_)
 
 /** A query for `jez sql check`. There is no text if only the running program knows it. `fields` is what the rows need, and
-  * `values` has a line of the same form for each value.
+  * `values` has a line of the same form for each value. As at runtime, the driver renders the parameter markers.
   */
 final case class DatabaseQuery(text: Option[String], fields: String, values: List[String], span: Span)
 
@@ -201,9 +201,7 @@ private[jez] object SqlCode:
             case Expr.MakeArray(_, all) => all.collect { case Expr.Builtin(Operation.SqlValue(tpe), _, _) => tpe }
             case _                      => Nil
           val fields = typeArgs.headOption.filterNot(hasParams).fold("")(linesOf)
-          var count = 0
-          val numbered = text.flatMap(c => if c == '\u0001' then { count += 1; s"$$$count" } else c.toString)
-          if types.exists(tpe => hasParams(tpe) || problem(tpe, isRow = false).isDefined) then DatabaseQuery(None, "", Nil, span) else DatabaseQuery(Some(numbered), fields, types.map(tpe => shapeOf(tpe) match
+          if types.exists(tpe => hasParams(tpe) || problem(tpe, isRow = false).isDefined) then DatabaseQuery(None, "", Nil, span) else DatabaseQuery(Some(text), fields, types.map(tpe => shapeOf(tpe) match
             case Shape.Leaf(field) => field.line
             case _                 => s"j - ${tpe.show.replace(" ", "_")} "), span)
         case _ => DatabaseQuery(None, "", Nil, span)

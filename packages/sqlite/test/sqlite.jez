@@ -25,3 +25,14 @@ fn queriesFromCode(): Result[Unit, SqlError] = {
   then { names == Vector("O'Neil") }
   Ok(())
 }
+
+@test
+fn commentsBetweenStatements(): Result[Unit, SqlError] = {
+  given("two users") { vl db = withUsers()? }
+  when {
+    vl result = db.run("delete from user; /* another command */ select 1")
+    vl count = db.one[Int]("select count(*) from user; -- done")?
+  }
+  then { result.isErr && count == 2 }
+  Ok(())
+}

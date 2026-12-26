@@ -11,7 +11,7 @@ jez add money
 
 This adds the newest version to `project.jp`:
 
-```hocon
+```text
 name = shop
 
 dependencies {
@@ -85,7 +85,7 @@ git push --tags
 
 It needs no `main`. [`jez doc`](/jez/start/projects/#pages-about-the-code) writes pages for those who use it. To give it a short name, add a file to the [index](https://github.com/jez-lang/index), for example `packages/money.conf`:
 
-```hocon
+```text
 git = "https://github.com/ann/money"
 description = "Amounts of money and currencies"
 ```

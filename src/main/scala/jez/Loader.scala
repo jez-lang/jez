@@ -124,8 +124,8 @@ private final class Loader(packages: Packages, recovers: Boolean = false):
     /** What can be read of a file with a syntax error. */
     lazy val readable: SourceFile = tree.getOrElse(withPaths(Parser.recover(source.text, source.start).tree))
 
-    private def writtenServices = "@\\s*service\\b".r.findAllIn(source.text).length
-    def hasServices: Boolean = writtenServices > 0 && (tree.isLeft || services(readable) > 0)
+    private lazy val writtenServices = Parser.annotationCount(source.text, "service")
+    def hasServices: Boolean = source.text.contains('@') && (if tree.isLeft then writtenServices > 0 else services(readable) > 0)
 
     /** Whether a syntax error hides that there is a service. */
     def losesServices: Boolean = tree.isLeft && services(readable) < writtenServices

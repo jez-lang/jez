@@ -129,6 +129,23 @@ static void look_at_schema(Base *base) {
   }
 }
 
+// After a statement, only separators, whitespace and comments may remain.
+// Don't prepare a second statement here: some pragmas take effect on prepare.
+static bool empty_tail(const char *at, const char *end) {
+  while (at < end) {
+    if (*at == ' ' || *at == '\n' || *at == '\r' || *at == '\t' || *at == '\f' || *at == ';') at++;
+    else if (*at == '-' && at[1] == '-') {
+      at += 2;
+      while (at < end && *at != '\n') at++;
+    } else if (*at == '/' && at[1] == '*') {
+      at += 2;
+      while (at < end && !(*at == '*' && at[1] == '/')) at++;
+      if (at < end) at += 2;
+    } else return false;
+  }
+  return true;
+}
+
 // Returns 0 if the query is wrong, or if there is none in the text.
 int64_t jez_sqlite_prepare(int64_t at, const Text *query) {
   Base *base = base_of(at);
@@ -149,9 +166,7 @@ int64_t jez_sqlite_prepare(int64_t at, const Text *query) {
   const char *rest = NULL;
   int status = sqlite3_prepare_v3(base->db, text, query->length + 1, SQLITE_PREPARE_PERSISTENT, &statement, &rest);
   if (status == SQLITE_OK && statement != NULL) {
-    while (*rest == ' ' || *rest == '\n' || *rest == '\r' || *rest == '\t' || *rest == ';') rest++;
-    // Nobody would run what comes behind the first query.
-    if (*rest != 0 && !(rest[0] == '-' && rest[1] == '-') && !(rest[0] == '/' && rest[1] == '*')) {
+    if (!empty_tail(rest, text + query->length)) {
       sqlite3_finalize(statement);
       statement = NULL;
       sqlite3_set_errmsg(base->db, SQLITE_ERROR, "there are several queries. Use 'runScript' for them");

@@ -46,7 +46,7 @@ It comes from the first of these that has something:
 2. The services
 3. The default value of the parameter
 
-Each service exists once for each call of `inject`, and only if something needs it. Two calls share nothing but the values that both get.
+Each call of `inject` builds only the services it needs and reuses each one within that call. A second call constructs new class instances. An `object` stays the same across calls. Calls can also share values passed to both or returned by a service function.
 
 If two fit, ask for the class itself, or pass one to `inject`:
 

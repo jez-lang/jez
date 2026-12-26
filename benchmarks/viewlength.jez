@@ -1,0 +1,11 @@
+import measure.rounds
+fn total(text: String, n: Int): Int = {
+  vl part = text.trim
+  mt count = 0
+  for (i : 0 until n) count += part.size + i
+  count
+}
+fn main(): Unit = {
+  vl text = " " + (0 until 8192).map(i => "é").join("") + " "
+  rounds(i => total(text, 1000 + i))
+}

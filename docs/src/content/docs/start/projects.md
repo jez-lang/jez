@@ -63,7 +63,7 @@ fn total(price: Decimal, count: Int): Decimal = price * count.toDecimal
 
 The file is written in [HOCON](/jez/library/hocon/):
 
-```hocon
+```text
 name = shop
 version = 1.2.0
 main = src/main.jez

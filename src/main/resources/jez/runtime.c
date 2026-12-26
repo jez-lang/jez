@@ -1017,6 +1017,7 @@ double jez_text_to_decimal(const Text *text) { return to_decimal(text->bytes, te
 static inline bool is_ascii(const Text *text) { return text->characters == text->length; }
 
 int32_t jez_view_size(const Text *text, int32_t start, int32_t end) {
+  if (start == 0 && end == text->length) return text->characters;
   return is_ascii(text) ? end - start : count_characters(text->bytes + start, (size_t)(end - start));
 }
 

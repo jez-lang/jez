@@ -143,3 +143,26 @@ class ViewSuite extends ProgramChecks:
     staysAsItIs(Let("p", part, Then(loop, hash("p"))))
     makesView(Let("p", part, Then(hash("p"), hash("p"))))
   }
+
+  test("a view length is a read-only call that LLVM can lift out of a loop") {
+    val body = Let("p", part, Length(Local("p")))
+    val input = Program(List(Function("start", Nil, Type.Int64, IntConst(0)), Function("size", List(Param("t", text)), Type.Int32, body)), "start", externals = natives)
+    val ir = llvm.Emitter.emit(Counting.insert(Views.insert(input)))
+    val declaration = ir.linesIterator.find(_.startsWith("declare i32 @jez_view_size(")).getOrElse(fail(ir))
+    for attribute <- List("readonly", "nounwind", "willreturn") do assert(declaration.contains(attribute), declaration)
+  }
+
+  testProgram("lengths of trimmed views with empty, repeated and nested loops",
+    """fn total(line: String, n: Int): Int = {
+      |  vl part = line.trim
+      |  mt count = 0
+      |  for (i : 0 until n) {
+      |    vl nested = part.drop(i)
+      |    for (j : 0 until 3) count += part.size + nested.size
+      |  }
+      |  count
+      |}
+      |fn main(): Unit = {
+      |  for (line : Vector("  ", " ABC ", " é語😀 ", "  x😀  ", "語😀")) print((total(line, 0), total(line, 2)))
+      |}""".stripMargin
+  )("(0, 0)", "(0, 33)", "(0, 33)", "(0, 21)", "(0, 21)")

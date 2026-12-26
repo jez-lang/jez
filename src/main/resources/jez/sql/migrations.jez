@@ -47,8 +47,13 @@ private fn _isNew(tx: Database, file: _Migration, checksum: String): Result[Bool
       // Look for an interrupted command even if its file has since disappeared.
       vl previous = tx.all[(String, Bool)]("select name, checksum like 'pending:%' from jez_migrations")?
       for ((other, pending) : previous) if (pending) _unfinished(other)?
-      vl later = previous.map(_[0]).filter(n => n.split("_")[0].toLong.getOrElse(0L) > file.number)
-      if (later.isEmpty) Ok(true) else _wrongMigration("'$name' is new, but '${later[0]}' with a higher number has already run. Give the new file a higher one")
+      // Renaming a file, even just changing its zero padding, must never replay it.
+      for ((other, _) : previous) {
+        vl number = other.split("_")[0].toLong.getOrElse(-1L)
+        if (number == file.number) _wrongMigration[Unit]("'$name' has the same number as '$other', which has already run. Restore the original name")?
+        if (number > file.number) _wrongMigration[Unit]("'$name' is new, but '$other' with a higher number has already run. Give the new file a higher one")?
+      }
+      Ok(true)
   }
 }
 
@@ -123,10 +128,7 @@ fn _runTools(db: Database, command: String, data: String): Result[Unit, Error] =
     mt lost: SqlError+ = None
     for (i : 0 until queries.size if lost.isEmpty) {
       vl query = queries[i]
-      // Each value is there as '$1'.
-      mt text = query[0]
-      if (db._driver._dialect != 0) for (k : 2 until query.size) text = text.replace("\$${query.size - k}", "\u0001")
-      db._driver._check(Sql.raw(text), query[1], query.drop(2)) match {
+      db._driver._check(Sql.raw(query[0]), query[1], query.drop(2)) match {
         case Ok(_)                                        => ()
         case Err(e) if e.problem == SqlProblem.Connection => lost = Some(e)
         case Err(e)                                       => print("$i ${e.message.replace("\n", " ")}${if (e.hint.isEmpty) "" else ". " + e.hint}")

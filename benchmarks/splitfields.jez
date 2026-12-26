@@ -1,0 +1,10 @@
+import measure.rounds
+fn total(lines: Vector[String]): Int = {
+  mt sum = 0
+  for (line : lines) sum += line.split(",")[1].toInt.getOrElse(0)
+  sum
+}
+fn main(): Unit = {
+  vl lines = (0 until 100000).map(i => "user$i,${i % 1000},tea,5")
+  rounds(i => total(lines))
+}

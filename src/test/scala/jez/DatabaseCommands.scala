@@ -50,6 +50,14 @@ trait DatabaseCommands extends munit.FunSuite:
     val (status, problems) = shown(folder)(DatabaseTools.check)
     assertEquals(status, 1)
     assertEquals(problems.linesIterator.filter(_.startsWith("src/")).toList, mistakes)
+    // Numbered parameters are a rendering for PostgreSQL. Quoted names must stay as written.
+    write(folder, "src/main.jez", """import jez.sql.*
+                                    |record Named(@name("col\$1") value: Int)
+                                    |fn read(db: Database, n: Int): Unit = {
+                                    |  db.one[Named]("select $n as \"col\$1\"")
+                                    |  db.one[String]("select '\$10' where $n in ($n,$n,$n,$n,$n,$n,$n,$n,$n)")
+                                    |}""".stripMargin)
+    assertEquals(shown(folder)(DatabaseTools.check), (0, "2 queries are fine"))
     // A file with a mistake
     write(folder, "migrations/3_wrong.sql", "create table shop_other (id int); create tabel x;")
     assert(shown(folder)(DatabaseTools.migrate)._1 != 0)

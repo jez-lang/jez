@@ -2,7 +2,7 @@ package jez
 
 import java.nio.file.{Files, Path}
 
-import jez.core.{Cancelling, Counting, Exits, Inlining, Loops, Program}
+import jez.core.{Cancelling, Counting, Exits, Inlining, Loops, Program, Views}
 import jez.lower.{BuildMode, Lowering}
 import jez.typed.Typer
 
@@ -12,7 +12,8 @@ object OptimizerBench:
     val loaded = Loader.load(file, Files.readString(Path.of(file)), Packages.around(Path.of(file).toAbsolutePath))
     val lowered = loaded.files.flatMap(Typer.checkAll).left.map(_.toString).flatMap(Lowering.lower(_, BuildMode.Release, loaded.sources)).fold(sys.error, identity)
     val inlined = Inlining.inline(lowered)
-    val loops = Loops.simplify(inlined)
+    val views = Views.insert(inlined)
+    val loops = Loops.simplify(views)
     val cancelled = Cancelling.insert(loops)
     val exits = Exits.remove(cancelled)
     println(s"$file: ${inlined.functions.size} functions")
@@ -36,7 +37,8 @@ object OptimizerBench:
       val ms = samples.map(_._1).sorted.apply(runs / 2) / 1e6
       val mb = samples.map(_._2).sorted.apply(runs / 2) / 1e6
       println(f"$name $ms%.3f ms" + allocations.fold("")(_ => f" $mb%.3f MB"))
-    measure("Loops", Loops.simplify(inlined))
+    measure("Views", Views.insert(inlined))
+    measure("Loops", Loops.simplify(views))
     measure("Exits", Exits.remove(cancelled))
     measure("Counting", Counting.insert(exits))
   }

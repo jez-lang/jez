@@ -30,7 +30,13 @@ object Emitter:
         case Type.Bool => "zeroext i1"
         case Type.Unit => "void"
         case other     => layouts.typeName(other)
-      s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})${if external.stops then " cold noreturn" else ""}\n"
+      // A Unicode view counts characters by scanning its bytes. Let LLVM reuse
+      // the result across iterations when the source and bounds stay fixed.
+      val attributes =
+        if external.stops then " cold noreturn"
+        else if external.name == "jez_view_size" then " readonly nounwind willreturn"
+        else ""
+      s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})$attributes\n"
     }
     val all = (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, emitter, threads), texts.definitions, externals.mkString, declarations, metadata) ++ places.map(_.definitions)).mkString("\n")
     sanitizer.fold(all) { name =>

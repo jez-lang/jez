@@ -364,12 +364,13 @@ export DATABASE_URL=postgres://me:secret@localhost/shop
 jez sql migrate
 ```
 
-A program can do the same when it starts, with `db.migrate("migrations")?`. That gives the names of the files that have run. Several programs can do it at once.
+A program can do the same when it starts, with `db.migrate("migrations")?`. That gives the names of the files that have run. The table `jez_migrations` remembers each filename and checksum. Keep applied files unchanged, including their names. After `001_users.sql` has run, neither `1_users.sql` nor `001_people.sql` can reuse its number. Give each new file a higher number.
 
-- Each file counts as a whole, or not at all. If it starts with `-- no transaction`, it runs outside of a transaction, and has only one command. Some need that, such as `create index concurrently`.
-- The table `jez_migrations` remembers what has run. A file that has changed since then is an error, and so is a new one with a lower number.
+- PostgreSQL and SQLite normally run each file in one transaction. PostgreSQL takes an advisory lock. SQLite allows one writer at a time.
+- A file starting with `-- no transaction` runs outside a transaction. Use it for a single command that needs this, such as PostgreSQL's `create index concurrently`. PostgreSQL holds a session lock while it runs. On SQLite, run only one such migration runner at a time.
+- [MySQL and MariaDB](/jez/library/sqlite-mysql/#mysql-and-mariadb) always run migration files outside a transaction and take a named lock for each file.
 
-For a file marked `-- no transaction`, the runner holds a session lock on one connection until it records success. Run these migrations outside `db.transaction`. If a command fails or the runner stops after recording its intent, the checksum starts with `pending:`. Further migrations stop before applying new changes.
+Run nontransactional migrations outside `db.transaction`. The runner records a checksum starting with `pending:` before it runs a file this way. If the command fails or the runner stops before recording success, further migrations stop before applying new changes.
 
 Check the database before retrying. If the command completed, verify the file and remove the `pending:` prefix from that row's checksum. If it did not complete, undo any partial changes and remove the pending row before running the migration again. Keep other migration runners stopped during recovery.
 

@@ -22,6 +22,13 @@ object Parser:
       val tree = Parser(Lexer.tokens(source, start, recovery), start, Some(recovery)).sourceFile()
       Recovered(tree, recovery.errors.toList.sortBy(_.span.start), recovery.broken.toList, recovery.isIncomplete)
 
+  /** A broken declaration can be absent even from the recovered tree. Count its
+    * annotations with the same comment and string rules as the parser.
+    */
+  private[jez] def annotationCount(source: String, name: String): Int =
+    val tokens = Lexer.tokens(source, 0, Recovery(source, 0))
+    tokens.indices.drop(1).count(i => tokens(i - 1).kind == Symbol("@") && tokens(i).kind == Identifier(name))
+
   private val assignments = Set("=", "+=", "-=", "*=", "/=", "%=")
   private val definableOperators = Set("+", "-", "*", "/", "%", "==", "<", ">", "<=", ">=")
   private val prefixOperators = Set("-", "!", "~")
