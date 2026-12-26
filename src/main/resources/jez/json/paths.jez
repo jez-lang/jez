@@ -45,13 +45,13 @@ fn _joined(path: String, rest: String): String =
 
 // What it is, for a message.
 fn _kindOf(json: Json): String = json match {
-  case Null                             => "null"
-  case Bool(_)                          => "true or false"
+  case Null                              => "null"
+  case Bool(_)                           => "true or false"
   case Whole(_) | Decimal(_) | Number(_) => "a number"
-  case Text(_)                          => "a text"
-  case List(_)                          => "a list"
-  case Object(_)                        => "an object"
-  case Missing(_)                       => "missing"
+  case Text(_)                           => "a text"
+  case List(_)                           => "a list"
+  case Object(_)                         => "an object"
+  case Missing(_)                        => "missing"
 }
 
 // Reaching in
@@ -72,7 +72,7 @@ fn _keyOf(json: Json, name: String): Json = json match {
 
 fn _itemOf(json: Json, index: Int): Json = json match {
   case List(items) => if (index >= 0 && index < items.size) _get(items._toArray, index) else Json.Missing("")
-  case _ => Json.Missing("")
+  case _           => Json.Missing("")
 }
 
 // What the steps found, or else the first place that is missing.
@@ -169,10 +169,10 @@ class _Walk(steps: Array[_Step], wanted: Int) {
   fn go(json: Json, at: Int): Unit =
     if (at == steps.size) add(json)
     else _get(steps, at) match {
-      case Key(name)    => into(_Step.Key(name), _keyOf(json, name), at)
-      case Item(index)  => into(_Step.Item(index), _itemOf(json, index), at)
-      case Each         => several(json, at, _ => true)
-      case Where(test)  => several(json, at, test)
+      case Key(name)   => into(_Step.Key(name), _keyOf(json, name), at)
+      case Item(index) => into(_Step.Item(index), _itemOf(json, index), at)
+      case Each        => several(json, at, _ => true)
+      case Where(test) => several(json, at, test)
       case Part(choose) => json match {
         case List(items) => for (i : choose((0 until items.size).toVector)) into(_Step.Item(i), _get(items._toArray, i), at)
         case _           => fail(json)
@@ -212,8 +212,8 @@ fn _trails(json: Json, path: JsonPath, withMissing: Bool): Array[Array[_Step]] =
       vl here = _get(walk.found, 0)
       vl next = step match {
         case Key(_) | Item(_) => _only(step)
-        case Each        => _partsOf(here, _ => true)
-        case Where(test) => _partsOf(here, test)
+        case Each             => _partsOf(here, _ => true)
+        case Where(test)      => _partsOf(here, test)
         case Part(choose) => here match {
           case List(items) => {
             vl marks = Array.fill(items.size, false)
@@ -241,9 +241,9 @@ fn _trails(json: Json, path: JsonPath, withMissing: Bool): Array[Array[_Step]] =
 fn _partsOf(json: Json, test: Json => Bool): Array[_Step] = {
   mt parts = _room[_Step](4)
   json match {
-    case List(items) => for (i : 0 until items.size) if (test(_get(items._toArray, i))) _push(parts, _Step.Item(i))
+    case List(items)    => for (i : 0 until items.size) if (test(_get(items._toArray, i))) _push(parts, _Step.Item(i))
     case Object(fields) => for ((name, value) : fields) if (test(value)) _push(parts, _Step.Key(name))
-    case _ => ()
+    case _              => ()
   }
   parts
 }
@@ -290,10 +290,10 @@ fn _changed(json: Json, steps: Array[_Step], at: Int, work: _Work): Json =
     }
   }
   else _get(steps, at) match {
-    case Key(name)    => _changedKey(json, steps, at, work, name)
-    case Item(index)  => _changedItem(json, steps, at, work, index)
-    case Each         => _changedAll(json, steps, at, work, _ => true)
-    case Where(test)  => _changedAll(json, steps, at, work, test)
+    case Key(name)   => _changedKey(json, steps, at, work, name)
+    case Item(index) => _changedItem(json, steps, at, work, index)
+    case Each        => _changedAll(json, steps, at, work, _ => true)
+    case Where(test) => _changedAll(json, steps, at, work, test)
     case Part(choose) => json match {
       case List(items) => {
         vl chosen = choose((0 until items.size).toVector)
@@ -322,7 +322,7 @@ fn _changedKey(json: Json, steps: Array[_Step], at: Int, work: _Work, name: Stri
       mt items = _owned(fields._toArray)
       vl place = _placeOf(items, name)
       if (place >= 0) work match {
-        case Drop if _isLast(steps, at) => _removeAt(items, place)
+        case Drop if _isLast(steps, at)      => _removeAt(items, place)
         case Insert(_) if _isLast(steps, at) => _cannot(steps, at + 1, "is a key, but 'insert' needs the index of an element")
         case _ => {
           vl (key, value) = _take(items, place)
@@ -518,17 +518,17 @@ fn _jsonText(value: String): Json = Json.Text(value)
 fn _jsonItself(value: Json): Json = if (value._isMissing) Json.Null else value
 fn _takeText(json: Json): String+ = json match {
   case Text(value) => Some(value)
-  case _ => None
+  case _           => None
 }
 fn _takeBool(json: Json): Bool+ = json match {
   case Bool(value) => Some(value)
-  case _ => None
+  case _           => None
 }
 fn _takeWhole(json: Json, bits: Int): Long+ = json match {
-  case Whole(value) if bits == -64 => if (value >= 0) Some(value) else None
-  case Number(digits) if bits == -64 && _text_is_whole(digits, bits) => Some(_text_to_whole(digits))
+  case Whole(value) if bits == -64                                                                                                                       => if (value >= 0) Some(value) else None
+  case Number(digits) if bits == -64 && _text_is_whole(digits, bits)                                                                                     => Some(_text_to_whole(digits))
   case Whole(value) if bits == 64 || (if (bits < 0) value >= 0 && value < (1L << -bits) else value >= -(1L << (bits - 1)) && value < (1L << (bits - 1))) => Some(value)
-  case _ => None
+  case _                                                                                                                                                 => None
 }
 fn _takeDouble(json: Json): Double+ = json match {
   case Decimal(value) => Some(value)
@@ -537,7 +537,7 @@ fn _takeDouble(json: Json): Double+ = json match {
 }
 fn _isNull(json: Json): Bool = json match {
   case Null => true
-  case _ => false
+  case _    => false
 }
 
 fn _only[T](value: T): Array[T] = Array.fill(1, value)

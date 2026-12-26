@@ -7,7 +7,7 @@ import java.nio.file.{FileSystemException, Files, Path}
 import jez.llvm.ObjectCache
 import jez.lower.BuildMode
 import jez.lsp.LanguageServer
-import jez.syntax.Parser
+import jez.syntax.{Formatter, Parser}
 import jez.typed.Test
 
 /** The command line. */
@@ -32,6 +32,7 @@ object Main:
       |  jez build [--release] file.jez   write the executable to the current folder
       |  jez check file.jez               look for errors in a program
       |  jez test file.jez                run the tests in this file
+      |  jez format [--check] [file.jez]  write the files of the project, or this one, in the style of jez
       |  jez lsp                          answer the questions of an editor
       |  jez tree file.jez                print the syntax tree
       |  jez help                         print this
@@ -83,6 +84,10 @@ object Main:
       case List("sql", "check")                                  => withModules(DatabaseTools.check)
       case List("sql", "migrate")                                => inProject(DatabaseTools.migrate)
       case List("lsp") if mode == BuildMode.Development          => serveEditor()
+      case "format" :: rest if mode == BuildMode.Development =>
+        rest.filter(_ != "--check") match
+          case Nil   => formatProject(isCheck = rest.nonEmpty)
+          case files => format(files.map(Path.of(_)), isCheck = files.length < rest.length)
       case List("run")                                           => withProject((_, source) => run(source, mode, others))
       case List("build")                                         => withProject(build(_, _, mode))
       case List("check") if mode == BuildMode.Development       => withModules(check)
@@ -113,6 +118,26 @@ object Main:
   /** Finds all packages that the project needs. */
   private def resolved(project: Project, isUpdated: String => Boolean = _ => false)(using access: Access): Either[String, Modules] =
     Dependencies(project, access.cache, Project.address(access.index), access.isLocked, isUpdated).modules()
+
+  /** With `isCheck`, no file changes, and the status is 1 if one would. */
+  private def format(files: List[Path], isCheck: Boolean): Int =
+    val found = files.map { file =>
+      try
+        val text = Files.readString(file)
+        Formatter.format(text) match
+          case Left(error) => Left(error.render(Project.shown(file), text))
+          case Right(formatted) =>
+            if formatted != text && !isCheck then Files.writeString(file, formatted): Unit
+            Right(Option.when(formatted != text)(Project.shown(file)))
+      catch case e: IOException => Left(s"could not read ${Project.shown(file)}: $e")
+    }
+    val changed = found.collect { case Right(Some(name)) => name }
+    for name <- changed do println(if isCheck then s"$name isn't formatted" else s"formatted $name")
+    for case Left(message) <- found do System.err.println(message)
+    if found.exists(_.isLeft) || isCheck && changed.nonEmpty then 1 else 0
+
+  private def formatProject(isCheck: Boolean): Int =
+    inProject(project => format((Project.files(project.source) ++ Project.files(project.test)).map(_._1).distinct, isCheck))
 
   /** Only messages of the server can go to the output, so everything else becomes an error message. */
   private def serveEditor(): Int =

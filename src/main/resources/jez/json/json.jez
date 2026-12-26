@@ -131,12 +131,12 @@ enum Json {
 
   fn _writeTo(): Unit = this match {
     case Null | Missing(_) => _json_put_raw("null")
-    case Bool(value) => _json_put_raw(if (value) "true" else "false")
-    case Whole(value) => _json_put_whole(value)
+    case Bool(value)       => _json_put_raw(if (value) "true" else "false")
+    case Whole(value)      => _json_put_whole(value)
     case Decimal(value) =>
       if (value - value != 0.0 && _json_is_exact()) _stop("a JSON number must be finite") else _json_put_decimal(value)
     case Number(digits) => _json_put_raw(digits)
-    case Text(value) => _json_put_text(value)
+    case Text(value)    => _json_put_text(value)
     case List(items) => {
       _json_put_raw("[")
       for (i : 0 until items.size) {
@@ -174,9 +174,9 @@ fn _jsonError(r: Array[Byte]): JsonError =
   JsonError(_json_reason(r), _json_path(r), _json_line(r), _json_column(r))
 
 fn _readAny(r: Array[Byte], seen: Array[String]): Json = _json_peek(r) match {
-  case 123 => _readObject(r, seen)
-  case 91 => _readList(r, seen)
-  case 34 => Json.Text(_json_text(r))
+  case 123       => _readObject(r, seen)
+  case 91        => _readList(r, seen)
+  case 34        => Json.Text(_json_text(r))
   case 116 | 102 => Json.Bool(_json_boolean(r))
   case 110 =>
     _json_null(r)

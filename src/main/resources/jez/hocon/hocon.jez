@@ -43,7 +43,7 @@ enum Hocon {
   }
 }
 
-extension[T: _Written] (value: T) {
+extension [T: _Written](value: T) {
   // The value as HOCON. It has to be an object or a list.
   fn toHocon(nulls: Bool = false): String = {
     _json_start()

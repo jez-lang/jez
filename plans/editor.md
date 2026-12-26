@@ -18,7 +18,7 @@ Decided on 2026-12-26. The last part, so that it is built once for the final syn
 | 2 (done) | `jez lsp`: errors, hover, go to definition, symbols |
 | 3 (done) | Completion, help with parameters |
 | 4 (done) | References, rename, inlay hints, exact colors |
-| 5 | The formatter and `jez format`, with `--check` for CI |
+| 5 (done) | The formatter and `jez format`, with `--check` for CI |
 | 6 | Quick fixes: a missing import, missing cases, methods of a trait |
 | 7 | The extensions for VS Code and Zed |
 
@@ -38,3 +38,7 @@ Decided on 2026-12-26. The last part, so that it is built once for the final syn
 - A rename needs a program without errors. It checks the program with the new name before it answers, so nothing changes its meaning.
 - Another name in an import (`as`) stays when the definition gets a new one.
 - Definitions of the library open as read-only copies in the cache folder.
+- The formatter decides about spaces, indentation, blank lines and the alignment of `=>` in cases of one line and of comments at the ends of lines. It never adds or removes a line break, except for blank lines, and never sorts imports.
+- Code in strings stays as it is. A text of several lines moves along with its first line, which doesn't change its content.
+- `jez format` checks its own result, and refuses to write a file whose tree would change.
+- The library and the benchmarks are written in this style, and a test checks that.

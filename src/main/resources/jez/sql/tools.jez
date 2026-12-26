@@ -21,9 +21,9 @@ object SqlTools {
       for (i : 0 until queries.size if lost.isEmpty) {
         vl query = queries[i]
         db._driver._check(Sql.raw(query[0]), query[1], query.drop(2)) match {
-          case Ok(_) => ()
+          case Ok(_)                                        => ()
           case Err(e) if e.problem == SqlProblem.Connection => lost = Some(e)
-          case Err(e) => print("$i ${e.message.replace("\n", " ")}${if (e.hint.isEmpty) "" else ". " + e.hint}")
+          case Err(e)                                       => print("$i ${e.message.replace("\n", " ")}${if (e.hint.isEmpty) "" else ". " + e.hint}")
         }
       }
       lost match {

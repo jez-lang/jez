@@ -8,7 +8,7 @@
 trait _Written
 trait _Readable
 
-extension[T: _Written] (value: T) {
+extension [T: _Written](value: T) {
   // The value as JSON. A field that is 'None' is left out, or written as 'null' with 'nulls = true'.
   fn toJson(pretty: Bool = false, nulls: Bool = false): String = {
     _json_start()

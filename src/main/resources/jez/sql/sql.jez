@@ -100,19 +100,19 @@ fn _roomForValues(): Array[_Value] = _room[_Value](0)
 fn _manyValues(items: Array[_Value]): _Value = _Value.Many(items)
 
 enum SqlProblem {
-  case Connection    // The server can't be reached, or the connection has ended.
-  case Refused       // The server doesn't accept the user or the password.
+  case Connection  // The server can't be reached, or the connection has ended.
+  case Refused     // The server doesn't accept the user or the password.
   case TimedOut
   case Cancelled
-  case Query         // The query itself is wrong.
-  case Unique        // The row would be there twice.
+  case Query       // The query itself is wrong.
+  case Unique      // The row would be there twice.
   case ForeignKey
   case NotNull
   case Check
-  case Conflict      // Two transactions were in each other's way. The same one can work now.
-  case WrongType     // The rows don't fit the type in the program.
-  case NotFound      // 'one' found nothing.
-  case TooMany       // 'one' found several rows.
+  case Conflict    // Two transactions were in each other's way. The same one can work now.
+  case WrongType   // The rows don't fit the type in the program.
+  case NotFound    // 'one' found nothing.
+  case TooMany     // 'one' found several rows.
   case Other
 }
 

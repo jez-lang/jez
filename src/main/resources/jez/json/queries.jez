@@ -56,8 +56,8 @@ fn _pointedAt(json: Json, pointer: String): Json = _pointerParts(pointer) match 
     while (count < steps.size && !place._isMissing) {
       place = _get(steps, count) match {
         case Item(index) => _itemOf(place, index)
-        case Key(name) => _keyOf(place, name)
-        case _ => place
+        case Key(name)   => _keyOf(place, name)
+        case _           => place
       }
       count += 1
     }
@@ -98,7 +98,7 @@ enum _Term {
 record _Nodes(_isFromRoot: Bool, _segments: Vector[_Segment], _hasSpaces: Bool) {
   fn _isSingle: Bool = !_hasSpaces && _segments.forall(segment => !segment._isDeep && segment._selectors.size == 1 && (segment._selectors[0] match {
     case Name(_) | At(_) => true
-    case _ => false
+    case _               => false
   }))
 }
 
@@ -124,13 +124,13 @@ class _Place(vl value: Json, vl before: _Place+, vl key: String, vl index: Int) 
 fn _quotedKey(key: String): String = {
   mt result = "'"
   for (c : key) result += (c.toInt match {
-    case 8 => "\\b"
-    case 9 => "\\t"
-    case 10 => "\\n"
-    case 12 => "\\f"
-    case 13 => "\\r"
-    case 39 => "\\'"
-    case 92 => "\\\\"
+    case 8    => "\\b"
+    case 9    => "\\t"
+    case 10   => "\\n"
+    case 12   => "\\f"
+    case 13   => "\\r"
+    case 39   => "\\'"
+    case 92   => "\\\\"
     case code => if (code < 16) "\\u000${"0123456789abcdef"[code]}" else if (code < 32) "\\u001${"0123456789abcdef"[code - 16]}" else "$c"
   })
   result + "'"
@@ -177,14 +177,14 @@ fn _selectDeep(place: _Place, selectors: Vector[_Selector], root: Json, found: M
   _select(place, selectors, root, found)
   _eachChild(place, child => child.value match {
     case List(_) | Object(_) => _selectDeep(child, selectors, root, found)
-    case _ => ()
+    case _                   => ()
   })
 }
 
 fn _eachChild(place: _Place, use: _Place => Unit): Unit = place.value match {
-  case List(items) => for (i : 0 until items.size) use(_Place(_get(items._toArray, i), Some(place), "", i))
+  case List(items)    => for (i : 0 until items.size) use(_Place(_get(items._toArray, i), Some(place), "", i))
   case Object(fields) => for ((key, value) : fields) use(_Place(value, Some(place), key, -1))
-  case _ => ()
+  case _              => ()
 }
 
 fn _select(place: _Place, selectors: Vector[_Selector], root: Json, found: MtVector[_Place]): Unit = for (selector : selectors) selector match {
@@ -206,7 +206,7 @@ fn _select(place: _Place, selectors: Vector[_Selector], root: Json, found: MtVec
       vl from = _bound(start.getOrElse(if (step > 0L) 0L else size - 1L), size, step)
       vl to = end match {
         case Some(value) => _bound(value, size, step)
-        case None => if (step > 0L) size else -1L
+        case None        => if (step > 0L) size else -1L
       }
       mt i = from
       while (if (step > 0L) i < to else i > to) {
@@ -227,10 +227,10 @@ fn _bound(index: Long, size: Long, step: Long): Long = {
 }
 
 fn _holds(test: _Test, root: Json, current: Json): Bool = test match {
-  case Or(tests) => tests.exists(one => _holds(one, root, current))
-  case And(tests) => tests.forall(one => _holds(one, root, current))
-  case Not(one) => !_holds(one, root, current)
-  case Exists(nodes) => _nodesOf(nodes, root, current).size > 0
+  case Or(tests)                      => tests.exists(one => _holds(one, root, current))
+  case And(tests)                     => tests.forall(one => _holds(one, root, current))
+  case Not(one)                       => !_holds(one, root, current)
+  case Exists(nodes)                  => _nodesOf(nodes, root, current).size > 0
   case Compare(operator, left, right) => _compares(operator, _termOf(left, root, current), _termOf(right, root, current))
   case Matches(term, pattern, isWhole, known) => _termOf(term, root, current) match {
     case Text(text) => {
@@ -239,14 +239,14 @@ fn _holds(test: _Test, root: Json, current: Json): Bool = test match {
         case None => _termOf(pattern, root, current) match {
           case Text(value) => _patternOf(value, false) match {
             case Ok(one) => Some(one)
-            case Err(_) => None
+            case Err(_)  => None
           }
           case _ => None
         }
       }
       made match {
         case Some(one) => if (isWhole) one._fits(text) else one._isIn(text)
-        case None => false
+        case None      => false
       }
     }
     case _ => false
@@ -265,7 +265,7 @@ fn _termOf(term: _Term, root: Json, current: Json): Json = term match {
         case Name(name) => _keyOf(place, name)
         case At(index) => place match {
           case List(items) if index < 0L => if (index + items.size.toLong < 0L) Json.Missing("") else _itemOf(place, (index + items.size.toLong).toInt)
-          case _ => if (index > 2147483647L) Json.Missing("") else _itemOf(place, index.toInt)
+          case _                         => if (index > 2147483647L) Json.Missing("") else _itemOf(place, index.toInt)
         }
         case _ => place
       }
@@ -276,10 +276,10 @@ fn _termOf(term: _Term, root: Json, current: Json): Json = term match {
     }
   case Count(nodes) => Json.Whole(_nodesOf(nodes, root, current).size.toLong)
   case Length(inner) => _termOf(inner, root, current) match {
-    case Text(text) => Json.Whole(text.size.toLong)
-    case List(items) => Json.Whole(items.size.toLong)
+    case Text(text)     => Json.Whole(text.size.toLong)
+    case List(items)    => Json.Whole(items.size.toLong)
     case Object(fields) => Json.Whole(fields.size.toLong)
-    case _ => Json.Missing("")
+    case _              => Json.Missing("")
   }
 }
 
@@ -291,7 +291,7 @@ fn _compares(operator: Int, left: Json, right: Json): Bool = {
   else {
     vl order = (left, right) match {
       case (Json.Text(x), Json.Text(y)) => if (x < y) -1 else 1
-      case _ => if (_isNumber(left) && _isNumber(right)) _compareNumbers(left, right) else 0
+      case _                            => if (_isNumber(left) && _isNumber(right)) _compareNumbers(left, right) else 0
     }
     if (operator < 0) order < 0 else order > 0
   }
@@ -664,16 +664,16 @@ class _QueryReader(characters: Array[Char]) {
       at += 1
     }
     if (!take(40)) name match {
-      case "true" => _Operand.Value(_Term.Known(Json.Bool(true)))
+      case "true"  => _Operand.Value(_Term.Known(Json.Bool(true)))
       case "false" => _Operand.Value(_Term.Known(Json.Bool(false)))
-      case "null" => _Operand.Value(_Term.Known(Json.Null))
-      case _ => unknown(start, name)
+      case "null"  => _Operand.Value(_Term.Known(Json.Null))
+      case _       => unknown(start, name)
     }
     else {
       skipSpaces()
       vl result = name match {
         case "length" => _Operand.Value(_Term.Length(value(depth)))
-        case "count" => _Operand.Value(_Term.Count(nodes(depth)))
+        case "count"  => _Operand.Value(_Term.Count(nodes(depth)))
         // One that finds several values has none, so this is only another type.
         case "value" => _Operand.Value(_Term.Found(nodes(depth)))
         case "match" | "search" => {
@@ -685,7 +685,7 @@ class _QueryReader(characters: Array[Char]) {
           vl known = second match {
             case Known(Json.Text(text)) => _patternOf(text, false) match {
               case Ok(pattern) => Some(pattern)
-              case Err(_) => None
+              case Err(_)      => None
             }
             case _ => None
           }

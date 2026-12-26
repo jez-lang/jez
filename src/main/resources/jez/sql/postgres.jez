@@ -220,13 +220,13 @@ private fn _formsOf(plan: _Plan, query: Sql): Result[Array[Int], SqlError] = {
 }
 
 private fn _nameOf(value: _Value): String = value match {
-  case Empty      => "null"
-  case Whole(_)   => "a whole number"
-  case Real(_)    => "a Double"
-  case Flag(_)    => "a Bool"
-  case Words(_)   => "a String"
-  case Raw(_)     => "Bytes"
-  case Many(_)    => "a collection"
+  case Empty    => "null"
+  case Whole(_) => "a whole number"
+  case Real(_)  => "a Double"
+  case Flag(_)  => "a Bool"
+  case Words(_) => "a String"
+  case Raw(_)   => "Bytes"
+  case Many(_)  => "a collection"
   case Literal(kind, _) =>
     if (kind == 120) "a Decimal" else if (kind == 100) "a Date" else if (kind == 116) "a Time" else if (kind == 117) "a DateTime"
     else if (kind == 122) "an Instant" else if (kind == 112) "a Duration or a Period" else "JSON"
@@ -325,7 +325,7 @@ class _LinkState(vl isSecure: Bool, vl load: Array[Long]) {
   mt problem: SqlError+ = None
   mt lease = _room[Array[Long]](0)  // what a transaction has to show, if one has the connection
   mt isCancelled = false
-  mt isCopying = false   // Only the rows of COPY can go out now.
+  mt isCopying = false              // Only the rows of COPY can go out now.
   mt lastUse = Stopwatch()
 
   mt plans = MtMap(_newTable[String, _Plan](0))
@@ -691,8 +691,8 @@ class _Link(vl server: _Server, vl connection: Connection, vl process: Int, vl k
   fn _readAll(): Unit = {
     vl id = _id
     mt buffer = _fullBytes(_room64)
-    mt start = 0   // of what nobody has yet
-    mt seen = 0    // up to here there are whole messages
+    mt start = 0  // of what nobody has yet
+    mt seen = 0   // up to here there are whole messages
     mt end = 0
     mt goesOn = true
     while (goesOn) {
@@ -702,8 +702,8 @@ class _Link(vl server: _Server, vl connection: Connection, vl process: Int, vl k
         vl isIdle = _state.use { s => s.front == s.next && s.lease.size == 0 && s.lastUse.elapsed > 10.seconds }
         connection._socket._wait(false, if (isIdle) 5.seconds else 200.milliseconds) match {
           case Some(e) if e.problem != NetProblem.TimedOut => ()
-          case Some(_) => _look()
-          case None    => ()
+          case Some(_)                                     => _look()
+          case None                                        => ()
         }
       } else if (count <= 0) {
         goesOn = false

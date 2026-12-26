@@ -784,7 +784,7 @@ fn _sortNumbers[T](items: Array[T], rank: T => Long, isDescending: Bool, turnsEq
     mt lowest = first
     mt highest = first
     mt isSorted = true
-    mt differences = 0L // the bits that are not the same in all numbers
+    mt differences = 0L  // the bits that are not the same in all numbers
     for (i : 1 until size) {
       vl number = rank(_get(items, i)) ^ flip
       if (number < before) isSorted = false
@@ -1073,7 +1073,7 @@ enum List[out T] extends _Collection[T] {
     }
     result match {
       case Some(value) => value
-      case None        =>
+      case None =>
         _stopAt(index, size)
         _fail("")
     }
@@ -3036,7 +3036,7 @@ fn _text_ends(text: String, part: String): Bool = _native
 fn _text_characters(text: String, end: Int): Int = _native
 fn _text_bytes(text: String): Int = _native
 fn _text_cut(text: String, start: Int, end: Int): String = _native
-fn _text_part(text: String, start: Int, end: Int): String = _native // in characters
+fn _text_part(text: String, start: Int, end: Int): String = _native  // in characters
 fn _text_replace(text: String, old: String, by: String): String = _native
 fn _text_start(text: String, from: Int): Long = _native
 fn _text_shared(first: String, second: String, limit: Int): Int = _native
@@ -4805,7 +4805,7 @@ class Future[out T](vl _state: Array[Long], vl _outcome: _Outcome[T]) {
   fn cancel(): Unit = _future_cancel(_state)
 
   object {
-        fn _create[T](work: => T): Future[T] = {
+    fn _create[T](work: => T): Future[T] = {
       vl state = Array.fill(4, 0L)
       vl outcome = _Outcome(_room[T](1))
       vl task = _Task(() => {

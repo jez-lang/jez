@@ -39,7 +39,7 @@ enum Yaml {
   }
 }
 
-extension[T: _Written] (value: T) {
+extension [T: _Written](value: T) {
   // The value as YAML. A field that is 'None' is left out, or written as 'null' with 'nulls = true'.
   fn toYaml(nulls: Bool = false): String = {
     _json_start_special()
@@ -136,7 +136,7 @@ fn _readFrom[T](open: _Open, document: Int, strict: Bool, lastWins: Bool): Resul
   vl isRight = _json_finish(reader)
   vl result = value match {
     case Some(found) if isRight => Ok(found)
-    case _ => Err(if (isEmpty) JsonError(_json_reason(reader), _json_path(reader), 1, 1) else open.error(reader, document))
+    case _                      => Err(if (isEmpty) JsonError(_json_reason(reader), _json_path(reader), 1, 1) else open.error(reader, document))
   }
   _json_keep_input(json)
   result

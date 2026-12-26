@@ -2,32 +2,32 @@
 
 fn _isNumber(json: Json): Bool = json match {
   case Whole(_) | Decimal(_) | Number(_) => true
-  case _ => false
+  case _                                 => false
 }
 
 fn _numberText(json: Json): String = json match {
-  case Whole(value) => "$value"
+  case Whole(value)   => "$value"
   case Decimal(value) => "$value"
   case Number(digits) => digits
-  case _ => "0"
+  case _              => "0"
 }
 
 // Below 0, 0, or above 0. A Double has the value that its text says.
 fn _compareNumbers(a: Json, b: Json): Int = (a, b) match {
-  case (Json.Whole(x), Json.Whole(y)) => if (x < y) -1 else if (x > y) 1 else 0
+  case (Json.Whole(x), Json.Whole(y))     => if (x < y) -1 else if (x > y) 1 else 0
   case (Json.Decimal(x), Json.Decimal(y)) => if (x < y) -1 else if (x > y) 1 else 0
-  case _ => _json_compare(_numberText(a), _numberText(b))
+  case _                                  => _json_compare(_numberText(a), _numberText(b))
 }
 
 fn _isWholeNumber(json: Json): Bool = json match {
-  case Whole(_) => true
+  case Whole(_)               => true
   case Decimal(_) | Number(_) => _json_is_whole(_numberText(json))
-  case _ => false
+  case _                      => false
 }
 
 fn _isMultiple(number: Json, of: Json): Bool = (number, of) match {
   case (Json.Whole(x), Json.Whole(y)) if y != 0L && y != -1L => x % y == 0L
-  case _ => _json_is_multiple(_numberText(number), _numberText(of))
+  case _                                                     => _json_is_multiple(_numberText(number), _numberText(of))
 }
 
 // '1' and '1.0' are the same, and so are objects with the same keys in another order.
@@ -80,9 +80,9 @@ class _Fields(fields: Array[(String, Json)]) {
 // The same for values that '_isSame' finds the same.
 fn _hashOf(json: Json): Int = json match {
   case Null | Missing(_) => 1
-  case Bool(value) => if (value) 2 else 3
-  case Whole(value) => _hash(value.toDouble)
-  case Decimal(value) => if (value == 0.0) _hash(0.0) else _hash(value)
+  case Bool(value)       => if (value) 2 else 3
+  case Whole(value)      => _hash(value.toDouble)
+  case Decimal(value)    => if (value == 0.0) _hash(0.0) else _hash(value)
   case Number(digits) => {
     vl value = _text_to_decimal(digits)
     if (value == 0.0) _hash(0.0) else _hash(value)

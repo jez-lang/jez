@@ -245,6 +245,14 @@ class LanguageServerSuite extends munit.FunSuite:
     assertEquals(data.take(10).toList, List(0, 15, 5, 1, 0, 0, 7, 5, 9, 0))
   }
 
+  editor.test("formatting") { editor =>
+    editor.open("one.jez", "fn main():Unit={\nprint( 1 )\n}")
+    val edits = editor.request("textDocument/formatting", editor.document("one.jez")).toOption.get.items
+    assertEquals(edits.map(_("newText").text.get).toList, List("fn main(): Unit = {\n  print(1)\n}\n"))
+    editor.change("one.jez", "fn main(: Unit")
+    assertEquals(editor.request("textDocument/formatting", editor.document("one.jez")).map(_.items.length), Right(0))
+  }
+
   test("JSON") {
     val text = """{"a":[1,-2.5,true,null,"x\n\"é\\"],"b":{}}"""
     assertEquals(Json.parse(text).show, text)

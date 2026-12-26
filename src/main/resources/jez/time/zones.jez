@@ -43,7 +43,7 @@ record Instant(_seconds: Long, _nanos: Int) extends Ordered[Instant], _FromInsta
     fn parse(text: String): Result[Instant, Error] = _isoDateTime(text, true) match {
       // The last hours of the year 9999 aren't moments in all zones.
       case Some(at) if at.date.year < 9999 => Ok(Instant(at.date._days.toLong * 86400L + (at.time.hour * 3600 + at.time.minute * 60 + at.time.second).toLong, at.time.nanosecond))
-      case _ => _parsed(text, "", "Instant", Names()).flatMap(f => f.instant)
+      case _                               => _parsed(text, "", "Instant", Names()).flatMap(f => f.instant)
     }
   }
 }

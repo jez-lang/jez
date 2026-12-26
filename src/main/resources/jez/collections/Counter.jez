@@ -45,7 +45,7 @@ record Counter[T](_table: _Table[T, Int] = _newTable[T, Int](0)) extends _Collec
   fn -(other: Counter[T]): Counter[T] = {
     vl table = _ownedTable(_table)
     for ((value, count) : other) {
-      if (count == -count) _tooBig[Int]() // the smallest 'Int' has no opposite
+      if (count == -count) _tooBig[Int]()  // the smallest 'Int' has no opposite
       _addTo(table, value, -count)
     }
     Counter(table)

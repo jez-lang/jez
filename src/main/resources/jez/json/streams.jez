@@ -72,7 +72,7 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
     vl part = if (error.nonEmpty) None else step()
     error match {
       case Some(problem) => Err(problem)
-      case None => Ok(part)
+      case None          => Ok(part)
     }
   }
 
@@ -108,8 +108,8 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
 
   private fn resultOf[T](value: T+): Result[T, JsonError] = (error, value) match {
     case (Some(problem), _) => Err(problem)
-    case (_, Some(found)) => Ok(found)
-    case _ => Err(JsonError("there is no value", "", 0, 0))
+    case (_, Some(found))   => Ok(found)
+    case _                  => Err(JsonError("there is no value", "", 0, 0))
   }
 
   // Leaves out the next value. Only its brackets and quotes are looked at.
@@ -118,7 +118,7 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
     if (error.isEmpty) skipValue()
     error match {
       case Some(problem) => Err(problem)
-      case None => Ok(())
+      case None          => Ok(())
     }
   }
 
@@ -127,18 +127,18 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
     vl steps = path._steps
     for (one : steps) one match {
       case Where(_) | Part(_) => _stop("a path for reading piece by piece can only have keys, indexes and 'each'")
-      case _ => ()
+      case _                  => ()
     }
     walk(steps, 0, () => read[T]() match {
       case Ok(value) => use(value)
-      case Err(_) => ()
+      case Err(_)    => ()
     })
     // The rest has to be right, too.
     while (error.isEmpty && state != 5) step()
     if (error.isEmpty) step()
     error match {
       case Some(problem) => Err(problem)
-      case None => Ok(())
+      case None          => Ok(())
     }
   }
 
@@ -154,9 +154,9 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
         if (first != 123 && first != 91) _json_advance(bytes, 0, at, before)
         vl start = step()
         vl isRight = (start, wanted) match {
-          case (Some(ListStart), Item(_) | Each) => true
+          case (Some(ListStart), Item(_) | Each)  => true
           case (Some(ObjectStart), Key(_) | Each) => true
-          case _ => false
+          case _                                  => false
         }
         if (!isRight) {
           if (error.isEmpty) failAt("expected ${wanted match {
@@ -178,13 +178,13 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
               case Some(ObjectStart) => step() match {
                 case Some(Key(name)) => wanted match {
                   case Key(key) => key == name
-                  case _ => true
+                  case _        => true
                 }
                 case _ => false
               }
               case _ => wanted match {
                 case Item(index) => index == i
-                case _ => true
+                case _           => true
               }
             }
             if (isHere) {
@@ -199,7 +199,7 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
           if (error.isEmpty) step()
           if (error.isEmpty && !isFound) wanted match {
             case Each => ()
-            case _ => failAt("this is missing", _textOf(steps, count + 1))
+            case _    => failAt("this is missing", _textOf(steps, count + 1))
           }
         }
       }
@@ -415,7 +415,7 @@ class JsonReader(_more: () => Result[Bytes, Error], _depth: Int) {
       vl end = endOfValue()
       vl name = scalar(end) match {
         case Text(text) => text
-        case _ => ""
+        case _          => ""
       }
       if (error.isEmpty && peek() != 58) failHere("expected ':', found ${shown(peek())}")
       if (error.nonEmpty) None
@@ -470,7 +470,7 @@ class JsonWriter(_write: Array[String] => String, _finish: Bool => String, _limi
     fn to(write: String => Result[Unit, Error]): JsonWriter = JsonWriter(texts => {
       vl piece = Vector(texts).join
       write(piece) match {
-        case Ok(_) => ""
+        case Ok(_)      => ""
         case Err(error) => error.message
       }
     }, _ => "", 65536)

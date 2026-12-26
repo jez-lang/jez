@@ -117,7 +117,7 @@ enum Avro {
   }
 }
 
-extension[T: _AvroWritten] (value: T) {
+extension [T: _AvroWritten](value: T) {
   // The bytes of the value, without its schema.
   fn toAvro: Bytes = {
     _json_start_special()

@@ -159,7 +159,7 @@ class Connection(vl _socket: _Socket, vl timeout: Duration) {
             i = if (result.isOk) count else i + 1
           }
           result match {
-            case Err(e) => Err(_describe(e, "can't connect to ${Address(host, port)}"))
+            case Err(e)         => Err(_describe(e, "can't connect to ${Address(host, port)}"))
             case Ok(connection) => Ok(connection)
           }
       }

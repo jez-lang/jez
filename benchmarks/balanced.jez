@@ -17,7 +17,7 @@ fn balance(left: Tree, key: Int, right: Tree): Tree = left match {
   case _ => right match {
     case Tree.Node(Color.Red, Tree.Node(Color.Red, b, y, c), z, d) => split(left, key, b, y, c, z, d)
     case Tree.Node(Color.Red, b, y, Tree.Node(Color.Red, c, z, d)) => split(left, key, b, y, c, z, d)
-    case _ => node(left, key, right)
+    case _                                                         => node(left, key, right)
   }
 }
 

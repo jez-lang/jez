@@ -124,12 +124,12 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
         vl running = _newTable[Long, Future[Unit]](0)
         mt isOpen = true
         while (isOpen) l.accept() match {
-          case Err(_) => isOpen = false
+          case Err(_)         => isOpen = false
           case Ok(connection) => running._put(connection._socket._id, Future._create({ _answerAll(connection, site, state, most, allowed) }))
         }
         _finishAll(state)
         // Now the rest is cancelled, because 'running' ends here.
-      case None    => ()
+      case None => ()
     }
     Ok(())
   }
@@ -253,7 +253,7 @@ private fn _answerAll(connection: Connection, site: _Site, state: Shared[_Server
           case Some(_) => goesOn = http.write(HttpError(426, "this address only speaks WebSocket").toResponse).isOk && http.isOpen && connection._rest()
           case None    => goesOn = http.write(response).isOk && http.isOpen && connection._rest()
         }
-      case Ok(None)          => goesOn = false
+      case Ok(None) => goesOn = false
       case Err(e) =>
         http.reject(e)
         goesOn = false

@@ -22,7 +22,6 @@ record HttpError(status: Int, message: String, response: Response+ = None) exten
   fn _write(name: String): Unit = printch("HttpError($status, $message)")
 }
 
-
 // The headers of a message in their order. Small and capital letters are the same
 // in names, and a name can be there several times.
 record Headers(_pairs: Array[(String, String)]) extends _Collection[(String, String)] {
@@ -155,7 +154,7 @@ record Request(
     mt result: String+ = None
     for (header : headers.all("Cookie"), part : header.split(";")) part.indexOf("=") match {
       case Some(index) if result.isEmpty && part.take(index).trim == name => result = Some(part.drop(index + 1).trim)
-      case _                                                             => ()
+      case _                                                              => ()
     }
     result
   }

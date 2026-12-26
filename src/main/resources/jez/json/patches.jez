@@ -24,7 +24,7 @@ fn _patchedOnce(json: Json, change: Json): Result[Json, String] = {
   vl path = _pointerIn(change, "path")
   vl value = _keyOf(change, "value")
   operation match {
-    case "add" => if (value._isMissing) Err("'value' is missing") else _added(json, path?, value)
+    case "add"    => if (value._isMissing) Err("'value' is missing") else _added(json, path?, value)
     case "remove" => _removed(json, path?)
     case "replace" => {
       vl parts = path?
@@ -54,14 +54,14 @@ fn _patchedOnce(json: Json, change: Json): Result[Json, String] = {
         if (_isSame(found, value)) Ok(json) else Err("'${_pointerOf(parts)}' has another value")
       }
     case "" => Err("'op' is missing")
-    case _ => Err("there is no operation '$operation', only add, remove, replace, move, copy and test")
+    case _  => Err("there is no operation '$operation', only add, remove, replace, move, copy and test")
   }
 }
 
 fn _pointerIn(change: Json, key: String): Result[Array[String], String] = _keyOf(change, key) match {
   case Text(text) => _pointerParts(text) match {
     case Some(parts) => Ok(parts)
-    case None => Err("'$text' is not a JSON Pointer")
+    case None        => Err("'$text' is not a JSON Pointer")
   }
   case _ => Err("'$key' is missing")
 }
@@ -83,8 +83,8 @@ fn _existing(json: Json, parts: Array[String]): Result[Json, String] = {
   mt place = json
   for (step : steps) place = step match {
     case Item(index) => _itemOf(place, index)
-    case Key(name) => _keyOf(place, name)
-    case _ => place
+    case Key(name)   => _keyOf(place, name)
+    case _           => place
   }
   if (place._isMissing) Err("'${_pointerOf(parts)}' is missing") else Ok(place)
 }
@@ -135,7 +135,7 @@ fn _addChange(changes: MtVector[Json], operation: String, path: String, value: J
   _push(fields, ("path", Json.Text(path)))
   value match {
     case Some(json) => _push(fields, ("value", json))
-    case None => ()
+    case None       => ()
   }
   changes.add(Json.Object(Vector(fields)))
 }
@@ -157,7 +157,7 @@ fn _addDifferences(from: Json, to: Json, path: String, changes: MtVector[Json]):
     }
   }
   case (Json.List(old), Json.List(new)) => _addListDifferences(old._toArray, new._toArray, path, changes)
-  case _ => if (!_isSame(from, to)) _addChange(changes, "replace", path, Some(to))
+  case _                                => if (!_isSame(from, to)) _addChange(changes, "replace", path, Some(to))
 }
 
 // Elements that are in both lists stay. Between them, those at the same place are compared,

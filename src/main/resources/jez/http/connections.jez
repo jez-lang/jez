@@ -23,7 +23,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   private mt _isInParts = false
   private mt _dropsParts = false
 
-  mt _remote = ""  // for the requests that a server reads
+  mt _remote = ""       // for the requests that a server reads
   mt _upgrades = false  // The message now is the handshake of a WebSocket.
 
   // For a client: how long all of this can take from now on.

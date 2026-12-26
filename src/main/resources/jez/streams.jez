@@ -23,7 +23,7 @@ record Stream[out T](_start: () => () => _Next[T]) {
     Stream(() => {
       vl next = start()
       () => next() match {
-        case _Item(x)   => _Item(f(x))
+        case _Item(x) => _Item(f(x))
         case _Over(e) => _Over(e)
       }
     })
@@ -66,7 +66,7 @@ record Stream[out T](_start: () => () => _Next[T]) {
             case other       => result = Some(other)
           }
           case None => next() match {
-            case _Item(x)   => inner.value = Some(f(x)._start())
+            case _Item(x) => inner.value = Some(f(x)._start())
             case _Over(e) => result = Some(_Over(e))
           }
         }
@@ -147,7 +147,7 @@ record Stream[out T](_start: () => () => _Next[T]) {
       vl nextOther = startOther()
       () => next() match {
         case _Item(x) => nextOther() match {
-          case _Item(y)   => _Item((x, y))
+          case _Item(y) => _Item((x, y))
           case _Over(e) => _Over(e)
         }
         case _Over(e) => _Over(e)
@@ -227,7 +227,7 @@ record Stream[out T](_start: () => () => _Next[T]) {
                 if (group.size == 0) watch = Stopwatch()
                 _push(group, x)
               case Some(_Over(e)) => end = Some(_Over(e))
-              case None             => goesOn = false
+              case None           => goesOn = false
             }
             if (group.size == size || !end.isEmpty) goesOn = false
           }
@@ -374,7 +374,7 @@ record Stream[out T](_start: () => () => _Next[T]) {
     vl next = _start()
     mt result: Result[Unit, Error]+ = None
     while (result.isEmpty) next() match {
-      case _Item(x)   => f(x)
+      case _Item(x)       => f(x)
       case _Over(None)    => result = Some(Ok(()))
       case _Over(Some(e)) => result = Some(Err(e))
     }
@@ -386,7 +386,7 @@ record Stream[out T](_start: () => () => _Next[T]) {
     mt value = start
     mt result: Result[B, Error]+ = None
     while (result.isEmpty) next() match {
-      case _Item(x)   => value = f(value, x)
+      case _Item(x)       => value = f(value, x)
       case _Over(None)    => result = Some(Ok(value))
       case _Over(Some(e)) => result = Some(Err(e))
     }
@@ -398,7 +398,7 @@ record Stream[out T](_start: () => () => _Next[T]) {
     mt all = _room[T](0)
     mt result: Result[Vector[T], Error]+ = None
     while (result.isEmpty) next() match {
-      case _Item(x)   => _push(all, x)
+      case _Item(x)       => _push(all, x)
       case _Over(None)    => result = Some(Ok(Vector(all)))
       case _Over(Some(e)) => result = Some(Err(e))
     }
@@ -407,7 +407,7 @@ record Stream[out T](_start: () => () => _Next[T]) {
 
   // Reads no further than the first element.
   fn first(): Result[T+, Error] = _start()() match {
-    case _Item(x)   => Ok(Some(x))
+    case _Item(x)       => Ok(Some(x))
     case _Over(None)    => Ok(None)
     case _Over(Some(e)) => Err(e)
   }
@@ -541,10 +541,10 @@ private fn _sending[T](work: Outlet[T] => Unit, room: Int): () => _Next[T] = {
   () => ahead._next()
 }
 
-extension[T] (values: Vector[T]) {
+extension [T](values: Vector[T]) {
   fn toStream: Stream[T] = _streamOf(values)
 }
-extension[T] (channel: Channel[T]) {
+extension [T](channel: Channel[T]) {
   // Several streams of one channel share its elements.
   fn toStream: Stream[T] = Stream(() => () => channel.receive() match {
     case Some(x) => _Item(x)

@@ -59,10 +59,10 @@ fn round(): Long = {
     }
     if ((next >>> 8 & 7) == 0) codes[30] = 12
     Reader(codes).sum() match {
-      case Ok(value)                => total += value.toLong
-      case Err(UnknownSymbol(at))   => total += at.toLong * 1000
-      case Err(DividedByZero(at))   => total -= at.toLong
-      case Err(Unfinished)          => total += 7
+      case Ok(value)              => total += value.toLong
+      case Err(UnknownSymbol(at)) => total += at.toLong * 1000
+      case Err(DividedByZero(at)) => total -= at.toLong
+      case Err(Unfinished)        => total += 7
     }
   }
   total

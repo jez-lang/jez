@@ -22,7 +22,7 @@ private fn _migrationsIn(folder: String): Result[Vector[_Migration], Error] = {
     vl name = path.drop(folder.size + 1)
     name.split("_")[0].toLong match {
       case Some(number) if number >= 0L && name.contains("_") => _push(all, _Migration(number, name, path))
-      case _ => problem = "'$path' needs a name with a number, such as '001_users.sql'"
+      case _                                                  => problem = "'$path' needs a name with a number, such as '001_users.sql'"
     }
   }
   vl files = Vector(all).sorted(f => f.number)

@@ -178,8 +178,8 @@ class _Found(text: String) {
   mt minute = 0
   mt second = 0
   mt nanosecond = 0
-  mt weekday = 0 // or 0 if there was none
-  mt half = -1 // 0 for the morning, 1 for the afternoon
+  mt weekday = 0  // or 0 if there was none
+  mt half = -1    // 0 for the morning, 1 for the afternoon
   mt offset = 0
   mt hasOffset = false
   mt isUtc = false
@@ -277,7 +277,7 @@ private fn _readIso(from: _Reader, kind: String, result: _Found): Unit = {
 
 // Patterns
 
-private record _Piece(letter: Char, size: Int, text: String) // a text has the letter ' '
+private record _Piece(letter: Char, size: Int, text: String)  // a text has the letter ' '
 
 // The pieces of a pattern. A quote that isn't closed gives a piece with the letter '''.
 private fn _piecesOf(pattern: String): Vector[_Piece] = {

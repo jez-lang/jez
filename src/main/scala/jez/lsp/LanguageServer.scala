@@ -13,7 +13,7 @@ import scala.util.control.NonFatal
 
 import jez.Project
 import jez.lsp.Json.{obj, of, given}
-import jez.syntax.{Definition, Lines, Names, Source, SourceError, Span, Statement}
+import jez.syntax.{Definition, Formatter, Lines, Names, Source, SourceError, Span, Statement}
 import jez.typed.{Descriptions, Notes, ObjectField, Variable}
 
 /** Answers the questions of an editor about jez code, with the Language Server
@@ -151,6 +151,10 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
         }
       case "textDocument/rename" =>
         at(file, params)((analysis, one) => Renaming(workspace, file, analysis, one, params("newName").text.getOrElse("")).edits.fold(problem => throw Problem(problem), edited(analysis, _)))
+      case "textDocument/formatting" =>
+        val text = workspace.read(file)
+        // A file with a mistake stays as it is.
+        Formatter.format(text).toOption.filter(_ != text).fold(of(Nil))(formatted => of(List(obj("range" -> rangeIn(Source("", text, 0), Span(0, text.length)), "newText" -> formatted))))
       case "textDocument/inlayHint"           => hints(file, params)
       case "textDocument/semanticTokens/full" => colors(file)
       case _                                  => throw Problem(s"the server has no '$method'", -32601)
@@ -166,6 +170,7 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
     "signatureHelpProvider" -> obj("triggerCharacters" -> of(List("(", ","))),
     "renameProvider" -> obj("prepareProvider" -> true),
     "inlayHintProvider" -> true,
+    "documentFormattingProvider" -> true,
     "semanticTokensProvider" -> obj("legend" -> obj("tokenTypes" -> of(tokenTypes.map(Json.Text(_))), "tokenModifiers" -> of(tokenModifiers.map(Json.Text(_)))), "full" -> true)
   )
 

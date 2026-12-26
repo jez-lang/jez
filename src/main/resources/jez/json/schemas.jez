@@ -70,13 +70,13 @@ record JsonSchema(_nodes: Vector[_Rules], _anchors: Vector[Map[String, Int]], _r
 // Checking
 
 fn _typeBit(json: Json): Int = json match {
-  case Null | Missing(_) => 1
-  case Bool(_) => 2
-  case Whole(_) => 4 | 8
+  case Null | Missing(_)      => 1
+  case Bool(_)                => 2
+  case Whole(_)               => 4 | 8
   case Decimal(_) | Number(_) => if (_isWholeNumber(json)) 4 | 8 else 4
-  case Text(_) => 16
-  case List(_) => 32
-  case Object(_) => 64
+  case Text(_)                => 16
+  case List(_)                => 32
+  case Object(_)              => 64
 }
 
 // Goes through a value. 'marks' has a place for each element or key of the value, and
@@ -145,9 +145,9 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
   }
 
   fn follows(rule: _Rule, json: Json, marks: Array[Bool]): Bool = rule match {
-    case Never => fail("nothing is allowed here")
+    case Never                 => fail("nothing is allowed here")
     case Types(mask, expected) => if ((_typeBit(json) & mask) != 0) true else fail("expected $expected, found ${_kindOf(json)}")
-    case Among(values) => if (values.exists(value => _isSame(value, json))) true else fail("expected ${_listed(values)}, found ${_short(json)}")
+    case Among(values)         => if (values.exists(value => _isSame(value, json))) true else fail("expected ${_listed(values)}, found ${_short(json)}")
     case Only(value) => if (_isSame(value, json)) true else {
       hasOther = true
       fail("expected ${_short(value)}, found ${_short(json)}")
@@ -162,10 +162,10 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
       }
     case Size(kind, least, most) => {
       vl size = json match {
-        case Text(text) if kind == 0 => text.size
-        case List(items) if kind == 1 => items.size
+        case Text(text) if kind == 0     => text.size
+        case List(items) if kind == 1    => items.size
         case Object(fields) if kind == 2 => fields.size
-        case _ => -1
+        case _                           => -1
       }
       if (size < 0 || size >= least && size <= most) true
       else {
@@ -176,7 +176,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
     }
     case Fits(pattern, text) => json match {
       case Text(value) => if (pattern._isIn(value)) true else fail("${_short(json)} doesn't fit the pattern '$text'")
-      case _ => true
+      case _           => true
     }
     case Unique => json match {
       case List(items) => {
@@ -298,7 +298,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
     }
     case IfKey(name, node) => json match {
       case Object(fields) if _placeOf(fields._toArray, name) >= 0 => run(node, json, marks)
-      case _ => true
+      case _                                                      => true
     }
     case Same(node) => run(node, json, marks)
     case Dynamic(name, node) => {
@@ -340,7 +340,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
     }
     case Format(name, check) => json match {
       case Text(text) => if (_hasFormat(text, check)) true else fail("${_short(json)} is not ${_formatName(name)}")
-      case _ => true
+      case _          => true
     }
   }
 
@@ -357,7 +357,7 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
       _push(trail, step)
       fail(step match {
         case Key(_) => "this key isn't expected here"
-        case _ => "this element isn't expected here"
+        case _      => "this element isn't expected here"
       })
       leave()
       false
@@ -399,9 +399,9 @@ class _SchemaCheck(nodes: Array[_Rules], anchors: Array[Map[String, Int]], colle
 }
 
 fn _marksFor(json: Json): Array[Bool] = Array.fill(json match {
-  case List(items) => items.size
+  case List(items)    => items.size
   case Object(fields) => fields.size
-  case _ => 0
+  case _              => 0
 }, false)
 
 fn _marksLike(marks: Array[Bool]): Array[Bool] = Array.fill(marks.size, false)
@@ -508,12 +508,12 @@ class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
             for ((name, isNeeded) : fields) {
               vl short = if (name.startsWith("https://json-schema.org/draft/2020-12/vocab/")) name.drop(44) else ""
               short match {
-                case "applicator" => result = result | 1
-                case "unevaluated" => result = result | 2
-                case "validation" => result = result | 4
-                case "format-assertion" => result = result | 8
+                case "applicator"                                           => result = result | 1
+                case "unevaluated"                                          => result = result | 2
+                case "validation"                                           => result = result | 4
+                case "format-assertion"                                     => result = result | 8
                 case "core" | "meta-data" | "format-annotation" | "content" => ()
-                case _ => if (isNeeded == Json.Bool(true)) fail(scope, "", "the keywords of '$name' aren't supported")
+                case _                                                      => if (isNeeded == Json.Bool(true)) fail(scope, "", "the keywords of '$name' aren't supported")
               }
             }
             result | (if (hasFormats) 8 else 0)
@@ -533,7 +533,7 @@ class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
     vl index = scopes.size
     vl own = _takeText(_keyOf(json, "\$id")) match {
       case Some(id) => _addressIn(uri, _withoutFragment(id))
-      case None => uri
+      case None     => uri
     }
     // The first one is only there for messages about '$schema'.
     _push(scopes, _SchemaScope(own, json, 0, shown))
@@ -561,7 +561,7 @@ class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
         key match {
           case "\$anchor" => _takeText(value) match {
             case Some(name) => own.named = own.named.updated(name, pointer)
-            case None => ()
+            case None       => ()
           }
           case "\$dynamicAnchor" => _takeText(value) match {
             case Some(name) => {
@@ -572,11 +572,11 @@ class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
           }
           case "\$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" | "dependencies" => value match {
             case Object(inside) => for ((name, one) : inside) addNames(scope, "$inner/${_pointerPart(name)}", one)
-            case _ => ()
+            case _              => ()
           }
           case "allOf" | "anyOf" | "oneOf" | "prefixItems" => value match {
             case List(items) => for (i : 0 until items.size) addNames(scope, "$inner/$i", items[i])
-            case _ => ()
+            case _           => ()
           }
           case "items" | "contains" | "additionalProperties" | "propertyNames" | "unevaluatedItems" | "unevaluatedProperties" | "if" | "then" | "else" | "not" | "contentSchema" =>
             addNames(scope, inner, value)
@@ -683,7 +683,7 @@ class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
       if ((vocabulary & 8) != 0) _keyOf(json, "format") match {
         case Text(name) => _formatOf(name) match {
           case Some(check) => rules.add(_Rule.Format(name, check))
-          case None => ()
+          case None        => ()
         }
         case _ => ()
       }
@@ -726,7 +726,7 @@ class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
     vl uri = if (address.isEmpty) _get(scopes, scope).uri else _addressIn(_get(scopes, scope).uri, address)
     vl found = if (address.isEmpty) Some(scope) else places.get(uri) match {
       case Some(one) => Some(one)
-      case None => load(uri)
+      case None      => load(uri)
     }
     found match {
       case None => {
@@ -748,7 +748,7 @@ class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
   fn load(uri: String): Int+ = {
     vl json = schemas.get(uri) match {
       case Some(own) => Some(own)
-      case None => _metaSchema(uri)
+      case None      => _metaSchema(uri)
     }
     json.map(one => addScope(uri, one, None, uri))
   }
@@ -786,34 +786,34 @@ class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
         case "type" => rules.add(typesAt(scope, own, value))
         case "enum" => value match {
           case List(values) => rules.add(_Rule.Among(values))
-          case _ => fail(scope, own, "expected a list of values, found ${_kindOf(value)}")
+          case _            => fail(scope, own, "expected a list of values, found ${_kindOf(value)}")
         }
         case "const" => rules.add(_Rule.Only(value))
         case "multipleOf" => {
           if (_compareNumbers(numberAt(scope, own, value), Json.Whole(0L)) <= 0) fail(scope, own, "expected a number above 0")
           rules.add(_Rule.MultipleOf(value))
         }
-        case "maximum" => rules.add(_Rule.Limit(-1, numberAt(scope, own, value), false))
+        case "maximum"          => rules.add(_Rule.Limit(-1, numberAt(scope, own, value), false))
         case "exclusiveMaximum" => rules.add(_Rule.Limit(-1, numberAt(scope, own, value), true))
-        case "minimum" => rules.add(_Rule.Limit(1, numberAt(scope, own, value), false))
+        case "minimum"          => rules.add(_Rule.Limit(1, numberAt(scope, own, value), false))
         case "exclusiveMinimum" => rules.add(_Rule.Limit(1, numberAt(scope, own, value), true))
-        case "maxLength" => _set(hasMost, 0, sizeAt(scope, own, value))
-        case "minLength" => _set(hasLeast, 0, sizeAt(scope, own, value))
-        case "maxItems" => _set(hasMost, 1, sizeAt(scope, own, value))
-        case "minItems" => _set(hasLeast, 1, sizeAt(scope, own, value))
-        case "maxProperties" => _set(hasMost, 2, sizeAt(scope, own, value))
-        case "minProperties" => _set(hasLeast, 2, sizeAt(scope, own, value))
+        case "maxLength"        => _set(hasMost, 0, sizeAt(scope, own, value))
+        case "minLength"        => _set(hasLeast, 0, sizeAt(scope, own, value))
+        case "maxItems"         => _set(hasMost, 1, sizeAt(scope, own, value))
+        case "minItems"         => _set(hasLeast, 1, sizeAt(scope, own, value))
+        case "maxProperties"    => _set(hasMost, 2, sizeAt(scope, own, value))
+        case "minProperties"    => _set(hasLeast, 2, sizeAt(scope, own, value))
         case "pattern" => {
           vl text = textAt(scope, own, value)
           rules.add(_Rule.Fits(patternAt(scope, own, text), text))
         }
         case "uniqueItems" => value match {
           case Bool(isUnique) => if (isUnique) rules.add(_Rule.Unique)
-          case _ => fail(scope, own, "expected true or false, found ${_kindOf(value)}")
+          case _              => fail(scope, own, "expected true or false, found ${_kindOf(value)}")
         }
-        case "required" => rules.add(_Rule.Required(namesAt(scope, own, value)))
+        case "required"          => rules.add(_Rule.Required(namesAt(scope, own, value)))
         case "dependentRequired" => for ((name, others) : fieldsAt(scope, own, value)) rules.add(_Rule.Needs(name, namesAt(scope, "$own/${_pointerPart(name)}", others)))
-        case _ => ()
+        case _                   => ()
       }
     }
     for (kind : 0 until 3) if (_get(hasLeast, kind) > 0 || _get(hasMost, kind) < 2147483647) rules.add(_Rule.Size(kind, _get(hasLeast, kind), _get(hasMost, kind)))
@@ -822,20 +822,20 @@ class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
   fn typesAt(scope: Int, pointer: String, json: Json): _Rule = {
     vl names = json match {
       case Text(name) => Vector(_only(name))
-      case _ => namesAt(scope, pointer, json)
+      case _          => namesAt(scope, pointer, json)
     }
     mt mask = 0
     mt shown = _room[String](names.size)
     for (name : names) {
       vl (bit, text) = name match {
-        case "null" => (1, "null")
+        case "null"    => (1, "null")
         case "boolean" => (2, "true or false")
-        case "number" => (4, "a number")
+        case "number"  => (4, "a number")
         case "integer" => (8, "a whole number")
-        case "string" => (16, "a text")
-        case "array" => (32, "a list")
-        case "object" => (64, "an object")
-        case _ => (0, "")
+        case "string"  => (16, "a text")
+        case "array"   => (32, "a list")
+        case "object"  => (64, "an object")
+        case _         => (0, "")
       }
       if (bit == 0) fail(scope, pointer, "there is no type '$name', only null, boolean, number, integer, string, array and object")
       mask = mask | bit
@@ -900,7 +900,7 @@ class _SchemaBuilder(schemas: Map[String, Json], hasFormats: Bool) {
       vl own = "$pointer/dependencies/${_pointerPart(name)}"
       value match {
         case List(_) => rules.add(_Rule.Needs(name, namesAt(scope, own, value)))
-        case _ => rules.add(_Rule.IfKey(name, nodeAt(scope, own, value)))
+        case _       => rules.add(_Rule.IfKey(name, nodeAt(scope, own, value)))
       }
     }
   }
@@ -931,13 +931,13 @@ fn _metaSchema(uri: String): Json+ =
 
 fn _withoutFragment(uri: String): String = uri.indexOf("#") match {
   case Some(place) => uri.take(place)
-  case None => uri
+  case None        => uri
 }
 
 // What comes after '#', with the characters that '%' stands for.
 fn _fragmentOf(uri: String): String = uri.indexOf("#") match {
   case Some(place) => _decoded(uri.drop(place + 1))
-  case None => ""
+  case None        => ""
 }
 
 fn _decoded(text: String): String = if (!text.contains("%")) text else {

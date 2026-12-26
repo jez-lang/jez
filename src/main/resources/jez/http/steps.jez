@@ -51,7 +51,7 @@ fn basicAuth(isRight: (String, String) => Bool, realm: String = "jez"): (Request
   vl pair = _credentials(request, "basic").flatMap(text => Bytes.fromBase64(text).toOption).flatMap(b => b.toText.toOption).getOrElse("")
   pair.indexOf(":") match {
     case Some(index) if isRight(pair.take(index), pair.drop(index + 1)) => next(request.withNote("user", pair.take(index)))
-    case _ => HttpError(401, "this needs a name and a password").toResponse.withHeader("WWW-Authenticate", "Basic realm=\"${realm.split("\"").join("'")}\", charset=\"UTF-8\"")
+    case _                                                              => HttpError(401, "this needs a name and a password").toResponse.withHeader("WWW-Authenticate", "Basic realm=\"${realm.split("\"").join("'")}\", charset=\"UTF-8\"")
   }
 }
 

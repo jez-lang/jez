@@ -102,22 +102,22 @@ record _Piece(bytes: Array[Byte], start: Int, end: Int)
 
 class _TwoState(vl isServer: Bool, vl bodySize: Long) {
   mt streams = MtMap(_newTable[Int, _TwoStream](0))
-  mt control = _room[Bytes](0)            // frames that go out before all others
-  mt ready = MtVector(_room[Int](0))      // streams that have something to send
+  mt control = _room[Bytes](0)        // frames that go out before all others
+  mt ready = MtVector(_room[Int](0))  // streams that have something to send
   mt window = 65535L
   mt firstWindow = 65535L
   mt most = 100
   mt room = _allRoom
-  mt held = 0L                            // bytes of bodies in all streams
-  mt last = 0                             // the newest stream of the other side
+  mt held = 0L                        // bytes of bodies in all streams
+  mt last = 0                         // the newest stream of the other side
   mt next = 1
-  mt ended = MtVector(_room[Int](0))      // streams whose work is done
+  mt ended = MtVector(_room[Int](0))  // streams whose work is done
   mt idle = Stopwatch()
   mt isBusy = false
-  mt isEnding = false                     // No new streams.
-  mt isOver = false                       // Nothing at all after what is in 'control'.
+  mt isEnding = false                 // No new streams.
+  mt isOver = false                   // Nothing at all after what is in 'control'.
   mt problem = HttpError(0, "the server has closed the connection")
-  mt signal: Array[Long]+ = None          // of the one that writes
+  mt signal: Array[Long]+ = None      // of the one that writes
 
   fn wake(): Unit = signal match {
     case Some(waiting) =>

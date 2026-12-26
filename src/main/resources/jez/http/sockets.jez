@@ -63,16 +63,16 @@ record _Frame(bytes: Bytes, isLast: Bool)
 
 class _SocketState {
   mt frames = MtVector(_room[_Frame](0))
-  mt size = 0L                              // of all of them
-  mt pong: Bytes+ = None                    // for the last ping
+  mt size = 0L            // of all of them
+  mt pong: Bytes+ = None  // for the last ping
   mt messages = MtVector(_room[Message](0))
-  mt unread = 0L                            // the size of all of them, and a bit for each
-  mt isClosing = false                      // This side has said goodbye.
-  mt isOver = false                         // Nothing more arrives.
-  mt isDone = false                         // Nothing more goes out.
+  mt unread = 0L          // the size of all of them, and a bit for each
+  mt isClosing = false    // This side has said goodbye.
+  mt isOver = false       // Nothing more arrives.
+  mt isDone = false       // Nothing more goes out.
   mt error: HttpError+ = None
   mt closing: Closing+ = None
-  mt isDrained = false                      // Someone has read all messages before the goodbye.
+  mt isDrained = false    // Someone has read all messages before the goodbye.
   mt waiting = MtVector(_room[Array[Long]](0))
 
   // Something has changed. All who wait look again.

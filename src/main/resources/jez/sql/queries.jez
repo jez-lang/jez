@@ -22,7 +22,7 @@ record _Parts(
   order: Sql,
   isDistinct: Bool,
   skip: Long,
-  most: Long        // -1 without a limit
+  most: Long  // -1 without a limit
 )
 
 // Rows that a database can find. Nothing happens before a method such as 'all' runs it.

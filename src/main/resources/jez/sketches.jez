@@ -166,7 +166,7 @@ private fn _ownedBits(bits: _Bits, expected: Int, errors: Double): _Bits =
   else {
     if (expected < 1) _stop("a BloomFilter needs at least 1 expected value, not $expected")
     if (!(errors > 0.0 && errors < 1.0)) _stop("the errors of a BloomFilter are above 0 and below 1, not $errors")
-    vl each = -log(errors) / 0.4804530139182014 // the bits for each value
+    vl each = -log(errors) / 0.4804530139182014  // the bits for each value
     vl times = (each * 0.6931471805599453 + 0.5).toInt
     _Bits(Array.fill((each * expected.toDouble / 64.0).toInt + 1, 0L), if (times < 1) 1 else times)
   }
