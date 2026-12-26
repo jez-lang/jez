@@ -5600,9 +5600,9 @@ fn using[R, T](resource: R, close: R => Unit, work: R => T): T = {
   vl result = _Outcome(_room[T](1))
   _using_begin()
   vl isDone = _reachesEnd(() => work(resource), result)
-  _using_closes()
+  vl counts = _using_closes()
   vl isClosed = _reachesEnd(() => close(resource), _Outcome(_room[Unit](0)))
-  _using_end(isDone && isClosed)
+  _using_end(isDone && isClosed, counts)
   _get(result._results, 0)
 }
 
@@ -5615,8 +5615,8 @@ fn _reachesEnd[T](work: () => T, result: _Outcome[T]): Bool = {
 
 fn _border(): Unit = _native
 fn _using_begin(): Unit = _native
-fn _using_closes(): Unit = _native
-fn _using_end(isFinished: Bool): Unit = _native("leaves")
+fn _using_closes(): Bool = _native
+fn _using_end(isFinished: Bool, counts: Bool): Unit = _native("leaves")
 
 fn _future_start(task: _Task, state: Array[Long]): Unit = _native("starts")
 fn _future_wait(state: Array[Long], seconds: Long, nanoseconds: Int): Int = _native("waits")

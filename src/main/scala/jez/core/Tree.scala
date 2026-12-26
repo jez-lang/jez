@@ -106,6 +106,9 @@ enum Effect(val word: String):
   /** It doesn't wait, but work that has been cancelled before goes on ending here. */
   case Leaves extends Effect("leaves")
 
+  /** It needs threads and cancelling, although it starts nothing. */
+  case Limits extends Effect("limits")
+
   /** It takes over a `_Task` and its state, and runs them on some thread. */
   case Starts extends Effect("starts")
 

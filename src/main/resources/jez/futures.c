@@ -58,10 +58,12 @@ void __tsan_switch_to_fiber(void *fiber, unsigned flags);
 
 typedef struct Fiber Fiber;
 typedef struct Worker Worker;
+typedef struct Limit Limit;
 
 typedef struct {
   void *task;
   Array *state;
+  int64_t deadline;
 } Task;
 
 // Lies at the upper end of its own stack.
@@ -81,6 +83,8 @@ struct Fiber {
   int usings;             // how many calls of `using` haven't ended
   int cleanups;           // how many of them clean up now
   int64_t cleans_until;   // if it is cancelled, or 0 if nobody has asked yet
+  Limit *limits;          // the innermost one
+  int64_t deadline;       // of those around the start of its `Future`, or 0. It is only for `Deadline.left`.
   int64_t wakes_at;
   int64_t place;  // among the sleeping ones, or -1
 #ifdef JEZ_FINDS_RACES
@@ -265,7 +269,7 @@ static Fiber *new_fiber(Worker *worker, Task work) {
   void **saved = (void **)((char *)fiber - SAVED_BYTES);
   memset(saved, 0, SAVED_BYTES);
   saved[SAVED_RETURN] = (void *)run_fiber;
-  *fiber = (Fiber){.position = saved, .worker = worker, .stack = stack, .older = worker->newest, .task = work.task, .state = work.state, .place = -1};
+  *fiber = (Fiber){.position = saved, .worker = worker, .stack = stack, .older = worker->newest, .task = work.task, .state = work.state, .deadline = work.deadline, .place = -1};
   if (worker->newest != NULL) worker->newest->newer = fiber;
   worker->newest = fiber;
 #ifdef JEZ_FINDS_RACES
@@ -489,24 +493,45 @@ static void count_wait(Fiber *fiber) {
 // How long cleanup in cancelled work can wait, in all its calls of `using` together.
 #define CLEANUP_TIME ((int64_t)5000000000)
 
+// A time limit around work, which ends the work like cancelling, but only up to there.
+struct Limit {
+  Limit *outer;
+  int64_t ends_at;
+  int64_t cleans_until;  // if the time is up, or 0 if nobody has asked yet
+  int cleanups;          // of the fiber when this began. Only later ones have more time.
+};
+
 static bool is_called_off(Fiber *fiber) {
-  return fiber != &pool.main && fiber->held == 0 && (fiber->is_marked || pool.cancels_all || (fiber->usings > 0 && pool.cancels_usings));
+  return fiber != &pool.main && (fiber->is_marked || pool.cancels_all || (fiber->usings > 0 && pool.cancels_usings));
 }
 
-// When cleanup has to end, or 0 if it has no limit. Only for the fiber itself, like the next one.
-static int64_t end_of_cleanup(Fiber *fiber) {
-  if (fiber->cleanups == 0 || !is_called_off(fiber)) return 0;
-  if (fiber->cleans_until == 0) {
-    fiber->cleans_until = clock_steady() + CLEANUP_TIME;
-    if (pool.cancels_usings && pool.cleans_until < fiber->cleans_until) fiber->cleans_until = pool.cleans_until;
+// The time from which on the fiber is cancelled, as far as that is known now, or 0. Only for the fiber itself, like the next one.
+static int64_t end_of(Fiber *fiber) {
+  bool is_off = is_called_off(fiber);
+  if (fiber->held > 0 || (!is_off && fiber->limits == NULL)) return 0;
+  if (is_off && fiber->cleanups == 0) return 1;
+  int64_t now = clock_steady(), end = 0;
+  if (is_off) {
+    if (fiber->cleans_until == 0) {
+      fiber->cleans_until = now + CLEANUP_TIME;
+      if (pool.cancels_usings && pool.cleans_until < fiber->cleans_until) fiber->cleans_until = pool.cleans_until;
+    }
+    end = fiber->cleans_until;
   }
-  return fiber->cleans_until;
+  for (Limit *limit = fiber->limits; limit != NULL; limit = limit->outer) {
+    int64_t at = limit->ends_at;
+    if (now >= at && fiber->cleanups > limit->cleanups) {
+      if (limit->cleans_until == 0) limit->cleans_until = now + CLEANUP_TIME;
+      at = limit->cleans_until;
+    }
+    if (end == 0 || at < end) end = at;
+  }
+  return end;
 }
 
 static bool is_cancelled(Fiber *fiber) {
-  if (!is_called_off(fiber)) return false;
-  int64_t end = end_of_cleanup(fiber);
-  return end == 0 || clock_steady() >= end;
+  int64_t end = end_of(fiber);
+  return end == 1 || (end != 0 && clock_steady() >= end);
 }
 
 // Waits until something calls `wake` for this fiber. `main` stops at a time, if it is not 0.
@@ -594,7 +619,7 @@ static void remove_sleeping(Worker *worker, Fiber *fiber) {
 
 // `needs_others` is false if time or something outside of the program can wake it.
 static void begin_wait(Fiber *fiber, bool needs_others) {
-  fiber->needs_others = needs_others && end_of_cleanup(fiber) == 0;
+  fiber->needs_others = needs_others && end_of(fiber) == 0;
   fiber->waits = true;
 }
 
@@ -602,7 +627,7 @@ static void wait_for_call(Worker *worker, int64_t time) {
   Fiber *fiber = worker->current;
   // If something has woken it already, it has to leave, so that `wake` doesn't count for the next time.
   // The same goes if something has cancelled it since `begin_wait` and cleanup now has a limit.
-  int64_t end = end_of_cleanup(fiber);
+  int64_t end = end_of(fiber);
   if ((is_cancelled(fiber) || (end != 0 && fiber->needs_others)) && atomic_exchange(&fiber->waits, false)) return;
   if (end != 0 && (time == 0 || end < time)) time = end;
   if (time != 0 && fiber != &pool.main) {
@@ -629,7 +654,7 @@ static int64_t time_after(int64_t seconds, int32_t nanoseconds) {
 // Returns whether a fiber has slept. Otherwise, the whole thread has to.
 static bool sleep_in_fiber(int64_t seconds, int32_t nanoseconds) {
   Worker *worker = own->worker;
-  if (worker == NULL || worker->current == &pool.main) return false;
+  if (worker == NULL || (worker->current == &pool.main && worker->current->limits == NULL)) return false;
   int64_t end = time_after(seconds, nanoseconds);
   while (!is_cancelled(worker->current) && clock_steady() < end) {
     begin_wait(worker->current, false);
@@ -776,7 +801,7 @@ static void end_work(Fiber *fiber) {
 // Workers
 
 static Task pop_task(Worker *worker, bool newest) {
-  Task task = {NULL, NULL};
+  Task task = {NULL, NULL, 0};
   pthread_mutex_lock(&worker->lock);
   if (worker->count > 0) {
     int64_t at = newest ? worker->first + worker->count - 1 : worker->first++;
@@ -796,7 +821,7 @@ static Task steal(Worker *worker) {
     Task task = pop_task(other, false);
     if (task.task != NULL) return task;
   }
-  return (Task){NULL, NULL};
+  return (Task){NULL, NULL, 0};
 }
 
 static void set_idle(Worker *worker, bool is_idle) {
@@ -1022,6 +1047,14 @@ __attribute__((weak)) int32_t jez_run(int32_t (*body)(void)) {
 
 // What the compiler's code and 'library.jez' call.
 
+// When the first of all limits around the fiber ends, or 0.
+static int64_t deadline_of(Fiber *fiber) {
+  int64_t result = fiber->deadline;
+  for (Limit *limit = fiber->limits; limit != NULL; limit = limit->outer)
+    if (result == 0 || limit->ends_at < result) result = limit->ends_at;
+  return result;
+}
+
 // Takes over both.
 void jez_future_start(void *task, Array *state) {
   if (pool.workers == NULL) start_workers();
@@ -1038,7 +1071,7 @@ void jez_future_start(void *task, Array *state) {
     worker->capacity = capacity;
     worker->first = 0;
   }
-  worker->tasks[(worker->first + worker->count) & (worker->capacity - 1)] = (Task){task, state};
+  worker->tasks[(worker->first + worker->count) & (worker->capacity - 1)] = (Task){task, state, deadline_of(worker->current)};
   worker->count++;
   pthread_mutex_unlock(&worker->lock);
   call_idle();
@@ -1135,7 +1168,7 @@ bool jez_is_cancelled(void) {
   }
   if (!is_cancelled(worker->current)) return false;
   // It stays cancelled when it has left the `using`.
-  worker->current->is_marked = true;
+  if (is_called_off(worker->current)) worker->current->is_marked = true;
   return true;
 }
 
@@ -1152,19 +1185,52 @@ void jez_using_begin(void) {
   pool.usings++;
 }
 
-void jez_using_closes(void) {
-  Fiber *fiber = cancelled_fiber();
-  if (fiber != NULL) fiber->cleanups++;
+// Returns whether it counts. Without other threads, there is nothing that could end the cleanup, but it can start some.
+bool jez_using_closes(void) {
+  if (own->worker == NULL) return false;
+  own->worker->current->cleanups++;
+  return true;
 }
 
 // The compiler's code asks for the mark after this. A result that is there counts, even if something cancels it now.
-void jez_using_end(bool is_finished) {
-  Fiber *fiber = cancelled_fiber();
-  if (fiber == NULL) return;
-  fiber->cleanups--;
-  fiber->usings--;
+void jez_using_end(bool is_finished, bool counts) {
+  if (own->worker == NULL) return;
+  Fiber *fiber = own->worker->current;
+  if (counts) fiber->cleanups--;
   if (is_finished && fiber->held == 0) fiber->goes_on = true;
+  if (fiber == &pool.main) return;
+  fiber->usings--;
   if (atomic_fetch_sub(&pool.usings, 1) == 1 && pool.cancels_usings) wake_main();
+}
+
+// Needs the threads, because they make all waits end in time.
+void jez_limit_begin(int64_t seconds, int32_t nanoseconds) {
+  if (pool.workers == NULL) start_workers();
+  Fiber *fiber = own->worker->current;
+  Limit *limit = malloc(sizeof(Limit));
+  if (limit == NULL) out_of_memory();
+  *limit = (Limit){fiber->limits, time_after(seconds, nanoseconds), 0, fiber->cleanups};
+  fiber->limits = limit;
+}
+
+// Returns whether the work has ended because of this limit. Otherwise, a result that is there counts, and
+// without one, an outer limit or something else has ended it. The compiler's code asks for that next.
+bool jez_limit_end(bool is_finished) {
+  Fiber *fiber = own->worker->current;
+  Limit *limit = fiber->limits;
+  fiber->limits = limit->outer;
+  free(limit);
+  if (is_finished && fiber->held == 0) fiber->goes_on = true;
+  return !is_finished && !is_cancelled(fiber);
+}
+
+// In nanoseconds, or -1 without a limit.
+int64_t jez_limit_left(void) {
+  if (own->worker == NULL) return -1;
+  int64_t end = deadline_of(own->worker->current);
+  if (end == 0) return -1;
+  int64_t left = end - clock_steady();
+  return left < 0 ? 0 : left;
 }
 
 // Between these two, the fiber goes on as if nothing had cancelled it.
@@ -1183,8 +1249,9 @@ void jez_release_cancel(void) {
 static void block(void (*work)(void *), void *data) { work(data); }
 
 void jez_using_begin(void) {}
-void jez_using_closes(void) {}
-void jez_using_end(bool is_finished) { (void)is_finished; }
+bool jez_using_closes(void) { return false; }
+void jez_using_end(bool is_finished, bool counts) { (void)is_finished, (void)counts; }
+int64_t jez_limit_left(void) { return -1; }
 
 #endif
 
@@ -1319,7 +1386,7 @@ bool jez_channel_wait(Array *array, bool sends) {
     // Something may have woken this one for a value that it doesn't take any more.
     if (is_cancelled(fiber)) {
       if (can_use(channel, sends)) wake_first(list);
-    } else if (fiber != &pool.main && fiber->held == 0) {
+    } else if ((fiber != &pool.main || fiber->limits != NULL) && fiber->held == 0) {
       // Being cancelled right now must not lose a call either. So the compiler's
       // code, which asks for that next, only hears of it the next time.
       fiber->goes_on = true;

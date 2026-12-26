@@ -367,6 +367,29 @@ class Stopwatch {
 // Waits at least this long. Other programs can make it longer.
 fn sleep(duration: Duration): Unit = if (duration > Duration.zero) _clock_sleep(duration._seconds, duration._nanos)
 
+// The work took longer than the 'limit' of 'within'.
+record TimeoutError(limit: Duration) extends Error {
+  fn message: String = "took longer than $limit"
+}
+
+// Gives 'work' this much time. After that, it is cancelled where it waits, with everything that only
+// it uses, and the result is a 'TimeoutError'. The shorter one of several limits counts.
+fn within[T](limit: Duration, work: => Result[T, Error]): Result[T, Error] = {
+  vl result = _Outcome(_room[Result[T, Error]](1))
+  _limit_begin(limit._seconds, limit._nanos)
+  vl isDone = _reachesEnd(() => work, result)
+  if (_limit_end(isDone)) Err(TimeoutError(limit)) else _get(result._results, 0)
+}
+
+// The end of the time that 'within' gives.
+object Deadline {
+  // How much time is left, also for a 'Future' that has started inside of 'within'. It is 'None' without a limit.
+  fn left: Duration+ = {
+    vl nanoseconds = _limit_left()
+    if (nanoseconds < 0L) None else Some(nanoseconds.nanoseconds)
+  }
+}
+
 // 'future.await(5.seconds)'
 extension [T](future: Future[T]) {
   fn _awaitIn(limit: Duration): T+ =
@@ -375,6 +398,9 @@ extension [T](future: Future[T]) {
 
 fn _clock_now(): Long = _native
 fn _clock_steady(): Long = _native
+private fn _limit_begin(seconds: Long, nanoseconds: Int): Unit = _native("limits")
+private fn _limit_end(isFinished: Bool): Bool = _native("leaves")
+private fn _limit_left(): Long = _native
 private fn _clock_sleep(seconds: Long, nanoseconds: Int): Int = _native("waits")
 private fn _llvm_floor[T](x: T): T = _native("local", "ends")
 private fn _llvm_round[T](x: T): T = _native("local", "ends")

@@ -133,6 +133,43 @@ fn main(): Unit = {
 test.jez:6:9: this Future was cancelled, so it has no result
 ```
 
+### Limits for a piece of work
+
+`within` gives a block some time. If the time is up, the block ends at its next wait, and the result is a `TimeoutError`. The block gives a `Result` too:
+
+```jez
+import jez.time.*
+
+fn load(name: String, time: Duration): Result[String, Error] = {
+  sleep(time)
+  Ok("page of $name")
+}
+
+fn both(limit: Duration): Result[String, Error] = within(limit) {
+  vl ann = load("Ann", 20.milliseconds)?
+  vl bob = load("Bob", 30.milliseconds)?
+  Ok("$ann, $bob")
+}
+
+fn main(): Unit = {
+  print(both(10.seconds))
+  print(both(30.milliseconds).mapErr(_.message))
+}
+```
+
+```text title="Output"
+Ok(page of Ann, page of Bob)
+Err(took longer than PT0.03S)
+```
+
+- It covers everything that waits inside, also in functions that know nothing of it: `sleep`, `await`, channels, the network, [processes](/jez/library/processes/) and databases. Their own limits still count if they are shorter.
+- Of several `within` inside each other, the one whose time is up first ends its block.
+- `Future`s that only the block uses are cancelled with it. One that is stored elsewhere goes on.
+- `Deadline.left` tells how much time is left, such as to skip work that wouldn't be done in time. It is `None` without a limit.
+- Reading and writing a file always finishes, and a calculation goes on until it waits or calls `Future.check()`.
+
+`await(limit)` is different: it only stops waiting, and the `Future` goes on.
+
 ### Cleaning up
 
 Code after the place where the work was cancelled doesn't run. `using` is for what has to happen anyway. It calls its second argument after the block, also if the work is cancelled there or a `?` leaves the function:
@@ -168,7 +205,7 @@ give back 5
 ```
 
 - The result is that of the block. Several `using` inside each other end from the inside to the outside.
-- Cleaning up can wait too, such as for an answer from the network. In cancelled work, it has 5 seconds for all of its `using` together, and then ends at its next wait. The end of `main` waits for it.
+- Cleaning up can wait too, such as for an answer from the network. In cancelled work, or when the time of [`within`](#limits-for-a-piece-of-work) is up, it has 5 seconds for all of its `using` together, and then ends at its next wait. The end of `main` waits for it.
 - If the work is cancelled while it still opens something, there is nothing to close yet.
 - A mistake that stops the program, such as an index that doesn't exist, cleans up nothing.
 

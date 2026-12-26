@@ -444,7 +444,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
         def typeOf(tpe: Type) = coreType(tpe.replace(function.typeParams.zip(typeArgs).toMap))
         natives.getOrElseUpdate(name, {
           val startsTask = effects(Effect.Starts)
-          if startsTask then taskRunner = Some(request(library.function("_run_task"), Nil))
+          if startsTask || effects(Effect.Limits) then taskRunner = Some(request(library.function("_run_task"), Nil))
           core.External(name, function.parameters.map(p => typeOf(p.variable.tpe)), typeOf(function.result), takes = if startsTask then Set(0, 1) else Set.empty, effects = effects)
         })
         name
