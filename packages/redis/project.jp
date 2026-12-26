@@ -1,0 +1,4 @@
+name = redis
+version = 0.1.0
+description = "Redis over RESP2"
+license = MPL-2.0

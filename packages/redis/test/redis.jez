@@ -1,0 +1,51 @@
+import jez.net.*
+import jez.time.*
+
+@test
+fn pipelineReplies(): Result[Unit, Error] = {
+  vl listener = Listener.open(0)?
+  vl client = Redis.open(port = listener.address.port)?
+  vl socket = listener.accept()?
+  listener.close()
+  socket.write("*3\r\n\$-1\r\n:42\r\n\$3\r\na\r\n\r\n-ERR wrong type\r\n+PONG\r\n")?
+  vl responses = client.pipeline(Vector(Vector("A".toBytes), Vector("B".toBytes), Vector("PING".toBytes)))?
+  vl expected = "*1\r\n\$1\r\nA\r\n*1\r\n\$1\r\nB\r\n*1\r\n\$4\r\nPING\r\n".toBytes
+  mt sent = Vector[Byte]()
+  while (sent.size < expected.size) sent = sent + socket.readBytes()?.getOrElse(Vector[Byte]())
+  socket.close()
+  client.close()
+  then { sent == expected }
+  then { responses[0] == Reply.Items(Vector(Reply.Missing, Reply.Number(42L), Reply.Bulk("a\r\n".toBytes))) }
+  then { responses[1] == Reply.Failure("ERR wrong type") && responses[2] == Reply.Simple("PONG") }
+  Ok(())
+}
+
+@test
+fn truncatedReply(): Result[Unit, Error] = {
+  vl listener = Listener.open(0)?
+  vl client = Redis.open(port = listener.address.port)?
+  vl socket = listener.accept()?
+  listener.close()
+  socket.write("\$20\r\nshort")?
+  socket.finish()?
+  vl result = client.get("key")
+  socket.close()
+  then { result.isErr }
+  Ok(())
+}
+
+// The reply that comes too late must not become the one of the next command.
+@test
+fn cancelledCommand(): Result[Unit, Error] = {
+  vl listener = Listener.open(0)?
+  vl client = Redis.open(port = listener.address.port)?
+  vl socket = listener.accept()?
+  listener.close()
+  vl first = within(20.milliseconds) { client.get("a") }
+  socket.write("\$4\r\nlate\r\n\$4\r\nnext\r\n")?
+  vl second = client.get("b")
+  socket.close()
+  then { first.isErr }
+  then { second.mapErr(e => e.message) == Err("an earlier command was cancelled before its reply, so the connection is closed") }
+  Ok(())
+}

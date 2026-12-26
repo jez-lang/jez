@@ -6,7 +6,8 @@ import jez.typed.{Library, NativePackage}
 
 /** The native packages in this repository. */
 object NativePackages:
-  val names: List[String] = List("avro", "mysql", "postgres", "sqlite")
+  val names: List[String] = List("avro", "kafka", "mysql", "postgres", "sqlite")
+  val allNames: List[String] = names ++ List("pubsub", "redis")
 
   def folder(name: String): Path = Path.of("packages", name, "src")
 

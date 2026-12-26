@@ -1,0 +1,99 @@
+import jez.time.*
+
+// A configuration, delivery or consumer error returned by the client.
+record KafkaError(message: String) extends Error
+// A message from one partition. A tombstone has a null payload, distinct from an empty byte string.
+record KafkaMessage(partition: Int, offset: Long, data: Bytes, key: Bytes, tombstone: Bool)
+
+private fn _done(error: String): Result[Unit, KafkaError] =
+  if (error.isEmpty) Ok(()) else Err(KafkaError(error))
+
+private fn _open(brokers: String, group: String, topic: String, earliest: Bool, options: Map[String, String]): Result[Long, KafkaError] = {
+  vl result = Array.fill(1, 0L)
+  if (brokers.isEmpty || brokers.contains("\u0000") || group.contains("\u0000") || topic.contains("\u0000")) _done("invalid Kafka configuration")?
+  vl pairs = MtVector[String]()
+  for ((name, value) : options) {
+    if (name.contains("\u0000") || value.contains("\u0000")) _done("invalid Kafka option")?
+    pairs.add(name)
+    pairs.add(value)
+  }
+  _done(_kafka_open(brokers, group, topic, earliest, pairs.toArray, result))?
+  Ok(result[0])
+}
+
+// Opens clients using the installed librdkafka shared library.
+object Kafka {
+  // Creates an idempotent producer. Pass broker addresses separated by commas.
+  fn producer(brokers: String, options: Map[String, String] = Map[String, String]()): Result[Producer, KafkaError] = Ok(Producer(_open(brokers, "", "", false, options)?))
+
+  // Subscribes a group to one topic. The earliest flag applies when there is no valid committed offset.
+  fn consumer(brokers: String, group: String, topic: String, earliest: Bool = false, options: Map[String, String] = Map[String, String]()): Result[Consumer, KafkaError] = {
+    if (group.isEmpty || topic.isEmpty || topic.startsWith("^")) Err(KafkaError("expected a consumer group and a literal topic name"))
+    else Ok(Consumer(_open(brokers, group, topic, earliest, options)?))
+  }
+}
+
+// The calls in C run on a thread of their own. This asks whether they are done, so that other work goes on, and a limit
+// or 'cancel()' can end the waiting. 'kind' is 0 to send, 1 to poll, 2 to commit, and 3 to close.
+private fn _call(id: Long, kind: Int, timeout: Int = 0, topic: String = "", data: Array[Byte] = _room[Byte](0), key: Array[Byte] = _room[Byte](0)): Result[Unit, KafkaError] = {
+  vl watch = Stopwatch()
+  mt number = _kafka_start(id, kind, timeout, topic, data, key)
+  while (number == 0L) {
+    _rest(watch)
+    number = _kafka_start(id, kind, timeout, topic, data, key)
+  }
+  if (number < 0L) Err(KafkaError("the Kafka client is closed"))
+  else {
+    while (_kafka_state(id, number) == 0) _rest(watch)
+    _done(_kafka_problem(id, number))
+  }
+}
+
+// Longer, the longer it takes already.
+private fn _rest(watch: Stopwatch): Unit = {
+  vl part = watch.elapsed / 4
+  sleep(if (part < 20.microseconds) 20.microseconds else if (part > 10.milliseconds) 10.milliseconds else part)
+}
+
+// A synchronous producer. Close it after the last send.
+class Producer(vl _id: Long) {
+  // Waits for the delivery report. An empty key selects an unkeyed send. If the work is cancelled in the meantime, the
+  // message can still arrive.
+  fn send(topic: String, data: Bytes, key: Bytes = Vector[Byte]()): Result[Unit, KafkaError] = {
+    if (topic.isEmpty || topic.contains("\u0000")) Err(KafkaError("invalid topic"))
+    else _call(_id, 0, topic = topic, data = data._toArray, key = key._toArray)
+  }
+
+  // Releases native resources. Call once, also on failure.
+  fn close(): Result[Unit, KafkaError] = _call(_id, 3)
+}
+
+// A group consumer with one outstanding message. Closing leaves uncommitted messages available for redelivery.
+class Consumer(vl _id: Long) {
+  // Waits up to timeoutMs milliseconds. An empty result means the wait expired.
+  fn poll(timeoutMs: Int = 1000): Result[KafkaMessage+, KafkaError] = {
+    if (timeoutMs < 0) _done("negative poll timeout")?
+    _call(_id, 1, timeoutMs)?
+    vl info = Array.fill(5, -1L)
+    _kafka_message(_id, info)
+    if (info[0] < 0L) Ok(None)
+    else {
+      vl data = _fullBytes(info[2].toInt)
+      vl key = _fullBytes(info[3].toInt)
+      if (!_kafka_copy(_id, data, key)) _done("another call has used this Kafka client at the same time")?
+      Ok(Some(KafkaMessage(info[0].toInt, info[1], Vector(data), Vector(key), info[4] != 0L)))
+    }
+  }
+
+  // Commits the offset immediately after the outstanding message.
+  fn commit(): Result[Unit, KafkaError] = _call(_id, 2)
+  // Releases native resources. Call once, also on failure.
+  fn close(): Result[Unit, KafkaError] = _call(_id, 3)
+}
+
+private fn _kafka_open(brokers: String, group: String, topic: String, earliest: Bool, options: Array[String], result: Array[Long]): String = _native
+private fn _kafka_start(id: Long, kind: Int, timeout: Int, topic: String, data: Array[Byte], key: Array[Byte]): Long = _native
+private fn _kafka_state(id: Long, call: Long): Int = _native
+private fn _kafka_problem(id: Long, call: Long): String = _native
+private fn _kafka_message(id: Long, info: Array[Long]): Unit = _native
+private fn _kafka_copy(id: Long, data: Array[Byte], key: Array[Byte]): Bool = _native

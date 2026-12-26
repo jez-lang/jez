@@ -1,0 +1,145 @@
+import jez.net.*
+import jez.time.*
+
+// A Redis server error or a malformed response.
+record RedisError(message: String) extends Error
+
+// A RESP2 response. Missing represents a null bulk string or array.
+enum Reply {
+  case Simple(text: String)
+  case Failure(reason: String)
+  case Number(value: Long)
+  case Bulk(bytes: Bytes)
+  case Items(values: Vector[Reply])
+  case Missing
+}
+
+private fn _bad[T](reason: String): Result[T, Error] = Err(RedisError(reason))
+
+// A connection has one owner. A pipeline drains every response, including server errors.
+class Redis(vl _socket: Connection) {
+  mt _input = Vector[Byte]()
+  mt _at = 0
+  // Why the connection can't be used, or empty.
+  mt _problem = ""
+
+  object {
+    // Connects to a Redis server, optionally over TLS.
+    fn open(host: String = "127.0.0.1", port: Int = 6379, tls: Bool = false, timeout: Duration = 30.seconds): Result[Redis, Error] = {
+      vl connection = (if (tls) Connection.openSecure(host, port, timeout) else Connection.open(host, port, timeout))?
+      Ok(Redis(connection))
+    }
+  }
+
+  // Closes the connection.
+  fn close(): Unit = {
+    _problem = "the connection is closed"
+    _socket.close()
+  }
+
+  fn _next(): Result[Byte, Error] = {
+    if (_at == _input.size) {
+      _input = _socket.readBytes()?.getOrElse(Vector[Byte]())
+      _at = 0
+    }
+    if (_input.isEmpty) _bad[Byte]("connection closed during reply")
+    else {
+      _at += 1
+      Ok(_input[_at - 1])
+    }
+  }
+
+  fn _line(): Result[String, Error] = {
+    vl bytes = MtVector[Byte]()
+    mt b = _next()?
+    while (b != 13 && bytes.size < 65536) {
+      bytes.add(b)
+      b = _next()?
+    }
+    if (b != 13 || _next()? != 10) _bad[String]("invalid RESP line")
+    else bytes.toVector.toText
+  }
+
+  fn _reply(depth: Int): Result[Reply, Error] = {
+    vl kind = _next()?.toInt
+    vl line = _line()?
+    if (kind == 43) Ok(Reply.Simple(line))
+    else if (kind == 45) Ok(Reply.Failure(line))
+    else if (kind == 58) line.toLong match {
+      case Some(value) => Ok(Reply.Number(value))
+      case None        => _bad[Reply]("invalid RESP integer")
+    }
+    else if (kind != 36 && kind != 42) _bad[Reply]("unknown RESP type")
+    else {
+      vl n = line.toInt.getOrElse(-2)
+      if (n == -1) Ok(Reply.Missing)
+      else if (n < 0 || depth >= 64) _bad[Reply]("invalid RESP length or nesting")
+      else if (kind == 36 && n <= 536870912) {
+        vl bytes = MtVector[Byte]()
+        // Drain contiguous runs without constructing a Result per byte.
+        while (bytes.size < n) {
+          if (_at == _input.size) bytes.add(_next()?)
+          vl end = if (n - bytes.size < _input.size - _at) _at + (n - bytes.size) else _input.size
+          for (i : _at until end) bytes.add(_input[i])
+          _at = end
+        }
+        if (_next()? != 13 || _next()? != 10) _bad[Reply]("invalid bulk terminator")
+        else Ok(Reply.Bulk(bytes.toVector))
+      } else if (kind == 42 && n <= 1000000) {
+        vl items = MtVector[Reply]()
+        for (i : 0 until n) items.add(_reply(depth + 1)?)
+        Ok(Reply.Items(items.toVector))
+      } else _bad[Reply]("reply too large")
+    }
+  }
+
+  fn _exchange(data: Bytes, count: Int): Result[Vector[Reply], Error] = {
+    _socket.writeBytes(data)?
+    vl replies = MtVector[Reply]()
+    for (i : 0 until count) replies.add(_reply(0)?)
+    Ok(replies.toVector)
+  }
+
+  // Writes all commands together and returns one reply per command in order, preserving server errors.
+  fn pipeline(commands: Vector[Vector[Bytes]]): Result[Vector[Reply], Error] = {
+    vl output = MtVector[Byte]()
+    for (args : commands) {
+      if (args.isEmpty) _bad[Unit]("empty command")?
+      for (b : "*${args.size}\r\n".toBytes) output.add(b)
+      for (arg : args) {
+        for (b : "\$${arg.size}\r\n".toBytes) output.add(b)
+        for (b : arg) output.add(b)
+        output.add(13)
+        output.add(10)
+      }
+    }
+    if (_problem.nonEmpty) {
+      _socket.close()
+      _bad[Unit](_problem)?
+    }
+    // If the work is cancelled while it waits, this stays. The next command would read the replies of this one.
+    _problem = "an earlier command was cancelled before its reply, so the connection is closed"
+    vl result = _exchange(output.toVector, commands.size)
+    if (result.isErr) close() else _problem = ""
+    result
+  }
+
+  // Sends a command and its arguments as bytes. A server error becomes a failed result.
+  fn command(args: Vector[Bytes]): Result[Reply, Error] = pipeline(Vector(args))?[0] match {
+    case Reply.Failure(reason) => _bad[Reply](reason)
+    case other                 => Ok(other)
+  }
+
+  // Stores binary data under a UTF-8 key.
+  fn set(key: String, value: Bytes): Result[Unit, Error] = command(Vector("SET".toBytes, key.toBytes, value))? match {
+    case Reply.Simple("OK") => Ok(())
+    case _                  => _bad[Unit]("unexpected SET reply")
+  }
+
+  // Looks up bytes by a UTF-8 key. Only an absent key returns None.
+  fn get(key: String): Result[Bytes+, Error] = command(Vector("GET".toBytes, key.toBytes))? match {
+    case Reply.Bulk(bytes) => Ok(Some(bytes))
+    case Reply.Missing     => Ok(None)
+    case _                 => _bad[Bytes+]("unexpected GET reply")
+  }
+}

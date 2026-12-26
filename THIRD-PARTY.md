@@ -11,3 +11,5 @@ These files keep their own licenses, which are in the files or next to them. All
 [SQLite](https://www.sqlite.org) in `packages/sqlite/src/sqlite` is in the public domain. Only programs that use the package `sqlite` have it.
 
 The time zones in `src/main/resources/jez/time/zones.bin` come from the [IANA time zone database](https://www.iana.org/time-zones), which is in the public domain.
+
+The Kafka package includes the [librdkafka 2.6.1 public header](packages/kafka/src/rdkafka/rdkafka.h) under the two-clause BSD license in that file. Programs using Kafka load the separately installed librdkafka shared library.

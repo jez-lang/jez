@@ -1,0 +1,26 @@
+import kafka.*
+
+private fn fail(message: String): Result[Unit, Error] = Err(KafkaError(message))
+
+fn main(): Result[Unit, Error] = {
+  vl brokers = "127.0.0.1:9092"
+  vl options = Map("broker.address.family" -> "v4")
+  vl producer = Kafka.producer(brokers, options)?
+  vl data = Bytes(0, 255, 13, 10)
+  vl key = "test".toBytes
+  producer.send("events", data, key)?
+  producer.send("events", "next".toBytes, key)?
+  producer.close()?
+  if (producer.close().isOk) fail("closed twice")?
+  vl consumer = Kafka.consumer(brokers, "test-workers", "events", earliest = true, options = options)?
+  vl msg = consumer.poll(15000)?
+  if (!msg.exists(m => m.data == data && m.key == key && !m.tombstone)) fail("message mismatch")?
+  if (consumer.poll(0).isOk) fail("advanced before commit")?
+  consumer.commit()?
+  consumer.close()?
+  vl resumed = Kafka.consumer(brokers, "test-workers", "events", earliest = true, options = options)?
+  if (!resumed.poll(15000)?.exists(m => m.data == "next".toBytes)) fail("wrong committed offset")?
+  resumed.commit()?
+  resumed.close()?
+  Ok(())
+}

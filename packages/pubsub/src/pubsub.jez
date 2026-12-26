@@ -1,0 +1,56 @@
+import jez.http.*
+import jez.time.*
+
+// An outgoing message with binary data, optional attributes and an ordering key.
+record Message(data: Bytes = Vector[Byte](), attributes: Map[String, String] = Map[String, String](), orderingKey: String = "")
+// An incoming message with the ID and publication time assigned by the service.
+record Delivered(data: Bytes = Vector[Byte](), attributes: Map[String, String] = Map[String, String](), orderingKey: String = "", messageId: String = "", publishTime: String = "")
+// A delivery with the acknowledgement ID for this attempt.
+record Received(ackId: String, message: Delivered, deliveryAttempt: Int = 0)
+private record _Publish(messages: Vector[Message])
+private record _Published(messageIds: Vector[String])
+private record _Pull(maxMessages: Int)
+private record _Pulled(receivedMessages: Vector[Received] = Vector[Received]())
+private record _Ack(ackIds: Vector[String])
+private record _Deadline(ackIds: Vector[String], ackDeadlineSeconds: Int)
+
+// Resource names are individual IDs. Pass a token supplier for long-lived clients.
+class PubSub(vl project: String, vl token: () => String = () => "", vl endpoint: String = "https://pubsub.googleapis.com", vl timeout: Duration = 60.seconds) {
+  vl _client = Client(endpoint, timeout = timeout, redirects = 0)
+  vl _path = "/v1/projects/${Url.encode(project)}"
+  fn _headers(): Headers = {
+    vl value = token()
+    if (value.isEmpty) Headers() else Headers("Authorization" -> "Bearer $value")
+  }
+
+  // Publishes a batch and returns its message IDs in the same order.
+  fn publish(topic: String, messages: Vector[Message]): Result[Vector[String], Error] = {
+    if (messages.isEmpty || messages.size > 1000) Err(HttpError(400, "expected 1 to 1000 messages"))
+    else {
+      vl result = _client.post("$_path/topics/${Url.encode(topic)}:publish", _Publish(messages), _headers()).json[_Published]()?
+      if (result.messageIds.size != messages.size) Err(HttpError(502, "unexpected message ID count"))
+      else Ok(result.messageIds)
+    }
+  }
+
+  // Pulls up to maxMessages deliveries. The result can be empty.
+  fn pull(subscription: String, maxMessages: Int = 100): Result[Vector[Received], Error] = {
+    if (maxMessages < 1) Err(HttpError(400, "maxMessages must be positive"))
+    else Ok(_client.post("$_path/subscriptions/${Url.encode(subscription)}:pull", _Pull(maxMessages), _headers()).json[_Pulled]()?.receivedMessages)
+  }
+
+  // Acknowledges the processed deliveries by their acknowledgement IDs.
+  fn acknowledge(subscription: String, ids: Vector[String]): Result[Unit, Error] = {
+    if (ids.nonEmpty) _client.post("$_path/subscriptions/${Url.encode(subscription)}:acknowledge", _Ack(ids), _headers())?
+    Ok(())
+  }
+
+  // Zero requests redelivery.
+  fn modifyAckDeadline(subscription: String, ids: Vector[String], seconds: Int): Result[Unit, Error] = {
+    if (seconds < 0 || seconds > 600) Err(HttpError(400, "expected 0 to 600 seconds"))
+    else {
+      if (ids.nonEmpty) _client.post("$_path/subscriptions/${Url.encode(subscription)}:modifyAckDeadline", _Deadline(ids, seconds), _headers())?
+      Ok(())
+    }
+  }
+}

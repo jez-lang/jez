@@ -1,0 +1,43 @@
+import jez.http.{Server, Response}
+
+private fn reply(body: String): Response = Response(200, body = body.toBytes)
+
+@test
+fn roundTrip(): Result[Unit, Error] = {
+  vl server = Server(port = 0)
+  server.post("/v1/projects/demo/topics/events:publish") { request =>
+    if (request.headers.get("Authorization") == Some("Bearer token") && request.text.getOrElse("").contains("AP8=")) reply("{\"messageIds\":[\"7\"]}")
+    else Response(400)
+  }
+  server.post("/v1/projects/demo/subscriptions/jobs:pull") { request =>
+    if (request.text.getOrElse("").contains("10")) reply("{}")
+    else reply("{\"receivedMessages\":[{\"ackId\":\"a\",\"message\":{\"data\":\"AP8=\",\"messageId\":\"7\",\"publishTime\":\"2026-12-26T10:00:00Z\",\"message_id\":\"7\"}}]}")
+  }
+  server.post("/v1/projects/demo/subscriptions/jobs:acknowledge") { request => if (request.text.getOrElse("").contains("\"a\"")) reply("{}") else Response(400) }
+  server.post("/v1/projects/demo/subscriptions/jobs:modifyAckDeadline") { request => if (request.text.getOrElse("").contains("45")) reply("{}") else Response(400) }
+  vl address = server.open()?
+  vl running = Future { server.run() }
+  vl client = PubSub("demo", () => "token", "http://$address")
+  vl sent = client.publish("events", Vector(Message(Bytes(0, 255))))
+  vl pulled = client.pull("jobs", 1)
+  vl empty = client.pull("jobs", 10)
+  vl extended = client.modifyAckDeadline("jobs", Vector("a"), 45)
+  vl ack = client.acknowledge("jobs", Vector("a"))
+  vl missing = client.publish("other", Vector(Message()))
+  server.stop()
+  running.await()?
+  then { sent? == Vector("7") }
+  then { pulled?[0].message.data == Bytes(0, 255) }
+  then { missing.isErr }
+  then { empty?.isEmpty && extended.isOk && ack.isOk }
+  Ok(())
+}
+
+@test
+fn invalidBatches(): Unit = {
+  vl client = PubSub("demo", endpoint = "http://127.0.0.1:1")
+  then { client.acknowledge("jobs", Vector[String]()).isOk }
+  then { client.publish("events", Vector[Message]()).isErr }
+  then { client.modifyAckDeadline("jobs", Vector("a"), 601).isErr }
+  then { client.pull("jobs", 0).isErr }
+}

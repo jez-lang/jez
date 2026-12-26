@@ -7,7 +7,7 @@ import scala.util.Using
 
 import jez.doc.{Api, Docs, Pages}
 
-/** The pages about the library and the native packages for the site. `sbt "Test/runMain jez.ApiSite"` writes them. */
+/** The pages about the library and the packages for the site. `sbt "Test/runMain jez.ApiSite"` writes them. */
 object ApiSite:
   private val folder = Path.of("docs/src/content/docs/api")
 
@@ -21,11 +21,11 @@ object ApiSite:
   /** What programs can use of the library and of the packages in this repository. */
   val packages: List[Api.Package] =
     val library = jez.typed.Library.packageFilesWithTexts.filter(!_._1.contains("test")).map((path, name, text) => Api.File(path, name, text))
-    val native = NativePackages.names.flatMap(name => Project.files(NativePackages.folder(name)).filter(!_._1.endsWith("tools.jez")).map((file, _) => Api.File(List(name), file.toString, Files.readString(file))))
+    val external = NativePackages.allNames.flatMap(name => Project.files(NativePackages.folder(name)).filter(!_._1.endsWith("tools.jez")).map((file, _) => Api.File(List(name), file.toString, Files.readString(file))))
     for file <- added; error <- jez.syntax.Parser.parse(file.text).left do throw IllegalStateException(error.render(file.name, file.text))
     // The files of the library tell at their start how they work, which is for those who change them.
     val texts = added.map(file => file.path -> file.text.linesIterator.takeWhile(_.startsWith("//")).map(_.stripPrefix("//").stripPrefix(" ")).mkString("\n")).toMap
-    Api.read(library ++ added ++ native, isLibrary = true).map(one => one.copy(comment = texts.getOrElse(one.path, "")))
+    Api.read(library ++ added ++ external, isLibrary = true).map(one => one.copy(comment = texts.getOrElse(one.path, "")))
 
   def pages: List[Pages.Page] = Pages.of(packages, Pages.Options(Pages.absolute("/jez/api/"), Docs.core, lacks = (tpe, name) => jez.typed.Library.lacks(tpe.name, tpe.isUnordered, name)))
 

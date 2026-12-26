@@ -1,0 +1,8 @@
+import kafka.*
+
+@test
+fn invalidConfiguration(): Unit = {
+  then { Kafka.producer("").isErr }
+  then { Kafka.consumer("localhost:9092", "", "events").isErr }
+  then { Kafka.consumer("localhost:9092", "workers", "^events").isErr }
+}

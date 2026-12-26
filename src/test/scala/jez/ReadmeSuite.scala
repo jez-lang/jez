@@ -46,8 +46,8 @@ class ReadmeSuite extends DatabaseCommands:
   }
 
   // `MysqlSuite` and `SqlSuite` run programs with a server.
-  for name <- List("mysql", "postgres") do project.test(name) { folder => built(folder, only(name), List(name)): Unit }
+  for name <- NativePackages.allNames.filterNot(Set("avro", "sqlite")) do project.test(name) { folder => built(folder, only(name), List(name)): Unit }
 
   test("every package has a README with a program") {
-    assertEquals(NativePackages.names.filter(name => programsIn(Path.of("packages", name, "README.md")).size != 1), Nil)
+    assertEquals(NativePackages.allNames.filter(name => programsIn(Path.of("packages", name, "README.md")).size != 1), Nil)
   }
