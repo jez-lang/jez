@@ -90,6 +90,27 @@ fn main(): Unit = repeat(3) { i =>
 4
 ```
 
+It is for the last parameter that needs a value, so names and defaults can stand before it:
+
+```jez
+fn report(title: String, line: String = "-", work: => Int): Unit = {
+  print("$line $title")
+  print(work)
+}
+
+fn main(): Unit = {
+  report("sum") { 1 + 2 }
+  report(line = "*", title = "product") { 3 * 4 }
+}
+```
+
+```text title="Output"
+- sum
+3
+* product
+12
+```
+
 Functions can't be printed or compared with `==`. Both are errors.
 
 ### Taking parameters apart

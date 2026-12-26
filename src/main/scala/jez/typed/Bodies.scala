@@ -2339,9 +2339,15 @@ private final class Bodies(
     val args = if packs then packed(params, written, span) else written
     var filled = Set.empty[String]
     var named = false
-    for notes <- typer.notes do notes.called(Notes.Called(function, params, paramTypes, written.map(arg => (arg.name, arg.span)), span))
+    // A block behind the parentheses, with which the call ends, is for the last parameter that needs a value.
+    val forBlock = params.lastIndexWhere(!_.hasDefault)
+    def isBehind(arg: syntax.Argument) = !arg.spread && arg.name.isEmpty && arg.span.end == span.end && forBlock >= 0
+    for notes <- typer.notes do
+      val shown = written.map(arg => (if isBehind(arg) then Some(params(forBlock).name) else arg.name, arg.span))
+      notes.called(Notes.Called(function, params, paramTypes, shown, span))
     val targets: List[(syntax.Argument, Option[Int])] = args.zipWithIndex.map { (arg, position) =>
       val index = arg.name match
+        case None if isBehind(arg) && (named || !filled(params(forBlock).name)) => forBlock
         case _ if arg.spread =>
           errors.report("only a parameter with '*' takes an argument with '*'", arg.span)
           -1

@@ -315,6 +315,7 @@ class LanguageServerSuite extends munit.FunSuite:
     assertEquals(help("Order(price = |)"), "Order(id: Int, price: Double) 1")
     assertEquals(help("Order(1, 2|"), "Order(id: Int, price: Double) 1")
     assertEquals(help("Order(total(|), 2.0)"), "total(orders: List[Order]) 0")
+    assertEquals(help("List(1).fold(0) { (a, b) => a|"), help("List(1).fold(0, |)"))
     assertEquals(help("vl a = | 1"), "")
   }
 

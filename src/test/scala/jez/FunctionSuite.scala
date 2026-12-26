@@ -1,5 +1,7 @@
 package jez
 
+import jez.lower.BuildMode
+
 /** Runs programs with function values. */
 class FunctionSuite extends ProgramChecks:
 
@@ -153,3 +155,42 @@ class FunctionSuite extends ProgramChecks:
         |}
         |""".stripMargin
   )("1 2 3 4 20", "Link(3, Link(5, Link(7, End)))", "Link(4, Link(7, Link(10, End)))", "1", "43.0", "Link(15.0, Link(20.0, End))")
+
+  testProgram(
+    "a block behind the arguments is for the last parameter that needs a value",
+    """fn named(limit: Int, note: String = "none", work: => Int): Int = { print("$limit $note"); work }
+      |fn early(work: Int => Int, by: Int = 1, times: Int = 1): Int = work(by) * times
+      |record Rule(name: String, isOn: Bool = true, check: Int => Bool)
+      |class Box(vl n: Int) { fn change[R](by: Int = 5, work: Int => R): R = work(n + by) }
+      |fn main(): Unit = {
+      |  print(named(1, "a") { 2 })
+      |  print(named(limit = 1, note = "b") { 3 })
+      |  print(named(1) { 4 })
+      |  print(named(note = "c", limit = 9) { 5 })
+      |  print(early { n => n + 1 })
+      |  print(early(times = 3) { n => n + 1 })
+      |  print(early(by = 2, times = 3) { _ * 10 })
+      |  print(Box(1).change(2) { n => n * 10 } + 1)
+      |  print(Box(1).change { n => n * 10 })
+      |  print(Box(1).change(by = 2) { case 3 => "three"; case _ => "other" })
+      |  print(Rule("a") { n => n > 1 }.check(2))
+      |  print(Rule("a", isOn = false) { n => n > 1 }.isOn)
+      |}
+      |""".stripMargin
+  )("1 a", "2", "1 b", "3", "1 none", "4", "9 c", "5", "2", "6", "60", "31", "60", "three", "true", "false")
+
+  test("errors: blocks behind the arguments") {
+    val start = "fn named(limit: Int, note: String = \"none\", work: => Int): Int = work\nfn main(): Unit = "
+    for (call, message) <- List(
+        "print(named(note = \"x\") { 2 })" -> "this call of 'named' needs a value for 'limit'",
+        "print(named(1, work = 3) { 2 })" -> "the parameter 'work' is given twice",
+        "print(named(limit = 1, { 2 }))" -> "an argument without a name can't follow one with a name",
+        "print(named(1, \"a\", 2) { 3 })" -> "'named' takes 3 arguments, not 4"
+      )
+    do
+      val executable = java.nio.file.Files.createTempFile("jez-test", "")
+      val errors =
+        try Compiler().compile("test.jez", start + call, BuildMode.Development, executable, Packages.none).left.getOrElse("")
+        finally java.nio.file.Files.deleteIfExists(executable): Unit
+      assertEquals(errors.split("\n\n").toList.map(_.linesIterator.next().replaceFirst("^test.jez:2:\\d+: ", "")), List(message), call)
+  }
