@@ -30,7 +30,8 @@ final class Modules(project: Project, packages: Map[String, Modules.Module]):
   /** With `withTests`, the files in the test folder belong to the packages of the project too. */
   def files(withTests: Boolean, read: Path => String = Packages.read): Packages =
     val own = Packages.in(Option.when(project.native.isEmpty)(project.source).toList ++ Option.when(withTests)(project.test), read)
-    val natives = packages.collect { case (name, Modules.Module(source, _, Some(own))) => name -> Library.add(NativePackage.in(own, source, read)) }
+    // Only those that something imports have to be read.
+    val natives = mutable.Map.empty[String, List[String]]
     new Packages:
       def files(path: List[String]): List[(String, String)] = path match
         case name :: rest if packages.contains(name) && name.nonEmpty => Packages.in(List(packages(name).source)).files(rest)
@@ -41,7 +42,9 @@ final class Modules(project: Project, packages: Map[String, Modules.Module]):
 
       override def pathFor(from: List[String], path: List[String]): List[String] =
         val module = from.headOption.filter(packages.contains).getOrElse("")
-        def start(name: String) = natives.getOrElse(name, if name.isEmpty then Nil else List(name))
+        def start(name: String) = packages(name).native match
+          case Some(own) => natives.getOrElseUpdate(name, Library.add(NativePackage.in(own, packages(name).source, read)))
+          case None      => if name.isEmpty then Nil else List(name)
         if path.head == "jez" then path
         else
           packages(module).names.get(path.head) match

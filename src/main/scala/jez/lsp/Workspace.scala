@@ -49,6 +49,7 @@ final class Workspace:
 
   /** Loads the project of a file, or the file with what it needs. */
   def load(file: Path): Loaded =
+    Library.forgetOld()
     val found = for
       folder  <- projectOf(file)
       project <- parsed(folder).toOption

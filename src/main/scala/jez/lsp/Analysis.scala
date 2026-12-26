@@ -35,7 +35,8 @@ final class Analysis(loaded: Loaded, marker: Option[Notes.Marker] = None):
   private val places = mutable.Map.empty[Source, Vector[NamePlace]]
   private def namesIn(source: Source): Vector[NamePlace] = places.getOrElseUpdate(source, Names.in(source.text, source.start))
 
-  private lazy val librarySources = Library.readSources
+  /** Those from the time of the check, because the library can give up old versions of packages later. */
+  private val librarySources = Library.readSources
 
   /** The names in a span. */
   private def within(source: Source, span: Span): Iterator[NamePlace] =

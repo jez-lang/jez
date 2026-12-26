@@ -5,6 +5,7 @@ import java.nio.file.{Files, Path}
 import scala.language.implicitConversions
 
 import jez.lsp.Json.{obj, given}
+import jez.typed.Library
 
 /** The answers of `jez lsp` to an editor. */
 class LanguageServerSuite extends munit.FunSuite:
@@ -196,6 +197,24 @@ class LanguageServerSuite extends munit.FunSuite:
     assertEquals(found("uri").text, Some(folder.resolve("src/avro.jez").toUri.toString))
     assertEquals(offered(editor, "import av|\n", "avro"), "avro")
     assertEquals(offered(editor, "import avro.|\n", "Avro", "AvroCodec", "_readAvro", "toAvro"), "Avro; AvroCodec; toAvro")
+  }
+
+  editor.test("changes of a native package") { editor =>
+    editor.write("tally/project.jp", "name = tally\nnative = 1\n")
+    editor.write("tally/src/tally.jez", "fn tally0(): Int = 0\n")
+    editor.write("project.jp", "name = shop\ndependencies { tally { folder = tally } }\n")
+    editor.open("src/main.jez", "import tally.*\n\nfn main(): Unit = print(tally0())\n")
+    editor.open("tally/src/tally.jez", "fn tally0(): Int = 0\n")
+    for i <- 1 to 12 do
+      editor.change("tally/src/tally.jez", s"fn tally$i(): Int = $i\n")
+      val text = s"import tally.*\n\nfn main(): Unit = print(tally$i())\n"
+      editor.change("src/main.jez", text)
+      assertEquals(editor.errorsIn("src/main.jez"), Nil)
+      val found = editor.ask("definition", "src/main.jez", after(text, "print(ta")).toOption.get
+      assertEquals(found("uri").text, Some(editor.folder.resolve("tally/src/tally.jez").toUri.toString))
+    // Old versions go away with the next check.
+    val kept = Library.readSources.filter(_.name.endsWith("tally/src/tally.jez"))
+    assert(kept.length <= 5, kept.map(_.text))
   }
 
   editor.test("from a parameter to its service") { editor =>

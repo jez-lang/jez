@@ -16,7 +16,7 @@ object Loops:
   /** `report` gets why a loop still checks indexes. */
   def simplify(program: Program, report: Option[Report] = None): Program =
     val quickTypes = QuickTypes(program)
-    val externals = program.externals.map(_.name).toSet
+    val externals = program.externals.filter(_.isQuiet).map(_.name).toSet
     val functions = program.functions.map(f => f.name -> f).toMap
     val quiet = mutable.Map.empty[String, Boolean]
 

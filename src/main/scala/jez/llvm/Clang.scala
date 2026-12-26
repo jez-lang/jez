@@ -1,10 +1,11 @@
 package jez.llvm
 
 import java.io.IOException
-import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.nio.file.{Files, Path}
 import java.util.Comparator
 
+import scala.collection.mutable
 import scala.util.Using
 
 /** Runs `clang`, which optimizes LLVM text and links it into an executable
@@ -72,7 +73,7 @@ final class Clang(command: String = "clang", cache: Option[ObjectCache] = Object
 
   /** Everything that the compiled form of a part depends on. */
   private def keyOf(name: String, version: String, options: List[String], parts: Map[String, Array[Byte]], included: Map[String, Array[Byte]]): String =
-    val used = if name == Clang.runtimeName then Nil else included.toList.sortBy(_._1) // the runtime includes only files of the system
+    val used = if name == Clang.runtimeName then Nil else Clang.usedBy(parts(name), included) // the runtime includes only files of the system
     val texts = List(version, sys.props("os.version"), options.length.toString) ++ options ++ Clang.variables.map(name => sys.env.getOrElse(name, "")) :+ name
     ObjectCache.key(texts.map(_.getBytes(UTF_8)) ++ (parts(name) :: used.flatMap((name, bytes) => List(name.getBytes(UTF_8), bytes))))
 
@@ -111,5 +112,24 @@ object Clang:
 
   /** Tells the linker to leave out the functions in C that a program doesn't use. */
   private val onlyUsed: String = if sys.props("os.name").startsWith("Mac") then "-Wl,-dead_strip" else "-Wl,--gc-sections"
+
+  /** The files that a part can include: all in the folders that it names, and in those that these name. So a change of
+    * one native package compiles nothing of the others again. A file that leaves its folder can reach any other.
+    */
+  private[jez] def usedBy(part: Array[Byte], included: Map[String, Array[Byte]]): List[(String, Array[Byte])] =
+    val folders = included.toList.groupBy(_._1.takeWhile(_ != '/'))
+    val found = mutable.LinkedHashSet.empty[String]
+    val waiting = mutable.Queue(part)
+    var isOpen = false
+    while waiting.nonEmpty do
+      for line <- String(waiting.dequeue(), ISO_8859_1).linesIterator if line.contains('"'); one <- includes.findFirstMatchIn(line) do
+        val path = one.group(1)
+        if path.contains("..") then isOpen = true
+        val folder = path.takeWhile(_ != '/')
+        if folders.contains(folder) && found.add(folder) then waiting ++= folders(folder).map(_._2)
+    (if isOpen then included.toList else found.toList.flatMap(folders)).sortBy(_._1)
+
+  /** An `#include` can also name a macro, so the text of one counts too. */
+  private val includes = """^\s*#\s*(?:include|include_next|define\s+\w+)\s*"([^"]*)"""".r
 
   private[llvm] def read(name: String): Array[Byte] = Using.resource(getClass.getResourceAsStream(s"/jez/$name"))(_.readAllBytes())

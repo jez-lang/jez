@@ -189,6 +189,17 @@ class BorrowSuite extends ProgramChecks:
     val _ = Counting.insert(all.copy(functions = List(start, function.copy(params = List(Param("x", text))))))
   }
 
+  test("something from an array isn't borrowed while other threads could change the array") {
+    // Reads an element, calls a function in C, and then uses the element.
+    def reads(effects: Effect*) =
+      val body = Let("x", Element(Local("xs"), Int32Const(0))(), Then(Call("jez_other", Nil), ByteLength(Local("x"))))
+      val function = Function("f", List(Param("xs", Type.Array(text))), Type.Int32, body)
+      Counting.insert(program(function).copy(externals = List(External("jez_other", Nil, Type.Unit, effects = effects.toSet)))).functions.last.body
+    def keeps(expr: Expr): Boolean = expr.isInstanceOf[Keep] || expr.parts.exists(keeps)
+    for effects <- List(Nil, List(Effect.Local), List(Effect.Runs)) do assert(!keeps(reads(effects*)), effects)
+    for effect <- List(Effect.Waits, Effect.WaitsForParts, Effect.Locks, Effect.Starts) do assert(keeps(reads(effect)), effect)
+  }
+
   test("mistakes with something borrowed") {
     val lent = List(Param("x", text, isLent = true))
     val boxed = List(Param("x", Type.Data("Box"), isLent = true))

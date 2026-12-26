@@ -64,6 +64,11 @@ final class Library private (core: LibraryFile):
     val checked = Typer.library(parsed.values.flatten.toList, core :: packages.values.flatMap(_.files).toList, Library.fail).groupBy(_.path)
     for (path, files) <- parsed do packages(path) = Library.Package(checked(path), importsOf(files))
 
+  /** Gives up a native package. */
+  private def forget(path: List[String]): Unit =
+    packages.remove(path)
+    stops.keys.filter(_(path)).toList.foreach(stops.remove)
+
   /** Tells what can stop a program that imports these packages. */
   def stopsWith(imported: List[List[String]]): Stops = Library.synchronized {
     val needed = mutable.LinkedHashSet.empty[List[String]]
@@ -172,17 +177,37 @@ object Library:
       path.split('.').toList -> file
     }.groupMap(_._1)(_._2)
 
-  /** The native packages that programs have used so far. */
+  /** The native packages that programs have used so far, with the one from last time at the end. */
   private val natives = mutable.LinkedHashMap.empty[List[String], NativePackage]
+  private var added = 0
 
   /** Makes a native package a part of the library, and returns its path. Each version of its files has a path of its own. */
   def add(one: NativePackage): List[String] = synchronized {
-    natives.collectFirst { case (path, known) if known == one => path }.getOrElse {
-      val path = List("jez", s"${one.name}${jez.Dependencies.mark}${natives.size + 1}")
-      natives(path) = one
-      path
+    val path = natives.collectFirst { case (path, known) if known == one => path }.getOrElse {
+      added += 1
+      List("jez", s"${one.name}${jez.Dependencies.mark}$added")
     }
+    natives.remove(path)
+    natives(path) = one
+    path
   }
+
+  /** Gives up old versions of native packages. An editor calls this, because each change of a file makes a new version.
+    * The newest ones stay, as several projects can use different ones.
+    */
+  def forgetOld(): Unit = synchronized {
+    for (_, versions) <- natives.toList.groupBy(_._2.name); (path, _) <- versions.dropRight(versionsKept) do
+      natives.remove(path)
+      standard.forget(path)
+      for old <- parsed.remove(path).toList.flatten do
+        sources -= old
+        notes.definitions.values.removeIf(one => old.start <= one.span.start && one.span.start < old.next): Unit
+  }
+
+  private val versionsKept = 4
+
+  /** The files of native packages that have been read. */
+  private val parsed = mutable.Map.empty[List[String], List[Source]]
 
   /** The native packages among some imports. */
   def nativesIn(imported: List[List[String]]): List[NativePackage] = synchronized(imported.distinct.flatMap(natives.get))
@@ -195,10 +220,13 @@ object Library:
 
   /** The files that have been read. */
   private val sources = mutable.ListBuffer.empty[Source]
+  private var nextStart = 0
 
   private def parse(file: String, text: String, path: List[String]): ProgramFile =
-    val source = Source(file, text, sources.lastOption.fold(0)(_.next))
+    val source = Source(file, text, nextStart)
+    nextStart = source.next
     sources += source
+    if natives.contains(path) then parsed(path) = source :: parsed.getOrElse(path, Nil)
     Parser.parse(text, source.start).fold(error => fail(List(error)), ProgramFile(_, path.mkString("."), path))
 
   /** An error in the library is one of the compiler, except in a native package. */

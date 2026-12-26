@@ -57,6 +57,24 @@ class ObjectCacheSuite extends munit.FunSuite:
     assert(Files.exists(other))
   }
 
+  test("a part depends on the folders that it includes") {
+    val files = Map(
+      "a/a.c" -> "#include \"a.h\"\n#include <stdio.h>\n",
+      "a/a.h" -> "// include \"b/b.c\"\n",
+      "b/b.c" -> "  #  include \"c/c.h\"\n",
+      "c/c.h" -> "",
+      "d/d.c" -> "#include \"../a/a.h\"\n",
+      "e/e.c" -> "#define NAME \"c/c.h\"\n#include NAME\n"
+    ).view.mapValues(_.getBytes).toMap
+    def used(text: String) = Clang.usedBy(text.getBytes, files).map(_._1)
+    assertEquals(used("#include \"a/a.c\"\n"), List("a/a.c", "a/a.h"))
+    assertEquals(used("#include \"b/b.c\"\n"), List("b/b.c", "c/c.h"))
+    assertEquals(used("int x;\n"), Nil)
+    assertEquals(used("#include \"e/e.c\"\n"), List("c/c.h", "e/e.c"))
+    // This one can lead to any other.
+    assertEquals(used("#include \"d/d.c\"\n"), files.keys.toList.sorted)
+  }
+
   folder.test("builds work without a usable folder, and use one that works") { folder =>
     val program = Program(List(Function("start", Nil, Type.Int64, Expr.IntConst(42))), "start")
     val executable = folder.resolve("program")

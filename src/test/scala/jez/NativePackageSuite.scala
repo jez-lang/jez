@@ -57,6 +57,16 @@ class NativePackageSuite extends munit.FunSuite:
     assertEquals(Dependencies.shown(run(folder)).linesIterator.next(), "main.jez:1:14: the package 'tally' has no 'tele'")
   }
 
+  place.test("a check doesn't read the code in C") { folder =>
+    tally(folder)
+    shop(folder, "import count.*\n\nfn main(): Unit = print(tally(1, 2).sum)\n")
+    val inC = folder.resolve("tally/src/tally.c")
+    Files.setPosixFilePermissions(inC, java.util.Set.of())
+    assume(!Files.isReadable(inC), "root can read everything")
+    val main = folder.resolve("shop/src/main.jez")
+    assertEquals(modules(folder).flatMap(all => Compiler().check("main.jez", Files.readString(main), all.files(withTests = false), Nil)), Right(()))
+  }
+
   place.test("mistakes in a package") { folder =>
     tally(folder)
     shop(folder, "import count.*\n\nfn main(): Unit = print(broken())\n")

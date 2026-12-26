@@ -70,6 +70,18 @@ class OptimizerSuite extends ProgramChecks:
     assertEquals(optimized(Call("wrapper", List(array))), original)
   }
 
+  test("a loop checks its indexes each time if other threads could change the array") {
+    val index = If(Binary(BinaryOp.UnsignedLess, Local("i"), Length(Local("xs"))), Local("i"), Stop("bounds"))
+    val body = Let("index", index, Then(Call("jez_other", Nil), SetElement(Local("xs"), Local("index"), Int32Const(1))))
+    val next = Assign("counter", Binary(BinaryOp.WrappingAdd, Local("counter"), Int32Const(1)))
+    val loop = LetMutable("counter", Int32Const(0), While(Binary(BinaryOp.SignedLess, Local("counter"), Int32Const(9)), Then(Let("i", Local("counter"), body), next))())
+    def isFast(effects: Effect*) =
+      val function = Function("update", List(Param("xs", Type.Array(Type.Int32))), Type.Unit, loop)
+      Loops.simplify(Program(List(function), "update", externals = List(External("jez_other", Nil, Type.Unit, effects = effects.toSet)))).functions.head.body != loop
+    assert(isFast())
+    for effect <- List(Effect.Waits, Effect.WaitsForParts, Effect.Locks, Effect.Starts) do assert(!isFast(effect), effect)
+  }
+
   test("loop helpers preserve negative indexes, empty ranges, in-place updates and failures") {
     val source =
       """fn twice(x: Int): Int = 2 * x

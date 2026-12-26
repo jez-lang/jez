@@ -1,17 +1,26 @@
 package jez.typed
 
+import java.nio.file.attribute.FileTime
 import java.nio.file.{Files, Path}
 
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 /** A part of the library that doesn't come with the compiler, such as the driver for PostgreSQL. It can use what is
-  * private in the library, and C. `sources` are its jez files by their paths, and `code` those in C, as the package
-  * names them. The files in a folder of the package are only for others to include.
+  * private in the library, and C. `sources` are its jez files by their paths, and `files` those in C.
   */
-final case class NativePackage(name: String, sources: List[(String, String)], code: Map[String, String])
+final case class NativePackage(name: String, sources: List[(String, String)], files: List[NativePackage.CodeFile]):
+
+  /** The files in C, as the package names them. Those in a folder are only for others to include. Only a program that
+    * uses the package needs them, and they can be large, so this reads them each time.
+    */
+  def code: Map[String, Array[Byte]] = files.map(file => file.name -> Files.readAllBytes(file.path)).toMap
 
 object NativePackage:
+
+  /** A file in C. Its size and time tell whether it is still the same. */
+  final case class CodeFile(name: String, path: Path, size: Long, changed: FileTime)
+
   /** The versions of the native interface that this compiler has: the headers in `native/`, and the private names of the
     * library that `packages/interface-1.txt` lists. Version 2 only adds to version 1.
     */
@@ -21,7 +30,10 @@ object NativePackage:
   def in(name: String, folder: Path, read: Path => String): NativePackage =
     val (code, others) = files(folder).partition(isCode)
     val sources = others.map(file => file.toAbsolutePath.normalize.toString -> read(file))
-    NativePackage(name, sources, code.map(file => folder.relativize(file).iterator.asScala.mkString("/") -> read(file)).toMap)
+    val inC = code.map { file =>
+      CodeFile(folder.relativize(file).iterator.asScala.mkString("/"), file.toAbsolutePath.normalize, Files.size(file), Files.getLastModifiedTime(file))
+    }
+    NativePackage(name, sources, inC)
 
   /** The files of a native package in C. */
   def codeIn(folder: Path): List[Path] = files(folder).filter(isCode)

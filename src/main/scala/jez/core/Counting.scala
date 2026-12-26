@@ -60,6 +60,7 @@ private final class Ownership(program: Program):
       changed ++= callers.getOrElse(function, Nil)
   def result(function: String): Type = externals.get(function).fold(byName(function).result)(_.result)
   def isExternal(function: String): Boolean = externals.contains(function)
+  private val loudExternals = program.externals.filterNot(_.isQuiet).map(_.name).toSet
 
   val quickTypes: QuickTypes = QuickTypes(program)
 
@@ -83,10 +84,10 @@ private final class Ownership(program: Program):
       val locals = quickTypes.localsOf(function)
       def find(expr: Expr): Boolean = quickTypes.changesReferences(expr, locals.get) || expr.parts.exists(find)
       find(function.body)
-    Ownership.closure(program.functions.filter(isNoisy).map(_.name), callers)
+    Ownership.closure(program.functions.filter(isNoisy).map(_.name) ++ loudExternals, callers)
 
   /** Whether everything that is alive during a call of the function still holds the same references after it. */
-  def isQuiet(function: String): Boolean = !noisy(function)
+  def isQuiet(function: String): Boolean = !noisy(function) && !loudExternals(function)
 
   private val usingField = mutable.Map.empty[(String, Int), Set[String]]
   private lazy val callers = program.functions.flatMap(f => Ownership.callees(f.body).map(_ -> f.name)).groupMap(_._1)(_._2)
@@ -354,7 +355,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
       case _              => true
     }
     def find: Boolean = expr match
-      case Expr.Call(name, _)             => (ownership.isExternal(name) || ownership.isQuiet(name)) && partsAre
+      case Expr.Call(name, _)             => ownership.isQuiet(name) && partsAre
       case Expr.Assign(name, _)           => localTypes.get(name).exists(!program.isCounted(_)) && partsAre
       case _                              => !ownership.quickTypes.changesReferences(expr, localTypes.get) && partsAre
     val found = quiet.get(expr)

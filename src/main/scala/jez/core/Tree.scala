@@ -17,7 +17,7 @@ final case class Program(
     /** The function that runs a task, which C calls. It takes over its only argument. */
     taskRunner: Option[String] = None,
     /** More files in C that it needs, for `Clang.link`. */
-    parts: Map[String, Array[Byte]] = Map.empty
+    parts: () => Map[String, Array[Byte]] = Program.noParts
 ):
 
   private val layoutsByName = layouts.map(l => l.name -> l).toMap
@@ -31,6 +31,9 @@ final case class Program(
       layout.boxed || layout.cases.exists(_.exists(isCounted))
     case Type.Array(_) | Type.Text | Type.Weak(_) => true
     case _                         => false
+
+object Program:
+  private val noParts: () => Map[String, Array[Byte]] = () => Map.empty
 
 /** A value that the whole program can read and that never changes. It is the
   * result of the function `start`, which must only read globals before this one.
@@ -74,6 +77,12 @@ final case class Param(name: String, tpe: Type, isLent: Boolean = false)
 final case class External(name: String, params: List[Type], result: Type, takes: Set[Int] = Set.empty, stops: Boolean = false, effects: Set[Effect] = Set.empty):
   def waits: Boolean = effects(Effect.Waits) || effects(Effect.WaitsForParts)
 
+  /** Whether everything that is alive during a call still holds the same references after it, and has the same size. A
+    * function in C never changes the references in an array. But while it waits, or once it gives up a lock, other
+    * threads can.
+    */
+  def isQuiet: Boolean = !waits && !effects(Effect.Starts) && !effects(Effect.Locks)
+
 /** What is known about a function in C. The library declares it with its name, as in
   * `_native("local", "ends")`. Without any, the compiler expects that others can notice when
   * and where it runs, and that it can stop the program or run forever.
@@ -96,6 +105,9 @@ enum Effect(val word: String):
 
   /** It takes over a `_Task` and its state, and runs them on some thread. */
   case Starts extends Effect("starts")
+
+  /** It takes or gives up the lock of a `Shared`, so other threads can change the data in it before or after that. */
+  case Locks extends Effect("locks")
 
 enum Type:
   case Bool, Int8, Int16, Int32, Int64, Float16, Float32, Float64

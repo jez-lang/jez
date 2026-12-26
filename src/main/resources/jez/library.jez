@@ -5630,8 +5630,8 @@ class Shared[T](vl _lock: Array[Long], vl _value: T) {
 }
 
 fn _lock_make(lock: Array[Long]): Unit = _native
-fn _lock_take(lock: Array[Long]): Bool = _native
-fn _lock_give(lock: Array[Long]): Unit = _native
+fn _lock_take(lock: Array[Long]): Bool = _native("locks")
+fn _lock_give(lock: Array[Long]): Unit = _native("locks")
 
 // Takes values from some 'Future's to others, in their order. 'futures.c' knows
 // what is where in '_values', and which 'Future's wait. A value is there for one
