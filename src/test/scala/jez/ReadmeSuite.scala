@@ -7,6 +7,9 @@ import jez.lower.BuildMode
 /** The programs in `README.md` and in those of the packages, each in a project of its own. */
 class ReadmeSuite extends DatabaseCommands:
 
+  // SQLite alone takes a slow computer more than half a minute.
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+
   private def programsIn(page: Path): List[String] =
     Files.readString(page).split("(?m)^```").toList.zipWithIndex.collect { case (block, index) if index % 2 == 1 => block.drop(block.indexOf('\n') + 1) }.filter(_.contains("fn main("))
 
