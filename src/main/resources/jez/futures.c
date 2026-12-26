@@ -493,9 +493,16 @@ static void count_wait(Fiber *fiber) {
 // How long cleanup in cancelled work can wait, in all its calls of `using` together.
 #define CLEANUP_TIME ((int64_t)5000000000)
 
-// A time limit around work, which ends the work like cancelling, but only up to there.
+// What a `Scope` and its tasks know about each other. It lies in an array of 'library.jez'.
+typedef struct {
+  _Atomic int64_t is_over;  // because a task has failed
+  Fiber *fiber;             // of the function of the scope, while it can still be cancelled. It needs the lock.
+} Scope;
+
+// Something around work that ends it like cancelling, but only up to there: a time limit, or a scope whose time has no end.
 struct Limit {
   Limit *outer;
+  Scope *scope;  // or NULL
   int64_t ends_at;
   int64_t cleans_until;  // if the time is up, or 0 if nobody has asked yet
   int cleanups;          // of the fiber when this began. Only later ones have more time.
@@ -519,7 +526,8 @@ static int64_t end_of(Fiber *fiber) {
     end = fiber->cleans_until;
   }
   for (Limit *limit = fiber->limits; limit != NULL; limit = limit->outer) {
-    int64_t at = limit->ends_at;
+    int64_t at = limit->scope == NULL ? limit->ends_at : limit->scope->is_over ? 1 : INT64_MAX;
+    if (at == INT64_MAX) continue;
     if (now >= at && fiber->cleanups > limit->cleanups) {
       if (limit->cleans_until == 0) limit->cleans_until = now + CLEANUP_TIME;
       at = limit->cleans_until;
@@ -1051,7 +1059,7 @@ __attribute__((weak)) int32_t jez_run(int32_t (*body)(void)) {
 static int64_t deadline_of(Fiber *fiber) {
   int64_t result = fiber->deadline;
   for (Limit *limit = fiber->limits; limit != NULL; limit = limit->outer)
-    if (result == 0 || limit->ends_at < result) result = limit->ends_at;
+    if (limit->scope == NULL && (result == 0 || limit->ends_at < result)) result = limit->ends_at;
   return result;
 }
 
@@ -1120,8 +1128,11 @@ int32_t jez_future_wait(Array *array, int64_t seconds, int32_t nanoseconds) {
   while (state->status == RUNS && !is_cancelled(fiber) && !is_stuck(fiber) && (end == 0 || clock_steady() < end)) wait_for_status(state, end);
   if (state->status == CANCELLED) {
     stay_until_end(own->worker);
-    // Nothing is left that cleanup could wait for.
-    if (pool.cancels_all && fiber->cleanups > 0) fiber->cleans_until = 1;
+    // At the end of the program, this one ends too, because nothing is left that it could wait for.
+    if (fiber != &pool.main && (pool.cancels_all || pool.cancels_usings)) {
+      fiber->is_marked = true;
+      if (fiber->cleanups > 0) fiber->cleans_until = 1;
+    }
   }
   return status_for(fiber, state);
 }
@@ -1204,25 +1215,75 @@ void jez_using_end(bool is_finished, bool counts) {
 }
 
 // Needs the threads, because they make all waits end in time.
-void jez_limit_begin(int64_t seconds, int32_t nanoseconds) {
+static void begin_limit(Scope *scope, int64_t ends_at) {
   if (pool.workers == NULL) start_workers();
   Fiber *fiber = own->worker->current;
   Limit *limit = malloc(sizeof(Limit));
   if (limit == NULL) out_of_memory();
-  *limit = (Limit){fiber->limits, time_after(seconds, nanoseconds), 0, fiber->cleanups};
+  *limit = (Limit){fiber->limits, scope, ends_at, 0, fiber->cleanups};
   fiber->limits = limit;
 }
+
+static void end_limit(Fiber *fiber) {
+  Limit *limit = fiber->limits;
+  fiber->limits = limit->outer;
+  free(limit);
+}
+
+void jez_limit_begin(int64_t seconds, int32_t nanoseconds) { begin_limit(NULL, time_after(seconds, nanoseconds)); }
 
 // Returns whether the work has ended because of this limit. Otherwise, a result that is there counts, and
 // without one, an outer limit or something else has ended it. The compiler's code asks for that next.
 bool jez_limit_end(bool is_finished) {
   Fiber *fiber = own->worker->current;
-  Limit *limit = fiber->limits;
-  fiber->limits = limit->outer;
-  free(limit);
+  end_limit(fiber);
   if (is_finished && fiber->held == 0) fiber->goes_on = true;
   return !is_finished && !is_cancelled(fiber);
 }
+
+static Scope *scope_of(Array *array) { return (Scope *)(array + 1); }
+
+void jez_scope_begin(Array *array) {
+  Scope *scope = scope_of(array);
+  begin_limit(scope, INT64_MAX);
+  // The lock is for a part of an array, as for a `State`.
+  pthread_mutex_lock(lock_of((State *)scope));
+  scope->fiber = own->worker->current;
+  pthread_mutex_unlock(lock_of((State *)scope));
+}
+
+// Ends the function of the scope as soon as it waits. Any thread can call this.
+void jez_scope_stop(Array *array) {
+  Scope *scope = scope_of(array);
+  pthread_mutex_lock(lock_of((State *)scope));
+  scope->is_over = true;
+  if (scope->fiber != NULL) wake_waiting(scope->fiber);
+  pthread_mutex_unlock(lock_of((State *)scope));
+}
+
+void jez_scope_end(Array *array) {
+  Scope *scope = scope_of(array);
+  pthread_mutex_lock(lock_of((State *)scope));
+  scope->fiber = NULL;
+  pthread_mutex_unlock(lock_of((State *)scope));
+  end_limit(own->worker->current);
+}
+
+// For who waits for a task that has failed: ends what the scope of the task has ended already, also its cleanup.
+// A `Future` outside of it is cancelled. The compiler's code asks for that next.
+void jez_scope_leave(void) {
+  Fiber *fiber = own->worker->current;
+  for (Limit *limit = fiber->limits; limit != NULL; limit = limit->outer) {
+    if (limit->scope == NULL || !limit->scope->is_over) continue;
+    if (fiber->cleanups > limit->cleanups) limit->cleans_until = 1;
+    return;
+  }
+  if (fiber == &pool.main) return;
+  fiber->is_marked = true;
+  if (fiber->cleanups > 0) fiber->cleans_until = 1;
+}
+
+bool jez_future_ended(Array *array) { return state_of(array)->status != RUNS; }
 
 // In nanoseconds, or -1 without a limit.
 int64_t jez_limit_left(void) {

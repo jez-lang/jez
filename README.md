@@ -43,7 +43,7 @@ jez is still being built. [What works today](https://jez-lang.github.io/jez/star
 - **Types:** records, enums, classes, traits, generics, `match` that must cover every case, `Result` and optional values instead of exceptions and `null`
 - **Numbers:** signed and unsigned from 8 bits, `Decimal` with 38 digits, and checks for overflow in development builds
 - **Collections:** `List`, `Vector`, `Map`, `Set`, sorted and changeable versions, graphs, and `Dataset` for tables that are larger than memory
-- **Several threads:** `Future`, `Shared`, `Channel`, `xs.parallel` and streams. The compiler rejects programs in which two threads could change the same data.
+- **Several threads:** `Future`, `Shared`, `Channel`, `xs.parallel` and streams. `Scope`, `within` and `using` end work together, in time and with cleanup. The compiler rejects programs in which two threads could change the same data.
 - **Web:** servers and clients for HTTP/1.1 and HTTP/2, with controllers, https, WebSockets and OpenAPI
 - **Databases:** `jez.sql` with packages for PostgreSQL, SQLite, MySQL and MariaDB, whose queries `jez sql check` compares with the database
 - **Services:** `@service` and `inject` create the parts of a program and pass them to each other, all decided by the compiler

@@ -83,6 +83,20 @@ class UsingSuite extends WorkerChecks:
     for outcome <- BuildMode.values.toList.flatMap(runWith(source, _, List(1, 4))) do assertEquals(outcome.output, "+ a\nend\n8\n- a\n")
   }
 
+  // The end of the program cancels the inner one first. The outer one waits for it, and still has time to clean up.
+  test("work that waits for something cancelled at the end cleans up") {
+    val source = start +
+      """vl kept = Shared(MtVector[Future[Int]]())
+        |fn main(): Unit = {
+        |  vl inner = Future { using(Lock("a"), a => a.close()) { a => sleep(1.minutes); 1 } }
+        |  kept.use(k => k.add(Future { using(Lock("b"), b => b.closeSlowly(20.milliseconds)) { b => inner.await() } }))
+        |  sleep(30.milliseconds)
+        |}
+        |""".stripMargin
+    for outcome <- BuildMode.values.toList.flatMap(runWith(source, _, List(1, 4))) do
+      assertEquals(outcome.output.linesIterator.toList.sorted, List("+ a", "+ b", "- a", "- b"))
+  }
+
   // It is cancelled at 50 ms, so the two that never end stop 5 seconds later, both together.
   test("cleanup in cancelled work has 5 seconds in total") {
     val source = start +

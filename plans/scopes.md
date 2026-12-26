@@ -47,7 +47,7 @@ Chosen here, easy to change before their stage:
 | The end of the function | With `Ok`, `run` waits for tasks that still run, and their `Err` counts too. With `Err`, it cancels them. |
 | When `run` returns | Only after all of its tasks have ended, with their cleanup |
 | A scope inside a task | Is cancelled with the task |
-| A scope or task that is used after `run` | `start` stops the program, and so does `await` on a task without a result |
+| A scope or task that is used after `run` | `start` stops the program. `await` gives the value if there is one, and otherwise stops the program or cancels the `Future` that calls it. |
 | `Future.all(futures)` | Gives a `Result[Vector[T], E]` in the order of the collection. The first `Err` cancels the others. |
 | The error of `within` | `TimeoutError`, an `Error` with the message "took longer than PT2S" |
 | Nested limits | The shorter one counts. The error comes from the `within` whose time is up, so an outer one isn't mistaken for an inner one. |
@@ -69,7 +69,8 @@ Chosen here, easy to change before their stage:
 - **`using`** is a border that runs `close` and then goes on being cancelled. During `close`, the marks don't count until the 5 seconds are over. They count once for each `Future`, so nested cleanups share them.
 - **The end of `main`** first cancels only the work with a `using`, and waits for its cleanup. All other `Future`s go on until then, because the cleanup can need them, such as the one that reads for a database.
 - **A result that is there counts:** if something cancels the work while `close` runs after a block that has ended, `using` still gives its result, and the work ends at its next wait.
-- **`Scope`** is written in jez on top: a `Shared` list of tasks, a signal, and the mark of its border.
+- **`Scope`** is written in jez on top: a `Shared` list of tasks, and a border without an end time. A task that fails stores its error, ends the border from its own thread, and cancels the other tasks.
+- **Who waits for a failed task** ends too: the function of the scope and its tasks are cancelled already, cleanup in them ends at once, and another `Future` is cancelled. Only `main` and other code outside of the scope stop the program.
 
 ## Risks
 
@@ -87,7 +88,7 @@ Chosen here, easy to change before their stage:
 | 1, done | A block behind a call can follow named arguments and defaults. The rest was there already. | No program changes its meaning: only calls that were errors are new |
 | 2, done | Borders in the compiler and in `futures.c`, `using` | A test cancels a program at each place where it can wait: each `close` runs exactly once, and nothing leaks |
 | 3, done | `within`, `Deadline`, `TimeoutError` | Limits end waits for time, channels, network, processes and databases, also nested and in `main` |
-| 4 | `Scope`, `Task`, `Future.all` | The first error ends the rest at once, no races, nothing runs on after `run` |
+| 4, done | `Scope`, `Task`, `Future.all` | The first error ends the rest at once, no races, nothing runs on after `run` |
 | 5 | Use them in the library where they replace code of its own, such as in `jez.process`, and write the guide | The suites for what changed pass on both systems |
 
 Before stage 5, measure what a border costs for programs without any: `is_cancelled` runs after each wait, so it should not be noticeable.

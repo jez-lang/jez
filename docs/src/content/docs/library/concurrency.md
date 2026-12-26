@@ -235,6 +235,60 @@ Ok(4)
 Err(7 is odd)
 ```
 
+## Work that belongs together
+
+With `a.await()? + b.await()?`, an error in `b` only shows once `a` has ended. A `Scope` ends all of its work with the first error:
+
+```jez
+import jez.time.*
+
+record NotFound(name: String) extends Error { fn message: String = "there is no $name" }
+
+fn load(name: String, time: Duration): Result[String, Error] = {
+  sleep(time)
+  if (name == "Bob") Err(NotFound(name)) else Ok("page of $name")
+}
+
+fn both(one: String, two: String): Result[String, Error] = Scope.run(scope => {
+  vl a = scope.start { load(one, 1.minutes) }
+  vl b = scope.start { load(two, 10.milliseconds) }
+  Ok("${a.await()}, ${b.await()}")
+})
+
+fn main(): Unit = {
+  vl watch = Stopwatch()
+  print(both("Ann", "Bob").mapErr(_.message))
+  print(watch.elapsed < 10.seconds)
+}
+```
+
+```text title="Output"
+Err(there is no Bob)
+true
+```
+
+- `start` takes work that gives a `Result`, and gives back a `Task`. Its `await()` gives the value without the `Ok`, because with an `Err`, the scope ends there.
+- The first `Err` of a task or of the function itself cancels everything else in the scope, and is the result of `run`.
+- `run` waits for all tasks, also for those that nobody awaits, and for their [cleaning up](#cleaning-up). So nothing goes on after it.
+- A task can start more tasks in the same scope, or have a scope of its own.
+- Put `within(5.seconds) { … }` around a scope to limit all of it.
+
+For a collection, `Future.all` is shorter. It takes `Future`s that give a `Result`, and gives all values in the same order, or the first error:
+
+```jez
+fn half(n: Int): Result[Int, String] = if (n % 2 == 0) Ok(n / 2) else Err("$n is odd")
+
+fn main(): Unit = {
+  print(Future.all(Vector(2, 4, 6).map(n => Future { half(n) })))
+  print(Future.all(Vector(2, 5, 6).map(n => Future { half(n) })))
+}
+```
+
+```text title="Output"
+Ok(Vector(1, 2, 3))
+Err(5 is odd)
+```
+
 ## Data in a Future
 
 Data that can't be changed can be shared freely. The compiler rejects a `Future` that uses changeable data from outside, because something else could change it at the same time:

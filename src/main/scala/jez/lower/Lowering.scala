@@ -132,6 +132,7 @@ object Lowering:
 
   private enum Isolation(val subject: String):
     case InFuture extends Isolation("a Future")
+    case InTask extends Isolation("a task of a Scope")
     case ForShared extends Isolation("the start of a Shared")
     case InUse extends Isolation("a 'use' of a Shared")
     case InParallel extends Isolation("the work of 'parallel'")
@@ -956,6 +957,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       for (param, tpe) <- params; needed <- param.requirement; problem <- JsonCode.message(needed.definition, tpe) do throw Mistake(SourceError(problem, call.span))
     val isolation = function.owner.filter(_ => function.isLibrary).flatMap { owner =>
       if owner.isFuture && function.name == "_create" then Some(Isolation.InFuture)
+      else if owner.isLibrary && !owner.isImported && owner.name == "Scope" && function.name == "start" then Some(Isolation.InTask)
       else if (owner eq DataType.Collection) && function.name.startsWith("_parallel") then Some(Isolation.InParallel)
       else if owner.isImported && !isInLibrary && owner.name == "Server" then Some(Isolation.InRoute)
       else if owner.isImported && !isInLibrary && owner.name == "Listener" then Some(Isolation.InServe)
@@ -972,7 +974,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     def isUnnamed(value: Expr) = !value.isInstanceOf[Expr.Read]
     // For the work of a server, only if that doesn't evaluate anything again for each request.
     val isAgain = isolation.exists(kind => kind == Isolation.InServe || kind == Isolation.InRoute) && call.args.lastOption.exists(arg => isUnnamed(arg.value))
-    val args = if !isAgain && isolation.exists(kind => kind != Isolation.InFuture && kind != Isolation.ForShared) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
+    val args = if !isAgain && isolation.exists(kind => !Set(Isolation.InFuture, Isolation.InTask, Isolation.ForShared)(kind)) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
     // Behind a trait, the function to call only shows while the program runs.
     val isChosen = !isExact && !function.isPrivate && function.owner.exists(_.isTrait) && types.headOption.exists {
       case data: Type.Data => data.definition.isTrait
@@ -981,7 +983,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     val known = if function.isLibrary && !isChosen then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
     val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
     for kind <- isolation; (_, work) <- known do
-      isolated += Isolated(kind, work, Option.when(kind == Isolation.InFuture || kind == Isolation.InUse)(types.last), call.span)
+      isolated += Isolated(kind, work, Option.when(Set(Isolation.InFuture, Isolation.InTask, Isolation.InUse)(kind))(types.last), call.span)
     // Each result has only one owner, so it can be changeable. But the elements are used by several threads.
     if isolation.contains(Isolation.InParallel) then spread += actual(receiver.get.tpe) -> call.span
     // The data of a `Shared` can refer to what its functions use from outside, so other threads can reach it.
@@ -2163,7 +2165,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       throw Mistake(SourceError(s"'parallel' can't work with ${element.show}, because $reason", span))
     for (name, tpe, span) <- sent.sortBy(_._1 == "Channel"); reason <- sharing.problem(Use("", tpe, isInLibrary = false)) do
       throw Mistake(SourceError(s"a $name can't take ${tpe.show}, because $reason", span))
-    for Isolated(kind, work, result, span) <- isolated.sortBy(found => !Set(Isolation.InRoute, Isolation.InServe, Isolation.InStream)(found.kind)) do
+    for Isolated(kind, work, result, span) <- isolated.sortBy(found => !Set(Isolation.InTask, Isolation.InRoute, Isolation.InServe, Isolation.InStream)(found.kind)) do
       def fail(what: String, reason: String): Nothing = throw Mistake(SourceError(s"${kind.subject} can't $what, because $reason", span))
       for use <- work.uses; reason <- sharing.problem(use) do fail(s"use '${use.name}'", reason)
       for tpe <- result; reason <- sharing.problem(Use("", tpe, isInLibrary = false)) do fail(s"give back ${tpe.show}", reason)
