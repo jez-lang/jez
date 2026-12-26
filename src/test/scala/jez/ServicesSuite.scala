@@ -535,6 +535,17 @@ class ServicesSuite extends WorkerChecks:
     assertEquals(errorsOf(main, Seq("app/steps.jez" -> steps, broken)).map(_.takeWhile(_ != ' ')), List("app/b.jez:2:27:"))
   }
 
+  test("error: broken declarations of services") {
+    // Each hides something that 'Steps' could need, so nobody may leave it out silently.
+    val declarations = List(
+      "@service\nclass", "@service\nclass First extends", "@service\nfn first(: Step = 1", "@service\nobject {", "@service @service(\nclass First extends Step",
+      "class Before { fn x: Int = ( }\n@service\nclass First extends Step { fn name: String = \"a\" }", "@service\nclass First extends Step { fn name: String = \"a }"
+    )
+    for declaration <- declarations do
+      val errors = errorsOf(start, Seq("app/steps.jez" -> steps, "one/a.jez" -> s"import app.Step\n$declaration"))
+      assert(errors.head.startsWith("one/a.jez:"), s"$declaration: $errors")
+  }
+
   test("two services in files that nothing mentions") {
     val files = Seq(
       "app/steps.jez" -> "trait Step\n@service\nclass App(step: Step)",

@@ -1,5 +1,7 @@
 # PostgreSQL and Avro as packages of their own
 
+> **The native interface is now version 2.** Where this plan says `native = 1`, packages now need `native = 2`. The [guide](../docs/src/content/docs/start/packages.md#native-packages) has the current rules.
+
 Decided on 2026-12-26. Answers the open boxes on packages in [the audit](audit.md), and builds on [projects](projects.md).
 
 ## Why these two

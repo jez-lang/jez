@@ -73,6 +73,11 @@ class SqlToolSuite extends Databases, DatabaseCommands:
     )
   }
 
+  project.test("migrations that get another name") { folder =>
+    assertEquals(run(withDatabase(17, "db.runScript(\"drop table if exists jez_migrations, shop_log, shop_once, shop_twice\")?"), BuildMode.Development).status, 0)
+    checkRenames(folder, address(17))
+  }
+
   project.test("migrations that can't run") { folder =>
     val address = this.address(14)
     def migrated(files: (String, String)*): String =

@@ -217,6 +217,24 @@ class LanguageServerSuite extends munit.FunSuite:
     assert(kept.length <= 5, kept.map(_.text))
   }
 
+  editor.test("a service in a file that somebody is typing") { editor =>
+    editor.write("project.jp", "name = shop\n")
+    editor.write("src/app/steps.jez", "trait Step\n@service\nclass App(step: Step)\n")
+    editor.write("src/one/a.jez", "import app.Step\n@service\nclass One extends Step\n")
+    val main = "import app.App\nfn main(): Unit = { inject[App](); () }\n"
+    editor.open("src/main.jez", main)
+    assertEquals(editor.errorsIn("src/main.jez"), Nil)
+    editor.open("src/one/a.jez", "import app.Step\n@service\nclass One extends Step\n")
+    assertEquals(editor.errorsIn("src/one/a.jez"), Nil)
+    for broken <- List("class One extends\n", "class One extends Step { fn x: Int = ( }\n", "class\n") do
+      editor.change("src/one/a.jez", s"import app.Step\n@service\n$broken")
+      assert(editor.errorsIn("src/one/a.jez").nonEmpty, broken)
+    editor.change("src/one/a.jez", "import app.Step\n@service\nclass One extends Step\n")
+    assertEquals(editor.errorsIn("src/one/a.jez"), Nil)
+    editor.change("src/main.jez", main + "\n")
+    assertEquals(editor.errorsIn("src/main.jez"), Nil)
+  }
+
   editor.test("from a parameter to its service") { editor =>
     val main =
       """import mail.{Mailer, Settings}

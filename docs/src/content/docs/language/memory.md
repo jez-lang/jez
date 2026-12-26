@@ -55,6 +55,22 @@ Some(42)
 
 Nothing here makes a string for a part of the line. A part that you keep, for example in a record or a `Vector`, becomes a string of its own. So a small part never keeps a large string in memory for longer.
 
+Such a part doesn't know how many characters it has, so `size` counts them. In a loop that also changes something, that can happen in each round. Take the size once, before the loop:
+
+```jez
+fn main(): Unit = {
+  vl word = " żółw ".trim
+  vl size = word.size
+  vl places = MtVector[Int]()
+  for (i : 0 until 3) places.add(size * i)
+  print(places)
+}
+```
+
+```text title="Output"
+MtVector(0, 4, 8)
+```
+
 ## Objects that refer to each other
 
 Two objects that refer to each other keep each other alive, so they are never freed. Mark one direction with `weak`, which doesn't count as a use:

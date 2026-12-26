@@ -1,5 +1,7 @@
 # Plan: JSON, YAML, HOCON, Avro and files larger than memory
 
+> **Avro is a package of its own since 2026-12-26.** Where this plan says `jez.avro`, a program now needs `jez add avro` and `import avro.*`. [packages.md](packages.md) says why. The sources are in `packages/avro`.
+
 Packages of the standard library: `jez.json`, `jez.yaml`, `jez.hocon` and `jez.avro`. `Dataset` reads and writes them where it makes sense, also in chunks. `jez.http` comes after this plan and should find everything that it needs here. Stages 0 to 8 are done: a prototype, what the language needs first, `jez.json`, CSV on all cores, JSONL, files larger than memory, the expert methods for JSON, `jez.yaml`, and `jez.hocon`. `Decimal` is done too.
 
 ## Decisions

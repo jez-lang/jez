@@ -75,19 +75,11 @@ final class Compiler(
         // Only a program with a `Future` or a `Dataset` has to pay for several threads.
         val threads = if program.taskRunner.isDefined && this.threads.isOne then Threads.Several else this.threads
         val all = threads.options ++ Option.when(checkMemory)("-DJEZ_CHECK_MEMORY") ++ options
-        val steps = List[(String, Program => Program, Program => List[String])](
-          ("Inlining", if without(Pass.Inlining) then identity else Inlining.inline, Checker.check),
-          ("Views", if without(Pass.Views) then identity else Views.insert, Checker.check),
-          ("Loops", if without(Pass.Loops) then identity else Loops.simplify(_, report), Checker.check),
-          ("Cancelling", Cancelling.insert, Checker.check),
-          ("Exits", Exits.remove, program => Checker.check(program) ++ Leftovers.returns(program)),
-          ("Counting", Counting.insert, program => Checker.check(program) ++ Leftovers.borrowed(program))
-        )
-        val counted = steps.foldLeft[Either[String, Program]](Right(program)) { case (before, (name, change, check)) =>
+        val counted = Compiler.steps(without, report).foldLeft[Either[String, Program]](Right(program)) { (before, step) =>
           before.flatMap { program =>
-            val changed = change(program)
-            val problems = if verifies then check(changed) else Nil
-            if problems.isEmpty then Right(changed) else Left(problems.map(problem => s"after $name: $problem").mkString("\n"))
+            val changed = step.change(program)
+            val problems = if verifies then step.check(changed) else Nil
+            if problems.isEmpty then Right(changed) else Left(problems.map(problem => s"after ${step.name}: $problem").mkString("\n"))
           }
         }
         counted.flatMap { counted =>
@@ -96,3 +88,17 @@ final class Compiler(
           clang.link(text, executable, all, MathCode.of(program) ++ ZoneCode.of(program) ++ program.parts(), report.map(report => report.addRecord))
         }
       case problems => Left(problems.mkString("\n"))
+
+object Compiler:
+  /** A change of the internal tree, and what has to hold after it. */
+  final case class Step(name: String, change: Program => Program, check: Program => List[String] = Checker.check)
+
+  /** What happens between `Lowering` and `Emitter`, in this order. */
+  def steps(without: Set[Pass] = Pass.leftOut, report: Option[Report] = None): List[Step] = List(
+    Step("Inlining", if without(Pass.Inlining) then identity else Inlining.inline),
+    Step("Views", if without(Pass.Views) then identity else Views.insert),
+    Step("Loops", if without(Pass.Loops) then identity else Loops.simplify(_, report)),
+    Step("Cancelling", Cancelling.insert),
+    Step("Exits", Exits.remove, program => Checker.check(program) ++ Leftovers.returns(program)),
+    Step("Counting", Counting.insert, program => Checker.check(program) ++ Leftovers.borrowed(program))
+  )

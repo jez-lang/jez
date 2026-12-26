@@ -1,8 +1,10 @@
 # Jez audit
 
+> **Written for `1e5651e`.** Where a box is checked, the text describes the behavior before the fix. That includes the defect in eager fusion under P1, which is fixed.
+
 Working tree based on `1e5651e`, after the first round of fixes. This covers the findings from the 26 December 2026 audit. A checked box is done or decided, with the result under [Results](#results). What stays open says why.
 
-**Start with eager collection fusion.** Splitting one expression into two statements changes which error occurs. A regression test for that case will also provide the first check for a general way to compare optimized and unoptimized programs.
+**The first defect was in eager collection fusion (fixed).** Splitting one expression into two statements changed which error occurs. The regression test for that case is also the first check for a general way to compare optimized and unoptimized programs.
 
 The six critical findings have fixes and regression tests in [SemanticsSuite](../src/test/scala/jez/SemanticsSuite.scala), [GraphSuite](../src/test/scala/jez/GraphSuite.scala) and [SqlToolSuite](../src/test/scala/jez/SqlToolSuite.scala). They covered argument evaluation, lazy captures, range counts, NaN keys, overflowing path costs and concurrent migrations. The formatter check also passed on rerun. Broader verification remains open.
 

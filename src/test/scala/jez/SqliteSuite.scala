@@ -1,7 +1,5 @@
 package jez
 
-import java.nio.file.Files
-
 import jez.lower.BuildMode
 
 /** The package `sqlite`. It needs no server. */
@@ -297,25 +295,4 @@ class SqliteSuite extends WorkerChecks, DatabaseCommands:
     )("there are several queries. Use 'runScript' for them", "there are several queries. Use 'runScript' for them", "0", ";")
   }
 
-  project.test("renaming a migration or changing its number's padding cannot replay it") { folder =>
-    assume(sys.env.get("DATABASE_URL").isEmpty)
-    val sqlite = NativePackages.folder("sqlite").getParent.toAbsolutePath
-    write(folder, "project.jp", s"""name = shop
-                                  |sql.database = "sqlite:shop.db"
-                                  |dependencies { sqlite { folder = "$sqlite" } }
-                                  |""".stripMargin)
-    val file = folder.resolve("migrations/001_first.sql")
-    val sql = "create table if not exists log (n int); insert into log values(1);"
-    write(folder, "migrations/001_first.sql", sql)
-    def migrate() = shown(folder)(DatabaseTools.migrate)
-    assertEquals(migrate(), (0, "applied 001_first.sql"))
-    for name <- List("001_renamed.sql", "1_first.sql") do
-      val other = file.resolveSibling(name)
-      Files.move(file, other)
-      assertEquals(migrate()._1, 1, name)
-      Files.move(other, file)
-    write(folder, "migrations/2_verify.sql", "create table verified (n int check (n = 1)); insert into verified select count(*) from log;")
-    assertEquals(migrate(), (0, "applied 2_verify.sql"))
-    write(folder, "migrations/3_again.sql", sql)
-    assertEquals(migrate(), (0, "applied 3_again.sql"))
-  }
+  project.test("migrations that get another name")(checkRenames(_, "sqlite:shop.db"))

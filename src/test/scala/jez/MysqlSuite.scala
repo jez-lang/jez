@@ -316,8 +316,16 @@ class MysqlSuite extends Certificates, DatabaseCommands:
   )("the query took longer than PT0.2S", "1", "0", "false", "1", "1")
 
   for server <- Server.values do
+    def clean(): Unit =
+      docker("exec", { port(server); running.get(server)._1 }, if server == Server.Mysql then "mysql" else "mariadb", "-u", "jez", "-pjez-test", "jez", "-e", "drop table if exists jez_migrations, shop_users, shop_other, shop_log, shop_once, shop_twice"): Unit
+
+    project.test(s"migrations that get another name, with $server") { folder =>
+      clean()
+      checkRenames(folder, s"mysql://jez:jez-test@localhost:${port(server)}/jez")
+    }
+
     project.test(s"migrations and checks, with $server") { folder =>
-      docker("exec", { port(server); running.get(server)._1 }, if server == Server.Mysql then "mysql" else "mariadb", "-u", "jez", "-pjez-test", "jez", "-e", "drop table if exists jez_migrations, shop_users, shop_other"): Unit
+      clean()
       val clause = if server == Server.Mysql then "field list" else "SET"
       checkCommands(folder, s"mysql://jez:jez-test@localhost:${port(server)}/jez", "int auto_increment primary key", List("src/main.jez:11:3: the query gives 2 columns, but the type in the program needs more", s"src/main.jez:12:3: Unknown column 'nam' in '$clause'"))
       // MySQL can't undo 'create table', so somebody has to look first.
