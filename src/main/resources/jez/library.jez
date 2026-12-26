@@ -5561,8 +5561,8 @@ class Future[out T](vl _state: Array[Long], vl _outcome: _Outcome[T]) {
     // others, and is the result.
     fn all[T, E](futures: _Items[Future[Result[T, E]]]): Result[Vector[T], E] = {
       vl each = Vector(futures._array)
-      vl result = _Group._create[E]()._run(group => {
-        vl tasks = each.map(one => group._start(one.await()))
+      vl result = _Group._ofTasks[E]()._runAll(group => {
+        vl tasks = each.map(one => group._startTask(one.await()))
         Ok(tasks.map(task => task.await()))
       })
       if (result.isErr) for (one : each) one.cancel()
@@ -5638,13 +5638,13 @@ fn _using_end(isFinished: Bool, counts: Bool): Unit = _native("leaves")
 // Work that belongs together. Everything that a scope has started ends with it.
 class Scope(vl _group: _Group[Error]) {
   // Runs 'work' at the same time as the rest. If it gives an 'Err', the whole scope ends with that.
-  fn start[T](work: => Result[T, Error]): Task[T] = _group._start(work)
+  fn start[T](work: => Result[T, Error]): Task[T] = _group._startTask(work)
 
   object {
     // Calls 'work' with a new scope, and waits until everything that it has started has ended. The first
     // 'Err' of all, also of 'work' itself, cancels the rest and is the result.
     fn run[T](work: Scope => Result[T, Error]): Result[T, Error] =
-      _Group._create[Error]()._run(group => work(Scope(group)))
+      _Group._ofTasks[Error]()._runAll(group => work(Scope(group)))
   }
 }
 
@@ -5664,7 +5664,7 @@ class Task[out T](vl _future: Future[Unit], vl _outcome: _Outcome[T]) {
 
 // The tasks of a 'Scope', with any type of errors. '_state' is a 'Scope' in C.
 class _Group[E](vl _state: Array[Long], vl _data: Shared[_Tasks[E]]) {
-  fn _start[T](work: => Result[T, E]): Task[T] = {
+  fn _startTask[T](work: => Result[T, E]): Task[T] = {
     vl outcome = _Outcome(_room[T](1))
     vl future = Future._create({
       work match {
@@ -5680,7 +5680,7 @@ class _Group[E](vl _state: Array[Long], vl _data: Shared[_Tasks[E]]) {
 
   fn _giveUp(error: E): Unit = {
     vl others = _data.use(data => {
-      if (!data._isEnding) data._error = Some(error)
+      if (!data._isEnding) data._firstError = Some(error)
       data._end()
     })
     _scope_stop(_state)
@@ -5696,7 +5696,7 @@ class _Group[E](vl _state: Array[Long], vl _data: Shared[_Tasks[E]]) {
     }
   }
 
-  fn _run[T](work: _Group[E] => Result[T, E]): Result[T, E] = {
+  fn _runAll[T](work: _Group[E] => Result[T, E]): Result[T, E] = {
     vl result = _Outcome(_room[Result[T, E]](1))
     _scope_begin(_state)
     vl isDone = _reachesEnd(() => {
@@ -5715,7 +5715,7 @@ class _Group[E](vl _state: Array[Long], vl _data: Shared[_Tasks[E]]) {
     vl isOver = _reachesEnd(() => _waitForAll(), _Outcome(_room[Unit](0)))
     vl error = _data.use(data => {
       data._isClosed = true
-      data._error
+      data._firstError
     })
     _using_end(isOver && (isDone || !error.isEmpty), counts)
     error match {
@@ -5725,7 +5725,7 @@ class _Group[E](vl _state: Array[Long], vl _data: Shared[_Tasks[E]]) {
   }
 
   object {
-    fn _create[E](): _Group[E] = {
+    fn _ofTasks[E](): _Group[E] = {
       vl state = Array.fill(2, 0L)
       _share(state)
       _Group(state, Shared._create(_Tasks[E]()))
@@ -5734,7 +5734,7 @@ class _Group[E](vl _state: Array[Long], vl _data: Shared[_Tasks[E]]) {
 }
 
 class _Tasks[E] {
-  mt _error: E+ = None
+  mt _firstError: E+ = None
   mt _all = MtVector[Future[Unit]]()
   mt _most = 64
   mt _isEnding = false
