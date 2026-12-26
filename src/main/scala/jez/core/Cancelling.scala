@@ -11,12 +11,16 @@ import scala.collection.mutable
   * Some functions of the library move elements out of an array for a while, or
   * make room for some that come later. Nothing can free such an array in
   * between, so they hold off the cancelling until they are done.
+  *
+  * A function that calls `border` gives back `false` if the work was cancelled
+  * inside it, and `true` otherwise. So cleanup can follow, as in `using`.
   */
 object Cancelling:
 
   val isCancelled = "jez_is_cancelled"
   val hold = "jez_hold_cancel"
   val release = "jez_release_cancel"
+  val border = "jez_border"
 
   def insert(program: Program): Program =
     if program.taskRunner.isEmpty then program else ProgramCancelling(program).insert()
@@ -32,6 +36,8 @@ private final class ProgramCancelling(program: Program):
   /** The functions that something else than the program's own code calls. They have to keep their results. */
   private val roots = program.taskRunner.toSet + program.entry ++ program.globals.map(_.start)
 
+  private val borders = callees.collect { case (name, all) if all.contains(border) => name }.toSet
+
   /** The functions that wait or that call one that does, with those that hold off the cancelling. */
   private val (waiting, holding) =
     val callers = callees.toList.flatMap((name, all) => all.map(_ -> name)).groupMap(_._1)(_._2)
@@ -39,7 +45,7 @@ private final class ProgramCancelling(program: Program):
     val holding = mutable.Set.empty[String]
     val queue = mutable.Queue.from(externals)
     while queue.nonEmpty do
-      for caller <- callers.getOrElse(queue.dequeue(), Nil) if !found(caller) && !holding(caller) do
+      for caller <- callers.getOrElse(queue.dequeue(), Nil) if !found(caller) && !holding(caller) && !borders(caller) do
         if hasGaps(byName(caller)) then holding += caller
         else
           found += caller
@@ -51,16 +57,17 @@ private final class ProgramCancelling(program: Program):
 
   def insert(): Program =
     val functions = program.functions.flatMap { function =>
-      if holding(function.name) then List(function.copy(body = held(function)))
+      if borders(function.name) then List(function.copy(body = change(function.body, Ending.AtBorder)))
+      else if holding(function.name) then List(function.copy(body = held(function)))
       else if !waiting(function.name) then List(function)
       else
         val outcome = outcomeOf(function.result)
-        val changed = Function(inner(function.name), function.params, Type.Data(outcome), Expr.Make(outcome, 0, List(change(function.body, Some(outcome)))))
+        val changed = Function(inner(function.name), function.params, Type.Data(outcome), Expr.Make(outcome, 0, List(change(function.body, Ending.Early(outcome)))))
         val args = function.params.map(p => Expr.Local(p.name))
         if !roots(function.name) then List(changed)
         // This is where cancelled work ends.
         else if program.taskRunner.contains(function.name) then List(changed, function.copy(body = Expr.Then(Expr.Call(changed.name, args), Expr.UnitConst)))
-        else List(changed, function.copy(body = change(Expr.Call(function.name, args), None)))
+        else List(changed, function.copy(body = change(Expr.Call(function.name, args), Ending.Never)))
     }
     program.copy(
       functions = functions,
@@ -92,14 +99,30 @@ private final class ProgramCancelling(program: Program):
     def releasing(expr: Expr): Expr = expr match
       case Expr.Return(value, tpe) => Expr.Return(finished(releasing(value)), tpe)
       case other                   => other.mapParts(releasing)
-    Expr.Then(Expr.Call(hold, Nil), finished(releasing(change(function.body, None))))
+    Expr.Then(Expr.Call(hold, Nil), finished(releasing(change(function.body, Ending.Never))))
 
-  /** Changes the calls that can wait. `outcome` is what the function gives back, unless nothing can end it early. */
-  private def change(expr: Expr, outcome: Option[String]): Expr =
-    val changed = expr.mapParts(change(_, outcome))
-    def cancelled(tpe: Type): Option[Expr] = outcome.map(layout => Expr.Return(Expr.Make(layout, 1, Nil), tpe))
+  /** What a function does if work in it is cancelled. */
+  private enum Ending:
+    /** Nothing can end it early. */
+    case Never
+
+    /** It gives back this data. */
+    case Early(outcome: String)
+
+    case AtBorder
+
+  /** Changes the calls that can wait. */
+  private def change(expr: Expr, ending: Ending): Expr =
+    val changed = expr.mapParts(change(_, ending))
+    def cancelled(tpe: Type): Option[Expr] = ending match
+      case Ending.Never          => None
+      case Ending.Early(outcome) => Some(Expr.Return(Expr.Make(outcome, 1, Nil), tpe))
+      case Ending.AtBorder       => Some(Expr.Return(Expr.BoolConst(false), tpe))
     changed match
-      case Expr.Return(value, tpe) => outcome.fold(changed)(layout => Expr.Return(Expr.Make(layout, 0, List(value)), tpe))
+      case Expr.Return(value, tpe) =>
+        ending match
+          case Ending.Early(outcome) => Expr.Return(Expr.Make(outcome, 0, List(value)), tpe)
+          case _                     => changed
       case Expr.Call(name, args) if waiting(name) =>
         val tpe = byName(name).result
         val (found, value) = (newName(), newName())

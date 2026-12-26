@@ -75,7 +75,7 @@ final case class Param(name: String, tpe: Type, isLent: Boolean = false)
   * of a `Future` can be cancelled in it. What `effects` doesn't say has to be expected.
   */
 final case class External(name: String, params: List[Type], result: Type, takes: Set[Int] = Set.empty, stops: Boolean = false, effects: Set[Effect] = Set.empty):
-  def waits: Boolean = effects(Effect.Waits) || effects(Effect.WaitsForParts)
+  def waits: Boolean = effects(Effect.Waits) || effects(Effect.WaitsForParts) || effects(Effect.Leaves)
 
   /** Whether everything that is alive during a call still holds the same references after it, and has the same size. A
     * function in C never changes the references in an array. But while it waits, or once it gives up a lock, other
@@ -102,6 +102,9 @@ enum Effect(val word: String):
 
   /** The same, but with the lock of a `Shared` it never waits, because the work then stays on one thread. */
   case WaitsForParts extends Effect("waits for parts")
+
+  /** It doesn't wait, but work that has been cancelled before goes on ending here. */
+  case Leaves extends Effect("leaves")
 
   /** It takes over a `_Task` and its state, and runs them on some thread. */
   case Starts extends Effect("starts")

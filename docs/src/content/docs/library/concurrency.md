@@ -133,6 +133,49 @@ fn main(): Unit = {
 test.jez:6:9: this Future was cancelled, so it has no result
 ```
 
+### Cleaning up
+
+Code after the place where the work was cancelled doesn't run. `using` is for what has to happen anyway. It calls its second argument after the block, also if the work is cancelled there or a `?` leaves the function:
+
+```jez
+import jez.time.*
+
+class Seat(vl number: Int) {
+  print("take $number")
+  fn giveBack(): Unit = print("give back $number")
+}
+
+fn main(): Unit = {
+  vl visit = Future {
+    using(Seat(4), seat => seat.giveBack()) { seat =>
+      sleep(1.minutes)
+      print("too late")
+    }
+  }
+  sleep(20.milliseconds)
+  visit.cancel()
+  sleep(20.milliseconds)
+  print(using(Seat(5), seat => seat.giveBack()) { seat => seat.number * 2 })
+}
+```
+
+```text title="Output"
+take 4
+give back 4
+take 5
+give back 5
+10
+```
+
+- The result is that of the block. Several `using` inside each other end from the inside to the outside.
+- Cleaning up can wait too, such as for an answer from the network. In cancelled work, it has 5 seconds for all of its `using` together, and then ends at its next wait. The end of `main` waits for it.
+- If the work is cancelled while it still opens something, there is nothing to close yet.
+- A mistake that stops the program, such as an index that doesn't exist, cleans up nothing.
+
+Files, connections and other things of the library need no `using`. They close when nothing refers to them any more.
+
+### What cancelling doesn't do
+
 Cancelling doesn't undo anything, such as what the work has already written to a file. If it waits in the middle of sorting, in the function that says what to sort by, it ends after the sorting.
 
 ## Mistakes

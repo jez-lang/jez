@@ -66,12 +66,15 @@ Chosen here, easy to change before their stage:
 - **Borders:** today, cancelled work returns through all of its functions to the start of its `Future`. A new built-in function catches that earlier and gives `None`. `jez.core.Cancelling` already turns each function that can wait into one that gives a result or "cancelled", so a border only looks at that.
 - **Each border has a mark and an end time** in the `Fiber`. `is_cancelled` looks at the marks from the outermost to the innermost, and every wait ends at the nearest end time. Work stays on its own stack, so a `within` costs no `Future`, and it works in `main`, which can't be cancelled today.
 - **`using`** is a border that runs `close` and then goes on being cancelled. During `close`, the marks don't count until the 5 seconds are over. They count once for each `Future`, so nested cleanups share them.
+- **The end of `main`** first cancels only the work with a `using`, and waits for its cleanup. All other `Future`s go on until then, because the cleanup can need them, such as the one that reads for a database.
+- **A result that is there counts:** if something cancels the work while `close` runs after a block that has ended, `using` still gives its result, and the work ends at its next wait.
 - **`Scope`** is written in jez on top: a `Shared` list of tasks, a signal, and the mark of its border.
 
 ## Risks
 
 - **Between opening and `using`:** if the work is cancelled just when `open` has got its answer, `close` doesn't run, because there is no resource yet. Memory, sockets and files are freed anyway. For a lock on a server, take it inside `using` and let `close` accept that it isn't there.
 - **Functions of the library that hold off cancelling,** such as sorting, also hold off a limit until they are done.
+- **A `using` around sorting whose function waits:** at the end of `main`, such work can't be left, so its `close` doesn't run, and the program ends 5 seconds later.
 - **The end of the program** can take up to 5 seconds longer if cleanup waits.
 - **Errors that aren't an `Error`,** such as a `String`, need `mapErr` inside `within` and a scope.
 - **An `mt` variable from outside** can't be changed in these blocks, as in all functions today.
@@ -81,7 +84,7 @@ Chosen here, easy to change before their stage:
 | Stage | What | Done when |
 | --- | --- | --- |
 | 1, done | A block behind a call can follow named arguments and defaults. The rest was there already. | No program changes its meaning: only calls that were errors are new |
-| 2 | Borders in the compiler and in `futures.c`, `using` | A test cancels a program at each place where it can wait: each `close` runs exactly once, and nothing leaks |
+| 2, done | Borders in the compiler and in `futures.c`, `using` | A test cancels a program at each place where it can wait: each `close` runs exactly once, and nothing leaks |
 | 3 | `within`, `Deadline`, `TimeoutError` | Limits end waits for time, channels, network, processes and databases, also nested and in `main` |
 | 4 | `Scope`, `Task`, `Future.all` | The first error ends the rest at once, no races, nothing runs on after `run` |
 | 5 | Use them in the library where they replace code of its own, such as in `jez.process`, and write the guide | The suites for what changed pass on both systems |

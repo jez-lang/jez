@@ -70,6 +70,9 @@ private final case class Scope(
 private final case class TestSections(named: List[(Int, String)])
 
 private object Bodies:
+
+  /** The functions of the library that need no import. */
+  val openFunctions = Set("input", "using")
   /** The closest number with 16 bits. */
   private def asHalf(value: BigDecimal): Double =
     val near = java.lang.Float.floatToFloat16(value.toFloat)
@@ -936,7 +939,7 @@ private final class Bodies(
         case None =>
           ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(fileValue).orElse(single).orElse(record).orElse(imported).orElse(collection).orElse(libraryCase).getOrElse {
             if name == "print" || name == "printch" then Meaning.Print(endsLine = name == "print")
-            else if name == "input" && !typer.isLibrary then Meaning.Function(Library.standard.function(name), None, isExact = false)
+            else if Bodies.openFunctions(name) && !typer.isLibrary then Meaning.Function(Library.standard.function(name), None, isExact = false)
             else if name == "Bytes" then Meaning.NewBytes
             else if types.contains(name) || typer.isAlias(name) then Meaning.Value(invalid(s"'$name' is a type, not a value", expr.span))
             else Meaning.Value(undefined(name, hint, expr.span))
