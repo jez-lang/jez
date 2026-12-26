@@ -512,10 +512,8 @@ static bool is_called_off(Fiber *fiber) {
   return fiber != &pool.main && (fiber->is_marked || pool.cancels_all || (fiber->usings > 0 && pool.cancels_usings));
 }
 
-// The time from which on the fiber is cancelled, as far as that is known now, or 0. Only for the fiber itself, like the next one.
-static int64_t end_of(Fiber *fiber) {
-  bool is_off = is_called_off(fiber);
-  if (fiber->held > 0 || (!is_off && fiber->limits == NULL)) return 0;
+static __attribute__((noinline)) int64_t known_end(Fiber *fiber, bool is_off) {
+  if (fiber->held > 0) return 0;
   if (is_off && fiber->cleanups == 0) return 1;
   int64_t now = clock_steady(), end = 0;
   if (is_off) {
@@ -537,7 +535,15 @@ static int64_t end_of(Fiber *fiber) {
   return end;
 }
 
-static bool is_cancelled(Fiber *fiber) {
+// The time from which on the fiber is cancelled, as far as that is known now, or 0. Only for the fiber itself, like the next one.
+static inline int64_t end_of(Fiber *fiber) {
+  // Nearly always, nothing ends the work.
+  bool is_off = is_called_off(fiber);
+  if (!is_off && fiber->limits == NULL) return 0;
+  return known_end(fiber, is_off);
+}
+
+static inline bool is_cancelled(Fiber *fiber) {
   int64_t end = end_of(fiber);
   return end == 1 || (end != 0 && clock_steady() >= end);
 }

@@ -184,6 +184,8 @@ class SqlPoolSuite extends Databases:
        |print(db.one[Int]("select length(${large})")?)""".stripMargin
   private val manyShown = List("5121600", "101500", "210", "Ok(312512500)", "15", "Err(division by zero)", "20000 9990000", "5000000", "5000000")
 
+  test("limits and scopes around the work")(checkQueries(17, OtherDatabases.limits)(OtherDatabases.limitsShown*))
+
   test("many queries at once, streams and long texts")(checkQueries(17, manyAtOnce)(manyShown*))
 
   test("queries have no races") {

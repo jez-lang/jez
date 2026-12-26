@@ -33,27 +33,25 @@ record Command(program: String, arguments: String*) {
 
   // The same as 'run', but any status is fine. For programs such as 'grep', for which 1 is an answer.
   fn finish(folder: Path = "", input: String = "", variables: Map[String, String] = Map[String, String](), timeout: Duration = Duration.zero): Result[Output, Error] = {
-    vl running = _started(this, folder, variables, if (input.isEmpty) 0 else 2)?
-    vl timer = _timerOf(running, timeout)
-    vl writing = running._input.map(to => Future._create({
-      // A program doesn't have to read all of it.
-      vl _ = to.write(input)
-      vl _ = to.finish()
-    }))
-    vl reading = Future._create({ _allOf(running._errors) })
-    vl output = _allOf(running._output)
-    vl errors = reading.await()
-    vl status = running._end()
-    if (running._isLate(timer)) Err(_tooSlow(this, timeout)) else Ok(Output(status, output, errors))
+    _inTime(this, timeout) {
+      vl running = _started(this, folder, variables, if (input.isEmpty) 0 else 2)?
+      vl writing = running._input.map(to => Future._create({
+        // A program doesn't have to read all of it.
+        vl _ = to.write(input)
+        vl _ = to.finish()
+      }))
+      vl reading = Future._create({ _allOf(running._errors) })
+      vl output = _allOf(running._output)
+      vl errors = reading.await()
+      Ok(Output(running._end(), output, errors))
+    }
   }
 
   // Runs the program with the input and the output of this one, as a shell does, so that people see it
   // and can answer. A status other than 0 is an error.
   fn show(folder: Path = "", variables: Map[String, String] = Map[String, String](), timeout: Duration = Duration.zero): Result[Unit, Error] = {
-    vl running = _started(this, folder, variables, 1)?
-    vl timer = _timerOf(running, timeout)
-    vl status = running._end()
-    if (running._isLate(timer)) Err(_tooSlow(this, timeout)) else if (status == 0) Ok(()) else Err(_endedBadly(this, status, ""))
+    vl status = _inTime(this, timeout) { Ok(_started(this, folder, variables, 1)?._end()) }?
+    if (status == 0) Ok(()) else Err(_endedBadly(this, status, ""))
   }
 
   // What the program writes, while it runs. It starts when something reads the stream, and is killed if
@@ -127,7 +125,7 @@ class Process(vl _running: _Running) {
 private vl _always = 9000000000000000L
 
 // '_socket' stands for the process. Reading from it ends when the process does.
-class _Running(vl _socket: _Socket, vl _input: Connection+, vl _output: Connection+, vl _errors: Connection+, vl _late: Shared[_Late]) {
+class _Running(vl _socket: _Socket, vl _input: Connection+, vl _output: Connection+, vl _errors: Connection+) {
   fn _end(): Int = {
     vl waiting = Connection(_socket, Duration(_always, 0))
     mt goesOn = true
@@ -138,32 +136,15 @@ class _Running(vl _socket: _Socket, vl _input: Connection+, vl _output: Connecti
     vl status = _process_status(_socket._id)
     if (status < 0) 128 - status else status
   }
-
-  // Others that it has started can still hold its output, so that ends too.
-  fn _expire(): Unit = {
-    _late.use(l => l.isOver = true)
-    _process_signal(_socket._id, true)
-    _close(_input)
-    _close(_output)
-    _close(_errors)
-  }
-
-  fn _isLate(timer: Future[Unit]+): Bool = {
-    timer match {
-      case Some(one) => one.cancel()
-      case None      => ()
-    }
-    _late.use(l => l.isOver)
-  }
 }
 
-class _Late() { mt isOver: Bool = false }
-
-private fn _timerOf(running: _Running, timeout: Duration): Future[Unit]+ =
-  if (timeout > Duration.zero) Some(Future._create({
-    sleep(timeout)
-    running._expire()
-  })) else None
+// Without the time, nothing refers to the program any more, so it is killed.
+private fn _inTime[T](command: Command, timeout: Duration, work: => Result[T, Error]): Result[T, Error] =
+  if (timeout <= Duration.zero) work
+  else within(timeout, Ok(work)) match {
+    case Ok(result) => result
+    case Err(_)     => Err(ProcessError("'${_shownCommand(command)}' took longer than $timeout", None))
+  }
 
 private fn _started(command: Command, folder: Path, variables: Map[String, String], kind: Int): Result[_Running, Error] = {
   mt all = _room[String](command.arguments.size + 1)
@@ -178,15 +159,10 @@ private fn _started(command: Command, folder: Path, variables: Map[String, Strin
   vl found = Array.fill(4, 0L)
   vl problem = if (wrong.isEmpty) _process_start(all, changes, folder.text, kind, found) else wrong
   if (problem.nonEmpty) Err(ProcessError("can't run '${command.program}': $problem", None))
-  else Ok(_Running(_Socket(_get(found, 0)), _pipeOf(_get(found, 1)), _pipeOf(_get(found, 2)), _pipeOf(_get(found, 3)), Shared._create(_Late())))
+  else Ok(_Running(_Socket(_get(found, 0)), _pipeOf(_get(found, 1)), _pipeOf(_get(found, 2)), _pipeOf(_get(found, 3))))
 }
 
 private fn _pipeOf(id: Long): Connection+ = if (id == 0L) None else Some(Connection(_Socket(id), Duration(_always, 0)))
-
-private fn _close(one: Connection+): Unit = one match {
-  case Some(connection) => connection.close()
-  case None             => ()
-}
 
 private fn _partOf(from: Connection+): Bytes+ = from match {
   case Some(connection) => connection.readBytes().getOrElse(None)
@@ -227,8 +203,6 @@ private fn _shownCommand(command: Command): String = {
   vl whole = "${command.program}${command.arguments.toVector.map(a => " $a").join("")}"
   if (whole.size > 200) "${whole.take(200)}..." else whole
 }
-
-private fn _tooSlow(command: Command, timeout: Duration): Error = ProcessError("'${_shownCommand(command)}' took longer than $timeout", None)
 
 private fn _endedBadly(command: Command, status: Int, errors: String): Error = {
   vl told = errors.trim

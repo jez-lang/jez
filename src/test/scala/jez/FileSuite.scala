@@ -171,9 +171,10 @@ class FileSuite extends ProgramChecks:
        |  sleep(50.milliseconds)
        |  long.cancel()
        |  sleep(200.milliseconds)
+       |  print(within(20.milliseconds) { File.temporary(f => { kept.use(k => k.add(f.path)); sleep(1.minutes); Ok(1) }) }.isErr)
        |  print(kept.use(k => k.toVector).map(p => File(p).exists || Folder(p).exists))
        |}""".stripMargin
-  )(_ => ())("ok 1", "ok abc", "can't read '/no/such': No such file or directory", "Vector(false, false, false, false)")(_ => ())
+  )(_ => ())("ok 1", "ok abc", "can't read '/no/such': No such file or directory", "true", "Vector(false, false, false, false, false)")(_ => ())
 
   testFiles(
     "a path or a file where a table is read and written",

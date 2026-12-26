@@ -3,6 +3,37 @@ package jez
 /** What the tests of databases other than PostgreSQL share: queries from code, which become those of the database. */
 object OtherDatabases:
 
+  /** Limits and scopes that end work with a database at many different moments. What they end has not happened, and `db` still works. */
+  val limits: String =
+    """|db.runScript("drop table if exists limited; create table limited (id int primary key)")?
+       |fn add(to: Database, id: Int): Result[Int, Error] = to.run("insert into limited values ($id)").map(n => id)
+       |mt late = 0
+       |for (i : 1 to 40) {
+       |  vl r = within((i * 150).microseconds) { db.transaction(tx => { for (k : 1001 to 1100) add(tx, k)?; sleep(1.minutes); Ok(1) }) }
+       |  if (r.isErr) late += 1
+       |}
+       |print("$late ${db.one[Int]("select count(*) from limited")?}")
+       |// This waits until the server has undone all of them.
+       |db.runScript("drop table limited; create table limited (id int primary key)")?
+       |// An inner transaction that ends too late, and the outer one goes on.
+       |vl outer = db.transaction(tx => {
+       |  add(tx, 1)?
+       |  vl r = within(300.milliseconds) { tx.transaction(t2 => { add(t2, 2)?; sleep(1.minutes); Ok(1) }) }
+       |  print(r.isErr)
+       |  add(tx, 3)
+       |})
+       |print(outer.mapErr(e => e.message))
+       |// The first error of a scope ends the transaction in another task.
+       |print(Scope.run(s => {
+       |  s.start { db.transaction(tx => { add(tx, 4)?; sleep(1.minutes); Ok(1) }) }
+       |  sleep(30.milliseconds)
+       |  add(db.within(100.milliseconds), 1)
+       |}).isOk)
+       |print(Future.all((10 to 29).toVector.map(i => Future { add(db, i) })).map(all => all.sum).getOrElse(0))
+       |print(db.all[Int]("select id from limited where id < 10 order by id")?)""".stripMargin
+
+  val limitsShown: List[String] = List("40 0", "true", "Ok(3)", "false", "390", "Vector(1, 3)")
+
   val types: String =
     """|enum Kind { case Tea, Pot }
        |@table("people")

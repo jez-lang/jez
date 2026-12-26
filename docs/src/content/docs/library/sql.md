@@ -242,7 +242,7 @@ Err(column "nothing" does not exist, at: nothing)
 
 ## Transactions
 
-`db.transaction` gives its function a database whose queries count together. They count if the function ends with `Ok`. After an `Err` of the function, or if the `Future` around it is cancelled while it runs, nothing of it has happened.
+`db.transaction` gives its function a database whose queries count together. They count if the function ends with `Ok`. After an `Err` of the function, or if the `Future` around it is cancelled while it runs, nothing of it has happened. That also holds if a [`within` or a `Scope`](/jez/library/concurrency/#limits-for-a-piece-of-work) ends it. MySQL and MariaDB can only stop a query in the middle by ending its connection. So if that happens in a transaction inside of another one, the outer one fails too.
 
 ```jez
 import jez.sql.*

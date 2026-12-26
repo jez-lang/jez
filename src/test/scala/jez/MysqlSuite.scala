@@ -196,6 +196,8 @@ class MysqlSuite extends Certificates, DatabaseCommands:
   )("false", "1", "0", "1", "no", "Cannot execute statement in a READ ONLY transaction.", "there is a transaction inside of this one, so only that can use the database until it is over",
     "the transaction has ended, so nothing can use it any more", "1", "0", "2", "1", "Ok(Vector(1))", "Ok(1)", "nothing of the transaction has happened, because the server ended it for the sake of another one", "1", "Vector(1, 3, 7, 8)")
 
+  testAll("limits and scopes around the work", OtherDatabases.limits)(OtherDatabases.limitsShown*)
+
   testAll(
     "mistakes",
     s"""|db.runScript("$schema")?

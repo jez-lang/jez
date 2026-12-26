@@ -3,6 +3,16 @@ title: Concurrency
 description: Running work at the same time and sharing data safely.
 ---
 
+| To … | Use |
+| --- | --- |
+| run something at the same time | [`Future`](#futures) |
+| do several things that only count together | [`Scope`](#work-that-belongs-together), or `Future.all` for a collection |
+| do the same for each element of a large collection | [`xs.parallel`](#parallel-collections) |
+| end work after some time | [`within`](#limits-for-a-piece-of-work) |
+| close something, whatever happens | [`using`](#cleaning-up) |
+| change the same data in several places | [`Shared`](#sharing-changeable-data) |
+| hand over values | [`Channel`](#channels), or a [stream](/jez/library/streams/) |
+
 ## Futures
 
 `Future` runs work at the same time as the rest of the program, on all processor cores. `await()` waits for its result.

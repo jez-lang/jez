@@ -68,6 +68,8 @@ nothing found
 | `variables = Map("LANG" -> "C")` | Variables of the system, in addition to those of your program |
 | `timeout = 10.seconds` | After this time it is killed, and the result is an error. It needs `jez.time`. |
 
+Programs that a [`within` or a `Scope`](/jez/library/concurrency/#limits-for-a-piece-of-work) ends are killed as well, so one limit can be for several of them.
+
 ## While it runs
 
 `lines()` is a [stream](/jez/library/streams/) of the lines that the program writes, as soon as they are there. `stream()` gives the bytes. If you stop reading, the program is killed:

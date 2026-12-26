@@ -226,9 +226,7 @@ class File(vl path: Path) {
       vl made = _path_temporary(false, state)
       if (_get(state, 0) != 0L) Err(_FileError("can't create a temporary file: $made"))
       else {
-        vl result = work(File(Path(made)))
-        _path_forget(made)
-        result
+        using(made, path => _path_forget(path), path => work(File(Path(path))))
       }
     }
   }
@@ -371,9 +369,7 @@ class Folder(vl path: Path) {
       vl made = _path_temporary(true, state)
       if (_get(state, 0) != 0L) Err(_FileError("can't create a temporary folder: $made"))
       else {
-        vl result = work(Folder(Path(made)))
-        _path_forget(made)
-        result
+        using(made, path => _path_forget(path), path => work(Folder(Path(path))))
       }
     }
   }
