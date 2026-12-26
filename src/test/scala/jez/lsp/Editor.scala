@@ -54,6 +54,7 @@ final class Editor(val folder: Path):
     send(obj("jsonrpc" -> "2.0", "id" -> count, "method" -> method, "params" -> params))
     var message = receive()
     while message("id").int != Some(count) do message = receive()
+    if logs.nonEmpty then throw AssertionError(logs.mkString("\n"))
     message("error")("message").text.toLeft(message("result"))
 
   /** Waits until the server has checked `file` again. */

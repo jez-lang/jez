@@ -1,7 +1,7 @@
 package jez
 
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, InvalidPathException, Path}
 
 import scala.annotation.unused
 import scala.collection.mutable
@@ -33,11 +33,12 @@ object Packages:
     roots.flatMap(filesIn(_, path)).map(file => Project.shown(file) -> read(file))
 
   private def filesIn(root: Path, path: List[String]): List[Path] =
-    val folder = path.foldLeft(root)(_.resolve(_))
-    if !Files.isDirectory(folder) then Nil
-    else
+    // Linux without UTF-8 has no file names with some letters, and so no folder for them either.
+    val folder = try Some(path.foldLeft(root)(_.resolve(_))) catch case _: InvalidPathException => None
+    folder.filter(Files.isDirectory(_)).fold(Nil) { folder =>
       val found = Using.resource(Files.list(folder))(_.iterator.asScala.toList)
       found.filter(file => file.toString.endsWith(".jez") && Files.isRegularFile(file)).sorted
+    }
 
   /** What isn't valid UTF-8 becomes a character that the lexer rejects, so such a file only matters if it is needed. */
   def read(file: Path): String = String(Files.readAllBytes(file), UTF_8)
