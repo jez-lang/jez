@@ -20,7 +20,7 @@ Decided on 2026-12-26. The last part, so that it is built once for the final syn
 | 4 (done) | References, rename, inlay hints, exact colors |
 | 5 (done) | The formatter and `jez format`, with `--check` for CI |
 | 6 (done) | Quick fixes: a missing import, missing cases, methods of a trait |
-| 7 | The extensions for VS Code and Zed |
+| 7 (done) | The extensions for VS Code and Zed |
 
 ## Rules worked out from the decisions
 
@@ -43,3 +43,6 @@ Decided on 2026-12-26. The last part, so that it is built once for the final syn
 - `jez format` checks its own result, and refuses to write a file whose tree would change.
 - The library and the benchmarks are written in this style, and a test checks that.
 - A quick fix adds cases and methods with `()` in the place of their code, so the editor shows an error until something of the right type is there. Two more fixes were easy: `override`, and the name of the enum in front of a case.
+- The extension for VS Code has `vscode-languageclient` inside, without a bundler. It only starts the server in folders that the user trusts, and formats on saving unless the settings say otherwise.
+- The extensions are built, and the one for VS Code loads with a stand-in for the editor. Neither has been tried in its real editor yet.
+- `editors/zed/extension.toml` names a commit of the grammar, which Zed can only download once it has been pushed.

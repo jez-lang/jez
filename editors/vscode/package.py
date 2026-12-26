@@ -1,16 +1,25 @@
-"""Packs this folder into `jez.vsix`, which VS Code can install. It needs nothing besides Python."""
+"""Packs this folder into `jez.vsix`, which VS Code can install. It needs Python and npm."""
 
 import json
+import subprocess
 import zipfile
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 folder = Path(__file__).resolve().parent
 about = json.loads((folder / "package.json").read_text(encoding="utf-8"))
-files = ["package.json", "language-configuration.json", "README.md", "syntaxes/jez.tmLanguage.json"]
+files = ["package.json", "extension.js", "language-configuration.json", "README.md", "syntaxes/jez.tmLanguage.json"]
+
+# The library that talks to the language server.
+subprocess.run(["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=folder, check=True)
+needed = [path for path in sorted((folder / "node_modules").rglob("*")) if path.is_file() and path.suffix in (".js", ".json", ".cjs") or path.name.lower().startswith("license")]
+files += [path.relative_to(folder).as_posix() for path in needed if path.is_file() and ".bin" not in path.parts]
 
 types = """<?xml version="1.0" encoding="utf-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="js" ContentType="application/javascript"/>
+  <Default Extension="cjs" ContentType="application/javascript"/>
+  <Default Extension="txt" ContentType="text/plain"/>
   <Default Extension="json" ContentType="application/json"/>
   <Default Extension="md" ContentType="text/markdown"/>
   <Default Extension="vsixmanifest" ContentType="text/xml"/>

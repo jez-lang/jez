@@ -1,19 +1,97 @@
 {
   "name": "jez",
   "displayName": "jez",
-  "description": "Colors, brackets and comments for the jez programming language",
-  "version": "0.1.0",
+  "description": "Errors, completion, colors and formatting for the jez programming language",
+  "version": "0.2.0",
   "publisher": "jez-lang",
   "license": "MPL-2.0",
-  "repository": { "type": "git", "url": "https://github.com/jez-lang/jez.git", "directory": "editors/vscode" },
-  "engines": { "vscode": "^1.75.0" },
-  "categories": ["Programming Languages"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jez-lang/jez.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters"
+  ],
   "contributes": {
     "languages": [
-      { "id": "jez", "aliases": ["jez"], "extensions": [".jez"], "configuration": "./language-configuration.json" }
+      {
+        "id": "jez",
+        "aliases": [
+          "jez"
+        ],
+        "extensions": [
+          ".jez"
+        ],
+        "configuration": "./language-configuration.json"
+      }
     ],
     "grammars": [
-      { "language": "jez", "scopeName": "source.jez", "path": "./syntaxes/jez.tmLanguage.json" }
+      {
+        "language": "jez",
+        "scopeName": "source.jez",
+        "path": "./syntaxes/jez.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "jez",
+      "properties": {
+        "jez.path": {
+          "type": "string",
+          "default": "jez",
+          "scope": "machine-overridable",
+          "description": "The jez command, which has the language server. If VS Code doesn't find it, write the whole path."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[jez]": {
+        "editor.formatOnSave": true,
+        "editor.tabSize": 2,
+        "editor.insertSpaces": true
+      }
+    },
+    "commands": [
+      {
+        "command": "jez.restart",
+        "title": "jez: Restart the language server"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "jez",
+        "scopes": {
+          "parameter": [
+            "variable.parameter.jez"
+          ],
+          "property": [
+            "variable.other.property.jez"
+          ],
+          "enumMember": [
+            "entity.name.type.jez"
+          ],
+          "variable.mutable": [
+            "variable.other.jez"
+          ]
+        }
+      }
     ]
+  },
+  "main": "./extension.js",
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "The language server only starts in folders that you trust.",
+      "restrictedConfigurations": [
+        "jez.path"
+      ]
+    }
   }
 }

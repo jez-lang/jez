@@ -9,6 +9,9 @@ if ! command -v "$java" > /dev/null; then
   exit 1
 fi
 
+# The language server runs for hours, so for it Java makes faster code. The compiler is done before that would help.
+if [ "$1" = lsp ]; then level=4; else level=1; fi
+
 # Java keeps what it has loaded in 'jez.jsa', so that the next start is faster. Older ones can't do that.
 exec "$java" -XX:+IgnoreUnrecognizedVMOptions -XX:+AutoCreateSharedArchive "-XX:SharedArchiveFile=$library/jez.jsa" \
-  -Xlog:disable -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -cp "$library/*" jez.Main "$@"
+  -Xlog:disable -XX:TieredStopAtLevel=$level -XX:+UseSerialGC -cp "$library/*" jez.Main "$@"

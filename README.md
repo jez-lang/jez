@@ -72,7 +72,7 @@ Without installing it, `sbt "run run fib.jez"` does the same as `jez run fib.jez
 
 Without `--release`, a whole number that gets too big stops the program. With it, the number wraps around.
 
-The folders [`editors/vscode`](editors/vscode) and [`editors/zed`](editors/zed) have extensions that color jez code in VS Code and Zed.
+The folders [`editors/vscode`](editors/vscode) and [`editors/zed`](editors/zed) have extensions for VS Code and Zed, with errors, completion, rename and fixes while you type. [Editors](https://jez-lang.github.io/jez/start/editors/) tells how to install them. `jez format` writes the files of a project in one style.
 
 ## Documentation
 

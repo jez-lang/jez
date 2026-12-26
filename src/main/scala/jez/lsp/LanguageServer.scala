@@ -99,8 +99,11 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
 
   private def handle(message: Json): Unit =
     val params = message("params")
+    val isInLibrary = fileOf(params("textDocument")).exists(_.startsWith(libraryFolder))
     message("method").text match
       case None => ()
+      // The copies of the library are only for reading.
+      case Some(_) if isInLibrary => if message("id") != Json.Null then send("id" -> message("id"), "result" -> Json.Null)
       case Some(method) if message("id") == Json.Null => guarded(())(notified(method, params))
       case Some(method) =>
         try send("id" -> message("id"), "result" -> guarded(Json.Null)(answer(method, params)))
@@ -250,9 +253,11 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
       if isLibrary then obj("uri" -> libraryFile(source).toUri.toString, "range" -> rangeIn(source, name)) else location(analysis, name)
     }
 
+  private lazy val libraryFolder = jez.llvm.ObjectCache.folder.getOrElse(Path.of(sys.props("java.io.tmpdir"), "jez")).resolve("library").toAbsolutePath.normalize
+
   /** The library is inside the compiler, so an editor needs a copy of it. */
   private def libraryFile(source: Source): Path =
-    val file = jez.llvm.ObjectCache.folder.getOrElse(Path.of(sys.props("java.io.tmpdir"), "jez")).resolve("library").resolve(source.name)
+    val file = libraryFolder.resolve(source.name)
     if !Files.exists(file) || Files.readString(file) != source.text then
       Files.createDirectories(file.getParent)
       if Files.exists(file) then file.toFile.setWritable(true): Unit

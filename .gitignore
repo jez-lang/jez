@@ -13,3 +13,4 @@ editors/zed/extension.wasm
 docs/node_modules/
 docs/dist/
 docs/.astro/
+editors/vscode/node_modules/

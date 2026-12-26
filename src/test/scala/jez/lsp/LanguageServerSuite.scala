@@ -123,6 +123,8 @@ class LanguageServerSuite extends munit.FunSuite:
     assertEquals(target("order.i"), "orders.jez:1:14")
     assertEquals(target("user.gre"), "main.jez:6:6")
     assert(target("List(user).ma").startsWith("library.jez:"))
+    val library = editor.ask("definition", "src/main.jez", after(shop, "List(user).ma")).toOption.get("uri")
+    assertEquals(editor.request("textDocument/documentSymbol", obj("textDocument" -> obj("uri" -> library))), Right(Json.Null))
     def references(before: String) =
       editor.ask("references", "src/main.jez", after(shop, before)).toOption.get.items.map(one => one("uri").text.get.split('/').last.take(1) + editor.place(one("range"))).mkString(" ")
     assertEquals(references("vl user"), "m15:6 m18:12 m19:19")
