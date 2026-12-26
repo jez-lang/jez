@@ -1,6 +1,10 @@
 # Redis for Jez
 
-A RESP2 client written in Jez. Add a local dependency under `dependencies` in your project's `project.jp` with `redis { folder = "../jez/packages/redis" }`. Adjust the relative path to your checkout.
+A RESP2 client written in Jez.
+
+```sh
+jez add redis
+```
 
 ```jez
 import redis.Redis

@@ -1,6 +1,10 @@
 # Google Cloud Pub/Sub for Jez
 
-Publish batches, pull messages and acknowledge deliveries over the [Pub/Sub REST API](https://cloud.google.com/pubsub/docs/reference/rest). Add `pubsub { folder = "../jez/packages/pubsub" }` under `dependencies` in `project.jp`, adjusting the path to your checkout.
+Publish batches, pull messages and acknowledge deliveries over the [Pub/Sub REST API](https://cloud.google.com/pubsub/docs/reference/rest).
+
+```sh
+jez add pubsub
+```
 
 This example expects an emulator with an existing topic `events` and subscription `jobs` in project `demo`.
 
@@ -21,4 +25,4 @@ For Google Cloud, use `PubSub(project, () => accessToken())` with your own funct
 
 Use individual IDs without the project path. Binary data uses Base64 in JSON. A publish batch takes 1–1,000 messages and returns their IDs. Pull can return an empty vector. Acknowledge only processed deliveries. To extend a lease, call `client.modifyAckDeadline("jobs", ids, 60)`. Zero requests redelivery. The client has a 60-second default request timeout. It implements unary pull without automatic lease management, retries, or streaming pull.
 
-Run `jez test` here. Tests use a local HTTP server and require no cloud credentials. [MPL 2.0](LICENSE).
+Run `jez test` here. Tests use a local HTTP server and require no cloud credentials. Version 0.1.0 has not been tried with the real service or the emulator yet. [MPL 2.0](LICENSE).

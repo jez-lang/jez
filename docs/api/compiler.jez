@@ -325,13 +325,13 @@ class QueryGroups[K, T] {
 // [guide](/jez/library/sqlite-mysql/) has examples, and [`jez.sql`](/jez/api/jez.sql/) has the queries.
 
 // === kafka
-// Sends messages to Apache Kafka and reads them, with librdkafka. The
-// [README](https://github.com/jez-lang/jez/tree/main/packages/kafka) has examples.
+// Sends messages to Apache Kafka and reads them, with librdkafka. `jez add kafka` adds this package to a project.
+// Its [README](https://github.com/jez-lang/kafka) has examples.
 
 // === pubsub
-// Sends messages to Google Cloud Pub/Sub and reads them, over HTTP. The
-// [README](https://github.com/jez-lang/jez/tree/main/packages/pubsub) has examples.
+// Sends messages to Google Cloud Pub/Sub and reads them, over HTTP. `jez add pubsub` adds this package to a project.
+// Its [README](https://github.com/jez-lang/pubsub) has examples.
 
 // === redis
-// Connects to Redis, and sends commands one by one or several at once. The
-// [README](https://github.com/jez-lang/jez/tree/main/packages/redis) has examples.
+// Connects to Redis, and sends commands one by one or several at once. `jez add redis` adds this package to a project.
+// Its [README](https://github.com/jez-lang/redis) has examples.

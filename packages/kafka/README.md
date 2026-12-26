@@ -1,6 +1,10 @@
 # Apache Kafka for Jez
 
-A native package for direct broker connections using [librdkafka](https://github.com/confluentinc/librdkafka). Add `kafka { folder = "../jez/packages/kafka" }` under `dependencies` in `project.jp`, adjusting the path to your checkout.
+A native package for direct broker connections using [librdkafka](https://github.com/confluentinc/librdkafka).
+
+```sh
+jez add kafka
+```
 
 Install librdkafka 2.x on the machine running the executable. Linux looks for `librdkafka.so.1` and macOS for `librdkafka.dylib`. Set `JEZ_LIBRDKAFKA` to an absolute library path if needed. For example, after `brew install librdkafka`, run `export JEZ_LIBRDKAFKA="$(brew --prefix librdkafka)/lib/librdkafka.dylib"`.
 
