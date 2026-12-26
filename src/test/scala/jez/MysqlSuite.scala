@@ -102,6 +102,27 @@ class MysqlSuite extends Certificates, DatabaseCommands:
     OtherDatabases.types
   )(OtherDatabases.shown.map(_.replace("2.5)", "2.50)").replace("(30)), (Ann, Some(2.50))", "(30.00)), (Ann, Some(2.50))").replace("Tea, 4)", "Tea, 4.00)").replace("Pot, 30)", "Pot, 30.00)").replace("Some(4)", "Some(4.00)").replace("32.5,", "32.50,"))*)
 
+  testAll(
+    "rows with their keys come back in order, with few queries",
+    """|db.runScript("drop table if exists pairs; create table pairs (a int, b varchar(20), note varchar(20) default 'new', primary key (a, b))")?
+       |vl keys = (0 until 250).toVector.map(i => Key(250 - i / 2, if (i % 2 == 0) "x" else "it's ${i % 7}"))
+       |db.transaction(tx => {
+       |  vl before = tx.one[(String, Int)]("show session status like 'Com_select'")?
+       |  vl rows = tx.into[Pair].insertAll(keys)?
+       |  vl after = tx.one[(String, Int)]("show session status like 'Com_select'")?
+       |  print(rows.map(r => Key(r.a, r.b)) == keys)
+       |  print(rows.forall(r => r.note == "new"))
+       |  print(after[1] - before[1])
+       |  print(tx.into[Pair].insert(Key(1000, "one"))?)
+       |  print(tx.into[Pair].insertAll(Vector(Key(2, "b"), Key(1, "c"), Key(1, "a")))?.map(r => r.b))
+       |  Ok(())
+       |})?""".stripMargin,
+    """|@table("pairs")
+       |record Pair(a: Int, b: String, note: String)
+       |@table("pairs")
+       |record Key(a: Int, b: String)""".stripMargin
+  )("true", "true", "3", "Pair(1000, one, new)", "Vector(b, c, a)")
+
   private val kinds =
     """|enum Mood { case Happy, Sad }
        |record Place(city: String, zip: Int)

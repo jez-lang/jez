@@ -1191,13 +1191,21 @@ class _LeaseDriver(vl _pool: _Pool, vl _lease: _Lease, vl _token: Array[Long], v
       // In the order in which they were given
       mt pieces = _room[_SqlPiece](0)
       mt choice = _noFit().choice
-      vl query = read + key.names.map(n => "${_quotedName(n)} = \u0001").join(" and ")
-      for (row : 0 until rows) {
-        mt wanted = _room[_Value](places.size)
-        for (place : places) _push(wanted, _get(values, row * names.size + place.getOrElse(0)))
-        vl found = _query(Sql(query, wanted), fields, 0)?
+      vl one = "(${key.names.map(n => "${_quotedName(n)} = \u0001").join(" and ")})"
+      mt from = 0
+      while (from < rows) {
+        // The server compares each row with all of these to find its position, so they can't be too many.
+        vl to = if (rows - from > 100) from + 100 else rows
+        vl count = to - from
+        vl times = if (count == 1) 1 else 2
+        mt wanted = _room[_Value](times * count * places.size)
+        for (time : 0 until times, row : from until to, place : places) _push(wanted, _get(values, row * names.size + place.getOrElse(0)))
+        vl these = (0 until count).toVector.map(i => one).join(" or ")
+        vl order = if (count == 1) "" else " order by case ${(0 until count).toVector.map(i => "when $one then $i").join(" ")} end"
+        vl found = _query(Sql("$read$these$order", wanted), fields, 0)?
         choice = found.choice
         for (piece : found.pieces) _push(pieces, piece)
+        from = to
       }
       Ok(_Rows(pieces, choice))
     } else if (key.isCounted && key.names.size == 1) {
