@@ -100,6 +100,19 @@ final class SqlCode(json: JsonCode):
     case 'x' => some(call("_sqlExact", rows, place))
     case _   => some(call(s"_sql${tpe.known.show}", rows, place))
 
+  /** Writes a row for COPY: all fields as text, with tabs between them. */
+  def write(tpe: Type, row: Expr): Expr =
+    def fieldsOfPart(tpe: Type, value: Expr): List[Expr] = recordOf(tpe) match
+      case Some(data) if !isOption(tpe) =>
+        fieldsOf(data).map((parameter, tpe) => this.value(tpe, Expr.Field(value, data.definition.cases.head, data.definition.cases.head.parameters.indexOf(parameter), tpe)))
+      case _ => List(this.value(tpe, value))
+    val values = tpe.known match
+      case data: Type.Data if data.definition.isTuple =>
+        data.args.zipWithIndex.flatMap((tpe, index) => fieldsOfPart(tpe, Expr.Field(row, data.definition.cases.head, index, tpe)))
+      case _ => fieldsOfPart(tpe, row)
+    val parts = values.zipWithIndex.flatMap((value, index) => List(call("_pg_put_byte", number(if index == 0 then '\n' else '\t')), call("_copyValue", value)))
+    JsonCode.inOrder(parts.tail :+ call("_pg_put_byte", number('\n')))
+
   // Values for queries
 
   def value(tpe: Type, given_ : Expr): Expr = tpe.known match

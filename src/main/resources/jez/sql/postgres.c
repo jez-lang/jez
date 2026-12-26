@@ -439,6 +439,19 @@ void jez_pg_put_hex_element(const Array *bytes) {
   put_char('"');
 }
 
+void jez_pg_put_number(int64_t value) { jez_write_int64(value); }
+Text *jez_pg_text(void) { return jez_end_text(); }
+
+// Bytes in a row of COPY, where a backslash needs another one
+void jez_pg_put_hex_field(const Array *bytes) {
+  const unsigned char *b = BYTES(bytes);
+  put_text("\\\\x");
+  for (int32_t i = 0; i < bytes->length; i++) {
+    char two[2] = {"0123456789abcdef"[b[i] >> 4], "0123456789abcdef"[b[i] & 15]};
+    put(two, 2);
+  }
+}
+
 // A value in a row of COPY, where some characters have another meaning.
 void jez_pg_put_field(const Text *text) {
   const char *at = text->bytes, *end = at + text->length;

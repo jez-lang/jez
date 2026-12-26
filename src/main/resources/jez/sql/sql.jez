@@ -147,6 +147,9 @@ trait _Driver {
   fn _commit(): Result[Unit, SqlError]
   fn _undo(): Unit
   fn _cursor(query: Sql, fields: String, count: Int): Result[_Cursor, SqlError]
+  // 'next' gives one message after the other, until 'None'.
+  fn _copy(command: String, next: () => Result[Array[Byte]+, Error]): Result[Long, Error]
+  fn _listen(channels: Vector[String]): Result[_Notices, SqlError]
   fn _within(limit: Duration): _Driver
   fn _close(): Unit
 }
@@ -220,12 +223,99 @@ class Database(vl _driver: _Driver) {
     }
   }
 
+  // Adds many rows to a table, much faster than one 'insert' for each, and gives back how
+  // many. All of them count, or none. Records say by the names of their fields which
+  // columns they have, and tuples need a value for each column of the table.
+  fn copyInto[T: _SqlRow](table: String, rows: _Items[T]): Result[Long, SqlError] = {
+    vl all = rows._array
+    vl at = _Place()
+    _driver._copy(_copyText(table, _sqlFields[T]()), () => {
+      vl start = at.value
+      Ok(if (start == all.size) None else {
+        _pg_start()
+        vl place = _pg_message(100)
+        while (at.value < all.size && _pg_place() < 65536) {
+          _writeRow[T](_get(all, at.value))
+          at.value += 1
+        }
+        _pg_end(place)
+        Some(_finished())
+      })
+    }).mapErr(e => _asSqlError(e))
+  }
+
+  // The same for rows that arrive over time. If the stream ends with an error, none count.
+  fn copyStreamInto[T: _SqlRow](table: String, rows: Stream[T]): Result[Long, Error] = {
+    vl next = rows._start()
+    vl isOver = _Flag()
+    _driver._copy(_copyText(table, _sqlFields[T]()), () => {
+      mt part = _room[T](256)
+      mt error: Error+ = None
+      while (part.size < 256 && !isOver.value) next() match {
+        case _Item(row) => _push(part, row)
+        case _Over(e) =>
+          isOver.value = true
+          error = e
+      }
+      error match {
+        case Some(e) => Err(e)
+        case None => Ok(if (part.size == 0) None else {
+          _pg_start()
+          vl place = _pg_message(100)
+          for (row : part) _writeRow[T](row)
+          _pg_end(place)
+          Some(_finished())
+        })
+      }
+    })
+  }
+
+  // Tells all who listen to a channel. In a transaction, they hear it when that counts.
+  fn notify(channel: String, text: String = ""): Result[Unit, SqlError] = {
+    mt values = _room[_Value](2)
+    _push(values, _Value.Words(channel))
+    _push(values, _Value.Words(text))
+    _driver._run(Sql("select pg_notify(\u0001, \u0001)", values)).map(r => ())
+  }
+
+  // What others tell with 'notify', from now on. The stream has a connection of its own.
+  // It ends with an error if that breaks, because nobody knows what was told since then.
+  fn listen(channels: String*): Result[Stream[Notice], SqlError] = {
+    vl notices = _driver._listen(channels)?
+    Ok(Stream(() => () => notices._next() match {
+      case Ok(notice) => _Item(notice)
+      case Err(e)     => _Over(Some(e))
+    }))
+  }
+
   // The same database, where each query can only take this long.
   fn within(limit: Duration): Database = Database(_driver._within(limit))
 
   // Ends all connections. That also happens when nothing refers to the database any more.
   fn close(): Unit = _driver._close()
 }
+
+record Notice(channel: String, text: String)
+
+trait _Notices {
+  fn _next(): Result[Notice, SqlError]
+}
+
+private class _Place { mt value = 0 }
+private class _Flag { mt value = false }
+
+private fn _asSqlError(error: Error): SqlError = error match {
+  case e: SqlError => e
+  case e           => SqlError(SqlProblem.Other, e.message)
+}
+
+// Each part of the name in quotes, as in 'shop.users'
+private fn _copyText(table: String, fields: String): String = {
+  vl names = fields.split("\n").map(line => line.split(" ")[3])
+  vl columns = if (names[0].isEmpty) "" else " (${names.map(n => _quotedName(n)).join(", ")})"
+  "copy ${table.split(".").map(n => _quotedName(n)).join(".")}$columns from stdin"
+}
+private fn _quotedName(name: String): String = "\"${name.replace("\"", "\"\"")}\""
 
 private class _RowReader[T](vl driver: _Driver, vl query: Sql, vl count: Int) {
   mt cursor: _Cursor+ = None
@@ -351,6 +441,61 @@ fn _jsonTextOf[T](value: T): String = {
   _json_done()
 }
 
+// Writing values
+
+fn _finished(): Array[Byte] = {
+  vl bytes = _fullBytes(_pg_place())
+  _pg_done(bytes)
+  bytes
+}
+
+// An array as text, such as '{1,2}'
+fn _putItems(items: Array[_Value]): Unit = {
+  _pg_put_byte(123)
+  for (i : 0 until items.size) {
+    if (i > 0) _pg_put_byte(44)
+    _get(items, i) match {
+      case Empty            => _pg_put_text("NULL")
+      case Whole(x)         => _pg_put_text("$x")
+      case Real(x)          => _pg_put_text("$x")
+      case Flag(x)          => _pg_put_text(if (x) "t" else "f")
+      case Words(x)         => _pg_put_element(x)
+      case Raw(x)           => _pg_put_hex_element(x._toArray)
+      case Literal(_, text) => _pg_put_element(text)
+      case Many(inside)     => _putItems(inside)
+    }
+  }
+  _pg_put_byte(125)
+}
+
+// A value in a row of COPY. The compiler's code writes what is between them.
+fn _copyValue(value: _Value): Unit = value match {
+  case Empty            => _pg_put_text("\\N")
+  case Whole(x)         => _pg_put_number(x)
+  case Real(x)          => _pg_put_text("$x")
+  case Flag(x)          => _pg_put_text(if (x) "t" else "f")
+  case Words(x)         => _pg_put_field(x)
+  case Raw(x)           => _pg_put_hex_field(x._toArray)
+  case Literal(_, text) => _pg_put_field(text)
+  case Many(items) =>
+    _pg_start()
+    _putItems(items)
+    _pg_put_field(_pg_text())
+}
+
+fn _pg_start(): Unit = _native
+fn _pg_place(): Int = _native
+fn _pg_done(to: Array[Byte]): Unit = _native
+fn _pg_text(): String = _native
+fn _pg_message(kind: Int): Int = _native
+fn _pg_end(place: Int): Unit = _native
+fn _pg_put_text(text: String): Unit = _native
+fn _pg_put_byte(value: Int): Unit = _native
+fn _pg_put_number(value: Long): Unit = _native
+fn _pg_put_element(text: String): Unit = _native
+fn _pg_put_hex_element(bytes: Array[Byte]): Unit = _native
+fn _pg_put_field(text: String): Unit = _native
+fn _pg_put_hex_field(bytes: Array[Byte]): Unit = _native
 fn _sql_shown(text: String): String = _native
 fn _sql_size(columns: Int, fields: Int): Int = _native
 fn _sql_open(rows: Array[Byte], types: Array[Int], chosen: Array[Int]): Unit = _native

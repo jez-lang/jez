@@ -925,7 +925,12 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
     // For the work of a server, only if that doesn't evaluate anything again for each request.
     val isAgain = isolation.exists(kind => kind == Isolation.InServe || kind == Isolation.InRoute) && call.args.lastOption.exists(arg => isUnnamed(arg.value))
     val args = if !isAgain && isolation.exists(kind => kind != Isolation.InFuture && kind != Isolation.ForShared) then call.args.map(arg => arg.copy(value = asLambda(arg.value))) else call.args
-    val known = if function.isLibrary then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
+    // Behind a trait, the function to call only shows while the program runs.
+    val isChosen = !isExact && !function.isPrivate && function.owner.exists(_.isTrait) && types.headOption.exists {
+      case data: Type.Data => data.definition.isTrait
+      case _               => false
+    }
+    val known = if function.isLibrary && !isChosen then args.flatMap(arg => knownFunction(arg.value).map(arg.parameter -> _)) else Nil
     val others = args.filter(arg => !known.exists(_._1.eq(arg.parameter)))
     for kind <- isolation; (_, work) <- known do
       isolated += Isolated(kind, work, Option.when(kind == Isolation.InFuture || kind == Isolation.InUse)(types.last), call.span)
@@ -1852,6 +1857,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Operation.ToChar => expr(arg(0))
       case Operation.SqlFields(tpe)   => expr(sql.fields(actual(tpe)))
       case Operation.ReadRow(tpe)     => expr(sql.read(actual(tpe), arg(0)))
+      case Operation.WriteRow(tpe)    => expr(sql.write(actual(tpe), arg(0)))
       case Operation.SqlValue(tpe)    => expr(sql.value(actual(tpe), arg(0)))
       case Operation.WriteJson(tpe)   => expr(json.write(actual(tpe), arg(0), arg(1)))
       case Operation.ReadJson(tpe)    => expr(json.read(actual(tpe), arg(0)))

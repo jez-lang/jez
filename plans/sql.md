@@ -27,7 +27,7 @@ vl adults = db.from[User].where(_.age >= 18).orderBy(_.name).take(10).all()?
 | 2 (done) | Queries with `Sql`, prepared statements, rows into records in the binary format |
 | 3 (done) | Transactions with savepoints, the pool, results as a `Stream` |
 | 4 (done) | Speed: several queries on the way at once, measured against pgjdbc, pgx and tokio-postgres |
-| 5 | `COPY`, also from and to a `Dataset`, and `LISTEN`/`NOTIFY` as a `Stream` |
+| 5 (done) | `COPY`, also from a `Dataset`, and `LISTEN`/`NOTIFY` as a `Stream` |
 | 6 | The query builder |
 | 7 | Migrations, `jez sql migrate`, `jez sql check` |
 
@@ -69,3 +69,10 @@ Measured on a Mac with an M processor and PostgreSQL 17 in Docker, in millisecon
 | 5000 queries for a row, one after another | 1200 | 1280 | 1110 | 1140 |
 | 96,000 queries, 10 connections, 64 at once (pgjdbc: 10) | 1110 | 960 | 3860 | 3610 |
 | 1,000,000 rows | 220 | 220 | 240 | 240 |
+
+### Stage 5
+
+- `copyInto` takes collections and `Dataset`s, `copyStreamInto` streams. Outside of a transaction, each runs in one of its own.
+- There is no `COPY` out of a table. `db.all[T](…)` reads the binary format as fast, and `.toDataset` makes a `Dataset` of it.
+- Rows of `COPY` go out as text, so that the server turns values into the type of the column.
+- If whoever copies is cancelled, the connection ends. The protocol has no other way to stop in the middle of a row without waiting.

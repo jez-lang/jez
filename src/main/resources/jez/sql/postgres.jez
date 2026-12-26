@@ -122,16 +122,12 @@ private fn _errorAt(bytes: Array[Byte], start: Int, query: String): SqlError = {
   vl rest = if (place < 1 || query.isEmpty) "" else query.drop(place - 1).split("\n")[0]
   vl message = field(77) + (if (rest.isEmpty) "" else ", at: ${rest.take(40)}")
   vl code = field(67)
-  SqlError(_problemOf(code), message, code, field(68), field(72), field(116), field(99), field(110))
+  // For a row of COPY, it says which one.
+  vl detail = if (field(87).startsWith("COPY ")) "${field(68)}${if (field(68).isEmpty) "" else " "}${field(87)}" else field(68)
+  SqlError(_problemOf(code), message, code, detail, field(72), field(116), field(99), field(110))
 }
 
 // Messages
-
-private fn _finished(): Array[Byte] = {
-  vl bytes = _fullBytes(_pg_place())
-  _pg_done(bytes)
-  bytes
-}
 
 private fn _putSync(): Unit = _pg_end(_pg_message(83))
 
@@ -192,25 +188,6 @@ private fn _putValue(value: _Value, kind: Int, form: Int): Unit = value match {
     _pg_put_int(0)
     _putItems(items)
     _pg_fill(place)
-}
-
-// An array as text, such as '{1,2}'
-private fn _putItems(items: Array[_Value]): Unit = {
-  _pg_put_byte(123)
-  for (i : 0 until items.size) {
-    if (i > 0) _pg_put_byte(44)
-    _get(items, i) match {
-      case Empty            => _pg_put_text("NULL")
-      case Whole(x)         => _pg_put_text("$x")
-      case Real(x)          => _pg_put_text("$x")
-      case Flag(x)          => _pg_put_text(if (x) "t" else "f")
-      case Words(x)         => _pg_put_element(x)
-      case Raw(x)           => _pg_put_hex_element(x._toArray)
-      case Literal(_, text) => _pg_put_element(text)
-      case Many(inside)     => _putItems(inside)
-    }
-  }
-  _pg_put_byte(125)
 }
 
 // How each value goes to the server: 1 in the binary format, 2 as text.
@@ -322,7 +299,7 @@ private fn _characterCode(text: String): Int = _get(text.toBytes._toArray, 0).to
 // Connections
 
 // A question, whose answer consists of pieces of what has arrived.
-class _Question(vl signal: Array[Long], vl isQuiet: Bool) {
+class _Question(mt signal: Array[Long], vl isQuiet: Bool, vl isCopy: Bool) {
   mt pieces = _room[_SqlPiece](0)
   mt isDone = false
   mt hasError = false
@@ -348,12 +325,29 @@ class _LinkState(vl isSecure: Bool, vl load: Array[Long]) {
   mt problem: SqlError+ = None
   mt lease = _room[Array[Long]](0)  // what a transaction has to show, if one has the connection
   mt isCancelled = false
+  mt isCopying = false   // Only the rows of COPY can go out now.
   mt lastUse = Stopwatch()
 
   mt plans = MtMap(_newTable[String, _Plan](0))
   mt order = _room[String](0)
   mt choices = MtMap(_newTable[(Int, String), _Choice](0))
   mt count = 0
+
+  mt notices = _room[Notice](0)
+  mt listener: Array[Long]+ = None
+
+  fn hear(notice: Notice+): Unit = {
+    notice match {
+      case Some(n) => _push(notices, n)
+      case None    => ()
+    }
+    listener match {
+      case Some(signal) =>
+        listener = None
+        _future_finish(signal)
+      case None => ()
+    }
+  }
 
   // Tells the pool how many wait for an answer: -1 if the connection is of no use, and -2 if it is somebody's.
   fn publish(): Unit = _pg_publish(load, if (problem.nonEmpty) -1L else if (lease.size > 0) -2L else next - front)
@@ -383,10 +377,10 @@ class _LinkState(vl isSecure: Bool, vl load: Array[Long]) {
     }
 
   // Returns the number of the question.
-  fn ask(id: Long, message: Array[Byte], signal: Array[Long], isQuiet: Bool): Long = {
+  fn ask(id: Long, message: Array[Byte], signal: Array[Long], isQuiet: Bool, isCopy: Bool = false): Long = {
     vl number = next
     next += 1L
-    questions[number] = _Question(signal, isQuiet)
+    questions[number] = _Question(signal, isQuiet, isCopy)
     publish()
     send(id, message)
     number
@@ -397,7 +391,8 @@ class _LinkState(vl isSecure: Bool, vl load: Array[Long]) {
       case Some(question) =>
         question.isDone = true
         _future_finish(question.signal)
-        if (question.isQuiet || _pg_is_alone(question.signal)) questions.remove(front)
+        if (question.isQuiet) questions.remove(front)
+        if (question.isCopy) isCopying = false
       case None => ()
     }
     front += 1L
@@ -411,6 +406,7 @@ class _LinkState(vl isSecure: Bool, vl load: Array[Long]) {
     publish()
     for (question : questions.values) if (!question.isDone) _future_finish(question.signal)
     wakeWriter()
+    hear(None)
   }
 
   // Forgets how the server has prepared a query.
@@ -430,12 +426,13 @@ class _Link(vl server: _Server, vl connection: Connection, vl process: Int, vl k
 
   // Asks without waiting. 'lease' is what a transaction has to show. The result is -1 if
   // the connection is of no use, and -2 if it is a transaction's.
-  fn _start(message: Array[Byte], signal: Array[Long], lease: Array[Long]+, isQuiet: Bool): Long = {
+  fn _start(message: Array[Byte], signal: Array[Long], lease: Array[Long]+, isQuiet: Bool, isCopy: Bool = false): Long = {
     vl id = _id
     _state.use { s =>
       if (s.problem.nonEmpty) -1L
       else if (!_mayUse(s, lease)) -2L
-      else s.ask(id, message, signal, isQuiet)
+      else if (s.isCopying) -3L
+      else s.ask(id, message, signal, isQuiet, isCopy)
     }
   }
 
@@ -463,11 +460,82 @@ class _Link(vl server: _Server, vl connection: Connection, vl process: Int, vl k
   fn _ask(message: Array[Byte], lease: Array[Long]+, limit: Duration, query: String): Result[Array[_SqlPiece], SqlError] = {
     vl signal = _newSignal()
     vl number = _start(message, signal, lease, false)
-    if (number < 0L) Err(_state.use { s => s.problem }.getOrElse(_taken))
+    if (number < 0L) Err(_refusal(number))
     else {
       vl answer = _wait(number, signal, limit)?
       if (answer.hasError) Err(_errorIn(answer.pieces, query)) else Ok(answer.pieces)
     }
+  }
+
+  fn _refusal(number: Long): SqlError = if (number == -3L) _isBusy else _state.use { s => s.problem }.getOrElse(_taken)
+
+  // Runs a COPY that gets its data from here. If whoever does this stops in the middle,
+  // the reader ends the connection.
+  fn _copy(command: String, next: () => Result[Array[Byte]+, Error], lease: Array[Long], limit: Duration): Result[Long, Error] = {
+    vl signal = _newSignal()
+    vl number = _start(_simple(81, command), signal, Some(lease), false, true)
+    if (number < 0L) _refused[Unit](_refusal(number))?
+    vl begin = _wait(number, signal, limit)?
+    if (begin.hasError) _refused[Unit](_errorIn(begin.pieces, command))?
+    vl end = _newSignal()
+    _state.use { s => s.questions.get(number) match {
+      case Some(question) => question.signal = end
+      case None           => ()
+    } }
+    vl id = _id
+    mt failed: Error+ = None
+    mt goesOn = true
+    while (goesOn) {
+      vl message = next() match {
+        case Ok(Some(rows)) => rows
+        case Ok(None) =>
+          goesOn = false
+          _doneMessage()
+        case Err(e) =>
+          goesOn = false
+          failed = Some(e)
+          _failMessage()
+      }
+      // The server can say in between that a row is wrong. Then it ignores the rest.
+      vl isOver = _state.use { s => s.questions.get(number) match {
+        case Some(question) => question.isDone || s.problem.nonEmpty
+        case None           => true
+      } }
+      if (isOver) goesOn = false
+      else connection._written(message.size, from => _net_write(id, message, from)) match {
+        case Ok(_)  => ()
+        case Err(e) => _end(_fromNet(e, server))
+      }
+    }
+    vl answer = _wait(number, end, limit)
+    failed match {
+      case Some(e) => Err(e)
+      case None =>
+        vl found = answer?
+        if (found.hasError) Err(_errorIn(found.pieces, "")) else Ok(_changedIn(found.pieces))
+    }
+  }
+
+  fn _nextNotice(limit: Duration): Result[Notice, SqlError] = {
+    mt result: Result[Notice, SqlError]+ = None
+    while (result.isEmpty) {
+      vl signal = _newSignal()
+      result = _state.use { s =>
+        if (s.notices.size > 0) {
+          vl first = _get(s.notices, 0)
+          mt rest = _room[Notice](s.notices.size)
+          for (i : 1 until s.notices.size) _push(rest, _get(s.notices, i))
+          s.notices = rest
+          Some(Ok(first))
+        } else {
+          s.listener = Some(signal)
+          s.problem.map(e => Err(e))
+        }
+      }
+      // A question from time to time shows whether the server is still there.
+      if (result.isEmpty && _future_wait(signal, 60L, 0) == 0) _ask(_simple(81, "select 1"), None, limit, "")?
+    }
+    result.getOrElse(Err(_ended))
   }
 
   // How the server has prepared the query, on this connection.
@@ -683,10 +751,24 @@ class _Link(vl server: _Server, vl connection: Connection, vl process: Int, vl k
           }
           start = seen
           s.finishFront()
-        } else if (kind == 2) seen += _pg_needs(buffer, seen, end)
+        } else if (kind == 2) {
+          vl size = _pg_needs(buffer, seen, end)
+          s.hear(Some(Notice(_pg_get_text(buffer, seen + 9, seen + size), _pg_get_text(buffer, _pg_after(buffer, seen + 9, seen + size), seen + size))))
+          seen += size
+        }
         else if (kind == 3) {
-          // The server only goes on after an answer, and this query has no data.
-          s.send(id, _noData())
+          vl isCopy = s.questions.get(s.front) match {
+            case Some(question) =>
+              if (question.isCopy) {
+                question.wantsData = true
+                s.isCopying = true
+                _future_finish(question.signal)
+              }
+              question.isCopy
+            case None => false
+          }
+          // The server only goes on after an answer, and other queries have no data.
+          if (!isCopy) s.send(id, _noData())
         } else goesOn = false
         if (kind == 4) seen = -1
       }
@@ -706,12 +788,13 @@ class _Link(vl server: _Server, vl connection: Connection, vl process: Int, vl k
         case None           => false
       }
       vl isGone = s.lease.size > 0 && _pg_is_alone_at(s.lease, 0)
+      if (isGone && s.isCopying) s.fail(_ended)
       // Answers that came after somebody had stopped to wait.
       for (number : s.questions.keys.toVector) s.questions.get(number) match {
         case Some(question) => if (question.isDone && _pg_is_alone(question.signal)) s.questions.remove(number)
         case None           => ()
       }
-      if (isGone) {
+      if (isGone && s.problem.isEmpty) {
         s.ask(id, _simple(81, "rollback"), _newSignal(), true)
         s.lease = _room[Array[Long]](0)
         s.publish()
@@ -735,6 +818,7 @@ class _Link(vl server: _Server, vl connection: Connection, vl process: Int, vl k
       }
     }
     if (cancels[1]) _wakeNext(free)
+    if (_state.use { s => s.problem.nonEmpty }) connection.close()
   }
 }
 
@@ -755,6 +839,9 @@ private fn _inOne(pieces: Vector[_SqlPiece]): Vector[_SqlPiece] = {
 }
 
 private vl _taken = SqlError(SqlProblem.Other, "the transaction has ended, so nothing can use it any more")
+
+private vl _isBusy = SqlError(SqlProblem.Other, "rows are going into a table on this connection, so nothing else can use it until that is done")
+private fn _refused[T](error: Error): Result[T, Error] = Err(error)
 
 private fn _mayUse(s: _LinkState, lease: Array[Long]+): Bool = lease match {
   case None        => s.lease.size == 0
@@ -778,6 +865,13 @@ private fn _closeMessage(number: Int): Array[Byte] = {
   _pg_end(close)
   _finished()
 }
+
+private fn _doneMessage(): Array[Byte] = {
+  _pg_start()
+  _pg_end(_pg_message(99))
+  _finished()
+}
+private fn _failMessage(): Array[Byte] = _simple(102, "the rows ended with an error")
 
 private fn _noData(): Array[Byte] = {
   _pg_start()
@@ -1021,7 +1115,7 @@ class _Pool(vl server: _Server, vl most: Int) {
     if (!opened.isOk) _wakeNext(_free)
     vl link = opened?
     if (takes) link._take(token)
-    vl open = _OpenLink(link, Future._create({ link._readAll() }), Future._create({ link._writeAll() }))
+    vl open = _openedLink(link)
     vl isClosed = _state.use { s =>
       if (!s.isClosed) s.links.add(open)
       s.isClosed
@@ -1137,9 +1231,32 @@ class _PoolDriver(vl _pool: _Pool, vl _limit: Duration) extends _Driver {
     vl inside = _begin("read only")?
     inside._cursor(query, fields, count)
   }
+  fn _copy(command: String, next: () => Result[Array[Byte]+, Error]): Result[Long, Error] = {
+    vl inside = _begin("")?
+    inside._copy(command, next) match {
+      case Ok(count) =>
+        inside._commit()?
+        Ok(count)
+      case Err(e) =>
+        inside._undo()
+        Err(e)
+    }
+  }
+  fn _listen(channels: Vector[String]): Result[_Notices, SqlError] = {
+    vl link = _openLink(_pool.server, _limit, Shared._create(_Waiting()))?
+    vl open = _openedLink(link)
+    for (channel : channels) link._ask(_simple(81, "listen ${Sql.name(channel)}"), None, _limit, "")?
+    Ok(_Listening(open, _limit))
+  }
   fn _within(limit: Duration): _Driver = _PoolDriver(_pool, limit)
   fn _close(): Unit = _pool.close()
 }
+
+class _Listening(vl open: _OpenLink, vl limit: Duration) extends _Notices {
+  fn _next(): Result[Notice, SqlError] = open.link._nextNotice(limit)
+}
+
+private fn _openedLink(link: _Link): _OpenLink = _OpenLink(link, Future._create({ link._readAll() }), Future._create({ link._writeAll() }))
 
 // The right to use a connection alone. When nothing has the token any more, for example
 // because a 'Future' was cancelled, the reader of the connection notices that.
@@ -1189,6 +1306,9 @@ class _LeaseDriver(vl _lease: _Lease, vl _limit: Duration, vl _depth: Int) exten
     Ok(cursor)
   }
 
+  fn _copy(command: String, next: () => Result[Array[Byte]+, Error]): Result[Long, Error] = _lease.link._copy(command, next, _lease.token, _limit)
+  fn _listen(channels: Vector[String]): Result[_Notices, SqlError] =
+    Err(SqlError(SqlProblem.Other, "a transaction can't listen, because it only hears something after its end"))
   fn _within(limit: Duration): _Driver = _LeaseDriver(_lease, limit, _depth)
   fn _close(): Unit = _stop("a transaction can't close its database")
 }
@@ -1202,7 +1322,7 @@ class _PortalCursor(vl driver: _LeaseDriver, vl portal: String, vl choice: _Choi
   fn ask(message: Array[Byte]): Result[Unit, SqlError] = {
     signal = _newSignal()
     number = driver._lease.link._start(message, signal, Some(driver._lease.token), false)
-    if (number < 0L) Err(if (number == -1L) _ended else _taken) else Ok(())
+    if (number < 0L) Err(driver._lease.link._refusal(number)) else Ok(())
   }
 
   fn _next(): Result[_Rows+, SqlError] =
@@ -1241,31 +1361,23 @@ private fn _tagOf(pieces: Array[_SqlPiece]): String = {
 }
 
 // The number at the end of what the server says, such as 'UPDATE 3'
-private fn _changedBy(rows: _Rows): Long = {
-  vl parts = _tagOf(rows.pieces).split(" ")
+private fn _changedBy(rows: _Rows): Long = _changedIn(rows.pieces)
+private fn _changedIn(pieces: Array[_SqlPiece]): Long = {
+  vl parts = _tagOf(pieces).split(" ")
   parts[parts.size - 1].toLong.getOrElse(0L)
 }
 
-private fn _pg_start(): Unit = _native
-private fn _pg_place(): Int = _native
-private fn _pg_done(to: Array[Byte]): Unit = _native
-private fn _pg_message(kind: Int): Int = _native
-private fn _pg_end(place: Int): Unit = _native
 private fn _pg_fill(place: Int): Unit = _native
-private fn _pg_put_text(text: String): Unit = _native
 private fn _pg_put_name(text: String): Unit = _native
 private fn _pg_put_sized(text: String): Unit = _native
 private fn _pg_put_sized_bytes(bytes: Array[Byte]): Unit = _native
 private fn _pg_put_query(text: String): Unit = _native
-private fn _pg_put_byte(value: Int): Unit = _native
 private fn _pg_put_short(value: Int): Unit = _native
 private fn _pg_put_int(value: Int): Unit = _native
 private fn _pg_put_bytes(bytes: Array[Byte]): Unit = _native
 private fn _pg_put_whole(kind: Int, value: Long): Unit = _native
 private fn _pg_put_real(value: Double): Unit = _native
 private fn _pg_put_flag(value: Bool): Unit = _native
-private fn _pg_put_element(text: String): Unit = _native
-private fn _pg_put_hex_element(bytes: Array[Byte]): Unit = _native
 private fn _pg_element(kind: Int): Int = _native
 private fn _pg_reads(kind: Int, wanted: Int): Int = _native
 private fn _pg_writes(kind: Int, given_: Int): Int = _native
