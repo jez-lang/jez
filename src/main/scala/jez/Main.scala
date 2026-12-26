@@ -4,6 +4,7 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{FileSystemException, Files, Path}
 
+import jez.llvm.ObjectCache
 import jez.lower.BuildMode
 import jez.syntax.Parser
 import jez.typed.Test
@@ -18,6 +19,11 @@ object Main:
       |  jez build [--release]            write the executable of the project to its folder 'build'
       |  jez check                        look for errors in all files of the project
       |  jez test [name]                  run the tests of the project, or those with this in their name
+      |  jez add money                    let the project use a package of the index
+      |  jez add https://...              the same with one from Git, or with a folder
+      |  jez remove money                 undo this
+      |  jez update [money]               get the newest versions that fit
+      |  jez index folder [money]         look for errors in the files of an index
       |
       |  jez run [--release] file.jez ... compile a program and run it with these arguments
       |  jez build [--release] file.jez   write the executable to the current folder
@@ -32,6 +38,9 @@ object Main:
       |
       |Without --release, whole numbers that get too big stop the program.
       |With it, they wrap around.
+      |
+      |With --offline, packages only come from copies on this computer. With
+      |--locked, project.lock has to fit project.jp already.
       |
       |Tests run at the same time. With 'jez test --sequential', one follows another.""".stripMargin
 
@@ -53,11 +62,20 @@ object Main:
           case at                       => (args.take(at + 2), rest.drop(at + 1))
       case _ => (args, Nil)
     val mode = if own.contains("--release") then BuildMode.Release else BuildMode.Development
-    own.filterNot(_ == "--release") match
+    given Access = Access(isOffline = own.contains("--offline"), isLocked = own.contains("--locked"))
+    own.filterNot(Set("--release", "--offline", "--locked")) match
       case List("new", folder) if mode == BuildMode.Development  => Project.create(Path.of(folder)).fold(failure, _ => 0)
+      case List("add", what)                                     => added(what)
+      case List("remove", name)                                  => changed(ProjectEditor.remove(_, name))
+      case List("update")                                        => inProject(project => finished(resolved(project, _ => true).map(_ => ())))
+      case List("update", name)                                  => update(name)
+      case "index" :: folder :: names =>
+        PackageIndex.check(Path.of(folder), names, summon[Access].cache) match
+          case Nil      => 0
+          case problems => failure(problems.mkString("\n"))
       case List("run")                                           => withProject((_, source) => run(source, mode, others))
       case List("build")                                         => withProject(build(_, _, mode))
-      case List("check") if mode == BuildMode.Development       => inProject(check)
+      case List("check") if mode == BuildMode.Development       => withModules(check)
       case List("test")                                          => testProject("", isSequential = false)
       case List("test", "--sequential")                          => testProject("", isSequential = true)
       case List("test", name)                                    => test(name, isSequential = false)
@@ -77,10 +95,40 @@ object Main:
     Console.err.println(message)
     1
 
+  /** Whether packages can come from the network, and whether `project.lock` can change. */
+  private final case class Access(isOffline: Boolean, isLocked: Boolean):
+    def cache: GitCache = GitCache(ObjectCache.folder.getOrElse(Path.of(sys.props("java.io.tmpdir"), "jez")), isOffline)
+    def index: String = sys.env.get("JEZ_INDEX").filter(_.nonEmpty).getOrElse(PackageIndex.usual)
+
+  /** Finds all packages that the project needs. */
+  private def resolved(project: Project, isUpdated: String => Boolean = _ => false)(using access: Access): Either[String, Modules] =
+    Dependencies(project, access.cache, Project.address(access.index), access.isLocked, isUpdated).modules()
+
+  private def update(name: String)(using Access): Int = inProject { project =>
+    if !project.dependencies.exists(_.name == name) then failure(s"the project '${project.name}' has no dependency '$name'")
+    else finished(resolved(project, _ == name).map(_ => ()))
+  }
+
+  /** `what` is a name in the index, an address or a folder. All but a folder can have a version after an '@'. */
+  private def added(what: String)(using access: Access): Int =
+    inProject(project => ProjectEditor.entry(what, project, access.cache, access.index).fold(failure, (name, value) => changed(ProjectEditor.add(_, name, value))))
+
+  /** Changes `project.jp`, and takes the change back if the packages can't be found. */
+  private def changed(change: Project => Either[String, String])(using Access): Int = inProject { project =>
+    val file = project.folder.resolve(Project.fileName)
+    val result =
+      for
+        text <- change(project)
+        next <- Project.parse(project.folder, text).left.map(_.render(Project.shown(file), text))
+        _ <- resolved(next)
+      yield Files.writeString(file, text): Unit
+    finished(result)
+  }
+
   /** The main file of a program, with what it can use. */
   private final case class Source(name: String, text: String, packages: Packages, path: List[String])
 
-  private def withSource(file: String)(action: Source => Int): Int =
+  private def withSource(file: String)(action: Source => Int)(using Access): Int =
     if !file.endsWith(".jez") then failure(s"$file: the name of a source file ends in .jez")
     else
       val path = Path.of(file)
@@ -88,29 +136,31 @@ object Main:
         for
           text <- try Right(Files.readString(path)) catch case e: IOException => Left(s"could not read $file: $e")
           project <- Project.around(Option(path.toAbsolutePath.getParent).getOrElse(path)).fold(Right(None))(Project.read(_).map(Some(_)))
-        yield
-          val full = path.toAbsolutePath.normalize
-          project match
-            case Some(project) if full.startsWith(project.source) => sourceIn(project, full, text)
+          full = path.toAbsolutePath.normalize
+          source <- project match
+            case Some(project) if full.startsWith(project.source) => resolved(project).map(sourceIn(project, full, text, _))
             case Some(project) if full.startsWith(project.test) =>
-              Source(Project.shown(full), text, project.packages(withTests = true), Project.packageOf(project.test, full))
-            case _ => Source(file, text, Packages.around(path), Nil)
+              resolved(project).map(modules => Source(Project.shown(full), text, modules.files(withTests = true), Project.packageOf(project.test, full)))
+            case _ => Right(Source(file, text, Packages.around(path), Nil))
+        yield source
       found.fold(failure, action)
 
-  private def sourceIn(project: Project, file: Path, text: String): Source =
-    Source(Project.shown(file), text, project.packages(), Project.packageOf(project.source, file))
+  private def sourceIn(project: Project, file: Path, text: String, modules: Modules): Source =
+    Source(Project.shown(file), text, modules.files(withTests = false), Project.packageOf(project.source, file))
 
   private def inProject(action: Project => Int): Int =
     Project.around(Path.of("")) match
       case None         => failure(s"there is no ${Project.fileName} here or in a folder above. Start a project with 'jez new shop', or name a file")
       case Some(folder) => Project.read(folder).fold(failure, action)
 
+  private def withModules(action: (Project, Modules) => Int)(using Access): Int = inProject(project => resolved(project).fold(failure, action(project, _)))
+
   /** Reads the main file of the project. */
-  private def withProject(action: (Project, Source) => Int): Int = inProject { project =>
+  private def withProject(action: (Project, Source) => Int)(using Access): Int = withModules { (project, modules) =>
     project.main match
       case None => failure(s"the project '${project.name}' has no program. Add 'main = src/main.jez' to ${Project.fileName}")
       case Some(file) =>
-        try action(project, sourceIn(project, file, Files.readString(file)))
+        try action(project, sourceIn(project, file, Files.readString(file), modules))
         catch case e: IOException => failure(s"could not read ${Project.shown(file)}: $e")
   }
 
@@ -130,18 +180,18 @@ object Main:
     build(source, mode, project.executable)
 
   /** Checks all files, and then the program for what only shows when everything is known. */
-  private def check(project: Project): Int =
-    val packages = project.packages(withTests = true)
+  private def check(project: Project, modules: Modules): Int =
+    val packages = modules.files(withTests = true)
     val files = Project.files(project.source) ++ Project.files(project.test)
     if files.isEmpty then failure(s"the project '${project.name}' has no files in '${Project.shown(project.source)}'")
     else
-      val ofProgram = project.main.filter(Files.isRegularFile(_)).map(file => sourceIn(project, file, Files.readString(file)))
+      val ofProgram = project.main.filter(Files.isRegularFile(_)).map(file => sourceIn(project, file, Files.readString(file), modules))
       finished(safely(Compiler().checkFiles(packages, files.map(_._2).distinct).flatMap { _ =>
         ofProgram.fold(Right(()))(one => Compiler().check(one.name, one.text, one.packages, one.path))
       }))
 
   /** `name` is a file, or a part of the names of tests. */
-  private def test(name: String, isSequential: Boolean): Int =
+  private def test(name: String, isSequential: Boolean)(using Access): Int =
     if !name.endsWith(".jez") then testProject(name, isSequential)
     else
       withSource(name) { one =>
@@ -149,11 +199,11 @@ object Main:
         runTests(Loader.load(one.name, one.text, one.packages, one.path), folder, isSequential, _.file == one.name)
       }
 
-  private def testProject(name: String, isSequential: Boolean): Int = inProject { project =>
+  private def testProject(name: String, isSequential: Boolean)(using Access): Int = withModules { (project, modules) =>
     val files = Project.files(project.source) ++ Project.files(project.test)
     if files.isEmpty then failure(s"the project '${project.name}' has no files in '${Project.shown(project.source)}'")
     else
-      val loaded = Loader.loadAll(project.packages(withTests = true), files.map(_._2).distinct)
+      val loaded = Loader.loadAll(modules.files(withTests = true), files.map(_._2).distinct)
       runTests(loaded, project.folder, isSequential, test => name.isEmpty || s"${test.fullName}: ${test.text}".contains(name))
   }
 

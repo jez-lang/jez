@@ -59,6 +59,15 @@ jez build --release fib.jez   # write the executable `fib`
 jez tree fib.jez              # print the syntax tree
 ```
 
+Larger programs are projects, with [packages](https://jez-lang.github.io/jez/start/packages/) and [tests](https://jez-lang.github.io/jez/start/tests/):
+
+```
+jez new shop && cd shop
+jez add https://github.com/ann/money
+jez test
+jez run
+```
+
 Without installing it, `sbt "run run fib.jez"` does the same as `jez run fib.jez`.
 
 Without `--release`, a whole number that gets too big stops the program. With it, the number wraps around.

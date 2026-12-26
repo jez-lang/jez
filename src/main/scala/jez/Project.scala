@@ -9,14 +9,20 @@ import scala.util.Using
 import jez.ProjectFile.{Field, Fields, Text, Value, fail}
 import jez.syntax.SourceError
 
-/** What `project.jp` says. `folder` holds that file, and the others are inside `folder`. */
-final case class Project(folder: Path, name: String, version: String, main: Option[Path], source: Path, test: Path):
+/** What `project.jp` says. `folder` holds that file, and the others are inside `folder`. `text` is the whole file. */
+final case class Project(
+    folder: Path,
+    name: String,
+    version: String,
+    main: Option[Path],
+    source: Path,
+    test: Path,
+    dependencies: List[Dependency] = Nil,
+    text: String = ""
+):
 
   /** Where the executable goes. */
   def executable: Path = folder.resolve("build").resolve(name)
-
-  /** The packages of the project. With `withTests`, the files in the test folder belong to them too. */
-  def packages(withTests: Boolean = false): Packages = Packages.in(source :: Option.when(withTests)(test).toList)
 
 object Project:
   val fileName = "project.jp"
@@ -33,12 +39,12 @@ object Project:
 
   def parse(folder: Path, text: String): Either[SourceError, Project] =
     ProjectFile.parse(text).flatMap { fields =>
-      try Right(from(folder, fields))
+      try Right(from(folder, fields).copy(text = text))
       catch case failure: ProjectFile.Failure => Left(failure.error)
     }
 
   private def from(folder: Path, all: Fields): Project =
-    onlyKnown(all, "a project", "name", "version", "description", "license", "main", "folders")
+    onlyKnown(all, "a project", "name", "version", "description", "license", "main", "folders", "dependencies")
     for name <- List("description", "license") do all.get(name).foreach(textOf)
     val name = all.get("name").map(textOf).getOrElse(fail("a project needs a name, as in 'name = shop'", all.span.copy(end = all.span.start)))
     if !isName(name.text) then fail("a name has small letters, digits, '-' and '_', and starts with a letter", name.span)
@@ -57,7 +63,46 @@ object Project:
       if !file.startsWith(source) then fail(s"'main' has to be in the folder '${folder.relativize(source)}'", value.span)
       file
     }
-    Project(folder, name.text, version.fold("0.1.0")(_.text), main.orElse(Some(source.resolve("main.jez")).filter(Files.isRegularFile(_))), source, folderOf("test", "test"))
+    Project(folder, name.text, version.fold("0.1.0")(_.text), main.orElse(Some(source.resolve("main.jez")).filter(Files.isRegularFile(_))), source, folderOf("test", "test"), dependenciesOf(folder, source, all))
+
+  private def dependenciesOf(folder: Path, source: Path, all: Fields): List[Dependency] =
+    all.get("dependencies").toList.flatMap {
+      case fields: Fields =>
+        fields.fields.map { case Field(name, value, span) =>
+          if !isName(name) then fail("a name has small letters, digits, '-' and '_', and starts with a letter", span)
+          if name == "jez" then fail("'jez' is the library", span)
+          if Files.isDirectory(source.resolve(name)) then fail(s"'$name' is also a folder in '${folder.relativize(source)}', so 'import $name' would mean both", span)
+          Dependency(name, sourceOf(name, folder, value), span)
+        }
+      case other => fail("'dependencies' needs '{ ... }'", other.span)
+    }
+
+  private def sourceOf(name: String, folder: Path, value: Value): Dependency.From =
+    def requirement(value: Value): Requirement =
+      val text = textOf(value)
+      Requirement.parse(text.text).getOrElse(fail("this isn't a version. \"2.1\" means at least 2.1 and below 3, and \"=2.1.3\" only that one", text.span))
+    value match
+      case fields: Fields =>
+        onlyKnown(fields, s"'$name'", "git", "version", "folder")
+        (fields.get("git"), fields.get("folder")) match
+          case (Some(url), None) =>
+            val text = textOf(url)
+            for problem <- problemWith(text.text) do fail(problem, text.span)
+            Dependency.From.Git(address(text.text), requirement(fields.get("version").getOrElse(fail("a package from Git needs a version, as in 'version = \"1.2\"'", fields.span.copy(end = fields.span.start + 1)))))
+          case (None, Some(path)) =>
+            for version <- fields.get("version") do fail("a folder has only one version, so this can't choose one", version.span)
+            Dependency.From.Folder(folder.resolve(textOf(path).text).toAbsolutePath.normalize)
+          case (Some(_), Some(path)) => fail("a package comes either from 'git' or from a 'folder'", path.span)
+          case (None, None)          => fail(s"'$name' needs a 'git' address or a 'folder'", fields.span.copy(end = fields.span.start + 1))
+      case other => Dependency.From.Index(name, requirement(other))
+
+  /** Says why something isn't the address of a repository. */
+  def problemWith(url: String): Option[String] =
+    if url.matches("(https|ssh|file)://[^\\s\"\\\\]+") || url.matches("[\\w.-]+@[\\w.-]+:[^\\s\"\\\\]+") then None
+    else Some("this isn't the address of a Git repository. It starts with 'https://', 'ssh://' or 'git@'")
+
+  /** The same repository can be written in several ways. */
+  def address(url: String): String = url.stripSuffix("/").stripSuffix(".git")
 
   def isName(text: String): Boolean = text.matches("[a-z][a-z0-9_-]*")
 

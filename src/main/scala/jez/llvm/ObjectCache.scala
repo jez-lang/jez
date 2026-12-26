@@ -70,10 +70,12 @@ object ObjectCache:
     HexFormat.of.formatHex(digest.digest())
 
   /** The folder in `JEZ_CACHE`, or the usual one of the system. */
-  lazy val default: Option[ObjectCache] =
+  lazy val folder: Option[Path] =
     def variable(name: String) = sys.env.get(name).filter(_.nonEmpty).map(Path.of(_)).filter(_.isAbsolute)
     val home = sys.props.get("user.home").map(Path.of(_)).filter(_.isAbsolute)
     val usual =
       if sys.props("os.name").startsWith("Mac") then home.map(_.resolve("Library/Caches"))
       else variable("XDG_CACHE_HOME").orElse(home.map(_.resolve(".cache")))
-    variable("JEZ_CACHE").orElse(usual.map(_.resolve("jez"))).map(ObjectCache(_))
+    variable("JEZ_CACHE").orElse(usual.map(_.resolve("jez")))
+
+  lazy val default: Option[ObjectCache] = folder.map(ObjectCache(_))

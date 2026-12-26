@@ -26,13 +26,14 @@ object TestRunner:
     val process = ProcessBuilder(executable.toString, index.toString).directory(folder.toAbsolutePath.toFile).redirectErrorStream(true).start()
     process.getOutputStream.close()
     var isLate = false
-    val watch = Thread.ofVirtual.start { () =>
+    val watch = Thread(() =>
       try
         if !process.waitFor(secondsForOne, TimeUnit.SECONDS) then
           isLate = true
           process.destroyForcibly(): Unit
       catch case _: InterruptedException => process.destroyForcibly(): Unit
-    }
+    )
+    watch.start()
     val output = String(process.getInputStream.readAllBytes(), UTF_8)
     val status = process.waitFor()
     watch.join()

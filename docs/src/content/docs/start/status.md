@@ -15,7 +15,8 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Loops](/jez/language/loops/) | `for`, `while`, ranges, `yield` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, loops over them, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports of definitions, whole packages and what is in types | |
-| [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check` and `test` | Dependencies |
+| [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check` and `test` | |
+| [Packages of others](/jez/start/packages/) | From Git and folders, with a lock file, and from an index | The index at `jez-lang/index` isn't there yet |
 | [Tests](/jez/start/tests/) | `@test`, `check`, `given`, `when`, `then` | |
 | [Memory](/jez/language/memory/) | Reference counting, changes in place, `weak` fields | |
 | [Arrays](/jez/library/arrays/) | All of it | |

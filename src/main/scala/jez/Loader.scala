@@ -3,6 +3,7 @@ package jez
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 
+import scala.annotation.unused
 import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters.*
@@ -15,6 +16,9 @@ import jez.typed.{Library, ProgramFile, TypeImport, UnreadFile}
 trait Packages:
   /** The names and texts of the source files in a package, without the main file. The main file's package has an empty path. */
   def files(path: List[String]): List[(String, String)]
+
+  /** What a path in an import stands for in a file of the package `from`. Packages of other projects have names of their own. */
+  def pathFor(@unused from: List[String], path: List[String]): List[String] = path
 
 object Packages:
   /** For a program in a single file. */
@@ -68,7 +72,12 @@ private final class Loader(packages: Packages):
   import Loader.*
 
   private final class File(val source: Source, val path: List[String]):
-    val tree: Either[SourceError, SourceFile] = Parser.parse(source.text, source.start)
+    val tree: Either[SourceError, SourceFile] = Parser.parse(source.text, source.start).map { tree =>
+      tree.copy(statements = tree.statements.map {
+        case one: Import => located(one, path)
+        case other       => other
+      })(using tree.span)
+    }
     val defined: Map[String, Boolean] = tree.fold(_ => Map.empty, _.definitions)
 
     private val extensionMethods: Map[String, Boolean] = tree.fold(_ => Map.empty, _.extensionMethods)
@@ -90,6 +99,21 @@ private final class Loader(packages: Packages):
     val source = Source(name, text, sources.lastOption.fold(0)(_.next))
     sources += source
     File(source, path)
+
+  /** The import with the path that its package has in the whole program. */
+  private def located(one: Import, from: List[String]): Import = one.path match
+    case Nil =>
+      // `import money` can't have others with it.
+      one.selectors match
+        case List(selector @ (ImportSelector.Named(_) | ImportSelector.Renamed(_, _))) =>
+          val (name, alias) = selector match
+            case ImportSelector.Renamed(name, alias) => (name, alias)
+            case ImportSelector.Named(name)          => (name, name)
+          val path = packages.pathFor(from, List(name))
+          if path == List(name) || path.isEmpty then one
+          else Import(path.init, List(if path.last == alias then ImportSelector.Named(alias)(using selector.span) else ImportSelector.Renamed(path.last, alias)(using selector.span)))(using one.span)
+        case _ => one
+    case path => one.copy(path = packages.pathFor(from, path))(using one.span)
 
   /** The files of a package. */
   private def filesIn(path: List[String]): List[File] =

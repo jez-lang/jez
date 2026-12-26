@@ -52,7 +52,9 @@ object Typer:
   def checkTests(files: List[ProgramFile]): Either[List[SourceError], (Program, List[Test])] =
     var all = List.empty[Typer]
     checked(files, _ => (), typers => all = typers).map { (_, imported, _) =>
-      val tests = all.flatMap(typer => typer.tests.map(test => Test(test.name, test.testText.getOrElse(""), typer.file.path, typer.file.name) -> test))
+      // Packages of others test themselves.
+      val own = all.filter(!_.file.path.headOption.exists(_.contains(jez.Dependencies.mark)))
+      val tests = own.flatMap(typer => typer.tests.map(test => Test(test.name, test.testText.getOrElse(""), typer.file.path, typer.file.name) -> test))
       (Program(all.head.startingTests(tests.map(_._2)), imported), tests.map(_._1))
     }
 

@@ -47,8 +47,8 @@ fn discountForLargeOrders(): Unit = {
 | --- | --- |
 | 1, done | `project.jp`, and `jez new`, `run`, `build` and `check` without a file. A single file keeps working as today. |
 | 2, done | `@test`, `check`, `given`/`when`/`then`, `jez test` |
-| 3 | Dependencies from folders and Git, `project.lock`, `jez add`, `remove`, `update` |
-| 4 | The index, with its layout, checks and `jez add money` |
+| 3, done | Dependencies from folders and Git, `project.lock`, `jez add`, `remove`, `update` |
+| 4, done | The index, with its layout, checks and `jez add money` |
 
 ## Rules worked out from the decisions
 
@@ -72,6 +72,11 @@ fn discountForLargeOrders(): Unit = {
 - The compiler calls the `git` of the system, so private repositories work with the keys that are already set up.
 
 **The index** is a repository with one HOCON file for each name. I prepare its content and the check for new entries. Creating `jez-lang/index` on GitHub and pushing it is left to the user. `JEZ_INDEX` names another one.
+
+- `jez index folder` checks the entries of an index. The content of the repository is in `index/`.
+- A version before a release, such as `1.3.0-rc.1`, needs `=`. A package from Git can't depend on a folder.
+- `--locked` stops if the lock file would have to change.
+- The checksum covers `project.jp` and the source files. It is checked at each build.
 
 **Tests**
 

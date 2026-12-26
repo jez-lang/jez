@@ -53,7 +53,7 @@ final class Sources(files: List[Source]):
 
   def render(error: SourceError): String =
     val file = fileAt(error.span.start)
-    error.copy(span = Span(error.span.start - file.start, error.span.end - file.start)).render(file.name, file.text)
+    error.copy(message = jez.Dependencies.shown(error.message), span = Span(error.span.start - file.start, error.span.end - file.start)).render(file.name, file.text)
 
 /** Unwinds the lexer or parser to its entry point. */
 private[syntax] final class SyntaxFailure(val error: SourceError) extends Exception(error.message, null, false, false)

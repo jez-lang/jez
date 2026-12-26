@@ -34,13 +34,14 @@ class ProjectSuite extends munit.FunSuite:
   }
 
   test("a whole file") {
-    val project = read("name = shop\nversion = 1.2.0\nmain = code/start.jez\nlicense = MIT\nfolders { source = code }").toOption.get
+    val text = "name = shop\nversion = 1.2.0\nmain = code/start.jez\nlicense = MIT\nfolders { source = code }"
+    val project = read(text).toOption.get
     val folder = Path.of("/project")
-    assertEquals(project, Project(folder, "shop", "1.2.0", Some(folder.resolve("code/start.jez")), folder.resolve("code"), folder.resolve("test")))
+    assertEquals(project, Project(folder, "shop", "1.2.0", Some(folder.resolve("code/start.jez")), folder.resolve("code"), folder.resolve("test"), Nil, text))
   }
 
   for (text, line, error) <- List(
-      ("nme = a", 1, "1: a project has no 'nme'. It can have 'name', 'version', 'description', 'license', 'main' and 'folders'"),
+      ("nme = a", 1, "1: a project has no 'nme'. It can have 'name', 'version', 'description', 'license', 'main', 'folders' and 'dependencies'"),
       ("version = 1.0.0", 1, "1: a project needs a name, as in 'name = shop'"),
       ("name = Shop", 1, "8: a name has small letters, digits, '-' and '_', and starts with a letter"),
       ("name = shop\nversion = 1", 2, "11: a version has three numbers, as in 1.2.0"),
@@ -75,11 +76,13 @@ class ProjectSuite extends munit.FunSuite:
       Files.createDirectories(folder.resolve(name).getParent)
       Files.writeString(folder.resolve(name), text)
 
+  private val none = Map("" -> Modules.Module(Path.of(""), Map.empty))
+
   /** Checks all files of a project, as `jez check` does. */
   private def check(folder: Path): Either[String, Unit] =
     Project.read(folder).flatMap { project =>
       val files = Project.files(project.source) ++ Project.files(project.test)
-      Compiler().checkFiles(project.packages(withTests = true), files.map(_._2).distinct)
+      Compiler().checkFiles(Modules(project, none).files(withTests = true), files.map(_._2).distinct)
     }.left.map(_.replace(folder.toRealPath().toString + "/", "").replace(folder.toString + "/", ""))
 
   folder.test("a new project runs") { folder =>
@@ -92,7 +95,7 @@ class ProjectSuite extends munit.FunSuite:
     val project = Project.read(shop).toOption.get
     val executable = folder.resolve("program")
     val main = project.main.get
-    assertEquals(Compiler().compile("main.jez", Files.readString(main), lower.BuildMode.Development, executable, project.packages()), Right(()))
+    assertEquals(Compiler().compile("main.jez", Files.readString(main), lower.BuildMode.Development, executable, Modules(project, none).files(withTests = false)), Right(()))
     val process = ProcessBuilder(executable.toString).start()
     assertEquals(String(process.getInputStream.readAllBytes()), "Hello, jez!\n")
   }

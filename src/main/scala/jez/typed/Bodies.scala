@@ -331,7 +331,9 @@ private final class Bodies(
           element.known match
             case _: Type.Open => "a collection"
             case found        => s"a collection of ${found.show}"
-        case known => known.show
+        // Two files can have types with the same name, and so can two versions of a package.
+        case known if known.show == tpe.show => s"another ${known.show}"
+        case known                           => known.show
       invalid(s"expected $what, found ${tpe.show}$hint", source.span)
     }
 
