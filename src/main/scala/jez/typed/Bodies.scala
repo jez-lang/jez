@@ -953,7 +953,7 @@ private final class Bodies(
           .orElse(withMethods(receiver).flatMap(member(_, name, expr.span, scope)))
           .orElse(extended(receiver, name, expr.span).map((method, value) => Meaning.Function(method, Some(value), isExact = false)))
           .orElse(Option.when(steps.canStep(receiver) && !name.startsWith("_"))(Meaning.Value(steps.key(receiver, Expr.Text(name)))))
-          .getOrElse(Meaning.Value(invalid(Datasets.needsAll(receiver.tpe, name).getOrElse(s"${receiver.tpe.show} has no member '$name'"), expr.span)))
+          .getOrElse(Meaning.Value(unknownMember(name, expr.span)(Datasets.needsAll(receiver.tpe, name).getOrElse(s"${receiver.tpe.show} has no member '$name'"))))
 
     case _ => Meaning.Value(infer(expr, None, scope))
 
@@ -1213,12 +1213,18 @@ private final class Bodies(
     case Type.Data(definition, _) if definition.isEnum => definition.findCase(name)
     case _                                                => None
 
+  private def unknownMember(name: String, span: Span)(message: String): Expr =
+    for notes <- typer.notes do notes.undefined += Notes.Undefined(name, span, isMember = true)
+    invalid(message, span)
+
   private def undefined(name: String, hint: Option[Type], span: Span): Expr =
     val cases = if typer.isAmbiguous(name) then Nil else types.values.filter(data => data.isEnum && !data.isLibrary).flatMap(_.findCase(name)).map(one => s"'${one.fullName}'").toList.sorted
     if cases.nonEmpty then
       // After an error, nothing is known about the type that is needed here.
       if hint.exists(_.known == Type.Unknown) then Expr.Invalid
-      else invalid(s"'$name' needs the name of its enum here. Write ${cases.mkString(" or ")}", span)
+      else
+        for notes <- typer.notes; one <- cases do notes.replacements += Notes.Replacement(s"Write $one", span, one.stripPrefix("'").stripSuffix("'"))
+        invalid(s"'$name' needs the name of its enum here. Write ${cases.mkString(" or ")}", span)
     else
       val message = if Bodies.inTests(name) then s"'$name' can only be called in a function with '@test'" else s"'$name' is not defined"
       typer.undefined(name, message, span)
@@ -2582,7 +2588,7 @@ private final class Bodies(
               Coverage.missing(earlier ++ others, tpe).isDefined
             }.map(one => if one.name == "_Cons" then "head :: tail" else one.name + one.params.fold("")(_.map(_.name).mkString("(", ", ", ")")))
           case _ => List(example)
-        notes.missing += span -> all
+        notes.missingCases += Notes.Missing(span, all)
       val advice = if example == "_" then "doesn't cover every value. Add a 'case _'" else s"has no case for $example"
       errors.report(s"this 'match' $advice", span)
 

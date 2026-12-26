@@ -354,6 +354,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
         case None if isPackage(name)                 => s"'$name' is the package '${file.packages(name).mkString(".")}', so it needs a name after it"
         case None                                    => message
       , span)
+      if around.isEmpty then for notes <- notes do notes.undefined += Notes.Undefined(name, span, isMember = false)
       // The definition may be in a file that could not be read.
       for unread <- file.unread if unread.mentions(name) do errors.report(unread.error)
 
@@ -944,6 +945,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     // What only an added trait asks for is missing in its extension.
     val byPlace = missing.groupBy(one => extensions.find(_.added.exists(Members.as(_, one.owner.definition).isDefined)).fold(source.span)(_.source.span))
     for (span, some) <- byPlace do
+      for notes <- notes do notes.missingMethods += Notes.Missing(span, some.map(Members.show))
       errors.report(s"'${data.name}' has to define ${some.map(one => s"'${Members.show(one)}'").mkString(" and ")}", span)
     for case function: Definition.Function <- source.members if function.modifiers(Modifier.Override) && !names.contains(internalName(function)) do
       errors.report("there is nothing to override", function.span)
@@ -955,6 +957,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     val shown = Bodies.shownName(method.name)
     if method.isPrivate then errors.report(s"'$shown' can't be private, because '$owner' has it", span)
     if finished.nonEmpty && !method.isOverride then
+      for notes <- notes do notes.replacements += Notes.Replacement("Add 'override'", Span(span.start, span.start), "override ")
       errors.report(s"'$shown' replaces the one of '$owner', so it needs 'override'", span)
     for one <- inherited.find(!agrees(method, _)) do
       errors.report(s"'$shown' doesn't fit '${one.owner.definition.name}', which has '${Members.show(one)}'", span)
@@ -981,6 +984,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
           Option.when(finished.isEmpty)(inherited.head)
     }
     if missing.nonEmpty then
+      for notes <- notes do notes.missingMethods += Notes.Missing(source.source.span, missing.map(Members.show))
       errors.report(s"the extension of ${added.target.show} has to define ${missing.map(one => s"'${Members.show(one)}'").mkString(" and ")}", source.source.span)
 
   /** Whether a method can stand for one of a trait. */

@@ -88,10 +88,11 @@ final class Editor(val folder: Path):
 
   /** Asks about the position of `|` in `text`, which has the content of the file. */
   def ask(method: String, file: String, text: String, more: (String, Json)*): Either[String, Json] =
+    request(s"textDocument/$method", obj(Seq("textDocument" -> obj("uri" -> uri(file)), "position" -> positionIn(text)) ++ more*))
+
+  def positionIn(text: String): Json =
     val before = text.takeWhile(_ != '|')
-    val line = before.count(_ == '\n')
-    val position = obj("line" -> line, "character" -> (before.length - before.lastIndexOf('\n') - 1))
-    request(s"textDocument/$method", obj(Seq("textDocument" -> obj("uri" -> uri(file)), "position" -> position) ++ more*))
+    obj("line" -> before.count(_ == '\n'), "character" -> (before.length - before.lastIndexOf('\n') - 1))
 
   /** The new texts of the files after some edits. */
   def applied(edit: Json, texts: Map[String, String]): Map[String, String] = edit("changes") match

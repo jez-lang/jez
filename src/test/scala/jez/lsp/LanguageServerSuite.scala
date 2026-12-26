@@ -245,6 +245,43 @@ class LanguageServerSuite extends munit.FunSuite:
     assertEquals(data.take(10).toList, List(0, 15, 5, 1, 0, 0, 7, 5, 9, 0))
   }
 
+  /** The titles of the fixes at `|`, and the text after the first one. */
+  private def fixed(editor: Editor, text: String): (List[String], String) =
+    editor.open("src/main.jez", text)
+    val position = editor.positionIn(text)
+    val found = editor.request("textDocument/codeAction", obj("textDocument" -> editor.document("src/main.jez")("textDocument"), "range" -> obj("start" -> position, "end" -> position), "context" -> obj())).toOption.get.items
+    val plain = text.replace("|", "")
+    (found.map(_("title").text.get).toList, found.headOption.fold("")(one => editor.applied(one("edit"), Map("src/main.jez" -> plain))("src/main.jez")))
+
+  editor.test("fixes") { editor =>
+    editor.write("project.jp", "name = shop\n")
+    editor.write("src/orders/orders.jez", orders + "private fn hidden(): Int = 1\nextension (x: Int) { fn doubled: Int = x * 2 }\n")
+    assertEquals(fixed(editor, "fn main(): Unit = print(Ord|er(1, 2.0))\n"), (List("Import orders.Order"), "import orders.Order\n\nfn main(): Unit = print(Order(1, 2.0))\n"))
+    assertEquals(fixed(editor, "import orders.Order as O\nfn main(): Unit = print(tot|al(List(O(1, 2.0))))\n"), (List("Import orders.total"), "import orders.{Order as O, total}\nfn main(): Unit = print(total(List(O(1, 2.0))))\n"))
+    assertEquals(fixed(editor, "import orders.Order\nfn main(): Unit = sle|ep(1.seconds)\n")._2, "import orders.Order\nimport jez.time.sleep\nfn main(): Unit = sleep(1.seconds)\n")
+    assertEquals(fixed(editor, "fn main(): Unit = print(1.doubl|ed)\n")._2, "import orders.doubled\n\nfn main(): Unit = print(1.doubled)\n")
+    assertEquals(fixed(editor, "fn main(): Unit = print(hid|den())\n"), (Nil, ""))
+    val color = "enum Color {\n  case Red\n  case Mixed(parts: Int)\n  case Blue\n}\n"
+    assertEquals(
+      fixed(editor, color + "fn f(c: Color): Unit =\n  c ma|tch {\n    case Red => ()\n  }\n"),
+      (List("Add the missing cases"), color + "fn f(c: Color): Unit =\n  c match {\n    case Red => ()\n    case Mixed(parts) => ()\n    case Blue => ()\n  }\n")
+    )
+    assertEquals(fixed(editor, color + "fn f(): Unit = print(Re|d)\n"), (List("Write 'Color.Red'"), color + "fn f(): Unit = print(Color.Red)\n"))
+    val shape = "trait Shape {\n  fn area: Double\n  fn scaled(by: Double): Shape\n  fn name: String = \"shape\"\n}\n"
+    assertEquals(
+      fixed(editor, shape + "record Squ|are(side: Double) extends Shape\n"),
+      (List("Add the missing methods"), shape + "record Square(side: Double) extends Shape {\n  fn area: Double = ()\n  fn scaled(by: Double): Shape = ()\n}\n")
+    )
+    assertEquals(
+      fixed(editor, shape + "record Squ|are(side: Double) extends Shape {\n  fn area: Double = side\n}\n"),
+      (List("Add 'fn scaled(by: Double): Shape'"), shape + "record Square(side: Double) extends Shape {\n  fn area: Double = side\n  fn scaled(by: Double): Shape = ()\n}\n")
+    )
+    assertEquals(
+      fixed(editor, shape + "class A extends Shape {\n  fn area: Double = 1.0\n  fn scaled(by: Double): Shape = this\n  |fn name: String = \"a\"\n}\n"),
+      (List("Add 'override'"), shape + "class A extends Shape {\n  fn area: Double = 1.0\n  fn scaled(by: Double): Shape = this\n  override fn name: String = \"a\"\n}\n")
+    )
+  }
+
   editor.test("formatting") { editor =>
     editor.open("one.jez", "fn main():Unit={\nprint( 1 )\n}")
     val edits = editor.request("textDocument/formatting", editor.document("one.jez")).toOption.get.items

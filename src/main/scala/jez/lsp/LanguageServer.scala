@@ -155,6 +155,7 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
         val text = workspace.read(file)
         // A file with a mistake stays as it is.
         Formatter.format(text).toOption.filter(_ != text).fold(of(Nil))(formatted => of(List(obj("range" -> rangeIn(Source("", text, 0), Span(0, text.length)), "newText" -> formatted))))
+      case "textDocument/codeAction"          => fixes(file, params)
       case "textDocument/inlayHint"           => hints(file, params)
       case "textDocument/semanticTokens/full" => colors(file)
       case _                                  => throw Problem(s"the server has no '$method'", -32601)
@@ -170,6 +171,7 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
     "signatureHelpProvider" -> obj("triggerCharacters" -> of(List("(", ","))),
     "renameProvider" -> obj("prepareProvider" -> true),
     "inlayHintProvider" -> true,
+    "codeActionProvider" -> obj("codeActionKinds" -> of(List("quickfix"))),
     "documentFormattingProvider" -> true,
     "semanticTokensProvider" -> obj("legend" -> obj("tokenTypes" -> of(tokenTypes.map(Json.Text(_))), "tokenModifiers" -> of(tokenModifiers.map(Json.Text(_)))), "full" -> true)
   )
@@ -351,6 +353,20 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
     val from = call.args.headOption.fold(call.span.end)((_, span) => span.start) - source.start
     val at = text.lastIndexWhere(c => c == '(' || c == '{', (if call.args.isEmpty then from - 1 else from).min(text.length - 1))
     Option.when(at >= call.span.start - source.start)(at + source.start)
+
+  // Fixes
+
+  private def fixes(file: Path, params: Json): Json =
+    val analysis = analysisOf(file)
+    of(sourceOf(analysis, file).toList.flatMap { source =>
+      val from = source.start + offsetIn(source.text, params("range")("start"))
+      val to = source.start + offsetIn(source.text, params("range")("end"))
+      val found = Fixes(workspace, file, analysis, source).all.filter(fix => fix.span.start <= to && from <= fix.span.end)
+      found.map { fix =>
+        val solved = params("context")("diagnostics").items.filter(_("range") == rangeIn(source, fix.span))
+        obj("title" -> fix.title, "kind" -> "quickfix", "diagnostics" -> of(solved), "isPreferred" -> (found.length == 1), "edit" -> edited(analysis, fix.edits))
+      }
+    })
 
   // Hints and colors
 

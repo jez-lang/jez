@@ -23,8 +23,15 @@ private[jez] final class Notes(val marker: Option[Notes.Marker] = None, onlyDefi
   /** The places where a value is copied because its type is used as a more general one. */
   val copies: ListBuffer[(Span, Type)] = ListBuffer.empty
 
-  /** The cases that a `match` at some place lacks. */
-  val missing: ListBuffer[(Span, List[String])] = ListBuffer.empty
+  /** The names that stand for nothing. */
+  val undefined: ListBuffer[Undefined] = ListBuffer.empty
+
+  /** The patterns that a `match` at some place lacks, and the methods that a type or an extension lacks. */
+  val missingCases: ListBuffer[Missing] = ListBuffer.empty
+  val missingMethods: ListBuffer[Missing] = ListBuffer.empty
+
+  /** Texts that solve an error if they stand in the place of others. */
+  val replacements: ListBuffer[Replacement] = ListBuffer.empty
 
   /** What could stand at the marker. */
   var candidates: List[Candidate] = Nil
@@ -53,6 +60,10 @@ private[jez] final class Notes(val marker: Option[Notes.Marker] = None, onlyDefi
 
 private[jez] object Notes:
   final case class Marker(text: String, offset: Int)
+
+  final case class Undefined(name: String, span: Span, isMember: Boolean)
+  final case class Missing(span: Span, lines: List[String])
+  final case class Replacement(title: String, span: Span, text: String)
 
   final case class Defined(name: String, span: Span)
 

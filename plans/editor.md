@@ -19,7 +19,7 @@ Decided on 2026-12-26. The last part, so that it is built once for the final syn
 | 3 (done) | Completion, help with parameters |
 | 4 (done) | References, rename, inlay hints, exact colors |
 | 5 (done) | The formatter and `jez format`, with `--check` for CI |
-| 6 | Quick fixes: a missing import, missing cases, methods of a trait |
+| 6 (done) | Quick fixes: a missing import, missing cases, methods of a trait |
 | 7 | The extensions for VS Code and Zed |
 
 ## Rules worked out from the decisions
@@ -42,3 +42,4 @@ Decided on 2026-12-26. The last part, so that it is built once for the final syn
 - Code in strings stays as it is. A text of several lines moves along with its first line, which doesn't change its content.
 - `jez format` checks its own result, and refuses to write a file whose tree would change.
 - The library and the benchmarks are written in this style, and a test checks that.
+- A quick fix adds cases and methods with `()` in the place of their code, so the editor shows an error until something of the right type is there. Two more fixes were easy: `override`, and the name of the enum in front of a case.
