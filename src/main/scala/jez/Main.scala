@@ -23,6 +23,8 @@ object Main:
       |  jez add https://...              the same with one from Git, or with a folder
       |  jez remove money                 undo this
       |  jez update [money]               get the newest versions that fit
+      |  jez sql check                    compare the queries of the project with its database
+      |  jez sql migrate                  run the new files of the folder 'migrations' on it
       |  jez index folder [money]         look for errors in the files of an index
       |
       |  jez run [--release] file.jez ... compile a program and run it with these arguments
@@ -41,6 +43,9 @@ object Main:
       |
       |With --offline, packages only come from copies on this computer. With
       |--locked, project.lock has to fit project.jp already.
+      |
+      |The database for 'jez sql' is in the variable DATABASE_URL, or in project.jp
+      |as 'sql.database = "postgres://..."'.
       |
       |Tests run at the same time. With 'jez test --sequential', one follows another.""".stripMargin
 
@@ -73,6 +78,8 @@ object Main:
         PackageIndex.check(Path.of(folder), names, summon[Access].cache) match
           case Nil      => 0
           case problems => failure(problems.mkString("\n"))
+      case List("sql", "check")                                  => withModules(DatabaseTools.check)
+      case List("sql", "migrate")                                => inProject(DatabaseTools.migrate)
       case List("run")                                           => withProject((_, source) => run(source, mode, others))
       case List("build")                                         => withProject(build(_, _, mode))
       case List("check") if mode == BuildMode.Development       => withModules(check)

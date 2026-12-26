@@ -339,6 +339,32 @@ order 18
 
 The stream has a connection for itself. If that breaks, the stream ends with an error, because messages from then on are lost.
 
+## Migrations
+
+The tables of a program change with it. Each change is a file in the folder `migrations`, with a number in front: `001_users.sql`, `002_cities.sql`. `jez sql migrate` runs those that haven't run on the database yet:
+
+```sh
+export DATABASE_URL=postgres://me:secret@localhost/shop
+jez sql migrate
+```
+
+A program can do the same when it starts, with `db.migrate("migrations")?`. That gives the names of the files that have run. Several programs can do it at once.
+
+- Each file counts as a whole, or not at all. If it starts with `-- no transaction`, it runs outside of a transaction, and has only one command. Some need that, such as `create index concurrently`.
+- The table `jez_migrations` remembers what has run. A file that has changed since then is an error, and so is a new one with a lower number.
+
+## Checking queries
+
+The compiler doesn't need a database, so it can't know whether a column exists. `jez sql check` asks the one in `DATABASE_URL` about all queries of the project, without running them:
+
+```text
+src/main.jez:19:9: column "nam" of relation "users" does not exist, at: nam = $1
+  print(db.run("update users set nam = $name"))
+        ^
+```
+
+It looks at names, at the types of columns and values, and at the records behind `db.from`. Queries that are put together while the program runs can only be checked then, so it says how many there are. Without `DATABASE_URL`, both commands use `sql.database` of [`project.jp`](/jez/start/projects/).
+
 ## Connections
 
 One `Database` is for the whole program, and all `Future`s can use it at once. It opens connections when it needs them, up to 10, or as many as `connections` says. If all are busy, queries share them: they are sent without waiting for the answers before them. A transaction and a stream each have a connection alone, so if they have all of them, others wait.

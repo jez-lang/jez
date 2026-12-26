@@ -1,0 +1,105 @@
+package jez
+
+import java.io.ByteArrayOutputStream
+import java.nio.file.{Files, Path}
+
+import jez.lower.BuildMode
+
+/** The commands `jez sql migrate` and `jez sql check`. */
+class SqlToolSuite extends Databases:
+
+  private val source =
+    """import jez.sql.*
+      |
+      |@table("users")
+      |record User(id: Int, name: String, age: Int+)
+      |@table("users")
+      |record NewUser(name: String)
+      |record Lost(id: Int)
+      |enum Kind { case A, B }
+      |
+      |fn find[T: _SqlRow](db: Database, q: Sql): Result[Vector[T], SqlError] = db.all[T](q)
+      |fn right(db: Database, name: String, ids: List[Int], kind: Kind): Result[Unit, Error] = {
+      |  db.all[User]("select * from users where name = $name and id = any($ids) and name <> $kind")?
+      |  db.from[User].where(age.isEmpty).count()?
+      |  db.into[User].insert(NewUser("Bo"))?
+      |  Ok(())
+      |}
+      |""".stripMargin
+
+  private val wrong =
+    """fn wrong(db: Database, name: String): Unit = {
+      |  db.first[(Int, Int)]("select id, name from users")
+      |  db.run("update users set nam = $name")
+      |  db.run("update users set age = $name")
+      |  db.from[Lost].all()
+      |}
+      |""".stripMargin
+
+  private val project = FunFixture[Path](setup = _ => Files.createTempDirectory("jez-sql"), teardown = folder => delete(folder.toFile))
+  private def delete(file: java.io.File): Unit =
+    Option(file.listFiles).foreach(_.foreach(delete))
+    file.delete(): Unit
+
+  private def write(folder: Path, name: String, text: String): Unit =
+    Files.createDirectories(folder.resolve(name).getParent)
+    Files.writeString(folder.resolve(name), text): Unit
+
+  /** What a command prints. */
+  private def shown(folder: Path)(command: (Project, Modules) => Int): (Int, String) =
+    val out = ByteArrayOutputStream()
+    val project = Project.read(folder).fold(fail(_), identity)
+    val modules = Dependencies(project, GitCache(folder.resolve("cache"), true), "", false).modules().fold(fail(_), identity)
+    val status = Console.withOut(out)(Console.withErr(out)(command(project, modules)))
+    (status, out.toString("UTF-8").trim.replace(folder.toString + "/", "").replace(folder.toRealPath().toString + "/", ""))
+
+  project.test("migrations and checks") { folder =>
+    assume(sys.env.get("DATABASE_URL").isEmpty, "DATABASE_URL would win over the project")
+    val create = "create table users (id serial primary key, name text not null, age int);\ninsert into users (name) values ('Ann');\n"
+    write(folder, "project.jp", s"name = shop\nsql { database = \"${address(17)}\", migrations = changes }\n")
+    write(folder, "src/main.jez", source)
+    write(folder, "changes/001_users.sql", "drop table if exists jez_migrations_none, users;\n" + create)
+    write(folder, "changes/010_index.sql", "-- no transaction\ncreate index concurrently on users (name);\n")
+    write(folder, "changes/2_more.sql", "alter table users add column city text;\n")
+    def migrate() = shown(folder)((project, _) => DatabaseTools.migrate(project))
+    def check() = shown(folder)(DatabaseTools.check)
+    assertEquals(migrate(), (0, "applied 001_users.sql\napplied 2_more.sql\napplied 010_index.sql"))
+    assertEquals(migrate(), (0, "nothing to do"))
+    assertEquals(check(), (0, "3 queries are fine. 1 query is put together while the program runs, so nobody can check it before"))
+
+    write(folder, "src/main.jez", source + wrong)
+    val (status, problems) = check()
+    assertEquals(status, 1)
+    assertEquals(
+      problems.linesIterator.filter(_.startsWith("src/")).toList,
+      List(
+        "src/main.jez:18:3: the column 'name' is text, which can't be Int",
+        "src/main.jez:19:3: column \"nam\" of relation \"users\" does not exist, at: nam = $1",
+        "src/main.jez:20:3: the value $1 is String, but the query needs integer there",
+        "src/main.jez:21:3: relation \"lost\" does not exist, at: \"lost\""
+      )
+    )
+  }
+
+  project.test("migrations that can't run") { folder =>
+    val address = this.address(14)
+    def migrated(files: (String, String)*): String =
+      Files.createDirectories(folder.resolve("m"))
+      for (name, text) <- files do write(folder, s"m/$name", text)
+      val source = s"""import jez.sql.postgres.Postgres
+                      |fn main(): Unit = Postgres.open("$address") match {
+                      |  case Ok(db) => print(db.migrate("$folder/m").mapErr(e => e.message))
+                      |  case Err(e) => print(e.message)
+                      |}""".stripMargin
+      run(source, BuildMode.Development).output.trim.replace(folder.toString + "/", "")
+    assertEquals(migrated(), "Err(there are no files such as '001_users.sql' in 'm')")
+    assertEquals(migrated("5_a.sql" -> "create table a (id int);", "7_b.sql" -> "create table b (id int); create tabel c;"), "Err(m/7_b.sql: syntax error at or near \"tabel\", at: tabel c;)")
+    assertEquals(migrated("7_b.sql" -> "create table b (id int);"), "Ok(Vector(7_b.sql))")
+    assertEquals(migrated("6_c.sql" -> "select 1"), "Err('6_c.sql' is new, but '7_b.sql' with a higher number has already run. Give the new file a higher one)")
+    Files.delete(folder.resolve("m/6_c.sql"))
+    assertEquals(migrated("5_a.sql" -> "create table a (id int8);"), "Err('5_a.sql' has changed since it ran. Undo that, and put the change into a new file)")
+    assertEquals(migrated("5_a.sql" -> "create table a (id int);\r"), "Ok(Vector())")
+    assertEquals(migrated("7_c.sql" -> ""), "Err('7_b.sql' and '7_c.sql' have the same number)")
+    Files.delete(folder.resolve("m/7_c.sql"))
+    assertEquals(migrated("c.sql" -> ""), "Err('m/c.sql' needs a name with a number, such as '001_users.sql')")
+  }

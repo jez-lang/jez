@@ -29,6 +29,7 @@ They work in the folder of the project and in all folders inside it.
 | `jez build` | Writes the executable to `build/shop` |
 | `jez check` | Looks for errors in all files, also in those that the program doesn't use |
 | `jez add`, `jez remove`, `jez update` | Change which [packages of others](/jez/start/packages/) the project uses |
+| `jez sql check`, `jez sql migrate` | Compare the queries of the project with its [database](/jez/library/sql/#checking-queries), and bring that up to date |
 | `jez test` | Runs the [tests](/jez/start/tests/) |
 
 `jez run` and `jez build` take `--release` too. `jez run src/tools/clean.jez` runs another program of the project.
@@ -51,6 +52,7 @@ folders { source = src, test = test }
 | `version` | Three numbers. `0.1.0` if there is none. |
 | `main` | The file with the `main` to start from. `src/main.jez` if it exists. Without one, the project is only for others to use. |
 | `dependencies` | [Packages of others](/jez/start/packages/) |
+| `sql` | The [database](/jez/library/sql/#migrations) for `jez sql`, as in `sql { database = "postgres://...", migrations = migrations }` |
 | `description`, `license` | For people who look at the project |
 | `folders` | Where the source files and the tests are. `src` and `test` are the usual ones. |
 

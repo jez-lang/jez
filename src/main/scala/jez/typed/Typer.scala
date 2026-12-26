@@ -58,6 +58,11 @@ object Typer:
       (Program(all.head.startingTests(tests.map(_._2)), imported), tests.map(_._1))
     }
 
+  /** Checks files too, and returns their queries for a database. */
+  def queriesIn(files: List[ProgramFile]): Either[List[SourceError], List[DatabaseQuery]] =
+    var all = List.empty[Typer]
+    checked(files, _ => (), typers => all = typers).map(_ => all.headOption.fold(Nil)(_.shared.queries.toList.sortBy(_.span.start)))
+
   /** Checks files that don't have to be a program. */
   def checkFiles(files: List[ProgramFile]): Either[List[SourceError], Unit] = checked(files, _ => ()).map(_ => ())
 
@@ -128,6 +133,9 @@ object Typer:
 
     /** What can only be checked once every open type is known. */
     val atEnd = ListBuffer.empty[() => Unit]
+
+    /** The queries of the program, which `jez sql check` looks at. */
+    val queries = ListBuffer.empty[DatabaseQuery]
 
     /** Runs the checks in `atEnd`, which can lead to others. */
     def finish(): Unit = while atEnd.nonEmpty do atEnd.remove(0)()
@@ -200,7 +208,7 @@ object Typer:
   )
 
 /** Finds the definitions of a file, and leaves the code in them to `Bodies`. */
-private final class Typer(private val file: ProgramFile, isMain: Boolean, shared: Typer.Shared, standard: Option[Library]):
+private final class Typer(private val file: ProgramFile, isMain: Boolean, private[typed] val shared: Typer.Shared, standard: Option[Library]):
   import Typer.*
   import shared.{atEnd, constructors, errors, later}
 

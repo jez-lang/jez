@@ -138,6 +138,11 @@ final class SqlCode(json: JsonCode):
           val name = known.show
           call(s"_${name.head.toLower}${name.tail}Value", given_)
 
+/** A query for `jez sql check`. There is no text if only the running program knows it. `fields` is what the rows need, and
+  * `values` has a line of the same form for each value.
+  */
+final case class DatabaseQuery(text: Option[String], fields: String, values: List[String], span: Span)
+
 private[jez] object SqlCode:
   private val nowhere = Span(0, 0)
   val path: List[String] = List("jez", "sql")
@@ -167,6 +172,43 @@ private[jez] object SqlCode:
   def number(value: Int): Expr = Expr.WholeNumber(value, Type.Int)
 
   def isSql(tpe: Type): Boolean = isOwn(tpe, "Sql")
+
+  private def linesOf(tpe: Type): String = shapeOf(tpe).fields.map(_.line).mkString("\n")
+  private def hasParams(tpe: Type): Boolean = tpe.known match
+    case Type.Unknown | _: Type.Param | _: Type.Open => true
+    case Type.Data(_, args)                          => args.exists(hasParams)
+    case _                                           => false
+
+  /** What `jez sql check` has to look at in a call of the library, if it is one with a query. */
+  def queryIn(function: Signature, typeArgs: List[Type], args: List[Argument], span: Span): Option[DatabaseQuery] =
+    def owned(names: String*) = function.owner.exists(owner => names.contains(owner.name) && owner.origin == path.mkString("."))
+    def ofTable(row: Type, table: Type) = table.known match
+      case Type.Data(definition, _) if !definition.isLibrary => Some(rowsOf(row, definition))
+      case _                                                 => None // This is an error elsewhere.
+    def rowsOf(row: Type, table: DataType) =
+      val shape = shapeOf(row)
+      val names = shape.fields.map(field => s"\"${field.name}\"").mkString(", ")
+      DatabaseQuery(Some(s"select $names from ${tableOf(table)}"), linesOf(row), Nil, span)
+    if typeArgs.exists(tpe => problem(tpe, isRow = true).isDefined) then None
+    else if owned("Database") && Set("from", "insert", "insertAll")(function.name) then
+      typeArgs.headOption.filterNot(hasParams).flatMap(tpe => ofTable(tpe, tpe))
+    else if owned("Into") && Set("insert", "insertAll")(function.name) && !typeArgs.exists(hasParams) then
+      ofTable(typeArgs.last, typeArgs.head)
+    else if owned("Database") && Set("first", "all", "one", "run", "stream")(function.name) then
+      args.find(_.parameter.name == "query").map(_.value).map {
+        case Expr.Call(made, _, None, List(Argument(_, Expr.Text(text)), Argument(_, values)), _) if made.name == "_sqlWith" =>
+          val types = values match
+            case Expr.MakeArray(_, all) => all.collect { case Expr.Builtin(Operation.SqlValue(tpe), _, _) => tpe }
+            case _                      => Nil
+          val fields = typeArgs.headOption.filterNot(hasParams).fold("")(linesOf)
+          var count = 0
+          val numbered = text.flatMap(c => if c == '\u0001' then { count += 1; s"$$$count" } else c.toString)
+          if types.exists(tpe => hasParams(tpe) || problem(tpe, isRow = false).isDefined) then DatabaseQuery(None, "", Nil, span) else DatabaseQuery(Some(numbered), fields, types.map(tpe => shapeOf(tpe) match
+            case Shape.Leaf(field) => field.line
+            case _                 => s"j - ${tpe.show.replace(" ", "_")} "), span)
+        case _ => DatabaseQuery(None, "", Nil, span)
+      }
+    else None
   def isOwn(tpe: Type, name: String): Boolean = tpe.known match
     case data: Type.Data => data.definition.isLibrary && data.definition.name == name && data.definition.origin == path.mkString(".")
     case _               => false

@@ -150,6 +150,8 @@ trait _Driver {
   // 'next' gives one message after the other, until 'None'.
   fn _copy(command: String, next: () => Result[Array[Byte]+, Error]): Result[Long, Error]
   fn _listen(channels: Vector[String]): Result[_Notices, SqlError]
+  // Whether the database knows everything in the query, and whether the types fit.
+  fn _check(query: Sql, fields: String, values: Vector[String]): Result[Unit, SqlError]
   fn _within(limit: Duration): _Driver
   fn _close(): Unit
 }
@@ -260,6 +262,11 @@ class Database(vl _driver: _Driver) {
       }
     })
   }
+
+  // Runs all files such as '001_users.sql' in a folder that haven't run on this database
+  // yet, in the order of their numbers, and gives back their names. Each one counts as a
+  // whole. Several programs can do this at once.
+  fn migrate(folder: String = "migrations"): Result[Vector[String], Error] = _migrate(this, folder)
 
   // Tells all who listen to a channel. In a transaction, they hear it when that counts.
   fn notify(channel: String, text: String = ""): Result[Unit, SqlError] = {

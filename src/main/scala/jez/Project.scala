@@ -18,7 +18,9 @@ final case class Project(
     source: Path,
     test: Path,
     dependencies: List[Dependency] = Nil,
-    text: String = ""
+    text: String = "",
+    database: Option[String] = None,
+    migrations: Option[Path] = None
 ):
 
   /** Where the executable goes. */
@@ -44,7 +46,7 @@ object Project:
     }
 
   private def from(folder: Path, all: Fields): Project =
-    onlyKnown(all, "a project", "name", "version", "description", "license", "main", "folders", "dependencies")
+    onlyKnown(all, "a project", "name", "version", "description", "license", "main", "folders", "dependencies", "sql")
     for name <- List("description", "license") do all.get(name).foreach(textOf)
     val name = all.get("name").map(textOf).getOrElse(fail("a project needs a name, as in 'name = shop'", all.span.copy(end = all.span.start)))
     if !isName(name.text) then fail("a name has small letters, digits, '-' and '_', and starts with a letter", name.span)
@@ -57,13 +59,19 @@ object Project:
     folders.foreach(onlyKnown(_, "'folders'", "source", "test"))
     def folderOf(kind: String, usual: String): Path = folders.flatMap(_.get(kind)).map(inside(folder, _)).getOrElse(folder.resolve(usual))
     val source = folderOf("source", "src")
+    val sql = all.get("sql").map {
+      case fields: Fields => fields
+      case other          => fail("'sql' needs '{ database = ..., migrations = migrations }'", other.span)
+    }
+    sql.foreach(onlyKnown(_, "'sql'", "database", "migrations"))
     val main = all.get("main").map { value =>
       val file = inside(folder, value)
       if !file.toString.endsWith(".jez") then fail("the name of a source file ends in .jez", value.span)
       if !file.startsWith(source) then fail(s"'main' has to be in the folder '${folder.relativize(source)}'", value.span)
       file
     }
-    Project(folder, name.text, version.fold("0.1.0")(_.text), main.orElse(Some(source.resolve("main.jez")).filter(Files.isRegularFile(_))), source, folderOf("test", "test"), dependenciesOf(folder, source, all))
+    Project(folder, name.text, version.fold("0.1.0")(_.text), main.orElse(Some(source.resolve("main.jez")).filter(Files.isRegularFile(_))), source, folderOf("test", "test"), dependenciesOf(folder, source, all),
+      database = sql.flatMap(_.get("database")).map(textOf(_).text), migrations = sql.flatMap(_.get("migrations")).map(inside(folder, _)))
 
   private def dependenciesOf(folder: Path, source: Path, all: Fields): List[Dependency] =
     all.get("dependencies").toList.flatMap {

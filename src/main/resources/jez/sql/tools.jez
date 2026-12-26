@@ -1,0 +1,35 @@
+// The package 'jez.sql.postgres': what the commands 'jez sql' run. They compile a program
+// that only calls this.
+
+import jez.io.File
+import jez.json.*
+import jez.sql.*
+
+object SqlTools {
+  fn run(): Result[Unit, Error] = {
+    vl db = Postgres.open(_sql_setting("DATABASE_URL"))?
+    vl data = _sql_setting("JEZ_SQL_DATA")
+    if (_sql_setting("JEZ_SQL_COMMAND") == "migrate") {
+      vl done = db.migrate(data)?
+      if (done.isEmpty) print("nothing to do") else for (name : done) print("applied $name")
+      Ok(())
+    } else {
+      // Each query has its text, the lines of '_sqlFields' for its rows, and one for each
+      // value. The lines printed here have the number of a query and what is wrong with it.
+      vl queries = Json.read[Vector[Vector[String]]](File(data).read()?)?
+      mt lost: SqlError+ = None
+      for (i : 0 until queries.size if lost.isEmpty) {
+        vl query = queries[i]
+        db._driver._check(Sql.raw(query[0]), query[1], query.drop(2)) match {
+          case Ok(_) => ()
+          case Err(e) if e.problem == SqlProblem.Connection => lost = Some(e)
+          case Err(e) => print("$i ${e.message.replace("\n", " ")}${if (e.hint.isEmpty) "" else ". " + e.hint}")
+        }
+      }
+      lost match {
+        case Some(e) => Err(e)
+        case None    => Ok(())
+      }
+    }
+  }
+}

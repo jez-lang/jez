@@ -402,7 +402,7 @@ private[jez] object JsonCode:
       case _                               => s"a name of ${data.definition.name}"
 
   /** A text in JSON. */
-  private[typed] def quoted(text: String): String =
+  private[jez] def quoted(text: String): String =
     val escaped = text.map {
       case '"'          => "\\\""
       case '\\'         => "\\\\"

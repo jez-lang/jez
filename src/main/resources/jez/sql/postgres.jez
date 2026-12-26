@@ -571,6 +571,21 @@ class _Link(vl server: _Server, vl connection: Connection, vl process: Int, vl k
     }
   }
 
+  fn _check(query: Sql, fields: String, values: Vector[String], lease: Array[Long]+, limit: Duration): Result[Unit, SqlError] = {
+    vl plan = _planOf(query, lease, limit)?
+    _choose(plan, fields)?
+    mt problem = ""
+    for (i : 0 until plan.values.size if problem.isEmpty) {
+      vl parts = values[i].split(" ")
+      vl kind = plan.values[i]
+      vl element = _pg_element(kind)
+      vl given_ = _characterCode(if (parts[0] == "e") "s" else if (parts[0] == "f") "r" else parts[0])
+      vl form = if (parts[1] == "-") _pg_writes(kind, given_) else if (element != 0) _pg_writes(element, given_) else if (kind >= 16384) 2 else 0
+      if (form == 0) problem = "the value \$${i + 1} is ${parts[2].replace("_", " ")}, but the query needs ${_pg_type_name(kind)} there"
+    }
+    if (problem.isEmpty) Ok(()) else Err(SqlError(SqlProblem.WrongType, problem))
+  }
+
   fn _choiceOf(plan: _Plan, fields: String): Result[_Choice, SqlError] = {
     vl key = (plan.number, fields)
     _state.use { s => s.choices.get(key) } match {
@@ -1248,6 +1263,7 @@ class _PoolDriver(vl _pool: _Pool, vl _limit: Duration) extends _Driver {
     for (channel : channels) link._ask(_simple(81, "listen ${Sql.name(channel)}"), None, _limit, "")?
     Ok(_Listening(open, _limit))
   }
+  fn _check(query: Sql, fields: String, values: Vector[String]): Result[Unit, SqlError] = _on(link => link._check(query, fields, values, None, _limit))
   fn _within(limit: Duration): _Driver = _PoolDriver(_pool, limit)
   fn _close(): Unit = _pool.close()
 }
@@ -1309,6 +1325,7 @@ class _LeaseDriver(vl _lease: _Lease, vl _limit: Duration, vl _depth: Int) exten
   fn _copy(command: String, next: () => Result[Array[Byte]+, Error]): Result[Long, Error] = _lease.link._copy(command, next, _lease.token, _limit)
   fn _listen(channels: Vector[String]): Result[_Notices, SqlError] =
     Err(SqlError(SqlProblem.Other, "a transaction can't listen, because it only hears something after its end"))
+  fn _check(query: Sql, fields: String, values: Vector[String]): Result[Unit, SqlError] = _lease.link._check(query, fields, values, Some(_lease.token), _limit)
   fn _within(limit: Duration): _Driver = _LeaseDriver(_lease, limit, _depth)
   fn _close(): Unit = _stop("a transaction can't close its database")
 }

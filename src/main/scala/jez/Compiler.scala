@@ -6,7 +6,7 @@ import jez.core.{Cancelling, Checker, Counting, Exits, Inlining, Loops, Program}
 import jez.llvm.{Clang, Emitter, MathCode, Threads, ZoneCode}
 import jez.lower.{BuildMode, Lowering}
 import jez.syntax.SourceError
-import jez.typed.{Test, Typer}
+import jez.typed.{DatabaseQuery, Test, Typer}
 
 /** The path from source text to a native executable. With `checkMemory`, the
   * program reports data that it didn't free when it ends. `options` are for clang.
@@ -25,6 +25,9 @@ final class Compiler(clang: Clang = Clang(), checkMemory: Boolean = false, optio
   def checkFiles(packages: Packages, paths: List[List[String]]): Either[String, Unit] =
     val loaded = Loader.loadAll(packages, paths)
     loaded.files.flatMap(Typer.checkFiles).left.map(shown(_, loaded))
+
+  /** Finds the queries for a database in these files. */
+  def queriesIn(loaded: Loaded): Either[String, List[DatabaseQuery]] = loaded.files.flatMap(Typer.queriesIn).left.map(shown(_, loaded))
 
   /** Makes an executable out of all tests in these files. With an index as its argument, it runs that one. */
   def compileTests(loaded: Loaded, executable: Path): Either[String, List[Test]] =

@@ -29,7 +29,7 @@ vl adults = db.from[User].where(_.age >= 18).orderBy(_.name).take(10).all()?
 | 4 (done) | Speed: several queries on the way at once, measured against pgjdbc, pgx and tokio-postgres |
 | 5 (done) | `COPY`, also from a `Dataset`, and `LISTEN`/`NOTIFY` as a `Stream` |
 | 6 (done) | The query builder |
-| 7 | Migrations, `jez sql migrate`, `jez sql check` |
+| 7 (done) | Migrations, `jez sql migrate`, `jez sql check` |
 
 ## What makes it fast
 
@@ -86,3 +86,10 @@ Measured on a Mac with an M processor and PostgreSQL 17 in Docker, in millisecon
 - `agg` without `groupBy` gives no row if there are none, as in a `Dataset`. `count()` on the query gives 0.
 - `insertAll` uses `COPY`. `into[T].insertAll` needs the rows back, so it sends up to 1000 at once.
 - Fields inside of JSON columns need a query as a text.
+
+### Stage 7
+
+- `jez sql` compiles a small program that uses the driver of the library, so the compiler needs none of its own.
+- The address comes from `DATABASE_URL`, or from `sql.database` in `project.jp`.
+- `jez sql check` prepares each query on the server, which doesn't run it. For the query builder, it checks that the table of each record has its columns. Queries of several parts are only counted.
+- Migrations only go forward. A new file with a lower number than one that has run is an error, because the order would differ between databases.

@@ -953,3 +953,23 @@ Text *jez_pg_decoded(const Text *text) {
   leave_text(own);
   return result;
 }
+
+// The SHA-256 of a text, without what Windows adds to the ends of lines.
+Text *jez_sql_digest(const Text *text) {
+  unsigned char result[32];
+  char hex[65];
+  Sha256 h;
+  sha256_start(&h);
+  for (int32_t i = 0; i < text->length; i++) if (text->bytes[i] != '\r') sha256_add(&h, text->bytes + i, 1);
+  sha256_end(&h, result);
+  for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", result[i]);
+  return text_of(hex, 64);
+}
+
+// What the command 'jez sql' says to its tool.
+Text *jez_sql_setting(const Text *name) {
+  char *key = copy_of(name);
+  const char *value = getenv(key);
+  free(key);
+  return readable_text(value == NULL ? "" : value, value == NULL ? 0 : strlen(value));
+}

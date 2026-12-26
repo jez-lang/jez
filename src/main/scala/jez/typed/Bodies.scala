@@ -1944,6 +1944,9 @@ private final class Bodies(
     val typedArgs = args.fold(Nil)(arguments(methodName(function), function.parameters, paramTypes, _, Some(methodName(function)), span, scope))
     if function.isLibrary && !typer.isLibrary then
       checkLibraryCall(function, replacements, span)
+      if function.owner.exists(_.origin == SqlCode.path.mkString(".")) then
+        val types = receiver.filter(r => SqlCode.isOwn(r.tpe, "Into")).fold(Nil)(r => Members.ownerArguments(r.tpe, function)) ++ typeArgs.takeRight(function.ownTypeParams.length)
+        typer.whenKnown(typer.shared.queries ++= SqlCode.queryIn(function, types, typedArgs, span))
       checkPattern(function, args.getOrElse(Nil))
     val call = Expr.Call(function, typeArgs, receiver, typedArgs, isExact)(span)
     if !function.isLibrary || typer.isLibrary then call

@@ -1,0 +1,83 @@
+// The package 'jez.sql': changes of a database that are kept in files.
+
+import jez.io.File
+import jez.time.*
+
+private record _Migration(number: Long, name: String, path: String)
+
+// Tells whether a file has to run: 'None' if there was none with this name yet.
+private vl _migrationsTable = "create table if not exists jez_migrations (name text primary key, checksum text not null, applied_at timestamptz not null default now())"
+
+private fn _wrongMigration[T](message: String): Result[T, Error] = Err(SqlError(SqlProblem.Other, message))
+
+// The files in order of the numbers that their names start with.
+private fn _migrationsIn(folder: String): Result[Vector[_Migration], Error] = {
+  vl found = Array.fill(3, 0L)
+  vl count = _file_match("$folder/*.sql", found)
+  vl paths = Array.tabulate(if (count < 0) 0 else count) { i => _file_matched(found, i) }
+  _file_match_end(found)
+  mt all = _room[_Migration](0)
+  mt problem = ""
+  for (path : paths) {
+    vl name = path.drop(folder.size + 1)
+    name.split("_")[0].toLong match {
+      case Some(number) if number >= 0L && name.contains("_") => _push(all, _Migration(number, name, path))
+      case _ => problem = "'$path' needs a name with a number, such as '001_users.sql'"
+    }
+  }
+  vl files = Vector(all).sorted(f => f.number)
+  for (i : 1 until files.size) if (files[i].number == files[i - 1].number) problem = "'${files[i - 1].name}' and '${files[i].name}' have the same number"
+  if (problem.nonEmpty) _wrongMigration(problem)
+  else if (files.isEmpty) _wrongMigration("there are no files such as '001_users.sql' in '$folder'")
+  else Ok(files)
+}
+
+// Whether the file still has to run. Only one program at a time gets an answer.
+private fn _isNew(tx: Database, file: _Migration, checksum: String): Result[Bool, Error] = {
+  tx.run("select pg_advisory_xact_lock(7236837)")?
+  tx.run(Sql.raw(_migrationsTable))?
+  vl name = file.name
+  tx.first[String]("select checksum from jez_migrations where name = $name")? match {
+    case Some(old) => if (old == checksum) Ok(false) else _wrongMigration("'$name' has changed since it ran. Undo that, and put the change into a new file")
+    case None =>
+      vl later = tx.all[String]("select name from jez_migrations")?.filter(n => n.split("_")[0].toLong.getOrElse(0L) > file.number)
+      if (later.isEmpty) Ok(true) else _wrongMigration("'$name' is new, but '${later[0]}' with a higher number has already run. Give the new file a higher one")
+  }
+}
+
+private fn _remember(db: Database, name: String, checksum: String): Result[Long, SqlError] =
+  db.run("insert into jez_migrations (name, checksum) values ($name, $checksum)")
+
+fn _migrate(given_: Database, folder: String): Result[Vector[String], Error] = {
+  // Changes of large tables take as long as they need.
+  vl db = given_.within(168.hours)
+  mt done = _room[String](0)
+  for (file : _migrationsIn(folder)?) {
+    vl text = File(file.path).read()?
+    vl checksum = _sql_digest(text)
+    // Some commands, such as 'create index concurrently', can't be in a transaction.
+    vl isAlone = text.startsWith("-- no transaction")
+    vl hasRun = db.transaction(tx => {
+      vl isNew = _isNew(tx, file, checksum)?
+      if (isNew && !isAlone) {
+        tx.runScript(text)?
+        _remember(tx, file.name, checksum)?
+      }
+      Ok(isNew)
+    }).mapErr(e => _inFile(file.path, e))?
+    if (hasRun && isAlone) {
+      db.runScript(text).mapErr(e => _inFile(file.path, e))?
+      _remember(db, file.name, checksum)?
+    }
+    if (hasRun) _push(done, file.name)
+  }
+  Ok(Vector(done))
+}
+
+private fn _inFile(path: String, error: Error): Error = error match {
+  case e: SqlError if e.code.nonEmpty => SqlError(e.problem, "$path: ${e.message}", e.code, e.detail, e.hint, e.table, e.column, e.constraint)
+  case e                              => e
+}
+
+fn _sql_digest(text: String): String = _native
+fn _sql_setting(name: String): String = _native
