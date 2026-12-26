@@ -11,45 +11,36 @@ import jez.syntax.Span
   * database finds the column for each of them once. After that, only their numbers count.
   */
 final class SqlCode(json: JsonCode):
-  import JsonCode.{ifPresent, isOption, none, some}
+  import JsonCode.{ifPresent, none, some}
   import SqlCode.*
 
   /** A line for each field, as `_choose` in `postgres.jez` reads it. */
-  def fields(tpe: Type): Expr = Expr.Text(partsOf(tpe).flatMap(_.fields).map(_.line).mkString("\n"))
+  def fields(tpe: Type): Expr = Expr.Text(shapeOf(tpe).fields.map(_.line).mkString("\n"))
 
   /** Reads the row where the reader is. The result is `None` after a mistake, which the reader remembers. */
-  def read(tpe: Type, rows: Expr): Expr =
-    val parts = partsOf(tpe)
-    val starts = parts.scanLeft(0)(_ + _.fields.length)
-    parts match
-      case List(part) => readPart(part, 0, rows)
-      case several =>
-        val data = tpe.known.asInstanceOf[Type.Data]
-        val dataCase = data.definition.cases.head
-        val found = several.map(part => Variable("part", Type.option(part.tpe), mutable = false))
-        val defined = several.zip(starts).zip(found).map { case ((part, start), variable) => Statement.Define(variable, readPart(part, start, rows)) }
-        Expr.Block(defined, complete(data, dataCase, dataCase.parameters.zip(found).zip(several.map(_.tpe)).map { case ((parameter, variable), tpe) => (parameter, Expr.Read(variable), tpe) }, Nil))
+  def read(tpe: Type, rows: Expr): Expr = readShape(shapeOf(tpe), 0, rows)
 
-  private def readPart(part: Part, start: Int, rows: Expr): Expr = part.record match
-    case None => readField(part.fields.head, number(start), rows)
-    case Some(data) =>
+  private def readShape(shape: Shape, start: Int, rows: Expr): Expr = shape match
+    case Shape.Leaf(field) => readField(field, number(start), rows)
+    case Shape.Group(data, isOptional, parts) =>
       val dataCase = data.definition.cases.head
+      val starts = parts.scanLeft(start)(_ + _._2.fields.length)
       val read = mutable.ListBuffer.empty[Statement]
-      val values = part.fields.zipWithIndex.map { (field, index) =>
-        val place = number(start + index)
-        val variable = Variable(field.parameter.get.name, Type.option(field.tpe), mutable = false)
-        val value = readField(field, place, rows)
-        val chosen =
-          if !field.parameter.get.hasDefault then value
-          else Expr.If(call("_sql_has", rows, place), value, some(Expr.Default(field.parameter.get, dataCase, data.args)))
+      val values = parts.zip(starts).map { case ((parameter, part), place) =>
+        val variable = Variable("part", Type.option(part.tpe), mutable = false)
+        val value = readShape(part, place, rows)
+        val hasDefault = part match
+          case Shape.Leaf(field) => field.parameter.exists(_.hasDefault)
+          case _                 => false
+        val chosen = if !hasDefault then value else Expr.If(call("_sql_has", rows, number(place)), value, some(Expr.Default(parameter, dataCase, data.args)))
         read += Statement.Define(variable, chosen)
-        (field.parameter.get, Expr.Read(variable), field.tpe)
+        (parameter, Expr.Read(variable), part.tpe)
       }
       val made = Expr.Block(read.toList, complete(data, dataCase, values, Nil))
-      if !isOption(part.tpe) then made
+      if !isOptional then made
       else
-        val present = ifPresent(made, data)(found => some(some(found)))(none(part.tpe))
-        Expr.If(call("_sql_are_null", rows, number(start), number(start + part.fields.length)), some(none(data)), present)
+        val present = ifPresent(made, data)(found => some(some(found)))(none(shape.tpe))
+        Expr.If(call("_sql_are_null", rows, number(start), number(starts.last)), some(none(data)), present)
 
   /** Creates the data if all parts of it are there. */
   private def complete(data: Type.Data, dataCase: DataCase, rest: List[(Parameter, Expr, Type)], args: List[Argument]): Expr = rest match
@@ -100,16 +91,24 @@ final class SqlCode(json: JsonCode):
     case 'x' => some(call("_sqlExact", rows, place))
     case _   => some(call(s"_sql${tpe.known.show}", rows, place))
 
+  def table(tpe: Type): Expr = Expr.Text(tableOf(tpe.known.asInstanceOf[Type.Data].definition))
+
+  /** The values of all columns of a row. */
+  def values(tpe: Type, row: Expr): Expr = Expr.MakeArray(call("_emptyValue").tpe, valuesOf(shapeOf(tpe), row))
+
+  private def valuesOf(shape: Shape, value: Expr): List[Expr] = shape match
+    case Shape.Group(data, false, parts) =>
+      val dataCase = data.definition.cases.head
+      parts.flatMap((parameter, part) => valuesOf(part, Expr.Field(value, dataCase, dataCase.parameters.indexOf(parameter), part.tpe)))
+    case Shape.Group(data, true, parts) =>
+      // Without the record, all of its columns are empty.
+      val dataCase = data.definition.cases.head
+      parts.map((parameter, part) => ifPresent(value, data)(found => this.value(part.tpe, Expr.Field(found, dataCase, dataCase.parameters.indexOf(parameter), part.tpe)))(call("_emptyValue")))
+    case Shape.Leaf(_) => List(this.value(shape.tpe, value))
+
   /** Writes a row for COPY: all fields as text, with tabs between them. */
   def write(tpe: Type, row: Expr): Expr =
-    def fieldsOfPart(tpe: Type, value: Expr): List[Expr] = recordOf(tpe) match
-      case Some(data) if !isOption(tpe) =>
-        fieldsOf(data).map((parameter, tpe) => this.value(tpe, Expr.Field(value, data.definition.cases.head, data.definition.cases.head.parameters.indexOf(parameter), tpe)))
-      case _ => List(this.value(tpe, value))
-    val values = tpe.known match
-      case data: Type.Data if data.definition.isTuple =>
-        data.args.zipWithIndex.flatMap((tpe, index) => fieldsOfPart(tpe, Expr.Field(row, data.definition.cases.head, index, tpe)))
-      case _ => fieldsOfPart(tpe, row)
+    val values = valuesOf(shapeOf(tpe), row)
     val parts = values.zipWithIndex.flatMap((value, index) => List(call("_pg_put_byte", number(if index == 0 then '\n' else '\t')), call("_copyValue", value)))
     JsonCode.inOrder(parts.tail :+ call("_pg_put_byte", number('\n')))
 
@@ -144,22 +143,31 @@ private[jez] object SqlCode:
   val path: List[String] = List("jez", "sql")
 
   /** `kind` is how `postgres.c` calls the type of a column that fits. */
-  private final case class Field(name: String, kind: Char, isArray: Boolean, tpe: Type, parameter: Option[Parameter]):
+  final case class Field(name: String, kind: Char, isArray: Boolean, tpe: Type, parameter: Option[Parameter]):
     def line: String =
       val flags = (if isArray then "a" else "") + (if JsonCode.isOption(tpe) then "n" else "") + (if parameter.exists(_.hasDefault) then "d" else "")
       s"$kind ${if flags.isEmpty then "-" else flags} ${tpe.show.replace(" ", "_")} $name"
 
-  /** One value of a row, or a record with several. */
-  private final case class Part(tpe: Type, record: Option[Type.Data], fields: List[Field])
+  /** What a row consists of: a column, or a record or tuple with several. */
+  enum Shape:
+    case Leaf(field: Field)
+    case Group(data: Type.Data, isOptional: Boolean, parts: List[(Parameter, Shape)])
 
-  private def callOf(name: String, typeArgs: List[Type], args: Expr*): Expr =
+    def tpe: Type = this match
+      case Leaf(field)                => field.tpe
+      case Group(data, isOptional, _) => if isOptional then Type.option(data) else data
+    def fields: List[Field] = this match
+      case Leaf(field)        => List(field)
+      case Group(_, _, parts) => parts.flatMap(_._2.fields)
+
+  def callOf(name: String, typeArgs: List[Type], args: Expr*): Expr =
     val function = Library.standard.function(path, name)
     Expr.Call(function, typeArgs, None, function.parameters.zip(args).map(Argument(_, _)), isExact = false)(nowhere)
-  private def call(name: String, args: Expr*): Expr = callOf(name, Nil, args*)
-  private def number(value: Int): Expr = Expr.WholeNumber(value, Type.Int)
+  def call(name: String, args: Expr*): Expr = callOf(name, Nil, args*)
+  def number(value: Int): Expr = Expr.WholeNumber(value, Type.Int)
 
   def isSql(tpe: Type): Boolean = isOwn(tpe, "Sql")
-  private def isOwn(tpe: Type, name: String): Boolean = tpe.known match
+  def isOwn(tpe: Type, name: String): Boolean = tpe.known match
     case data: Type.Data => data.definition.isLibrary && data.definition.name == name && data.definition.origin == path.mkString(".")
     case _               => false
 
@@ -228,7 +236,7 @@ private[jez] object SqlCode:
     if parameter.naming.isGiven then parameter.naming.name else nameOf(parameter.name)
 
   /** The kind of a type, and whether a column has several of it. */
-  private def kindOf(tpe: Type): Option[(Char, Boolean)] = tpe.known match
+  def kindOf(tpe: Type): Option[(Char, Boolean)] = tpe.known match
     case Type.String            => Some('s' -> false)
     case Type.Bool              => Some('b' -> false)
     case Type.ULong             => None
@@ -260,14 +268,49 @@ private[jez] object SqlCode:
     case _ => None
   private def isNested(tpe: Type) = JsonCode.isOption(tpe)
 
-  private def partsOf(tpe: Type): List[Part] = tpe.known match
-    case data: Type.Data if data.definition.isTuple => data.args.map(partOf)
-    case other                                      => List(partOf(other))
+  def shapeOf(tpe: Type): Shape = tpe.known match
+    case data: Type.Data if data.definition.isTuple => tupleOf(data, isOptional = false)
+    case Type.Data(DataType.Option, List(inner)) if isTuple(inner) => tupleOf(inner.known.asInstanceOf[Type.Data], isOptional = true)
+    case _ => recordOf(tpe) match
+      case Some(data) => Shape.Group(data, isOption(tpe), fieldsOf(data).map((parameter, tpe) => parameter -> Shape.Leaf(fieldOf(columnOf(parameter), tpe, Some(parameter)))))
+      case None       => Shape.Leaf(fieldOf("", tpe, None))
 
-  private def partOf(tpe: Type): Part = recordOf(tpe) match
-    case Some(data) =>
-      Part(tpe, Some(data), fieldsOf(data).map((parameter, tpe) => fieldOf(columnOf(parameter), tpe, Some(parameter))))
-    case None => Part(tpe, None, List(fieldOf("", tpe, None)))
+  private def isTuple(tpe: Type) = tpe.known match
+    case data: Type.Data => data.definition.isTuple
+    case _               => false
+  private def isOption(tpe: Type) = JsonCode.isOption(tpe)
+  private def tupleOf(data: Type.Data, isOptional: Boolean) = Shape.Group(data, isOptional, data.definition.cases.head.parameters.zip(data.args.map(shapeOf)))
+
+  /** What the table for a record is called, in quotes. */
+  def tableOf(data: DataType): String =
+    data.table.fold(List(nameOf(data.name)))(_.split('.').toList).map(name => s"\"${name.replace("\"", "\"\"")}\"").mkString(".")
+
+  /** The type of a value, as PostgreSQL calls it. */
+  def typeName(tpe: Type): Option[String] = tpe.known match
+    case Type.Data(DataType.Option, List(inner)) => typeName(inner)
+    case known => kindOf(known).map { (kind, isArray) =>
+        val one = kind match
+          case 'w' =>
+            val element = if isArray then JsonCode.elementOf(known.asInstanceOf[Type.Data]).known else known
+            val whole = (element match
+              case Type.Data(DataType.Option, List(inner)) => inner.known
+              case other                                   => other
+            ).asInstanceOf[Type.Whole]
+            if whole.signedBits > 32 || whole == Type.UInt then "int8" else if whole.signedBits > 16 || whole == Type.UShort then "int4" else "int2"
+          case 'r' => "float8"
+          case 'f' => "float4"
+          case 'b' => "bool"
+          case 'y' => "bytea"
+          case 'x' => "numeric"
+          case 'd' => "date"
+          case 't' => "time"
+          case 'u' => "timestamp"
+          case 'z' => "timestamptz"
+          case 'p' => "interval"
+          case 'j' => "jsonb"
+          case _   => "text"
+        if isArray then s"$one[]" else one
+      }
 
   def fieldsOf(data: Type.Data): List[(Parameter, Type)] =
     val dataCase = data.definition.cases.head
@@ -282,11 +325,18 @@ private[jez] object SqlCode:
 
   /** What a type parameter requires, if it is for rows (true) or for values of a query. */
   def needs(requirement: DataType): Option[Boolean] =
-    if !requirement.isLibrary || requirement.origin != path.mkString(".") then None
+    if isTable(requirement) then Some(true)
+    else if !requirement.isLibrary || requirement.origin != path.mkString(".") then None
     else if requirement.name == "_SqlValue" then Some(false)
     else Option.when(requirement.name == "_SqlRow")(true)
 
-  def message(requirement: DataType, tpe: Type): Option[String] = needs(requirement).flatMap(isRow => problem(tpe, isRow))
+  /** Whether it is for records with a table of their own. */
+  private def isTable(requirement: DataType) = requirement.isLibrary && requirement.origin == path.mkString(".") && requirement.name == "_SqlTable"
+
+  def message(requirement: DataType, tpe: Type): Option[String] = tpe.known match
+    case Type.Unknown | _: Type.Param | _: Type.Open => None
+    case known if isTable(requirement) && (isOption(known) || recordOf(known).isEmpty) => Some(s"${tpe.show} has no table. Use a record with a field for each column")
+    case _ => needs(requirement).flatMap(isRow => problem(tpe, isRow))
 
   /** Says why a type can't be a row, or a value of a query. */
   def problem(tpe: Type, isRow: Boolean): Option[String] =
@@ -305,10 +355,11 @@ private[jez] object SqlCode:
     def ofPart(tpe: Type): Option[String] = recordOf(tpe) match
       case Some(data) => fieldsOf(data).flatMap((field, tpe) => ofValue(tpe, s"the field '${field.name}' of ${data.definition.name}")).headOption
       case None       => ofValue(tpe, "a column")
-    if !isRow then ofValue(tpe, "a value of a query")
-    else tpe.known match
-      case data: Type.Data if data.definition.isTuple => data.args.flatMap(ofPart).headOption
-      case other                                      => ofPart(other)
+    def ofRow(tpe: Type): Option[String] = tpe.known match
+      case data: Type.Data if data.definition.isTuple => data.args.flatMap(ofRow).headOption
+      case Type.Data(DataType.Option, List(inner)) if isTuple(inner) => ofRow(inner)
+      case other => ofPart(other)
+    if isRow then ofRow(tpe) else ofValue(tpe, "a value of a query")
 
   private def instead(tpe: Type): String = tpe match
     case Type.ULong => "Use a Long or a Decimal"

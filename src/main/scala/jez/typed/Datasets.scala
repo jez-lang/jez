@@ -13,6 +13,9 @@ private enum RowScope:
   /** In `map`, where they can go through a window. */
   case InMap(windows: Windows)
 
+  /** In `agg` of a query, where they are the database's. */
+  case InQuery(groups: SqlQueries.Groups)
+
 /** The functions that an `agg` or a window needs. `states` hold what they know about the rows so far. */
 private final class Aggregates(val element: Type, val names: Datasets.Names, val scope: Scope):
   var states: List[Aggregates.State] = Nil
@@ -97,7 +100,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
   private val known = IdentityHashMap[AnyRef, Known]()
 
   /** The names of the rows and the keys of the result of `groupBy`. */
-  private val groups = IdentityHashMap[AnyRef, (Names, Names)]()
+  private[typed] val groups = IdentityHashMap[AnyRef, (Names, Names)]()
 
   private def origin(value: Expr): AnyRef = value match
     case Expr.Read(variable) => variable
@@ -129,7 +132,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
 
   // Names
 
-  private def namesOf(data: Expr, element: Type): Names =
+  private[typed] def namesOf(data: Expr, element: Type): Names =
     Option(known.get(origin(data))).flatMap(_.names).getOrElse(columnNames(element))
 
   /** The fields of a record. The pairs that `join` makes have the fields of both records. */
@@ -143,7 +146,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     case Type.Data(definition, _) => definition.isRecord && !definition.isLibrary
     case _                        => false
 
-  private def under(index: Int, names: Names): Names = names.map((name, path) => name -> (index :: path))
+  private[typed] def under(index: Int, names: Names): Names = names.map((name, path) => name -> (index :: path))
 
   private def at(value: Expr, path: List[Int]): Expr = path.foldLeft(value) { (value, index) =>
     val Type.Data(definition, args) = value.tpe.known: @unchecked
@@ -151,14 +154,14 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     Expr.Field(value, record, index, record.fieldTypes(args)(index))
   }
 
-  private def entries(row: Expr, names: Names): Map[String, Entry] =
+  private[typed] def entries(row: Expr, names: Names): Map[String, Entry] =
     names.groupBy(_._1).map {
       case (name, List((_, path))) => name -> Entry.Column(at(row, path))
       case (name, _)               => name -> Entry.Unusable(s"several columns are called '$name'. Write a function, such as '_[0].$name' for the first one")
     }
 
   /** Code in an argument can use changeable variables from outside, but not change them, just as in a function value. */
-  private def inside(scope: Scope): Scope =
+  private[typed] def inside(scope: Scope): Scope =
     val changeable = scope.names.values.collect { case Entry.Defined(variable) if variable.mutable => variable }.toSet
     scope.copy(outside = scope.outside ++ changeable, ending = None, rows = None)
 
@@ -176,7 +179,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     case _ => false
 
   /** Types an argument that is evaluated for each row. It is an expression with columns, or a function of a row. */
-  private def onRow(expr: syntax.Expr, element: Type, names: Names, needed: Option[Type], scope: Scope): OnRow =
+  private[typed] def onRow(expr: syntax.Expr, element: Type, names: Names, needed: Option[Type], scope: Scope): OnRow =
     if isFunction(expr, names, scope) then
       val result = needed.getOrElse(inference.open(TypeParam("the result", syntax.Variance.Exact), expr.span))
       val function = bodies.infer(expr, Some(Type.Function(List(element), result)), scope.copy(rows = None))
@@ -305,7 +308,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         val result = use(data, names, Nil)
         if found.isDefined && result != Expr.Invalid then withNames(result, Some(names), None) else result
 
-  private def withNames(value: Expr, names: Option[Names], keyed: Option[Expr]): Expr =
+  private[typed] def withNames(value: Expr, names: Option[Names], keyed: Option[Expr]): Expr =
     known.put(value, Known(names, keyed))
     value
 
@@ -399,11 +402,11 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       case _ => Expr.Invalid
 
   /** The parts of a tuple with the names that `as` gives them. A column keeps its own name. */
-  private def items(expr: syntax.Expr): List[syntax.Expr] = expr match
+  private[typed] def items(expr: syntax.Expr): List[syntax.Expr] = expr match
     case syntax.Expr.Tuple(elements) => elements
     case other                       => List(other)
 
-  private def unnamed(item: syntax.Expr): (syntax.Expr, Option[String]) = item match
+  private[typed] def unnamed(item: syntax.Expr): (syntax.Expr, Option[String]) = item match
     case syntax.Expr.Infix(value, "as", syntax.Expr.Name(name)) => (value, Some(name))
     case syntax.Expr.Infix(value, "as", other) =>
       errors.report("'as' needs a name after it", other.span)
@@ -412,7 +415,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     case value                         => (value, None)
 
   /** The names of the columns that the items make. */
-  private def itemNames(items: List[(Option[String], Type)]): Names =
+  private[typed] def itemNames(items: List[(Option[String], Type)]): Names =
     val all = items.zipWithIndex.flatMap { case ((name, tpe), index) =>
       name.map(name => List(name -> List(index))).getOrElse(if isRecord(tpe) then under(index, columnNames(tpe)) else Nil)
     }
@@ -449,7 +452,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         else withWindows(data, windows, code, span)
       if value == Expr.Invalid then value else withNames(value, resultNames, None)
 
-  private def checkSize(count: Int, span: Span): Unit =
+  private[typed] def checkSize(count: Int, span: Span): Unit =
     if count > DataType.largestTuple then errors.report(s"a tuple can't have more than ${DataType.largestTuple} values", span)
 
   // Groups
@@ -523,6 +526,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
   def functionCall(name: String, args: List[syntax.Argument], span: Span, scope: Scope): Option[Expr] = scope.rows match
     // `jez.math` has a `max` too, but that takes two numbers.
     case Some(_) if args.length == 2 && Set("min", "max")(name) && bodies.isFromLibrary(name, scope) => None
+    case Some(RowScope.InQuery(groups)) if SqlQueries.aggregates(name) => Some(groups.call(name, args, span))
     case Some(RowScope.InAgg(aggregates)) if Datasets.aggregates(name)              => Some(aggregateCall(name, args, span, aggregates))
     case Some(RowScope.InAgg(_)) if windowOnly(name) && bodies.isFree(name, scope) => Some(bodies.invalid(s"'$name' needs a window, so it can't be used in 'agg'", span))
     case Some(RowScope.InMap(_)) if (Datasets.aggregates(name) || windowOnly(name)) && bodies.isFree(name, scope) =>

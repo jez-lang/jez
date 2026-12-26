@@ -328,8 +328,13 @@ enum Operation:
   case SqlFields(tpe: Type)
   case ReadRow(tpe: Type)
   case SqlValue(tpe: Type)
+
   /** Writes a value as a row of COPY. */
   case WriteRow(tpe: Type)
+
+  /** The name of the table for a record, and the values of a row. */
+  case SqlTable(tpe: Type)
+  case SqlValues(tpe: Type)
 
   /** Turns a value of the type into JSON, or reads one, or the key of an object. `JsonCode` makes the code for it. */
   case WriteJson(tpe: Type)

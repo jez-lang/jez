@@ -28,7 +28,7 @@ vl adults = db.from[User].where(_.age >= 18).orderBy(_.name).take(10).all()?
 | 3 (done) | Transactions with savepoints, the pool, results as a `Stream` |
 | 4 (done) | Speed: several queries on the way at once, measured against pgjdbc, pgx and tokio-postgres |
 | 5 (done) | `COPY`, also from a `Dataset`, and `LISTEN`/`NOTIFY` as a `Stream` |
-| 6 | The query builder |
+| 6 (done) | The query builder |
 | 7 | Migrations, `jez sql migrate`, `jez sql check` |
 
 ## What makes it fast
@@ -76,3 +76,13 @@ Measured on a Mac with an M processor and PostgreSQL 17 in Docker, in millisecon
 - There is no `COPY` out of a table. `db.all[T](…)` reads the binary format as fast, and `.toDataset` makes a `Dataset` of it.
 - Rows of `COPY` go out as text, so that the server turns values into the type of the column.
 - If whoever copies is cancelled, the connection ends. The protocol has no other way to stop in the middle of a row without waiting.
+
+### Stage 6
+
+- Code in the steps is checked as for a `Dataset`, and then translated. A query knows a piece of SQL for each column of its rows, so steps can be added to it in other functions too.
+- If SQL can't add a step to a query, as `where` after `take`, the query so far becomes a table in the next one.
+- `update` and `delete` only work on `Table`, which is what `from` and `where` give, so a query with a join or a limit has no such methods.
+- `sum` of whole numbers and `count()` give a `Long`, unlike in a `Dataset`. Sums of `Float` are `Double`.
+- `agg` without `groupBy` gives no row if there are none, as in a `Dataset`. `count()` on the query gives 0.
+- `insertAll` uses `COPY`. `into[T].insertAll` needs the rows back, so it sends up to 1000 at once.
+- Fields inside of JSON columns need a query as a text.

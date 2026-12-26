@@ -1,0 +1,376 @@
+// The package 'jez.sql': queries that the compiler makes from code on the fields of
+// records, as in 'db.from[User].where(age >= 18).all()'.
+//
+// 'SqlQueries.scala' translates that code to SQL and calls the functions here, which put
+// the parts together. A query always knows a piece of SQL for each column of its rows.
+
+import jez.stream.Stream
+
+// A record that stands for the rows of a table.
+trait _SqlTable
+
+// What a query consists of. 'names' are the columns of its table, if there is only one
+// table. 'tables' counts what is behind 'from', which are called t1, t2 and so on.
+record _Parts(
+  source: Sql,
+  tables: Int,
+  names: Array[String],
+  columns: Array[Sql],
+  conditions: Sql,
+  groups: Sql,
+  isGrouped: Bool,
+  order: Sql,
+  isDistinct: Bool,
+  skip: Long,
+  most: Long        // -1 without a limit
+)
+
+// Rows that a database can find. Nothing happens before a method such as 'all' runs it.
+trait _Runnable[T] {
+  fn _query: Query[T]
+
+  // The query as a text, for example to look at it.
+  fn sql: Sql = _selected(_query._parts, _namesIn(_sqlFields[T]()), -1L)
+
+  fn all(): Result[Vector[T], SqlError] = _rowsOf[T](_query._driver._query(sql, _sqlFields[T](), 0)?)
+
+  // The first row, or 'None' if there is none.
+  fn first(): Result[T+, SqlError] = {
+    vl text = _selected(_query._parts, _namesIn(_sqlFields[T]()), 1L)
+    vl rows = _rowsOf[T](_query._driver._query(text, _sqlFields[T](), 1)?)?
+    Ok(if (rows.size == 0) None else Some(rows[0]))
+  }
+
+  // The only row. It is an error if there is none, or more than one.
+  fn one(): Result[T, SqlError] = {
+    vl text = _selected(_query._parts, _namesIn(_sqlFields[T]()), 2L)
+    _onlyRow(_rowsOf[T](_query._driver._query(text, _sqlFields[T](), 2)?)?)
+  }
+
+  fn stream(rows: Int = 1000): Stream[T] = {
+    vl driver = _query._driver
+    vl text = sql
+    if (rows < 1) _stop("a stream needs at least 1 row at once, not $rows")
+    _streamRows[T](driver, text, rows)
+  }
+
+  // How many rows there are.
+  fn count(): Result[Long, SqlError] = {
+    vl parts = _query._parts
+    vl isPlain = !parts.isGrouped && !parts.isDistinct && parts.skip == 0L && parts.most < 0L
+    vl text = if (isPlain) _whole("select count(*) from ", parts, false) else Sql.raw("select count(*) from (") + sql + Sql.raw(") t1")
+    _onlyRow(_rowsOf[Long](_query._driver._query(text, _sqlFields[Long](), 2)?)?)
+  }
+
+  fn exists(): Result[Bool, SqlError] = {
+    vl text = Sql.raw("select exists(") + _selected(_query._parts, _namesIn(_sqlFields[T]()), 1L) + Sql.raw(")")
+    _onlyRow(_rowsOf[Bool](_query._driver._query(text, _sqlFields[Bool](), 2)?)?)
+  }
+}
+
+class Query[T](vl _driver: _Driver, vl _parts: _Parts) extends _Runnable[T] {
+  fn _query: Query[T] = this
+}
+
+// All rows of a table, or those that fit the conditions.
+class Table[T](vl _rows: Query[T]) extends _Runnable[T] {
+  fn _query: Query[T] = _rows
+
+  // Deletes these rows, and gives back how many there were.
+  fn delete(): Result[Long, SqlError] = {
+    vl parts = _rows._parts
+    _rows._driver._run(_whole("delete from ", parts, false))
+  }
+}
+
+class QueryGroups[K, T](vl _rows: Query[T], vl _keys: Array[Sql])
+
+// The table of 'T', for rows of other types that lack some of its columns.
+class Into[T](vl _driver: _Driver) {
+  // Adds a row, and gives it back with everything that the database has put into it.
+  fn insert[R: _SqlRow](row: R): Result[T, SqlError] = {
+    vl text = _insertion(_sqlTable[T](), _sqlFields[R](), _sqlValues[R](row), 1) + _returned(_sqlFields[T]())
+    _onlyRow(_rowsOf[T](_driver._query(text, _sqlFields[T](), 2)?)?)
+  }
+
+  // Adds all of the rows, or none.
+  fn insertAll[R: _SqlRow](rows: _Items[R]): Result[Vector[T], SqlError] = {
+    vl all = rows._array
+    vl width = _namesIn(_sqlFields[R]()).size
+    // A query has at most 65535 values.
+    vl part = _least(30000 / _atLeastOne(width), 1000)
+    if (all.size <= part) _insertPart[T, R](_driver, all, 0, all.size)
+    else {
+      vl inside = _driver._begin("")?
+      mt made = _room[T](all.size)
+      mt start = 0
+      mt problem: SqlError+ = None
+      while (start < all.size && problem.isEmpty) {
+        vl end = _least(start + part, all.size)
+        _insertPart[T, R](inside, all, start, end) match {
+          case Ok(found) => for (row : found) _push(made, row)
+          case Err(e)    => problem = Some(e)
+        }
+        start = end
+      }
+      problem match {
+        case Some(e) =>
+          inside._undo()
+          Err(e)
+        case None =>
+          inside._commit()?
+          Ok(Vector(made))
+      }
+    }
+  }
+}
+
+private fn _least(a: Int, b: Int): Int = if (a < b) a else b
+private fn _atLeastOne(a: Int): Int = if (a < 1) 1 else a
+
+private fn _insertPart[T, R](driver: _Driver, rows: Array[R], start: Int, end: Int): Result[Vector[T], SqlError] = {
+  if (start == end) Ok(Vector(_room[T](0)))
+  else {
+    mt values = _room[_Value](0)
+    for (i : start until end) for (value : _sqlValues[R](_get(rows, i))) _push(values, value)
+    vl text = _insertion(_sqlTable[T](), _sqlFields[R](), values, end - start) + _returned(_sqlFields[T]())
+    _rowsOf[T](driver._query(text, _sqlFields[T](), 0)?)
+  }
+}
+
+fn _insertion(table: String, fields: String, values: Array[_Value], rows: Int): Sql = {
+  vl names = _namesIn(fields)
+  vl one = "(${names.map(n => "\u0001").join(", ")})"
+  vl all = if (rows == 1) one else (0 until rows).toVector.map(i => one).join(", ")
+  Sql("insert into $table (${names.map(n => _quotedName(n)).join(", ")}) values $all", values)
+}
+private fn _returned(fields: String): Sql = Sql.raw(" returning ${_namesIn(fields).map(n => _quotedName(n)).join(", ")}")
+
+// The names of the columns, from the lines that the compiler makes. A value without a
+// name has none.
+fn _namesIn(fields: String): Vector[String] = fields.split("\n").map(line => line.split(" ")[3])
+
+fn _onlyRow[T](rows: Vector[T]): Result[T, SqlError] =
+  if (rows.size == 1) Ok(rows[0])
+  else if (rows.size == 0) Err(SqlError(SqlProblem.NotFound, "the query found no row"))
+  else Err(SqlError(SqlProblem.TooMany, "the query found more than one row"))
+
+fn _tableFor[T](driver: _Driver): Table[T] = {
+  vl names = _namesIn(_sqlFields[T]())._toArray
+  Table(Query(driver, _Parts(
+    Sql.raw("${_sqlTable[T]()} t1"), 1, names, _columnsNamed("t1", names), Sql.empty, Sql.empty, false, Sql.empty, false, 0L, -1L
+  )))
+}
+
+private fn _columnsNamed(table: String, names: Array[String]): Array[Sql] = {
+  mt all = _room[Sql](names.size)
+  for (name : names) _push(all, Sql.raw("$table.${_quotedName(name)}"))
+  all
+}
+
+private fn _limited(p: _Parts, skip: Long, most: Long): _Parts =
+  _Parts(p.source, p.tables, p.names, p.columns, p.conditions, p.groups, p.isGrouped, p.order, p.isDistinct, skip, most)
+
+// 'from' with everything behind it, except for the order and the limits.
+private fn _whole(start: String, p: _Parts, isGrouped: Bool): Sql = {
+  mt parts = _room[Sql](8)
+  _push(parts, Sql.raw(start))
+  _push(parts, p.source)
+  if (p.conditions.nonEmpty) {
+    _push(parts, Sql.raw(" where "))
+    _push(parts, p.conditions)
+  }
+  if (isGrouped) {
+    // All rows together only make a group if there are any.
+    _push(parts, Sql.raw(if (p.groups.isEmpty) " having count(*) > 0" else " group by "))
+    _push(parts, p.groups)
+  }
+  _sqlOf(parts)
+}
+
+private fn _numberValue(n: Long): Sql = {
+  mt values = _room[_Value](1)
+  _push(values, _Value.Whole(n))
+  Sql("\u0001", values)
+}
+
+fn _selected(p: _Parts, names: Vector[String], limit: Long): Sql = {
+  mt parts = _room[Sql](16)
+  _push(parts, Sql.raw(if (p.isDistinct) "select distinct " else "select "))
+  for (i : 0 until p.columns.size) {
+    if (i > 0) _push(parts, Sql.raw(", "))
+    vl column = _get(p.columns, i)
+    _push(parts, column)
+    vl name = names[i]
+    if (!name.isEmpty && !column._text.endsWith(".${_quotedName(name)}")) _push(parts, Sql.raw(" as ${_quotedName(name)}"))
+  }
+  _push(parts, _whole(" from ", p, p.isGrouped))
+  if (p.order.nonEmpty) {
+    _push(parts, Sql.raw(" order by "))
+    _push(parts, p.order)
+  }
+  vl most = if (limit >= 0L && (p.most < 0L || limit < p.most)) limit else p.most
+  if (most >= 0L) {
+    _push(parts, Sql.raw(" limit "))
+    _push(parts, _numberValue(most))
+  }
+  if (p.skip > 0L) {
+    _push(parts, Sql.raw(" offset "))
+    _push(parts, _numberValue(p.skip))
+  }
+  _sqlOf(parts)
+}
+
+// The query as a table with the columns c1, c2 and so on, for steps that SQL can't add
+// to it. 'more' are further columns.
+private fn _nested[T](query: Query[T], more: Array[Sql], table: String = "t1"): Query[T] = {
+  vl p = query._parts
+  mt columns = _room[Sql](p.columns.size)
+  mt names = _room[String](p.columns.size)
+  mt outer = _room[Sql](p.columns.size)
+  for (column : p.columns) _push(columns, column)
+  for (column : more) _push(columns, column)
+  for (i : 1 to columns.size) {
+    _push(names, "c$i")
+    _push(outer, Sql.raw("$table.c$i"))
+  }
+  vl inner = _selected(
+    _Parts(p.source, p.tables, p.names, columns, p.conditions, p.groups, p.isGrouped, p.order, p.isDistinct, p.skip, p.most),
+    Vector(names),
+    -1L
+  )
+  Query(query._driver, _Parts(
+    Sql.raw("(") + inner + Sql.raw(") $table"), 1, _room[String](0), outer, Sql.empty, Sql.empty, false, Sql.empty, false, 0L, -1L
+  ))
+}
+
+fn _taken[T](query: Query[T], count: Int): Query[T] = {
+  vl p = query._parts
+  vl most = if (count < 0) 0L else count.toLong
+  Query(query._driver, _limited(p, p.skip, if (p.most < 0L || most < p.most) most else p.most))
+}
+fn _dropped[T](query: Query[T], count: Int): Query[T] = {
+  vl p = query._parts
+  vl less = if (count < 0) 0L else count.toLong
+  vl rest = if (p.most < 0L) -1L else if (p.most > less) p.most - less else 0L
+  Query(query._driver, _limited(p, p.skip + less, rest))
+}
+
+// Without rows that are there twice. An order from before is lost.
+fn _distinctRows[T](query: Query[T]): Query[T] = {
+  vl ready = _forDistinct(query)
+  vl p = ready._parts
+  Query(ready._driver, _Parts(p.source, p.tables, p.names, p.columns, p.conditions, p.groups, p.isGrouped, Sql.empty, true, 0L, -1L))
+}
+
+private fn _hasLimit(p: _Parts): Bool = p.skip > 0L || p.most >= 0L
+private fn _readyIf[T](query: Query[T], isReady: Bool): Query[T] = if (isReady) query else _nested(query, _room[Sql](0))
+
+fn _rowsOfTable[T](table: Table[T]): Query[T] = table._rows
+fn _tableOf[T](rows: Query[T]): Table[T] = Table(rows)
+fn _forWhere[T](q: Query[T]): Query[T] = _readyIf(q, !q._parts.isGrouped && !q._parts.isDistinct && !_hasLimit(q._parts))
+fn _forOrder[T](q: Query[T]): Query[T] = _readyIf(q, !q._parts.isDistinct && !_hasLimit(q._parts))
+fn _forMap[T](q: Query[T]): Query[T] = _readyIf(q, !q._parts.isDistinct)
+fn _forGroups[T](q: Query[T]): Query[T] = _readyIf(q, !q._parts.isGrouped && !q._parts.isDistinct && !_hasLimit(q._parts))
+fn _forJoin[T](q: Query[T]): Query[T] = _forGroups(q)
+fn _forUpdate[T](q: Query[T]): Query[T] = q
+private fn _forDistinct[T](q: Query[T]): Query[T] = _readyIf(q, !q._parts.isDistinct && !_hasLimit(q._parts))
+
+// Called by the compiler's code
+
+fn _noQuery(): Sql = Sql.empty
+fn _columnOf[T](query: Query[T], index: Int): Sql = _get(query._parts.columns, index)
+fn _groupColumnOf[T, K](groups: QueryGroups[K, T], index: Int): Sql = _get(groups._rows._parts.columns, index)
+fn _keyColumnOf[T, K](groups: QueryGroups[K, T], index: Int): Sql = _get(groups._keys, index)
+
+fn _where[T](query: Query[T], condition: Sql): Query[T] = {
+  vl p = query._parts
+  vl all = if (p.conditions.isEmpty) condition else Sql.raw("(") + p.conditions + Sql.raw(") and (") + condition + Sql.raw(")")
+  Query(query._driver, _Parts(p.source, p.tables, p.names, p.columns, all, p.groups, p.isGrouped, p.order, p.isDistinct, p.skip, p.most))
+}
+
+// An order from before only counts for rows that are equal in the new one.
+fn _ordered[T](query: Query[T], keys: Array[Sql]): Query[T] = {
+  vl p = query._parts
+  vl all = Sql.join(Vector(keys))
+  vl order = if (p.order.isEmpty) all else all + Sql.raw(", ") + p.order
+  Query(query._driver, _Parts(p.source, p.tables, p.names, p.columns, p.conditions, p.groups, p.isGrouped, order, p.isDistinct, p.skip, p.most))
+}
+
+fn _mapped[T, B](query: Query[T], columns: Array[Sql]): Query[B] = {
+  vl p = query._parts
+  Query(query._driver, _Parts(p.source, p.tables, _room[String](0), columns, p.conditions, p.groups, p.isGrouped, p.order, p.isDistinct, p.skip, p.most))
+}
+
+fn _groupedBy[T, K](query: Query[T], keys: Array[Sql]): QueryGroups[K, T] = {
+  // The database only finds a key again in the result if it is a column.
+  mt isPlain = true
+  for (key : keys) if (key._values.size > 0) isPlain = false
+  if (isPlain) QueryGroups(query, keys)
+  else {
+    vl inner = _nested(query, keys)
+    vl count = query._parts.columns.size
+    mt found = _room[Sql](keys.size)
+    for (i : 0 until keys.size) _push(found, _get(inner._parts.columns, count + i))
+    QueryGroups(inner, found)
+  }
+}
+
+fn _aggregated[T, K, R](groups: QueryGroups[K, T], columns: Array[Sql]): Query[R] = {
+  vl p = groups._rows._parts
+  Query(groups._rows._driver, _Parts(
+    p.source, p.tables, _room[String](0), columns, p.conditions, Sql.join(Vector(groups._keys)), true, Sql.empty, false, 0L, -1L
+  ))
+}
+
+// Both queries next to each other. '_joinedOn' adds the condition.
+fn _paired[A, B, P](left: Query[A], right: Query[B], isLeft: Bool): Query[P] = {
+  vl (p, r) = (left._parts, right._parts)
+  vl name = "t${p.tables + 1}"
+  vl isTable = r.names.size > 0 && r.conditions.isEmpty && !_hasLimit(r)
+  vl other = if (isTable) right else _nested(right, _room[Sql](0), name)
+  vl source = if (isTable) Sql.raw(r.source._text.take(r.source._text.size - 2) + name) else other._parts.source
+  mt columns = _room[Sql](p.columns.size)
+  for (column : p.columns) _push(columns, column)
+  for (column : (if (isTable) _columnsNamed(name, r.names) else other._parts.columns)) _push(columns, column)
+  Query(left._driver, _Parts(
+    p.source + Sql.raw(if (isLeft) " left join " else " join ") + source + Sql.raw(" on "),
+    p.tables + 1, _room[String](0), columns, p.conditions, Sql.empty, false, p.order, false, 0L, -1L
+  ))
+}
+
+fn _joinedOn[P](query: Query[P], condition: Sql): Query[P] = {
+  vl p = query._parts
+  Query(query._driver, _Parts(p.source + condition, p.tables, p.names, p.columns, p.conditions, p.groups, false, p.order, false, 0L, -1L))
+}
+
+fn _updated[T](query: Query[T], names: Array[String], values: Array[Sql]): Result[Long, SqlError] = {
+  vl p = query._parts
+  mt parts = _room[Sql](names.size * 3 + 4)
+  _push(parts, Sql.raw("update "))
+  _push(parts, p.source)
+  _push(parts, Sql.raw(" set "))
+  for (i : 0 until names.size) {
+    if (i > 0) _push(parts, Sql.raw(", "))
+    _push(parts, Sql.raw("${_quotedName(_get(names, i))} = "))
+    _push(parts, _get(values, i))
+  }
+  if (p.conditions.nonEmpty) {
+    _push(parts, Sql.raw(" where "))
+    _push(parts, p.conditions)
+  }
+  query._driver._run(_sqlOf(parts))
+}
+
+// Whether a column has an optional value of the program. 'null = null' isn't true.
+fn _sameAs(column: Sql, value: Sql, isEqual: Bool): Sql = {
+  vl isMissing = value._values.size == 1 && _isEmptyValue(value._values[0])
+  if (isMissing) column + Sql.raw(if (isEqual) " is null" else " is not null")
+  else if (isEqual) column + Sql.raw(" is not null and ") + column + Sql.raw(" = ") + value
+  else column + Sql.raw(" is null or ") + column + Sql.raw(" <> ") + value
+}
+
+private fn _isEmptyValue(value: _Value): Bool = value match {
+  case Empty => true
+  case _     => false
+}

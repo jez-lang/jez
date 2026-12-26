@@ -85,6 +85,80 @@ a = $1 or b = $2
 
 `Sql.raw(text)` takes any text as it is. Nothing from outside of the program may be in it. `Sql.name(text)` is for the name of a table or a column that is only known while the program runs.
 
+## Queries without SQL
+
+`db.from[User]` stands for the table of a record. The steps after it use the names of its fields, as those of a [`Dataset`](/jez/library/datasets/) do, and the compiler translates them to SQL. Nothing is sent before `all()` or another method at the end:
+
+```jez
+import jez.sql.*
+import jez.sql.postgres.Postgres
+
+@table("users")
+record User(id: Int, name: String, age: Int+)
+@table("users")
+record NewUser(name: String, age: Int+)
+record Purchase(userId: Int, price: Decimal)
+
+fn main(): Result[Unit, Error] = {
+  vl db = Postgres.open("postgres://me:secret@localhost/shop")?
+  db.runScript("""
+    drop table if exists users, purchase;
+    create table users (id serial, name text, age int);
+    create table purchase (user_id int, price numeric)""")?
+
+  vl ann = db.into[User].insert(NewUser("Ann", Some(41)))?
+  print(ann)
+  db.into[User].insertAll(List(NewUser("Bob", None), NewUser("Eve", Some(17))))?
+  db.insert(Purchase(ann.id, Decimal("9.50")))?
+  db.insertAll(List(Purchase(ann.id, Decimal(20)), Purchase(2, Decimal(3))))?
+
+  vl least = 18
+  vl adults = db.from[User].where(_.age.exists(_ >= least)).orderBy(name).take(10)
+  print(adults.all()?)
+  print(adults.map((name, age)).sql)
+
+  vl totals = db.from[User].join(db.from[Purchase], _.id == _.userId).groupBy(name).agg(name, sum(price) as total, count())
+  print(totals.orderBy(desc(total)).all()?)
+
+  print(db.from[User].where(id == 2).update(name = "Bo", age = Some(30))?)
+  print(db.from[User].where(age.isEmpty).count()?)
+  print(db.from[User].where(name.startsWith("E")).delete()?)
+  Ok(())
+}
+```
+
+```text title="Output"
+User(1, Ann, Some(41))
+Vector(User(1, Ann, Some(41)))
+select t1."name", t1."age" from "users" t1 where (t1."age" is not null) and (t1."age" >= $1) order by t1."name" limit $2
+Vector((Ann, 29.50, 2), (Bob, 3, 1))
+1
+0
+1
+```
+
+The table of `OrderItem` is `order_item`, unless `@table` gives it another name, also one such as `shop.items`.
+
+| Step | |
+| --- | --- |
+| `where` | Only the rows for which the condition is true. `filter` is the same |
+| `orderBy(name, desc(age))` | The order of the rows |
+| `take(n)`, `drop(n)`, `distinct()` | A part of the rows |
+| `map((name, age))` | Other columns. A record works too, as in `map(u => Summary(u.name, u.age))` |
+| `join(other, condition)`, `leftJoin` | Pairs of rows. The right side after `leftJoin` is an optional |
+| `groupBy(city).agg(city, count())` | A row for each group, with `count`, `sum`, `min`, `max`, `avg` and `countDistinct` |
+
+| End | Result |
+| --- | --- |
+| `all()`, `first()`, `one()`, `stream()` | The rows, as at the top of this page |
+| `count()`, `exists()` | How many there are, or whether there is one |
+| `update(name = "Bo")`, `delete()` | Changes the rows, only directly after `from` and `where` |
+| `sql` | The query itself, also for a part of another one: `"… where id in (${ids.sql})"` |
+
+In the steps, everything that uses no column is evaluated by the program and becomes a value of the query. The database can do calculations, comparisons, `if`, simple forms of `match`, `getOrElse`, `exists` and others on optionals, `startsWith`, `contains`, `toLowerCase` and similar ones on texts, `ids.contains(id)`, and the parts of a date. For anything else, the compiler reports an error. `sum` of whole numbers and `count()` are `Long`.
+
+Two values that are both `None` are equal, as everywhere in jez, and the SQL takes care of that. The order of texts is the one of the database.
+
 ## Rows
 
 The type in brackets says what a row becomes:

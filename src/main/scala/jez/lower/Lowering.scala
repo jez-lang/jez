@@ -1857,6 +1857,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops):
       case Operation.ToChar => expr(arg(0))
       case Operation.SqlFields(tpe)   => expr(sql.fields(actual(tpe)))
       case Operation.ReadRow(tpe)     => expr(sql.read(actual(tpe), arg(0)))
+      case Operation.SqlTable(tpe)    => expr(sql.table(actual(tpe)))
+      case Operation.SqlValues(tpe)   => expr(sql.values(actual(tpe), arg(0)))
       case Operation.WriteRow(tpe)    => expr(sql.write(actual(tpe), arg(0)))
       case Operation.SqlValue(tpe)    => expr(sql.value(actual(tpe), arg(0)))
       case Operation.WriteJson(tpe)   => expr(json.write(actual(tpe), arg(0), arg(1)))

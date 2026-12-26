@@ -20,6 +20,7 @@ private final class Annotations(errors: Errors):
       data.path = ofType.find(_.name == "path").flatMap(path)
     else if ofType.nonEmpty || cases.exists((_, ofCase, params) => ofCase.nonEmpty || params.exists(_.annotations.nonEmpty)) then
       val place = if data.isEnum then Place.Enum else Place.Record
+      data.table = one(ofType, place, "table").flatMap(text)
       val rule = one(ofType, place, "names").flatMap(rename)
       val renamed = rule.getOrElse(identity[String])
       for (dataCase, ofCase, params) <- cases do
@@ -152,6 +153,7 @@ private[jez] object Annotations:
     "alias" -> List(Place.Field, Place.Case),
     "skip" -> List(Place.Field),
     "tag" -> List(Place.Enum),
+    "table" -> List(Place.Record),
     "decimal" -> List(Place.Field),
     "path" -> List(Place.Class),
     "get" -> List(Place.Function),
@@ -164,7 +166,7 @@ private[jez] object Annotations:
     "test" -> List(Place.Function)
   )
 
-  private val examples = Map("name" -> "e-mail", "alias" -> "mail", "tag" -> "kind", "header" -> "X-Id", "cookie" -> "session", "test" -> "large orders get a discount") ++ ("path" :: methods.keys.toList).map(_ -> "/users")
+  private val examples = Map("name" -> "e-mail", "alias" -> "mail", "tag" -> "kind", "table" -> "users", "header" -> "X-Id", "cookie" -> "session", "test" -> "large orders get a discount") ++ ("path" :: methods.keys.toList).map(_ -> "/users")
 
   private val rules: Map[String, String => String] = Map(
     "snakeCase" -> (words(_).map(_.toLowerCase).mkString("_")),

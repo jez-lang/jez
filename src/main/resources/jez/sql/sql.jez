@@ -196,12 +196,18 @@ class Database(vl _driver: _Driver) {
   // It has a connection for itself until it ends. 'rows' is how many it asks for each time.
   fn stream[T: _SqlRow](query: Sql, rows: Int = 1000): Stream[T] = {
     if (rows < 1) _stop("a stream needs at least 1 row at once, not $rows")
-    vl driver = _driver
-    Stream(() => {
-      vl state = _RowReader[T](driver, query, rows)
-      () => state.next()
-    })
+    _streamRows[T](_driver, query, rows)
   }
+
+  // The rows of the table for the record 'T', as the start of a query.
+  fn from[T: _SqlTable]: Table[T] = _tableFor[T](_driver)
+
+  // Adds a row to the table for its record, or several. All of them count, or none.
+  fn insert[T: _SqlTable](row: T): Result[Long, SqlError] = _driver._run(_insertion(_sqlTable[T](), _sqlFields[T](), _sqlValues[T](row), 1))
+  fn insertAll[T: _SqlTable](rows: _Items[T]): Result[Long, SqlError] = _copyAll[T](_driver, _sqlTable[T](), rows)
+
+  // For rows that lack some columns of a table, such as an id that the database chooses.
+  fn into[T: _SqlTable]: Into[T] = Into[T](_driver)
 
   // Everything that 'work' does with its database counts together, once 'work' gives
   // 'Ok'. After 'Err', or if its 'Future' is cancelled, nothing of it has happened. A
@@ -226,29 +232,14 @@ class Database(vl _driver: _Driver) {
   // Adds many rows to a table, much faster than one 'insert' for each, and gives back how
   // many. All of them count, or none. Records say by the names of their fields which
   // columns they have, and tuples need a value for each column of the table.
-  fn copyInto[T: _SqlRow](table: String, rows: _Items[T]): Result[Long, SqlError] = {
-    vl all = rows._array
-    vl at = _Place()
-    _driver._copy(_copyText(table, _sqlFields[T]()), () => {
-      vl start = at.value
-      Ok(if (start == all.size) None else {
-        _pg_start()
-        vl place = _pg_message(100)
-        while (at.value < all.size && _pg_place() < 65536) {
-          _writeRow[T](_get(all, at.value))
-          at.value += 1
-        }
-        _pg_end(place)
-        Some(_finished())
-      })
-    }).mapErr(e => _asSqlError(e))
-  }
+  fn copyInto[T: _SqlRow](table: String, rows: _Items[T]): Result[Long, SqlError] =
+    _copyAll[T](_driver, table.split(".").map(n => _quotedName(n)).join("."), rows)
 
   // The same for rows that arrive over time. If the stream ends with an error, none count.
   fn copyStreamInto[T: _SqlRow](table: String, rows: Stream[T]): Result[Long, Error] = {
     vl next = rows._start()
     vl isOver = _Flag()
-    _driver._copy(_copyText(table, _sqlFields[T]()), () => {
+    _driver._copy(_copyText(table.split(".").map(n => _quotedName(n)).join("."), _sqlFields[T]()), () => {
       mt part = _room[T](256)
       mt error: Error+ = None
       while (part.size < 256 && !isOver.value) next() match {
@@ -309,13 +300,35 @@ private fn _asSqlError(error: Error): SqlError = error match {
   case e           => SqlError(SqlProblem.Other, e.message)
 }
 
-// Each part of the name in quotes, as in 'shop.users'
+private fn _copyAll[T](driver: _Driver, table: String, rows: _Items[T]): Result[Long, SqlError] = {
+  vl all = rows._array
+  vl at = _Place()
+  driver._copy(_copyText(table, _sqlFields[T]()), () => {
+    vl start = at.value
+    Ok(if (start == all.size) None else {
+      _pg_start()
+      vl place = _pg_message(100)
+      while (at.value < all.size && _pg_place() < 65536) {
+        _writeRow[T](_get(all, at.value))
+        at.value += 1
+      }
+      _pg_end(place)
+      Some(_finished())
+    })
+  }).mapErr(e => _asSqlError(e))
+}
+
+fn _streamRows[T](driver: _Driver, query: Sql, rows: Int): Stream[T] = Stream(() => {
+  vl state = _RowReader[T](driver, query, rows)
+  () => state.next()
+})
+
 private fn _copyText(table: String, fields: String): String = {
   vl names = fields.split("\n").map(line => line.split(" ")[3])
   vl columns = if (names[0].isEmpty) "" else " (${names.map(n => _quotedName(n)).join(", ")})"
-  "copy ${table.split(".").map(n => _quotedName(n)).join(".")}$columns from stdin"
+  "copy $table$columns from stdin"
 }
-private fn _quotedName(name: String): String = "\"${name.replace("\"", "\"\"")}\""
+fn _quotedName(name: String): String = "\"${name.replace("\"", "\"\"")}\""
 
 private class _RowReader[T](vl driver: _Driver, vl query: Sql, vl count: Int) {
   mt cursor: _Cursor+ = None

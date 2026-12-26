@@ -169,6 +169,7 @@ private final class Bodies(
 
   private val inference = Inference(errors)
   private val datasets = Datasets(this, typer, errors, inference)
+  private val queries = SqlQueries(this, datasets, errors)
 
   /** What an expression refers to when it names a definition or a member. */
   private enum Meaning:
@@ -1128,7 +1129,7 @@ private final class Bodies(
       case DataType.Grouped        => Set("agg", "toMap")(name)
       case DataType.ChunkedDataset => Datasets.chunkedOperations(name) || name == "sorted"
       case DataType.ChunkedGroups  => name == "agg"
-      case _                       => false
+      case _                       => SqlQueries.isOperation(definition, name)
     if isOperation && !typer.isLibrary then Some(Meaning.OnDataset(receiver, name))
     else if (definition eq DataType.Array) && name == "size" then Some(Meaning.Value(Expr.Size(receiver)))
     else if isHidden(definition, name) then None
@@ -1268,7 +1269,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro" | "_sqlFields" | "_readRow" | "_writeRow") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro" | "_sqlFields" | "_sqlTable" | "_sqlValues" | "_readRow" | "_writeRow") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1364,6 +1365,7 @@ private final class Bodies(
         if call.args.exists(_.name.exists(_.contains('.'))) then copyWithPaths(receiver, call.args, scope)
         else Expr.Copy(receiver, record, arguments("copy", record.parameters, record.fieldTypes(args), call.args, None, call.span, scope))
       case Meaning.Print(endsLine) => print(name, endsLine, call, scope)
+      case Meaning.OnDataset(data, name) if SqlQueries.isQuery(data.tpe) => queries.operation(data, name, call.args, call.span, scope)
       case Meaning.OnDataset(data, name) => datasets.operation(data, name, call.args, call.span, hint, scope)
       case Meaning.NewArray(function) => filledArray(function, typeArgs, call, hint, scope)
       case Meaning.NewCollection(DataType.MtPriorityQueue) => newQueue(typeArgs, call, hint, scope)
@@ -1636,6 +1638,8 @@ private final class Bodies(
       case "_takeJson"    => Some(made(Operation.TakeJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_absentJson"  => Some(made(Operation.AbsentJson(typeArgs.get.head), Type.option(typeArgs.get.head)))
       case "_sqlFields"   => Some(made(Operation.SqlFields(typeArgs.get.head), Type.String))
+      case "_sqlTable"    => Some(made(Operation.SqlTable(typeArgs.get.head), Type.String))
+      case "_sqlValues"   => Some(made(Operation.SqlValues(typeArgs.get.head), SqlCode.call("_roomForValues").tpe, value(0)))
       case "_writeRow"    => Some(made(Operation.WriteRow(typeArgs.get.head), Type.Unit, value(0)))
       case "_readRow"     => Some(made(Operation.ReadRow(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_schemaPart"  => Some(made(Operation.SchemaPart(typeArgs.get.head), Type.String))

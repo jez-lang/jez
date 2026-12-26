@@ -243,6 +243,7 @@ For this record, the columns of a CSV file are `id`, `full_name` and `e-mail` or
 | `@alias("mail")` | A field or a case | One more name to accept when reading. There can be several. |
 | `@skip` | A field with a default value | Leaves the field out. After reading, it has its default value. |
 | `@tag("kind")` | An enum | The key that tells the cases apart, instead of `type` |
+| `@table("users")` | A record | Its table in a [database](/jez/library/sql/) |
 | `@decimal(10, 2)` | A field with a `Decimal` | How many digits it has in [Avro](/jez/library/avro/#types), in all and behind the point |
 
 [Avro](/jez/library/avro/) uses all of them, [JSON](/jez/library/json/) all but the last one, and [`Dataset.readCsv`](/jez/library/datasets/#csv-files) those of fields and records.

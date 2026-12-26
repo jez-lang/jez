@@ -245,6 +245,9 @@ final class DataType(
   /** The values of an object, or those in the companion of another type. */
   var values: Map[String, FileValue] = Map.empty
 
+  /** What `@table` calls the table of a record in a database. */
+  var table: Option[String] = None
+
   /** What the paths of a controller start with. */
   var path: Option[String] = None
 
