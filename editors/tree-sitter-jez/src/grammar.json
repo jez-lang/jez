@@ -1245,6 +1245,18 @@
           "members": [
             {
               "type": "SYMBOL",
+              "name": "parameters"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
               "name": "parents"
             },
             {
@@ -1568,6 +1580,31 @@
             {
               "type": "SYMBOL",
               "name": "parameters"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "extends"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "type_name"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "arguments"
+                }
+              ]
             },
             {
               "type": "BLANK"
@@ -2010,49 +2047,62 @@
       ]
     },
     "lambda_parameter": {
-      "type": "SEQ",
+      "type": "CHOICE",
       "members": [
         {
-          "type": "CHOICE",
+          "type": "SEQ",
           "members": [
             {
-              "type": "FIELD",
-              "name": "name",
-              "content": {
-                "type": "SYMBOL",
-                "name": "identifier"
-              }
-            },
-            {
-              "type": "STRING",
-              "value": "_"
-            }
-          ]
-        },
-        {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "SEQ",
+              "type": "CHOICE",
               "members": [
                 {
-                  "type": "STRING",
-                  "value": ":"
-                },
-                {
                   "type": "FIELD",
-                  "name": "type",
+                  "name": "name",
                   "content": {
                     "type": "SYMBOL",
-                    "name": "_type"
+                    "name": "identifier"
                   }
+                },
+                {
+                  "type": "STRING",
+                  "value": "_"
                 }
               ]
             },
             {
-              "type": "BLANK"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SEQ",
+                  "members": [
+                    {
+                      "type": "STRING",
+                      "value": ":"
+                    },
+                    {
+                      "type": "FIELD",
+                      "name": "type",
+                      "content": {
+                        "type": "SYMBOL",
+                        "name": "_type"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "BLANK"
+                }
+              ]
             }
           ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "constructor_pattern"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "tuple_pattern"
         }
       ]
     },
@@ -4070,8 +4120,20 @@
       ]
     },
     "identifier": {
-      "type": "PATTERN",
-      "value": "[\\p{L}_][\\p{L}\\p{Nd}_]*"
+      "type": "TOKEN",
+      "content": {
+        "type": "CHOICE",
+        "members": [
+          {
+            "type": "PATTERN",
+            "value": "[\\p{L}_][\\p{L}\\p{Nd}_]*"
+          },
+          {
+            "type": "PATTERN",
+            "value": "`[\\p{L}\\p{Nd}_\\- ]+`"
+          }
+        ]
+      }
     },
     "number": {
       "type": "PATTERN",
@@ -4272,6 +4334,63 @@
     [
       "function_type",
       "lambda_parameters"
+    ],
+    [
+      "type_name",
+      "path_pattern"
+    ],
+    [
+      "type_name",
+      "lambda_parameter",
+      "_simple",
+      "_target"
+    ],
+    [
+      "_type",
+      "typed_pattern"
+    ],
+    [
+      "type_name",
+      "_simple",
+      "path_pattern"
+    ],
+    [
+      "_simple",
+      "negative_number"
+    ],
+    [
+      "lambda_parameter",
+      "_target"
+    ],
+    [
+      "_simple",
+      "_target"
+    ],
+    [
+      "lambda_parameter",
+      "_simple",
+      "_target"
+    ],
+    [
+      "unit",
+      "tuple_pattern"
+    ],
+    [
+      "placeholder",
+      "wildcard"
+    ],
+    [
+      "lambda_parameter",
+      "placeholder",
+      "wildcard"
+    ],
+    [
+      "_simple",
+      "constructor_pattern"
+    ],
+    [
+      "_simple",
+      "path_pattern"
     ]
   ],
   "precedences": [],

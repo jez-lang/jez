@@ -13,6 +13,7 @@
         { "include": "#numbers" },
         { "include": "#annotations" },
         { "include": "#definitions" },
+        { "include": "#quoted" },
         { "include": "#keywords" },
         { "include": "#types" },
         { "include": "#calls" },
@@ -85,7 +86,7 @@
     "definitions": {
       "patterns": [
         {
-          "match": "\\b(fn)\\s+(\\[\\]=?|[\\p{L}_][\\p{L}\\p{N}_]*|[-+*/%<>=!&|^~]+)",
+          "match": "\\b(fn)\\s+(\\[\\]=?|[\\p{L}_][\\p{L}\\p{N}_]*|`[^`\\n]+`|[-+*/%<>=!&|^~]+)",
           "captures": {
             "1": { "name": "storage.type.function.jez" },
             "2": { "name": "entity.name.function.jez" }
@@ -100,6 +101,7 @@
         }
       ]
     },
+    "quoted": { "name": "variable.other.jez", "match": "`[^`\\n]+`" },
     "keywords": {
       "patterns": [
         { "name": "storage.type.jez", "match": "\\b(vl|mt|fn|type|record|class|trait|enum|object|extension)\\b" },

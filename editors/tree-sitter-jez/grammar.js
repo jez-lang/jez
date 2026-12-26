@@ -51,6 +51,20 @@ module.exports = grammar({
     [$._simple, $.type_name],
     [$._simple, $.type_name, $.lambda_parameter],
     [$.function_type, $.lambda_parameters],
+    // `((x, y))` and `(Point(x, y))` can be values, or parameters that are taken apart.
+    [$.type_name, $.path_pattern],
+    [$.type_name, $.lambda_parameter, $._simple, $._target],
+    [$._type, $.typed_pattern],
+    [$.type_name, $._simple, $.path_pattern],
+    [$._simple, $.negative_number],
+    [$.lambda_parameter, $._target],
+    [$._simple, $._target],
+    [$.lambda_parameter, $._simple, $._target],
+    [$.unit, $.tuple_pattern],
+    [$.placeholder, $.wildcard],
+    [$.lambda_parameter, $.placeholder, $.wildcard],
+    [$._simple, $.constructor_pattern],
+    [$._simple, $.path_pattern],
   ],
 
   rules: {
@@ -129,7 +143,7 @@ module.exports = grammar({
       optional($.parents), optional($.body),
     ),
     enum_definition: $ => seq(
-      optional($._start), 'enum', field('name', $.identifier), optional($.type_parameters),
+      optional($._start), 'enum', field('name', $.identifier), optional($.type_parameters), optional($.parameters),
       optional($.parents), $.enum_body,
     ),
     // Without a name, it belongs to the type around it.
@@ -149,7 +163,7 @@ module.exports = grammar({
     ),
     _member: $ => choice($._statement, $.enum_cases),
     enum_cases: $ => seq(optional($._start), 'case', $.enum_case, repeat(seq(',', $.enum_case))),
-    enum_case: $ => seq(field('name', $.identifier), optional($.parameters)),
+    enum_case: $ => seq(field('name', $.identifier), optional($.parameters), optional(seq('extends', $.type_name, $.arguments))),
 
     // Types
 
@@ -175,7 +189,10 @@ module.exports = grammar({
     _lambda_start: $ => seq(field('parameters', choice(alias($._single_parameter, $.lambda_parameter), $.lambda_parameters)), '=>'),
     _single_parameter: $ => prec(1, choice($.identifier, '_')),
     lambda_parameters: $ => seq('(', list($.lambda_parameter), ')'),
-    lambda_parameter: $ => seq(choice(field('name', $.identifier), '_'), optional(seq(':', field('type', $._type)))),
+    lambda_parameter: $ => choice(
+      seq(choice(field('name', $.identifier), '_'), optional(seq(':', field('type', $._type)))),
+      $.constructor_pattern, $.tuple_pattern,
+    ),
 
     if: $ => prec.right(LEVEL.EXPRESSION, seq(
       'if', '(', field('condition', $._expression), ')', field('then', $._expression),
@@ -270,7 +287,7 @@ module.exports = grammar({
 
     // Names and values
 
-    identifier: _ => /[\p{L}_][\p{L}\p{Nd}_]*/,
+    identifier: _ => token(choice(/[\p{L}_][\p{L}\p{Nd}_]*/, /`[\p{L}\p{Nd}_\- ]+`/)),
     number: _ => /0[xX][0-9A-Fa-f_]+[lL]?|[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?[lLfFdD]?/,
     character: _ => /'(\\u+[0-9A-Fa-f]{4}|\\.|[^'\\\n])'/,
 

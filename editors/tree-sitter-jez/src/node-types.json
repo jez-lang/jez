@@ -1924,11 +1924,19 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
         {
+          "type": "arguments",
+          "named": true
+        },
+        {
           "type": "parameters",
+          "named": true
+        },
+        {
+          "type": "type_name",
           "named": true
         }
       ]
@@ -1986,6 +1994,10 @@
         },
         {
           "type": "modifier",
+          "named": true
+        },
+        {
+          "type": "parameters",
           "named": true
         },
         {
@@ -3769,7 +3781,15 @@
       "required": false,
       "types": [
         {
+          "type": "constructor_pattern",
+          "named": true
+        },
+        {
           "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "tuple_pattern",
           "named": true
         }
       ]
