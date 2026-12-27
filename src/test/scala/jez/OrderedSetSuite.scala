@@ -55,7 +55,7 @@ class OrderedSetSuite extends ProgramChecks:
   testBody(
     "use it as a collection",
     """vl s = OrderedSet.from(List(3, 1, 2, 5))
-      |for (x : s) printch("$x ")
+      |for (x : s) printil("$x ")
       |print(s.map(_ * 2))
       |print("${s.filter(_ % 2 == 1)} ${s.partition(_ > 2)}")
       |print("${s.take(2)} ${s.drop(2)} ${s.take(-1)} ${s.drop(-1)} ${s.take(9) == s} ${s.drop(9).isEmpty}")

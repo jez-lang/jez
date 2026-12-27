@@ -38,7 +38,7 @@ class MultiMapSuite extends ProgramChecks:
   testBody(
     "use it as a collection",
     """vl m = MultiMap.from(List(1 -> 'x', 1 -> 'y', 2 -> 'z'))
-      |for ((key, value) : m) printch("$key$value ")
+      |for ((key, value) : m) printil("$key$value ")
       |print(m.map((key, value) => key))
       |print("${m.filter((key, value) => value != 'x')} ${m.partition(_[0] == 1)}")
       |print("${m + m} ${(m + List(3 -> 'w')).size}")

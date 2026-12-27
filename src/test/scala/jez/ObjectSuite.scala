@@ -90,7 +90,7 @@ class ObjectSuite extends ProgramChecks:
       |  vl s = Stack(0)
       |  s.push(1).push(2).push(3)
       |  print("${s.pop()} ${s.size}")
-      |  s.each(x => printch("$x "))
+      |  s.each(x => printil("$x "))
       |  print()
       |  print("${s.pop()} ${s.pop()} ${s.pop()}")
       |  vl p = Pair(1, 2)

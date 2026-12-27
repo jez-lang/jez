@@ -13,7 +13,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super`, extensions, also with traits for types of the library, single objects | |
 | [Services](/jez/language/services/) | `@service` before classes, objects and functions, `inject`, lists of services, `Shared` ones | |
 | [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out`, type aliases | |
-| [Loops](/jez/language/loops/) | `for`, `while`, ranges, `yield` | |
+| [Loops](/jez/language/loops/) | `for`, also over pairs with `enumerate` and `zip`, `repeat`, `while`, ranges, `yield` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, loops over them, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports of definitions, whole packages and what is in types | |
 | [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check`, `test` and `doc`, `jez check --services`, reports on loops with `jez build --report` | |

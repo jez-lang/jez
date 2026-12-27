@@ -92,7 +92,7 @@ record Path(text: String) extends Ordered[Path] {
     }) else None
 
   fn _names: Vector[String] = parts.filter(part => part != ".")
-  fn _write(name: String): Unit = printch(text)
+  fn _write(name: String): Unit = printil(text)
 
   object {
     // The folder in which the program was started.

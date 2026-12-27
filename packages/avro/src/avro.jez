@@ -32,7 +32,7 @@ enum AvroCodec {
 record AvroSchema(_text: String) {
   // The schema as a text.
   fn toString: String = _text
-  fn _write(name: String): Unit = printch(_text)
+  fn _write(name: String): Unit = printil(_text)
 
   // The form in which equal schemas are the same text.
   fn canonical: String = _avro_canonical(_text)

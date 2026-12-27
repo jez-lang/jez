@@ -295,6 +295,9 @@ object DataType:
 
   // The names of those that only the library itself can name start with `_`.
 
+  /** Methods of collections that only put something next to each element. */
+  val pairing: scala.Predef.Set[String] = scala.Predef.Set("zip", "zipWithIndex", "enumerate")
+
   /** The trait of all collections. */
   val Collection: DataType = library("_Collection", DataKind.Trait, "T" -> Out)
 

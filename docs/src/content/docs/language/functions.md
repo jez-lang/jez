@@ -75,10 +75,10 @@ fn main(): Unit = {
 A block after the parentheses is the last argument:
 
 ```jez
-fn repeat(times: Int, action: Int => Unit): Unit =
+fn rounds(times: Int, action: Int => Unit): Unit =
   for (i : 0 until times) action(i)
 
-fn main(): Unit = repeat(3) { i =>
+fn main(): Unit = rounds(3) { i =>
   vl square = i * i
   print(square)
 }
@@ -141,18 +141,18 @@ For the elements of one tuple, the inner parentheses aren't needed: `ages.map((n
 A lambda is isolated from the variables around it. It can read them, but not assign to them:
 
 ```jez
-fn repeat(times: Int, action: Int => Unit): Unit =
+fn rounds(times: Int, action: Int => Unit): Unit =
   for (i : 0 until times) action(i)
 
 fn main(): Unit = {
   mt sum = 0
-  repeat(3) { i => sum += i }
+  rounds(3) { i => sum += i }
 }
 ```
 
 ```text title="Compiler error"
 test.jez:6:20: a function can't change 'sum', because it is defined outside it
-  repeat(3) { i => sum += i }
+  rounds(3) { i => sum += i }
                    ^
 ```
 

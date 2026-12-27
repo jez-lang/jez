@@ -31,22 +31,22 @@ record Graph[V](_data: _GraphData[V]) extends _Collection[V], _Keyed[V] {
 
   // The vertices without edges come last.
   fn _write(name: String): Unit = {
-    printch(name)
-    printch('(')
+    printil(name)
+    printil('(')
     mt isFirst = true
     for ((from, to) : edges) {
       if (isFirst) isFirst = false
-      else printch(", ")
-      printch(from)
-      printch(if (isDirected) " -> " else " -- ")
-      printch(to)
+      else printil(", ")
+      printil(from)
+      printil(if (isDirected) " -> " else " -- ")
+      printil(to)
     }
     for (i : 0 until size) if (_data._degree(i) == 0) {
       if (isFirst) isFirst = false
-      else printch(", ")
-      printch(_data._vertex(i))
+      else printil(", ")
+      printil(_data._vertex(i))
     }
-    printch(')')
+    printil(')')
   }
 
   // All vertices.

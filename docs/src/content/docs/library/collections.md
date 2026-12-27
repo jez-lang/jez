@@ -226,11 +226,13 @@ The names are Scala's, with a few exceptions: `reversed` stands for `reverse`, `
 | Going through | `map`, `flatMap`, `filter`, `foreach`, `foldLeft`, `reduce` |
 | Asking | `exists`, `forall`, `find`, `count`, `contains`, `indexOf`, `size`, `isEmpty`, `nonEmpty` |
 | Taking a part | `head`, `last`, `tail`, `take`, `drop`, `takeWhile`, `dropWhile` |
-| Rearranging | `reversed`, `sorted`, `distinct`, `zip`, `zipWithIndex`, `partition`, `groupBy`, `updated` |
+| Rearranging | `reversed`, `sorted`, `distinct`, `zip`, `enumerate`, `zipWithIndex`, `partition`, `groupBy`, `updated` |
 | Summing up | `sum`, `min`, `max`, `join` |
 | Converting | `toList`, `toVector`, `toArray`, `toSet`, `toMap`, `toSortedSet`, `toSortedMap` |
 
 `head`, `min` and `max` stop the program if the collection is empty. `headOption`, `minOption`, `maxOption`, `find` and `indexOf` give an optional instead, such as `Int+`.
+
+`xs.enumerate()` gives pairs with the index first, such as `(0, "a")`, and can start at another number. `zipWithIndex` gives the index last. With a [`for`](/jez/language/loops/#two-values-at-once), neither makes a collection.
 
 ### Indexes and slices
 
@@ -287,7 +289,7 @@ List(4, 6)
 
 Each step of a chain acts as if it runs right away.
 
-The compiler turns `map`, `filter`, `flatMap`, `take`, `drop`, `takeWhile`, `dropWhile` and `zipWithIndex` and the method after them into one loop if nobody can notice. The same goes for `for (x : xs.map(f))`. Then a chain is about as fast as a loop that you write yourself, and it makes no collections in between. This works for functions that only calculate. A step that prints, changes something or uses a random number runs for all elements before the next step starts.
+The compiler turns `map`, `filter`, `flatMap`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate` and `zipWithIndex` and the method after them into one loop if nobody can notice. The same goes for `for (x : xs.map(f))`. Then a chain is about as fast as a loop that you write yourself, and it makes no collections in between. This works for functions that only calculate. A step that prints, changes something or uses a random number runs for all elements before the next step starts.
 
 If an element can stop the program, for example with a division by zero, another element may now be the first to do that. The program still stops before anything else happens.
 
@@ -310,7 +312,7 @@ loading 2
 Some(200)
 ```
 
-`map`, `filter`, `flatMap`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip` and `zipWithIndex` give another `Lazy[T]`. For `zip`, the other collection has to be lazy too. All other methods run the steps, and those that give a collection give a `Vector`.
+`map`, `filter`, `flatMap`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate` and `zipWithIndex` give another `Lazy[T]`. For `zip`, the other collection has to be lazy too. All other methods run the steps, and those that give a collection give a `Vector`.
 
 A `Lazy[T]` keeps its steps, not their results. If you use it twice, the steps run twice. Keep the results with `toVector` if you need them again.
 

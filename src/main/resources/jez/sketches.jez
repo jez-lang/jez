@@ -36,7 +36,7 @@ record HyperLogLog[T](precision: Int = 14, _found: _Found = _Found(Set[Long](), 
     HyperLogLog(precision, found)
   }
 
-  fn _write(name: String): Unit = printch("HyperLogLog(${_found._describe(precision)})")
+  fn _write(name: String): Unit = printil("HyperLogLog(${_found._describe(precision)})")
 
   object {
     // A sketch of the elements of a collection.
@@ -163,7 +163,7 @@ record BloomFilter[T](expected: Int, errors: Double = 0.01, _bits: _Bits = _Bits
     BloomFilter(expected, errors, bits)
   }
 
-  fn _write(name: String): Unit = printch("BloomFilter($expected, $errors)")
+  fn _write(name: String): Unit = printil("BloomFilter($expected, $errors)")
 
   object {
     // A filter with the elements of a collection, large enough for these.
@@ -255,7 +255,7 @@ record HeavyHitters[T](size: Int = 1000, _counts: _Counts[T] = _Counts(_newTable
     HeavyHitters(size, counts)
   }
 
-  fn _write(name: String): Unit = printch("HeavyHitters(${_counts._total} values)")
+  fn _write(name: String): Unit = printil("HeavyHitters(${_counts._total} values)")
 
   object {
     // Counts the elements of a collection.
@@ -345,7 +345,7 @@ record Quantiles[T](precision: Int = 200, _levels: _Levels[T] = _noLevels[T]()) 
     Quantiles(precision, levels)
   }
 
-  fn _write(name: String): Unit = printch("Quantiles(${_levels._count} values)")
+  fn _write(name: String): Unit = printil("Quantiles(${_levels._count} values)")
 
   object {
     // A sketch of the elements of a collection.
@@ -537,7 +537,7 @@ record Sample[T](size: Int, seed: Long = Random.long(), _chosen: _Kept[T] = _Kep
     Sample(size, seed, _Kept(values, _chosen._count + other._chosen._count))
   }
 
-  fn _write(name: String): Unit = printch("Sample(${_chosen._values.size} of ${_chosen._count} values)")
+  fn _write(name: String): Unit = printil("Sample(${_chosen._values.size} of ${_chosen._count} values)")
 
   object {
     // A fair choice from the elements of a collection.

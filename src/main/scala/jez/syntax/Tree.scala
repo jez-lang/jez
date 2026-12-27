@@ -213,6 +213,8 @@ enum Expr extends Statement:
   case Block(statements: List[Statement])(using val span: Span)
   case If(condition: Expr, thenBranch: Expr, elseBranch: Option[Expr])(using val span: Span)
   case While(condition: Expr, body: Expr)(using val span: Span)
+  /** `repeat(3) print("a")`. */
+  case Repeat(count: Expr, body: Expr)(using val span: Span)
   case For(sources: List[ForSource], yields: Boolean, body: Expr)(using val span: Span)
   case Match(value: Expr, cases: List[MatchCase])(using val span: Span)
 

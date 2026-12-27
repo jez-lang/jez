@@ -15,7 +15,7 @@ record NetError(problem: NetProblem, message: String) extends Error
 // A computer and a port on it.
 record Address(host: String, port: Int) {
   // With brackets around the colons of version 6, as in a URL.
-  fn _write(name: String): Unit = printch(if (host.contains(":")) "[$host]:$port" else "$host:$port")
+  fn _write(name: String): Unit = printil(if (host.contains(":")) "[$host]:$port" else "$host:$port")
 }
 
 // A socket of the system, which is closed when nothing refers to this any more.

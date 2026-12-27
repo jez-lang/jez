@@ -229,9 +229,9 @@ fn main(): Result[Unit, Error] = {
     Sale(3, Kind.Tea, 5.5, Date(2026, 12, 24), None)
   ).toDataset
   sales.writeCsv("sales.csv")?
-  printch(File("sales.csv").read()?)
+  printil(File("sales.csv").read()?)
   sales.groupBy(kind).agg(kind, sum(price) as total).writeCsv("totals.csv")?
-  printch(File("totals.csv").read()?)
+  printil(File("totals.csv").read()?)
   print(Dataset.readCsv[Sale]("sales.csv")?.filter(day == Date(2026, 12, 24)).size)
   Ok(())
 }
@@ -264,9 +264,9 @@ record Visit(page: String, tags: List[String], user: String+)
 fn main(): Result[Unit, Error] = {
   vl visits = Dataset(Visit("/home", List("new"), None), Visit("/shop", Nil, Some("ann")))
   visits.writeJsonl("visits.jsonl")?
-  printch(File("visits.jsonl").read()?)
+  printil(File("visits.jsonl").read()?)
   visits.map((page, tags.size as count)).writeJsonl("counts.jsonl")?
-  printch(File("counts.jsonl").read()?)
+  printil(File("counts.jsonl").read()?)
   print(Dataset.readJsonl[Visit]("visits.jsonl")?.filter(user.nonEmpty))
   Ok(())
 }

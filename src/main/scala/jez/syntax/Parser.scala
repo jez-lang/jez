@@ -803,10 +803,11 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
       node(start)(Expr.Lambda(params, complete))
     else
       kind match
-        case Keyword("if")    => ifExpr()
-        case Keyword("while") => whileExpr()
-        case Keyword("for")   => forExpr()
-        case _                => assignmentOrMatch()
+        case Keyword("if")     => ifExpr()
+        case Keyword("while")  => whileExpr()
+        case Keyword("repeat") => repeatExpr()
+        case Keyword("for")    => forExpr()
+        case _                 => assignmentOrMatch()
 
   private def assignmentOrMatch(): Expr =
     val start = here
@@ -905,9 +906,22 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
     val loopBody = closedExpr()
     node(start)(Expr.For(sources, yields, loopBody))
 
+  private def repeatExpr(): Expr =
+    val start = here
+    advance()
+    val count = inParentheses("repeat")(closedExpr())
+    val loopBody = closedExpr()
+    node(start)(Expr.Repeat(count, loopBody))
+
   private def forSource(): ForSource =
     val start = here
-    val target = targetPattern()
+    val targets = List.newBuilder[Pattern]
+    targets += targetPattern()
+    // `i, x : xs` takes pairs apart. Another source only starts after the values of this one.
+    while accept(Symbol(",")) do targets += targetPattern()
+    val target = targets.result() match
+      case List(single) => single
+      case several      => node(start)(Pattern.Tuple(several))
     expect(":", "after the loop variable")
     val values = condition()
     if isSymbol(":") then fail("a loop variable can't have a written type, because ':' means \"in\" here", current.span)
@@ -1026,6 +1040,10 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
           advance()
           val member = kind match
             case Identifier(_) => name("a member name")
+            // `Lazy.repeat` is older than the loop, and nothing else can stand here.
+            case Keyword("repeat") =>
+              advance()
+              "repeat"
             case _             => if canRecover then orMissing("a member name")("") else name("a member name")
           result = node(start)(Expr.Select(result, member))
         case Symbol("(") =>
@@ -1146,7 +1164,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
           case List(single) => single
           case several      => node(start)(Expr.Tuple(several))
       case Symbol("{") => blockExpr()
-      case Keyword("if" | "for" | "while") =>
+      case Keyword("if" | "for" | "while" | "repeat") =>
         fail(s"put parentheses around this ${kind.describe} to use it inside another expression", current.span)
       case _ => orMissing("an expression")(Expr.Name("")(using Span(previousEnd, previousEnd)))
 

@@ -156,7 +156,7 @@ record YamlDocument(_text: String, json: Json) {
 
   // The text of the document.
   fn toString: String = _text
-  fn _write(name: String): Unit = printch(_text)
+  fn _write(name: String): Unit = printil(_text)
   // The same as 'Yaml.read' for this document.
   fn as[T: _Readable](strict: Bool = false): Result[T, JsonError] = json.as[T](strict)
 

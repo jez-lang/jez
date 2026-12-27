@@ -120,11 +120,11 @@ class ChunkedSuite extends WorkerChecks:
         |  print(told(Dataset.readJsonl[Item]("FOLDER/none.jsonl", inChunks = true).map(_ => 1)))
         |  vl items = Dataset(Item(1, List("a")), Item(2, Nil))
         |  items.map((id, tags.headOption as first, tags.size, Point(id, 0) as at)).writeJsonl("FOLDER/x.jsonl")?
-        |  printch(File("FOLDER/x.jsonl").read()?)
+        |  printil(File("FOLDER/x.jsonl").read()?)
         |  items.join(Dataset(Point(1, 5)), _.id == _.x).writeJsonl(File("FOLDER/x.jsonl"))?
-        |  printch(File("FOLDER/x.jsonl").read()?)
+        |  printil(File("FOLDER/x.jsonl").read()?)
         |  items.map(tags).writeJsonl(path = "FOLDER/x.jsonl")?
-        |  printch(File("FOLDER/x.jsonl").read()?)
+        |  printil(File("FOLDER/x.jsonl").read()?)
         |  vl counts = Dataset.readJsonl[Item]("FOLDER/good.jsonl", inChunks = true)?.groupBy(id).agg(id, count() as n)
         |  counts match {
         |    case Ok(rows) => print(rows.filter(n == 1).sorted(desc(id)).map(id))

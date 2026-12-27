@@ -8,7 +8,7 @@ private[syntax] object Lexer:
 
   val keywords: Set[String] = Set(
     "vl", "mt", "fn", "type", "record", "class", "trait", "enum", "object", "extension", "extends",
-    "if", "else", "match", "case", "for", "yield", "while", "import",
+    "if", "else", "match", "case", "for", "yield", "while", "repeat", "import",
     "private", "override", "infix", "weak", "this", "true", "false"
   )
 

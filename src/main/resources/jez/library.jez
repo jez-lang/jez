@@ -575,6 +575,18 @@ trait _Collection[out T] {
     _from(result)
   }
 
+  // Pairs of an index and the element there. 'for (i, x : xs.enumerate())' goes through them
+  // without making a collection. The first index is 'start'.
+  fn enumerate(start: Int = 0): _Same[(Int, T)] = {
+    mt result = _room[(Int, T)](_expected)
+    mt index = start
+    for (x : this) {
+      _push(result, (index, x))
+      index += 1
+    }
+    _from(result)
+  }
+
   // All elements as one text. 'xs.join(", ")' puts something between them.
   fn join: String = _joinedBy("")
 
@@ -744,15 +756,15 @@ trait _Collection[out T] {
   }
 
   fn _write(name: String): Unit = {
-    printch(name)
-    printch('(')
+    printil(name)
+    printil('(')
     mt isFirst = true
     for (x : this) {
       if (isFirst) isFirst = false
-      else printch(", ")
-      printch(x)
+      else printil(", ")
+      printil(x)
     }
-    printch(')')
+    printil(')')
   }
 }
 
@@ -1377,6 +1389,8 @@ record Lazy[out T](_start: () => () => T+) extends _Collection[T] {
     })
   }
 
+  fn enumerate(start: Int = 0): Lazy[(Int, T)] = zipWithIndex.map(pair => (start + pair[1], pair[0]))
+
   // Ends with the shorter one.
   fn zip[B](other: Lazy[B]): Lazy[(T, B)] = {
     vl start = _start
@@ -1395,7 +1409,7 @@ record Lazy[out T](_start: () => () => T+) extends _Collection[T] {
   }
 
   // Its steps don't run for this.
-  fn _write(name: String): Unit = printch("Lazy(...)")
+  fn _write(name: String): Unit = printil("Lazy(...)")
 
   object {
     // 'start', 'f(start)', 'f(f(start))' and so on, without an end.
@@ -1409,7 +1423,7 @@ record Lazy[out T](_start: () => () => T+) extends _Collection[T] {
     })
 
     // What a function gives each time, without an end.
-    fn repeat[T](make: () => T): Lazy[T] = Lazy(() => () => Some(make()))
+    fn `repeat`[T](make: () => T): Lazy[T] = Lazy(() => () => Some(make()))
 
     // Goes from state to state until there is none. Each time, 'f' gives an element and the next state.
     fn unfold[S, T](start: S, f: S => (T, S)+): Lazy[T] = Lazy(() => {
@@ -2122,15 +2136,15 @@ fn _writePairs[K, V](pairs: Array[(K, V)], name: String, between: String = " -> 
   _writeEach(name, pairs.size, between, i => _get(pairs, i)[0], i => _get(pairs, i)[1])
 
 fn _writeEach[K, V](name: String, count: Int, between: String, key: Int => K, value: Int => V): Unit = {
-  printch(name)
-  printch('(')
+  printil(name)
+  printil('(')
   for (i : 0 until count) {
-    if (i > 0) printch(", ")
-    printch(key(i))
-    printch(between)
-    printch(value(i))
+    if (i > 0) printil(", ")
+    printil(key(i))
+    printil(between)
+    printil(value(i))
   }
-  printch(')')
+  printil(')')
 }
 
 fn _tableOf[K, V](pairs: Array[(K, V)]): _Table[K, V] = {
@@ -3124,7 +3138,7 @@ record Decimal(_high: Long, _low: Long, _scale: Int) extends Ordered[Decimal] {
   fn toDouble: Double = _text_to_decimal(_text)
 
   fn _text: String = _decimal_text(_high, _low, _scale)
-  fn _write(name: String): Unit = printch(_text)
+  fn _write(name: String): Unit = printil(_text)
 
   object {
     // Reads a number such as '-12.50'. It is an error if the text is something else, or needs more
@@ -3226,6 +3240,18 @@ record _Text(_text: String) {
   fn map[B](f: Char => B): _SameText[B] = for (c : _text) yield f(c)
   // The characters for which 'f' is true.
   fn filter(f: Char => Bool): String = for (c : _text if f(c)) yield c
+
+  // Pairs of an index and the character there. 'for (i, c : text.enumerate())' goes through them
+  // without making a collection. The first index is 'start'.
+  fn enumerate(start: Int = 0): Vector[(Int, Char)] = {
+    mt result = _room[(Int, Char)](_text.size)
+    mt index = start
+    for (c : _text) {
+      _push(result, (index, c))
+      index += 1
+    }
+    Vector(result)
+  }
 
   // The parts between the separators. With an empty separator, each character is a part.
   fn split(separator: String): Vector[String] = {

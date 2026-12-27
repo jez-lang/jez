@@ -118,7 +118,7 @@ record HoconDocument(_text: String) {
 
   // The text of the document.
   fn toString: String = _text
-  fn _write(name: String): Unit = printch(_text)
+  fn _write(name: String): Unit = printil(_text)
 
   // Whether the text itself sets this place.
   fn has(path: JsonPath): Bool = _edited(this, path, 2, Json.Null)[1]

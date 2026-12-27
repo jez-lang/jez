@@ -61,7 +61,7 @@ class WebSocket(vl request: Request, vl protocol: String, vl _core: _SocketCore,
     _core._end()
   }
 
-  fn _write(name: String): Unit = printch("WebSocket(${request.target})")
+  fn _write(name: String): Unit = printil("WebSocket(${request.target})")
 }
 
 record _Frame(bytes: Bytes, isLast: Bool)

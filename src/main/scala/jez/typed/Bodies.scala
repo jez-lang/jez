@@ -498,6 +498,11 @@ private final class Bodies(
     case syntax.Expr.While(condition, body) =>
       Expr.While(check(condition, Type.Bool, scope), check(body, Type.Unit, scope))(Some(expr.span))
 
+    // A loop over a range that starts at 0, which is the fastest one.
+    case syntax.Expr.Repeat(count, body) =>
+      val range = Expr.MakeRange(Expr.WholeNumber(0, Type.Int), check(count, Type.Int, scope), includesEnd = false, None)(count.span)
+      Expr.ForEach(Variable("_", Type.Int, mutable = false), range, check(body, Type.Unit, scope), None)(Some(expr.span))
+
     case syntax.Expr.Lambda(params, body) =>
       lambda(params.map(p => (p.name, p.tpe.map(typer.typeOf(_, scope.typeNames)), p.span)), hint, expr.span, scope) { (_, needed, inner) =>
         lambdaBody(body, needed, inner)
@@ -938,7 +943,7 @@ private final class Bodies(
         case Some(entry) => Meaning.Value(variable(name, expr.span, entry).fold(Expr.Invalid)(Expr.Read(_)))
         case None =>
           ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(fileValue).orElse(single).orElse(record).orElse(imported).orElse(collection).orElse(libraryCase).getOrElse {
-            if name == "print" || name == "printch" then Meaning.Print(endsLine = name == "print")
+            if name == "print" || name == "printil" || name == "printch" && typer.isLibrary then Meaning.Print(endsLine = name == "print")
             else if Bodies.openFunctions(name) && !typer.isLibrary then Meaning.Function(Library.standard.function(name), None, isExact = false)
             else if name == "Bytes" then Meaning.NewBytes
             else if types.contains(name) || typer.isAlias(name) then Meaning.Value(invalid(s"'$name' is a type, not a value", expr.span))
@@ -1256,7 +1261,10 @@ private final class Bodies(
 
   private def undefined(name: String, hint: Option[Type], span: Span): Expr =
     val cases = if typer.isAmbiguous(name) then Nil else types.values.filter(data => data.isEnum && !data.isLibrary).flatMap(_.findCase(name)).map(one => s"'${one.fullName}'").toList.sorted
-    if cases.nonEmpty then
+    if name == "printch" then
+      for notes <- typer.notes do notes.replacements += Notes.Replacement("Write 'printil'", span, "printil")
+      invalid("'printch' is now called 'printil'", span)
+    else if cases.nonEmpty then
       // After an error, nothing is known about the type that is needed here.
       if hint.exists(_.known == Type.Unknown) then Expr.Invalid
       else
@@ -1904,8 +1912,12 @@ private final class Bodies(
       case _                                                                 => ()
     if !loop.yields then loops(loop.sources, Some(source), scope)(check(loop.body, Type.Unit, _))
     else
+      // These go along with the loop, so that no collection holds the pairs.
+      val isPairing = source match
+        case call: Expr.Call => call.function.isLibrary && DataType.pairing(call.function.name)
+        case _               => false
       // A name makes it possible to ask for the size first. A range in a loop is faster without one.
-      val (setup, through) = if source.isInstanceOf[Expr.MakeRange] then (Nil, source) else named(source)
+      val (setup, through) = if source.isInstanceOf[Expr.MakeRange] || isPairing then (Nil, source) else named(source)
       val neededElement = hint.flatMap(tpe => if tpe.known == Type.String then Some(Type.Char) else elementOf(tpe)).filter(!_.known.isInstanceOf[Type.Open])
       var element: Type = Type.Unknown
       var result = Variable("result", Type.Unknown, mutable = true)
@@ -1918,7 +1930,7 @@ private final class Bodies(
       }
       if isUnknown(body) || element.known == Type.Unknown then Expr.Invalid
       else
-        val size = Option.when(loop.sources.length == 1 && first.filters.isEmpty && elementOf(through.tpe).isDefined) {
+        val size = Option.when(!isPairing && loop.sources.length == 1 && first.filters.isEmpty && elementOf(through.tpe).isDefined) {
           if arrayOf(through).isDefined then Expr.Size(arrayOf(through).get) else callMethod(through, "_expected", Nil, loop.span)
         }
         val tpe = through.tpe.known match

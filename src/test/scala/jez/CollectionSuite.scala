@@ -32,7 +32,7 @@ class CollectionSuite extends ProgramChecks:
     """vl xs = Vector(3, 1, 2)
       |vl offset = 10
       |print("${xs.map(_ + offset)} ${xs.map(x => "n$x")} ${xs.flatMap(x => List(x, x))} ${xs.filter(_ > 1)}")
-      |xs.foreach(printch)
+      |xs.foreach(printil)
       |print()
       |print("${xs.foldLeft("") { (text, x) => text + x.toString }} ${xs.reduce(_ + _)}")
       |print("${xs.exists(_ == 2)} ${xs.forall(_ > 1)} ${xs.count(_ > 1)} ${xs.find(_ < 3)} ${xs.find(_ > 5)}")
@@ -456,7 +456,7 @@ class CollectionSuite extends ProgramChecks:
       |print(xs)
       |for (x : xs) { xs.clear(); print(x) }
       |vl list = MtList("a", "b", "c")
-      |for (x : list) { list.remove(x); printch(x) }
+      |for (x : list) { list.remove(x); printil(x) }
       |print(list)
       |vl table = MtMap("a" -> "x")
       |for ((k, v) : table) { table.remove(k); table["$k$v"] = v; if (table.contains("axxx")) table.clear(); print("$k$v") }""".stripMargin

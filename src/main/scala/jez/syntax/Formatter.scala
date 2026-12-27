@@ -162,6 +162,7 @@ private final class Formatter(source: String, tree: SourceFile):
       case one: Expr.Lambda         => List(one.body)
       case one: Expr.If             => one.thenBranch :: one.elseBranch.toList
       case one: Expr.While          => List(one.body)
+      case one: Expr.Repeat         => List(one.body)
       case one: Expr.For            => List(one.body)
       case one: MatchCase           => List(one.body)
       case one: Argument            => List(one.value)
@@ -169,11 +170,11 @@ private final class Formatter(source: String, tree: SourceFile):
     // The statements of a block without braces are parts of their own.
     for body <- bodies if !body.isInstanceOf[Expr.Block] do parts += body.span
     part match
-      case one: (Definition.Function | Expr.If | Expr.While | Expr.For) =>
+      case one: (Definition.Function | Expr.If | Expr.While | Expr.Repeat | Expr.For) =>
         for body <- bodies; index <- indexAt.get(body.span.start) if pieces(index).symbol == "{"; start <- indexAt.get(one.span.start) do headerOf(index) = start
       case _ => ()
     part match
-      case _: (Expr.If | Expr.While | Expr.For) => for body <- bodies; index <- indexAt.get(body.span.start) do
+      case _: (Expr.If | Expr.While | Expr.Repeat | Expr.For) => for body <- bodies; index <- indexAt.get(body.span.start) do
           bodyStarts += Iterator.iterate(index)(_ - 1).find(at => at == 0 || pieces(at - 1).symbol != "(").get
       case one: Definition.Function if one.name.startsWith("[") =>
         for index <- find("fn", one.span.start, one.span.end) do glued ++= index + 2 to index + one.name.length

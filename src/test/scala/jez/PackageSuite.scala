@@ -30,13 +30,13 @@ class PackageSuite extends ProgramChecks:
   testLines("going through a collection of a package", "import jez.test.*",
     """vl line = MtLine[Int]()
       |line.addAll(List(3, 1, 2))
-      |for (x : line) printch("$x ")
+      |for (x : line) printil("$x ")
       |print(line)
       |print(line.sum + line.size)
       |print(line.head)
       |print(line[1:])
       |vl tally = Tally.from(Vector("a", "b", "a"))
-      |for ((word, count) : tally) printch("$word $count ")
+      |for ((word, count) : tally) printil("$word $count ")
       |print(tally)
       |print(tally["a"] + tally["c"])
       |print(tally.toMap["b"])""".stripMargin

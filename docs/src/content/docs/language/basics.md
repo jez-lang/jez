@@ -282,11 +282,11 @@ true
 
 ## Printing
 
-`print` ends the line and `printch` doesn't. `print()` prints an empty line.
+`print` ends the line and `printil` doesn't. `print()` prints an empty line.
 
 ```jez
-printch("a")
-printch("b")
+printil("a")
+printil("b")
 print("c")
 ```
 

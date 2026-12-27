@@ -182,7 +182,7 @@ module.exports = grammar({
     // Expressions
 
     _expression: $ => choice(
-      $.lambda, $.if, $.while, $.for, $.match, $.assignment, $._operand,
+      $.lambda, $.if, $.while, $.repeat, $.for, $.match, $.assignment, $._operand,
     ),
 
     lambda: $ => prec.right(LEVEL.LAMBDA, seq($._lambda_start, field('body', $._expression))),
@@ -199,10 +199,12 @@ module.exports = grammar({
       optional(seq('else', field('else', $._expression))),
     )),
     while: $ => prec.right(LEVEL.EXPRESSION, seq('while', '(', field('condition', $._expression), ')', field('body', $._expression))),
+    repeat: $ => prec.right(LEVEL.EXPRESSION, seq('repeat', '(', field('count', $._expression), ')', field('body', $._expression))),
     for: $ => prec.right(LEVEL.EXPRESSION, seq(
       'for', '(', comma($.source), ')', optional('yield'), field('body', $._expression),
     )),
-    source: $ => seq(field('name', $._target), ':', field('values', $._operand), repeat($.guard)),
+    // `i, x : xs` takes pairs apart.
+    source: $ => seq(field('name', $._target), repeat(seq(',', field('name', $._target))), ':', field('values', $._operand), repeat($.guard)),
     guard: $ => seq('if', $._operand),
 
     match: $ => prec.left(LEVEL.EXPRESSION, seq(field('value', choice($._operand, $.match)), 'match', $.cases)),

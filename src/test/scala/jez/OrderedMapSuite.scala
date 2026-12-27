@@ -55,7 +55,7 @@ class OrderedMapSuite extends ProgramChecks:
   testBody(
     "use it as a collection",
     """vl m = OrderedMap.from(Vector(3 -> 30, 1 -> 10, 2 -> 20))
-      |for ((key, value) : m) printch("$key:$value ")
+      |for ((key, value) : m) printil("$key:$value ")
       |print(m.map((key, value) => key + value))
       |print("${m.filter(_[0] != 1)} ${m.partition(_[1] > 15)}")
       |print("${m.take(2)} ${m.drop(2)} ${m.take(-1)} ${m.drop(-1)} ${m.take(9) == m} ${m.drop(9).isEmpty}")

@@ -123,7 +123,7 @@ import jez.hocon.*
 record Server(host: String, port: Int, tags: Vector[String])
 record Config(name: String, main: Server)
 
-fn main(): Unit = printch(Config("shop", Server("a.example", 80, Vector("x", "y"))).toHocon())
+fn main(): Unit = printil(Config("shop", Server("a.example", 80, Vector("x", "y"))).toHocon())
 ```
 
 ```text title="Output"

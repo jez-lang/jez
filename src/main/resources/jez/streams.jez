@@ -152,6 +152,9 @@ record Stream[out T](_start: () => () => _Next[T]) {
     })
   }
 
+  // Pairs of an index and the element with it. The first index is 'start'.
+  fn enumerate(start: Int = 0): Stream[(Int, T)] = zipWithIndex.map(pair => (start + pair[1], pair[0]))
+
   // Pairs of the elements of both. It ends with the shorter one.
   fn zip[B](other: Stream[B]): Stream[(T, B)] = {
     vl start = _start

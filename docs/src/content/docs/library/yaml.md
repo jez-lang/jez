@@ -107,7 +107,7 @@ record Step(name: String, run: String, only: Vector[String], limit: Double)
 
 fn main(): Unit = {
   vl steps = Vector(Step("test", "sbt compile\nsbt test\n", Vector("main", "on"), 1.0 / 0.0))
-  printch(steps.toYaml())
+  printil(steps.toYaml())
 }
 ```
 

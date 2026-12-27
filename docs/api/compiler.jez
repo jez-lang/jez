@@ -10,7 +10,7 @@
 // Shows a value on a line of its own.
 fn print[T](value: T): Unit = _native
 // Shows a value without a line end behind it.
-fn printch[T](value: T): Unit = _native
+fn printil[T](value: T): Unit = _native
 // Creates an object of a class with `@service`, and everything that it needs. `values` are used as they are. The
 // [guide](/jez/language/services/) has the rules.
 fn inject[T](values: Service*): T = _native

@@ -75,7 +75,7 @@ class MtDisjointSetSuite extends ProgramChecks:
       |print("${d.map(_ * 2)} ${d.find(_ < 3)} ${d.foldLeft(0, (a, b) => a + b)}")
       |print("${d.contains(5)} ${copy.groups}")
       |for (x : d) {
-      |  printch("$x ")
+      |  printil("$x ")
       |  d.add(x + 10)
       |}
       |print()

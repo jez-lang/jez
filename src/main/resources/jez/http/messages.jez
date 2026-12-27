@@ -20,7 +20,7 @@ record HttpError(status: Int, message: String, response: Response+ = None) exten
     _push(fields, ("detail", Json.Text(message)))
     Response(code, Headers._create("Content-Type" -> "application/problem+json"), Json.Object(Vector(fields)).toJsonBytes)
   }
-  fn _write(name: String): Unit = printch("HttpError($status, $message)")
+  fn _write(name: String): Unit = printil("HttpError($status, $message)")
 }
 
 // The headers of a message in their order. Small and capital letters are the same
@@ -109,9 +109,9 @@ record Request(
     case None        => _partsOfBytes(body)
   }
   fn _write(name: String): Unit = {
-    printch("Request($method, $target, ")
+    printil("Request($method, $target, ")
     headers._write("Headers")
-    printch(if (_parts.isEmpty) ", ${body.size} bytes)" else ", in parts)")
+    printil(if (_parts.isEmpty) ", ${body.size} bytes)" else ", in parts)")
   }
 
   // The part before the '?' and behind the host, still with '%' for special characters.
@@ -222,9 +222,9 @@ record Response(status: Int, headers: Headers = Headers._create(), body: Bytes =
   // The same, and tells the browser to forget a cookie.
   fn withoutCookie(name: String, path: String = "/"): Response = withCookie(Cookie(name, "", Some(Duration.zero), path))
   fn _write(name: String): Unit = {
-    printch("Response($status, ")
+    printil("Response($status, ")
     headers._write("Headers")
-    printch(if (_stream.isEmpty && _parts.isEmpty) ", ${body.size} bytes)" else ", in parts)")
+    printil(if (_stream.isEmpty && _parts.isEmpty) ", ${body.size} bytes)" else ", in parts)")
   }
 
   // From 200 to 299.

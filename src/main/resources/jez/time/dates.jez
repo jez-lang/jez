@@ -121,7 +121,7 @@ record Date(year: Int, month: Int, day: Int) extends Ordered[Date] {
 
   // Days since 1970-01-01.
   fn _days: Int = _daysOf(year, month, day)
-  fn _write(name: String): Unit = printch(_dateText(this))
+  fn _write(name: String): Unit = printil(_dateText(this))
 
   object {
     fn _create(year: Int, month: Int, day: Int): Date = _checkedDate(year, month, day)
@@ -238,7 +238,7 @@ record Time(hour: Int, minute: Int, second: Int, nanosecond: Int) extends Ordere
   fn format(pattern: String, names: Names = Names()): String = _formatted(pattern, "Time", DateTime(Date(1970, 1, 1), this), None, names)
 
   fn _seconds: Int = hour * 3600 + minute * 60 + second
-  fn _write(name: String): Unit = printch(_timeText(this, false))
+  fn _write(name: String): Unit = printil(_timeText(this, false))
 
   object {
     fn _create(hour: Int, minute: Int, second: Int = 0, nanosecond: Int = 0): Time = _checkedTime(hour, minute, second, nanosecond)
@@ -324,7 +324,7 @@ record DateTime(date: Date, time: Time) extends Ordered[DateTime], _FromDateTime
 
   // The seconds since 1970, as if it was in UTC.
   fn _local: Long = date._days.toLong * 86400L + time._seconds.toLong
-  fn _write(name: String): Unit = printch(_dateTimeText(this, false))
+  fn _write(name: String): Unit = printil(_dateTimeText(this, false))
 
   object {
     // What clocks in a time zone show now.

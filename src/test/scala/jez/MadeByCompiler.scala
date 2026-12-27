@@ -4,6 +4,6 @@ package jez.typed
 object MadeByCompiler:
   def dataset: Set[String] = Datasets.operations
   def chunkedDataset: Set[String] = Datasets.chunkedOperations
-  def functions: Set[String] = Datasets.aggregates ++ Datasets.windowOnly ++ Set("print", "printch", "input", "inject", "check", "given", "when", "then", "desc")
+  def functions: Set[String] = Datasets.aggregates ++ Datasets.windowOnly ++ Set("print", "printil", "input", "inject", "check", "given", "when", "then", "desc")
   def conversions: Set[String] = Bodies.conversions.keySet + "toDecimal" + "toString" + "copy"
   def queries: Set[String] = SqlQueries.operations + "update"

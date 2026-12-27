@@ -218,6 +218,7 @@ private final class Lifting:
       case Expr.Block(statements)          => Expr.Block(block(statements, names))
       case Expr.If(condition, thenBranch, elseBranch) => Expr.If(on(condition), on(thenBranch), elseBranch.map(on))
       case Expr.While(condition, body)     => Expr.While(on(condition), on(body))
+      case Expr.Repeat(count, body)        => Expr.Repeat(on(count), on(body))
       case Expr.For(sources, yields, body) =>
         Expr.For(sources.map(s => ForSource(pattern(s.target, names), on(s.values), s.filters.map(on))(using s.span)), yields, on(body))
       case Expr.Match(value, cases) => Expr.Match(on(value), cases.map(matchCase(_, names)))

@@ -125,13 +125,13 @@ record Duration(_seconds: Long, _nanos: Int) extends Ordered[Duration],
   // As in ISO 8601, such as 'PT1H30M'.
   fn _write(name: String): Unit = {
     vl size = abs
-    printch(if (isNegative) "-PT" else "PT")
+    printil(if (isNegative) "-PT" else "PT")
     vl hours = size._seconds / 3600L
     vl minutes = size._seconds / 60L % 60L
     vl seconds = size._seconds % 60L
-    if (hours > 0L) printch("${hours}H")
-    if (minutes > 0L) printch("${minutes}M")
-    if (seconds > 0L || size._nanos > 0 || size._seconds == 0L) printch("$seconds${_shortFraction(size._nanos)}S")
+    if (hours > 0L) printil("${hours}H")
+    if (minutes > 0L) printil("${minutes}M")
+    if (seconds > 0L || size._nanos > 0 || size._seconds == 0L) printil("$seconds${_shortFraction(size._nanos)}S")
   }
 
   object {
@@ -305,10 +305,10 @@ record Period(_months: Int, _days: Int) extends _Length, _FromDateTime[DateTime]
     vl sign = if (isNegative) -1L else 1L
     vl all = _months.toLong * sign
     vl rest = _days.toLong * sign
-    printch(if (isNegative) "-P" else "P")
-    if (all / 12L != 0L) printch("${all / 12L}Y")
-    if (all % 12L != 0L) printch("${all % 12L}M")
-    if (rest != 0L || all == 0L) printch("${rest}D")
+    printil(if (isNegative) "-P" else "P")
+    if (all / 12L != 0L) printil("${all / 12L}Y")
+    if (all % 12L != 0L) printil("${all % 12L}M")
+    if (rest != 0L || all == 0L) printil("${rest}D")
   }
 
   object {

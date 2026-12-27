@@ -182,7 +182,7 @@ enum Json {
 
 // The digits of a number as they stand in the text. 'Json.number' makes them.
 record JsonDigits(_text: String) {
-  fn _write(name: String): Unit = printch(_text)
+  fn _write(name: String): Unit = printil(_text)
 }
 
 // How deep a text can be nested and how many bytes it can have, before reading it is an error.

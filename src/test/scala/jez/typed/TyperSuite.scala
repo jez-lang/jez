@@ -64,7 +64,7 @@ class TyperSuite extends munit.FunSuite:
   testBodyError("two(b = 1, «2)", "an argument without a name can't follow one with a name")
   testBodyError("one(«true)", "expected Int, found Bool")
   testBodyError("«print(1, 2)", "'print' takes one value")
-  testBodyError("«printch()", "'printch' takes one value")
+  testBodyError("«printil()", "'printil' takes one value")
   testBodyError("print(«())", "this has no value to print")
 
   // Arrays, strings and loops

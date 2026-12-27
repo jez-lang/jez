@@ -36,7 +36,7 @@ record Sql(_text: String, _values: Array[_Value]) {
   fn nonEmpty: Bool = !_text.isEmpty
 
   // As the database gets it.
-  fn _write(name: String): Unit = printch(_sql_shown(_text))
+  fn _write(name: String): Unit = printil(_sql_shown(_text))
 
   object {
     // Takes any text as it is. Whoever writes the text can do anything in the

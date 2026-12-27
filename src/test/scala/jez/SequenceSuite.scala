@@ -142,7 +142,7 @@ class SequenceSuite extends ProgramChecks:
       |mt xs = Array(1, 2)
       |for (x : xs) {
       |  xs = Array(x + 10)
-      |  printch("$x ")
+      |  printil("$x ")
       |}
       |print(xs)
       |print(xs[{ xs = Array(5, 6); 0 }])
@@ -162,9 +162,9 @@ class SequenceSuite extends ProgramChecks:
         |  vl xs = Array(1, 2, 3)
         |  vl grid = Array(Array(1, 2), Array(3))
         |  for (i : 0 to 2) xs[i] += 1
-        |  for (i : 0 until 2, j : 0 until 1) printch("${grid[i][j]} ")
+        |  for (i : 0 until 2, j : 0 until 1) printil("${grid[i][j]} ")
         |  for (i : 1 until 3) xs[i] = xs[i - 1] + xs[i]
-        |  for (i : 0 to 3) printch("${xs[i]} ")
+        |  for (i : 0 to 3) printil("${xs[i]} ")
         |}""".stripMargin
     for mode <- BuildMode.values do
       val outcome = run(source, mode)
@@ -197,7 +197,7 @@ class SequenceSuite extends ProgramChecks:
       |print("$before $s ${s.size} ${s[1]}${s[2]}")
       |print("${s + s}" + "!")
       |print("${s == "za" + "żółć"} ${"" == ""} ${"a" != "b"} ${"abc" < "abd"} ${"a" > "ab"} ${"ż" >= "z"}")
-      |for (c : "aż😀") printch("$c|")
+      |for (c : "aż😀") printil("$c|")
       |print("".size)
       |print("a\$b\n\"c\"")""".stripMargin
   )("za zażółć 6 aż", "zażółćzażółć!", "true true true true false true", "a|ż|😀|0", "a$b", "\"c\"")
@@ -206,7 +206,7 @@ class SequenceSuite extends ProgramChecks:
     "turn values into strings",
     """vl n = 12
       |vl texts = Array(n.toString, 2.5.toString, "x".toString, true.toString, 'c'.toString, Array(1).toString)
-      |for (text : texts) printch(text + " ")
+      |for (text : texts) printil(text + " ")
       |vl name = "n is $n"
       |print("[$name] ${name.size}")""".stripMargin
   )("12 2.5 x true c Array(1) [n is 12] 7")
@@ -252,26 +252,26 @@ class SequenceSuite extends ProgramChecks:
   testBody(
     "ranges",
     """vl two = 2
-      |for (i : 0 to 3) printch(i)
-      |for (i : 0 until 3) printch(i)
-      |for (i : 0 until 10 by 3) printch(i)
-      |for (i : 0 to 9 by 3) printch(i)
-      |for (i : 0 to 6 by two) printch(i)
-      |for (i : 3 to 0 by -1) printch(i)
-      |for (i : 6 until 0 by 0 - two) printch(i)
+      |for (i : 0 to 3) printil(i)
+      |for (i : 0 until 3) printil(i)
+      |for (i : 0 until 10 by 3) printil(i)
+      |for (i : 0 to 9 by 3) printil(i)
+      |for (i : 0 to 6 by two) printil(i)
+      |for (i : 3 to 0 by -1) printil(i)
+      |for (i : 6 until 0 by 0 - two) printil(i)
       |print()
       |for (i : 5 to 0) print("never")
       |for (i : 0 until 0 by two) print("never")
-      |for (i : 2147483646 to 2147483647) printch("$i ")
-      |for (i : 2147483640 to 2147483647 by 5) printch("$i ")
-      |for (i : -2147483647 to -2147483648 by -1) printch("$i ")
-      |for (i : 9223372036854775806L to 9223372036854775807L) printch("$i ")
-      |for (i : 0L until 2) printch(i)
+      |for (i : 2147483646 to 2147483647) printil("$i ")
+      |for (i : 2147483640 to 2147483647 by 5) printil("$i ")
+      |for (i : -2147483647 to -2147483648 by -1) printil("$i ")
+      |for (i : 9223372036854775806L to 9223372036854775807L) printil("$i ")
+      |for (i : 0L until 2) printil(i)
       |print()
       |vl days = 1 to 7
-      |for (day : days) printch(day)
+      |for (day : days) printil(day)
       |vl down = 9 until 0 by -4
-      |for (i : down) printch(i)
+      |for (i : down) printil(i)
       |for (i : 5 until 5 by two) print("never")
       |print()""".stripMargin
   )("01230120369036902463210642", "2147483646 2147483647 2147483640 2147483645 -2147483647 -2147483648 9223372036854775806 9223372036854775807 01", "1234567951")
@@ -283,13 +283,13 @@ class SequenceSuite extends ProgramChecks:
     """record Point(x: Int, name: String)
       |fn main(): Unit = {
       |  vl xs = Array(1, 2, 3)
-      |  for (x : xs, y : x to 3 if x + y > 3 if y != 2) printch("$x$y ")
+      |  for (x : xs, y : x to 3 if x + y > 3 if y != 2) printil("$x$y ")
       |  print()
-      |  for (Point(x, name) : Array(Point(1, "a"), Point(2, "b"))) printch(name + x.toString)
+      |  for (Point(x, name) : Array(Point(1, "a"), Point(2, "b"))) printil(name + x.toString)
       |  print()
       |  vl later = Array.fill(3, () => 0)
       |  for (i : 0 until 3) later[i] = () => i * i
-      |  for (f : later) printch(f())
+      |  for (f : later) printil(f())
       |  print()
       |}""".stripMargin
   )("13 23 33 ", "a1b2", "014")

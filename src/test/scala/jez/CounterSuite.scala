@@ -77,7 +77,7 @@ class CounterSuite extends ProgramChecks:
       |print("$sum ${c.map((value, count) => value * count)} ${c.exists((value, count) => count == 2)}")
       |print("${c.filter((value, count) => count > 1).add(1)} ${c.partition(_[1] == 1)}")
       |print("${c == Counter.from(Vector(3, 2, 1, 3, 1, 1))} ${c == c.add(2)} ${Set(c, Counter.from(Set(5)), c).size}")
-      |for ((value, count) : c) printch("$value:$count ")
+      |for ((value, count) : c) printil("$value:$count ")
       |print()""".stripMargin
   )(
     "11 Vector(3, 2, 6) true",

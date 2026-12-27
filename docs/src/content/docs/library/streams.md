@@ -50,7 +50,7 @@ The function of `Stream.from` runs in a `Future` of its own. `out.send` waits un
 
 | | |
 | --- | --- |
-| `map`, `filter`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `zipWithIndex` | As for [collections](/jez/library/collections/) |
+| `map`, `filter`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate`, `zipWithIndex` | As for [collections](/jez/library/collections/) |
 | `a + b` | All of `a`, and then `b` |
 | `flatMap(f)` | `f` gives a stream for each element. They follow each other |
 | `scan(0, f)` | The results so far, such as running sums |

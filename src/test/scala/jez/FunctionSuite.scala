@@ -139,7 +139,7 @@ class FunctionSuite extends ProgramChecks:
         |class Counter { mt n = 0; fn add(by: Int): Unit = n += by; fn adder: Int => Unit = x => n += x }
         |fn main(): Unit = {
         |  vl counter = Counter()
-        |  upTo(4).each(x => { printch("$x "); counter.add(x) })
+        |  upTo(4).each(x => { printil("$x "); counter.add(x) })
         |  upTo(4).each(counter.adder)
         |  print(counter.n)
         |  vl f = keep(upTo(3), 1)

@@ -47,7 +47,7 @@ class GraphSuite extends ProgramChecks:
   testBody(
     "parts, and use as a collection",
     """vl g = Graph.directed(List(3 -> 1, 1 -> 2, 2 -> 3, 2 -> 4))
-      |for (v : g) printch("$v ")
+      |for (v : g) printil("$v ")
       |print(g.map(_ * 10))
       |print("${g.subgraph(List(2, 3))} ${g.subgraph(Set(4, 3))} ${g.subgraph(List()).size}")
       |print("${g.filter(_ > 1)} ${g.partition(_ > 2)}")""".stripMargin

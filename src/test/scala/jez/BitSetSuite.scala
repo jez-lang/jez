@@ -40,7 +40,7 @@ class BitSetSuite extends ProgramChecks:
       |vl b = BitSet.from(List(4, 5, 200))
       |print("${a + b} ${b + a == a + b} ${a.intersect(b)} ${a.diff(b)} ${b.diff(a)}")
       |print("${a.isSubsetOf(b)} ${a.isSubsetOf(a + b)} ${b.isSubsetOf(a)} ${BitSet().isSubsetOf(a)} ${a.diff(a)}")
-      |for (x : b) printch("$x ")
+      |for (x : b) printil("$x ")
       |print("${a.map(_ * 2)} ${a.sum}")
       |print("${a.filter(_ % 2 == 1)} ${a.partition(_ > 3)} ${b.toSet == Set(200, 5, 4)}")""".stripMargin
   )(

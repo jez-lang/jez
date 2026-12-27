@@ -41,7 +41,7 @@ class RangeMapSuite extends ProgramChecks:
     "neighbors and use as a collection",
     """vl m = RangeMap.from(List(Span("a", "c") -> 1, Span("c", "e") -> 1, Span("d", "g") -> 2))
       |print(m)
-      |for ((span, value) : m) printch("${span.start}$value ")
+      |for ((span, value) : m) printil("${span.start}$value ")
       |print(m.map((span, value) => value * 2))
       |print("${m.filter(_[1] == 1)} ${m.partition(_[1] == 2)}")
       |print("${m + List(Span("a", "b") -> 5)}")

@@ -34,7 +34,7 @@ record Instant(_seconds: Long, _nanos: Int) extends Ordered[Instant], _FromInsta
   // The whole milliseconds since 1970, rounded down.
   fn toMilliseconds: Long = _seconds * 1000L + (_nanos / 1000000).toLong
 
-  fn _write(name: String): Unit = printch("${_dateTimeText(utc, true)}Z")
+  fn _write(name: String): Unit = printil("${_dateTimeText(utc, true)}Z")
 
   object {
     // The moment that it is now.
@@ -92,7 +92,7 @@ record Zone(name: String, _file: Int, _offset: Int) {
 
   fn _offsetAt(seconds: Long): Int = if (_file < 0) _offset else _zone_offset(_file, seconds)
   fn _letters(seconds: Long): String = if (_file < 0) name else _zone_letters(_file, seconds)
-  fn _write(name: String): Unit = printch(this.name)
+  fn _write(name: String): Unit = printil(this.name)
 
   object {
     fn _create(name: String): Zone = Zone.of(name) match {
@@ -181,9 +181,9 @@ record Zoned(instant: Instant, zone: Zone, _offset: Int) extends Ordered[Zoned],
 
   // As in RFC 9557, such as '2026-12-24T18:30+01:00[Europe/Warsaw]'.
   fn _write(name: String): Unit = {
-    printch(_dateTimeText(dateTime, false))
-    printch(if (zone._file < 0 && _offset == 0) "Z" else _offsetText(_offset))
-    if (zone._file >= 0) printch("[${zone.name}]")
+    printil(_dateTimeText(dateTime, false))
+    printil(if (zone._file < 0 && _offset == 0) "Z" else _offsetText(_offset))
+    if (zone._file >= 0) printil("[${zone.name}]")
   }
 
   object {

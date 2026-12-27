@@ -270,7 +270,8 @@ class ChainSuite extends ProgramChecks:
     val calculating = List(
       "xs.map(_ + 1).sum", "xs.filter(_ > 1).size", "xs.map(x => \"$x\").join(\",\")", "xs.map(_ % 3).map(places[_]).sum",
       "xs.map(_ + counter.n).foldLeft(0, (a, b) => a + b)", "(0 until 9).flatMap(x => 0 until x).toVector", "xs.map(_.toDouble).filter(_ > 0.5).map(_ * 2.0)",
-      "xs.filter(_ > 1).reduce(_ + _)", "xs.map(_ % 3).max", "xs.map(_ % 3).minOption", "xs.map(_ % 3).take(2).map(_ % 2)", "xs.filter(_ > 1).zipWithIndex.map(_[1])"
+      "xs.filter(_ > 1).reduce(_ + _)", "xs.map(_ % 3).max", "xs.map(_ % 3).minOption", "xs.map(_ % 3).take(2).map(_ % 2)", "xs.filter(_ > 1).zipWithIndex.map(_[1])", "xs.zip(xs).map((a, b) => a * b % 7).max",
+      "xs.filter(_ > 1).enumerate(1).map((i, x) => i * x % 7).max", "\"abc\".enumerate().map((i, _) => i % 2).max"
     )
     for chain <- calculating do assert(isJoined(s"print($chain)", BuildMode.Release), chain)
     for chain <- List("xs.filter(_ > 1).size", "xs.map(x => \"$x\").join(\",\")", "xs.map(_ % 3).max", "xs.map(_ + 1).size", "xs.map(_ + 1).toVector", "xs.map(_ + 1).filter(_ > 1)") do

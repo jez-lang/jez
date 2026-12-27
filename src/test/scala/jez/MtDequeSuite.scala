@@ -79,7 +79,7 @@ class MtDequeSuite extends ProgramChecks:
       |print(q.map(_ * 2))
       |print("${q.foldLeft(0, (a, b) => a + b)} ${q.exists(_ == 9)} ${q.take(2)}")
       |for (x : q) {
-      |  printch("$x ")
+      |  printil("$x ")
       |  q.removeHead()
       |  q.add(5)
       |}

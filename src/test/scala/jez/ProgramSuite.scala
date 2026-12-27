@@ -71,7 +71,7 @@ class ProgramSuite extends ProgramChecks:
 
   testProgram(
     "a function can hide print",
-    """fn print(x: Int): Unit = printch("<$x>\n")
+    """fn print(x: Int): Unit = printil("<$x>\n")
       |fn main(): Unit = print(1)
       |""".stripMargin
   )("<1>")
@@ -98,10 +98,10 @@ class ProgramSuite extends ProgramChecks:
   )("say 1", "say 2", "a 1 b 2 c d3 $")
 
   testProgram(
-    "print ends the line and printch doesn't",
+    "print ends the line and printil doesn't",
     """fn main(): Unit = {
-      |  printch("żółć ")
-      |  printch(1)
+      |  printil("żółć ")
+      |  printil(1)
       |  print()
       |  print("")
       |  print(true)

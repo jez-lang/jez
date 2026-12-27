@@ -46,8 +46,8 @@ class ValueSuite extends ProgramChecks:
       |  print("$limit $name $ratio $wide $half $yes $letter $below")
       |  print("$pair $missing $found $numbers $words $squares")
       |  print(numbers[-1] + squares[3] + words["b"][1] + name.size)
-      |  for (x : squares) printch(x)
-      |  for (i : 0 until limit by 40) printch(" $i")
+      |  for (x : squares) printil(x)
+      |  for (i : 0 until limit by 40) printil(" $i")
       |  print()
       |}""".stripMargin
   )()(

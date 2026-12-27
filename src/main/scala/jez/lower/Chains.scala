@@ -28,7 +28,8 @@ private object Chains:
   /** Methods that take a number of elements. */
   val counting = Set("take", "drop")
 
-  val numbering = "zipWithIndex"
+  /** Methods that add an index. */
+  val numbering = Set("zipWithIndex", "enumerate")
 
   /** Remembers the answers for one program. */
   final class Methods:
