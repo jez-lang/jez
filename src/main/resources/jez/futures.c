@@ -1030,11 +1030,16 @@ static void end_workers(void) {
   pool.cancels_all = true;
   for (int i = 1; i < pool.count; i++) call_worker(&pool.workers[i]);
   pthread_mutex_lock(&pool.end_lock);
-  bool has_to_wait = (int32_t)pool.counts > 0;
-  if (has_to_wait) begin_wait(&pool.main, false);
-  pool.main_waits = has_to_wait;
+  // The end of the last `using` can still wake this one, after `end_usings` has seen it.
+  while ((int32_t)pool.counts > 0) {
+    begin_wait(&pool.main, false);
+    pool.main_waits = true;
+    pthread_mutex_unlock(&pool.end_lock);
+    wait_for_call(&pool.workers[0], 0);
+    pthread_mutex_lock(&pool.end_lock);
+  }
+  pool.main_waits = false;
   pthread_mutex_unlock(&pool.end_lock);
-  if (has_to_wait) wait_for_call(&pool.workers[0], 0);
   pool.ends = true;
   for (int i = 1; i < pool.count; i++) call_worker(&pool.workers[i]);
   for (int i = 1; i < pool.count; i++) {

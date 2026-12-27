@@ -142,7 +142,8 @@ class ScopeSuite extends WorkerChecks:
   check("failing at any time leaks nothing", rounds(400), modes = List(BuildMode.Development))("0 true")
   for name <- List("thread", "address") do check(s"scopes with the $name sanitizer", rounds(300), List(s"-fsanitize=$name"), List(BuildMode.Release))("0 true")
 
-  test("nothing leaks, wherever the work is cancelled") {
+  // With the shorter time, `main` ends while the tasks do.
+  for time <- List("30.milliseconds", "3500.microseconds") do test(s"nothing leaks, wherever the work is cancelled, with $time") {
     val source = start.stripMargin +
       """fn main(): Unit = {
         |  vl works = Vector(1, 2).map(n => Future {
@@ -154,9 +155,9 @@ class ScopeSuite extends WorkerChecks:
         |      Ok(a.await() + b.await() + c.size)
         |    })
         |  })
-        |  sleep(30.milliseconds)
+        |  sleep(TIME)
         |}
-        |""".stripMargin
+        |""".stripMargin.replace("TIME", time)
     val outcomes = runWith(source, BuildMode.Development, List(1, 4), environments = (0 to 120).map(at => Map("JEZ_CANCEL_AT" -> at.toString)).toList)
     assertEquals(outcomes.distinct, List(Outcome(0, "", "")))
   }

@@ -27,6 +27,8 @@ jobs:
           cache: sbt
       - uses: sbt/setup-sbt@v1
       - run: clang --version
+      # The packages grpc and s3 need it.
+      - run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
       - run: |
           set -o pipefail
           sbt test 2>&1 | tee test.log
