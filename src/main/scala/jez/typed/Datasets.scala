@@ -258,7 +258,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     if name == "writeAvro" then return writeObjects(data, name, written, span, scope)
     val named = Set("reverse")
     for arg <- written do
-      if arg.spread then errors.report("only a parameter with '*' takes an argument with '*'", arg.span)
+      if arg.spread then errors.report(Bodies.onlySpread(arg), arg.span)
       if arg.name.exists(name => !named(name)) then errors.report(s"'$name' has no parameter '${arg.name.get}'", arg.span)
     val args = written.filter(_.name.isEmpty).map(_.value)
     def one(use: syntax.Expr => Expr): Expr = args match

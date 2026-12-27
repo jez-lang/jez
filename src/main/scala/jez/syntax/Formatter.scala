@@ -137,6 +137,8 @@ private final class Formatter(source: String, tree: SourceFile):
       case _ => ()
     part match
       case Expr.Infix(left, operator, right) => find(operator, left.span.end, right.span.start).foreach(between += _)
+      case Expr.Chain(operands, operators) =>
+        for ((left, right), operator) <- operands.zip(operands.drop(1)).zip(operators) do find(operator, left.span.end, right.span.start).foreach(between += _)
       case one: Expr.Prefix                 => indexAt.get(one.span.start).foreach(before += _)
       case one: Expr.Slice =>
         var depth = 0

@@ -53,7 +53,7 @@ private final class SqlQueries(bodies: Bodies, datasets: Datasets, errors: Error
 
   def operation(data: Expr, name: String, written: List[syntax.Argument], span: Span, scope: Scope): Expr =
     for arg <- written do
-      if arg.spread then errors.report("only a parameter with '*' takes an argument with '*'", arg.span)
+      if arg.spread then errors.report(Bodies.onlySpread(arg), arg.span)
       if name != "update" && arg.name.isDefined then errors.report(s"'$name' has no parameter '${arg.name.get}'", arg.span)
     val args = written.map(_.value)
     def wrongCount(needed: String) = bodies.invalid(s"'$name' takes $needed, not ${args.length}", span)

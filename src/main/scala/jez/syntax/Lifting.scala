@@ -194,6 +194,9 @@ private final class Lifting:
   private def matchCase(one: MatchCase, names: Names): MatchCase =
     MatchCase(pattern(one.pattern, names), one.condition.map(expr(_, names)), expr(one.body, names))(using one.span)
 
+  private def source(one: ForSource, names: Names): ForSource =
+    ForSource(pattern(one.target, names), expr(one.values, names), one.filters.map(expr(_, names)))(using one.span)
+
   private def expr(one: Expr, names: Names): Expr =
     given Span = one.span
     def on(inner: Expr) = expr(inner, names)
@@ -207,6 +210,7 @@ private final class Lifting:
       case Expr.Tuple(elements)            => Expr.Tuple(elements.map(on))
       case Expr.Prefix(operator, operand)  => Expr.Prefix(operator, on(operand))
       case Expr.Infix(left, operator, right) => Expr.Infix(on(left), operator, on(right))
+      case Expr.Chain(operands, operators)   => Expr.Chain(operands.map(on), operators)
       case Expr.Between(value, low, high) =>
         Expr.Between(on(value), low.copy(value = on(low.value))(using low.span), high.copy(value = on(high.value))(using high.span))
       case Expr.Assign(target, operator, value) => Expr.Assign(on(target), operator, on(value))
@@ -220,6 +224,7 @@ private final class Lifting:
       case Expr.While(condition, body)     => Expr.While(on(condition), on(body))
       case Expr.Repeat(count, body)        => Expr.Repeat(on(count), on(body))
       case Expr.For(sources, yields, body) =>
-        Expr.For(sources.map(s => ForSource(pattern(s.target, names), on(s.values), s.filters.map(on))(using s.span)), yields, on(body))
+        Expr.For(sources.map(source(_, names)), yields, on(body))
+      case Expr.Comprehension(body, sources) => Expr.Comprehension(on(body), sources.map(source(_, names)))
       case Expr.Match(value, cases) => Expr.Match(on(value), cases.map(matchCase(_, names)))
       case _: (Expr.WholeNumber | Expr.DecimalNumber | Expr.Character | Expr.Bool | Expr.UnitValue | Expr.This | Expr.Super | Expr.Placeholder) => one

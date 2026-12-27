@@ -13,7 +13,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Classes and traits](/jez/language/classes-and-traits/) | Fields, methods, `override`, `super`, extensions, also with traits for types of the library, single objects | |
 | [Services](/jez/language/services/) | `@service` before classes, objects and functions, `inject`, lists of services, `Shared` ones | |
 | [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out`, type aliases | |
-| [Loops](/jez/language/loops/) | `for`, also over pairs with `enumerate` and `zip`, `repeat`, `while`, ranges, `yield` | |
+| [Loops](/jez/language/loops/) | `for`, also over pairs with `enumerate` and `zip`, `repeat`, `while`, ranges, `yield`, comprehensions such as `Set(x * 2 for x : xs)` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, loops over them, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports of definitions, whole packages and what is in types | |
 | [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check`, `test` and `doc`, `jez check --services`, reports on loops with `jez build --report` | |
@@ -24,7 +24,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Arrays](/jez/library/arrays/) | All of it | |
 | [Exact numbers](/jez/library/decimal/) | `Decimal` with 38 digits, `Rounding`, in JSON, YAML, HOCON, CSV and Datasets | |
 | [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods, `Bytes`, `input` | |
-| [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, `SortedMap`, `SortedSet`, methods, slices, chains of steps as one loop, `xs.lazy` | |
+| [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, `SortedMap`, `SortedSet`, methods, `x in xs`, slices, chains of steps as one loop, `xs.lazy` | |
 | [More collections](/jez/library/more-collections/) | `Counter`, `MultiMap`, `BiMap`, `OrderedMap`, `OrderedSet`, `MtDeque`, `MtKeyedQueue`, `MtLruCache`, `MtDisjointSet`, `Span`, `RangeSet`, `RangeMap`, `IntervalIndex`, `BitSet`, `PrefixMap` | |
 | [Graphs](/jez/library/graphs/) | `jez.graph` | |
 | [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, CSV and JSON files, also larger than memory, work on all processor cores | |

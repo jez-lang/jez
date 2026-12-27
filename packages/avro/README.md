@@ -23,6 +23,8 @@ fn main(): Result[Unit, Error] = {
 
 ## Changes
 
+0.1.1 prints schemas with `printil`, so it works with the current compiler.
+
 The source is in [`packages/avro`](https://github.com/jez-lang/jez/tree/main/packages/avro) of jez, together with its tests. This repository has the published versions, so please open issues and pull requests there.
 
 This is a [native package](https://jez-lang.github.io/jez/start/packages/#native-packages). `native = 1` in `project.jp` is the version of the interface to the compiler that it needs.

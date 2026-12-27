@@ -23,7 +23,7 @@ private object Chains:
     case Early
 
   /** Methods that call a function for each element. */
-  val applying = Set("map", "filter", "flatMap", "takeWhile", "dropWhile")
+  val applying = Set("map", "filter", "flatMap", "flatten", "takeWhile", "dropWhile")
 
   /** Methods that take a number of elements. */
   val counting = Set("take", "drop")

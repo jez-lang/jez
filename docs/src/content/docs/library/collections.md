@@ -20,6 +20,60 @@ For tables of records, see [Datasets](/jez/library/datasets/). [More collections
 
 `Map` and `Set` promise no order. That lets them be as fast as possible. If you need an order, use `SortedMap` and `SortedSet`.
 
+## Comprehensions
+
+Write a calculation and a `for` in the parentheses to fill a new collection:
+
+```jez
+record User(name: String, age: Int)
+
+fn main(): Unit = {
+  vl users = Vector(User("Ann", 31), User("Bob", 7))
+  print(List(u.name for u : users))
+  print(Set(i % 3 for i : 0 to 10))
+  print(Map(u.name -> u.age for u : users if u.age >= 18))
+  print(Vector(x * y for x : 1 to 3, y : 1 to 2))
+}
+```
+
+```text title="Output"
+List(Ann, Bob)
+Set(0, 1, 2)
+Map(Ann -> 31)
+Vector(1, 2, 2, 4, 3, 6)
+```
+
+After `for` stands the same as in the parentheses of a [`for` loop](/jez/language/loops/): patterns, conditions and several sources, with a comma or another `for` between them. Unlike `yield`, which keeps the kind of collection, this makes the one that you name.
+
+It works for `List`, `Vector`, `Map`, `Set`, `Array`, `SortedMap`, `SortedSet`, `Dataset`, `Bytes` and the changeable collections, and for every function with a [`*` parameter](/jez/language/functions/). It is as fast as a loop with `yield`.
+
+## `in`
+
+`x in xs` tells whether a collection contains a value. `x.in(xs)` and `xs.contains(x)` do the same.
+
+```jez
+vl names = Set("Ann", "Bob")
+print("Ann" in names)
+print(3.in(Vector(1, 2)))
+print("b" in Map("a" -> 1))
+print("ell" in "hello")
+print(7 in 1 to 10)
+```
+
+```text title="Output"
+true
+false
+false
+true
+true
+```
+
+For a map, it looks at the keys. In a string, it looks for a string or a character. It binds like `<`, so `a + 1 in xs && b` needs no parentheses, but `!(x in xs)` does.
+
+A test against a range compares with its bounds, and one against a few written values, as in `x in List(1, 2, 3)`, compares with each of them. Neither makes a collection.
+
+A type can have its own `in`, as [`DateTime`](/jez/library/time/) does. Then `x.in(y)` calls that one.
+
 ## Lists
 
 `::` puts an element in front of a list, and `Nil` is the empty list. Both work in patterns too.
@@ -223,7 +277,7 @@ The names are Scala's, with a few exceptions: `reversed` stands for `reverse`, `
 
 | For | Methods |
 | --- | --- |
-| Going through | `map`, `flatMap`, `filter`, `foreach`, `foldLeft`, `reduce` |
+| Going through | `map`, `flatMap`, `flatten`, `filter`, `foreach`, `foldLeft`, `reduce` |
 | Asking | `exists`, `forall`, `find`, `count`, `contains`, `indexOf`, `size`, `isEmpty`, `nonEmpty` |
 | Taking a part | `head`, `last`, `tail`, `take`, `drop`, `takeWhile`, `dropWhile` |
 | Rearranging | `reversed`, `sorted`, `distinct`, `zip`, `enumerate`, `zipWithIndex`, `partition`, `groupBy`, `updated` |
@@ -233,6 +287,16 @@ The names are Scala's, with a few exceptions: `reversed` stands for `reverse`, `
 `head`, `min` and `max` stop the program if the collection is empty. `headOption`, `minOption`, `maxOption`, `find` and `indexOf` give an optional instead, such as `Int+`.
 
 `xs.enumerate()` gives pairs with the index first, such as `(0, "a")`, and can start at another number. `zipWithIndex` gives the index last. With a [`for`](/jez/language/loops/#two-values-at-once), neither makes a collection.
+
+`flatten()` puts the elements of inner collections in one collection. It goes one level deep:
+
+```jez
+print(Vector(Vector(1, 2), Vector(3)).flatten())
+```
+
+```text title="Output"
+Vector(1, 2, 3)
+```
 
 ### Indexes and slices
 
@@ -289,7 +353,7 @@ List(4, 6)
 
 Each step of a chain acts as if it runs right away.
 
-The compiler turns `map`, `filter`, `flatMap`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate` and `zipWithIndex` and the method after them into one loop if nobody can notice. The same goes for `for (x : xs.map(f))`. Then a chain is about as fast as a loop that you write yourself, and it makes no collections in between. This works for functions that only calculate. A step that prints, changes something or uses a random number runs for all elements before the next step starts.
+The compiler turns `map`, `filter`, `flatMap`, `flatten`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate` and `zipWithIndex` and the method after them into one loop if nobody can notice. The same goes for `for (x : xs.map(f))`. Then a chain is about as fast as a loop that you write yourself, and it makes no collections in between. This works for functions that only calculate. A step that prints, changes something or uses a random number runs for all elements before the next step starts.
 
 If an element can stop the program, for example with a division by zero, another element may now be the first to do that. The program still stops before anything else happens.
 
@@ -312,7 +376,7 @@ loading 2
 Some(200)
 ```
 
-`map`, `filter`, `flatMap`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate` and `zipWithIndex` give another `Lazy[T]`. For `zip`, the other collection has to be lazy too. All other methods run the steps, and those that give a collection give a `Vector`.
+`map`, `filter`, `flatMap`, `flatten`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate` and `zipWithIndex` give another `Lazy[T]`. For `zip`, the other collection has to be lazy too. All other methods run the steps, and those that give a collection give a `Vector`.
 
 A `Lazy[T]` keeps its steps, not their results. If you use it twice, the steps run twice. Keep the results with `toVector` if you need them again.
 

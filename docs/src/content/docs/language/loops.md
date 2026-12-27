@@ -123,6 +123,8 @@ print(squares)
 Vector(1, 4, 9)
 ```
 
+To choose the kind of collection, write a [comprehension](/jez/library/collections/#comprehensions), such as `Set(i * i for i : 1 to 3)`.
+
 A loop can also go through [optionals and results](/jez/language/errors/#loops-over-optionals-and-results).
 
 ## Ranges

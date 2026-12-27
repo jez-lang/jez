@@ -190,6 +190,9 @@ enum Expr extends Statement:
   case Infix(left: Expr, operator: String, right: Expr)(using val span: Span)
 
   /** `value between low and high`. */
+
+  /** `a < b <= c` or `a == b == c`. There is one operator less than operands. */
+  case Chain(operands: List[Expr], operators: List[String])(using val span: Span)
   case Between(value: Expr, low: Bound, high: Bound)(using val span: Span)
 
   /** `target = value`, or with an operator `target += value`. */
@@ -216,6 +219,9 @@ enum Expr extends Statement:
   /** `repeat(3) print("a")`. */
   case Repeat(count: Expr, body: Expr)(using val span: Span)
   case For(sources: List[ForSource], yields: Boolean, body: Expr)(using val span: Span)
+
+  /** `x * 2 for x : xs`, which fills a collection as in `Set(x * 2 for x : xs)`. Its argument has `spread`. */
+  case Comprehension(body: Expr, sources: List[ForSource])(using val span: Span)
   case Match(value: Expr, cases: List[MatchCase])(using val span: Span)
 
 /** A bound of `between`. */
@@ -228,7 +234,7 @@ enum TextPiece:
   case Characters(value: String)
   case Value(expr: Expr)
 
-/** `spread` is true for `values*`, which passes each element as an argument.
+/** `spread` is true for a comprehension and for `values*`, which passes each element as an argument.
   * An argument of `copy` can have a path as its name, such as `address.city`.
   */
 final case class Argument(name: Option[String], value: Expr, spread: Boolean)(using val span: Span) extends Node

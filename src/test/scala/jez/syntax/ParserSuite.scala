@@ -222,6 +222,16 @@ class ParserSuite extends munit.FunSuite:
 
   testExpr("if (a) b", If(a, b, None))
   testExpr("if (a) b else if (b) x else 1", If(a, b, Some(If(b, x, Some(int(1))))))
+  testExpr("a < b <= x", Chain(List(a, b, x), List("<", "<=")))
+  testExpr("a == b != x == 1", Chain(List(a, b, x, int(1)), List("==", "!=", "==")))
+  testExpr("(a < b) < x", Infix(Infix(a, "<", b), "<", x))
+  testExpr("a < b == x < 1", Infix(Infix(a, "<", b), "==", Infix(x, "<", int(1))))
+  testExpr("a in 1 to b && x", Infix(Infix(a, "in", Infix(int(1), "to", b)), "&&", x))
+  testExpr("a + 1 in xs", Infix(Infix(a, "+", int(1)), "in", xs))
+  testExpr(
+    "x(a for a : xs if b for b : a)",
+    Call(x, List(Argument(None, Comprehension(a, List(ForSource(Pattern.Bind("a"), xs, List(b)), ForSource(Pattern.Bind("b"), a, Nil))), spread = true)))
+  )
   testExpr("while (a) x -= 1", While(a, Assign(x, Some("-"), int(1))))
   testExpr(
     "for (a : xs if a < 1 if a > 0, b : a) yield b",

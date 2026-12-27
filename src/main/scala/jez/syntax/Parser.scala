@@ -46,9 +46,12 @@ object Parser:
     case ':'             => 6
     case '+' | '-'       => 7
     case '*' | '/' | '%' => 8
-    case _ => if operator == between then precedence("<") else 0
+    case _ => if operator == between || operator == in then precedence("<") else 0
 
   private val between = "between"
+  private val in = "in"
+  private val rangeWords = Set("to", "until", "by")
+  private val comparing = Set("==", "!=", "<", ">", "<=", ">=")
 
   private val scalaWords = Map("val" -> "vl", "var" -> "mt", "def" -> "fn")
 
@@ -896,15 +899,16 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
   private def forExpr(): Expr =
     val start = here
     advance()
-    val sources = inParentheses("for") {
-      val result = List.newBuilder[ForSource]
-      result += forSource()
-      while accept(Symbol(",")) do result += forSource()
-      result.result()
-    }
+    val sources = inParentheses("for")(forSources())
     val yields = sameLine && accept(Keyword("yield"))
     val loopBody = closedExpr()
     node(start)(Expr.For(sources, yields, loopBody))
+
+  private def forSources(): List[ForSource] =
+    val result = List.newBuilder[ForSource]
+    result += forSource()
+    while accept(Symbol(",")) do result += forSource()
+    result.result()
 
   private def repeatExpr(): Expr =
     val start = here
@@ -933,6 +937,8 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
   private def infixExpr(minimum: Int): Expr =
     val start = here
     var left = prefixExpr()
+    // The level of the comparison that `left` is, if it has no parentheses around it.
+    var compared = 0
     var more = true
     while more do
       infixOperator match
@@ -943,6 +949,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
           if !accept(Identifier("and")) then unexpected("'and' before the upper bound of 'between'")
           val high = bound()
           left = node(start)(Expr.Between(left, low, high))
+          compared = 0
         case Some(operator) if precedence(operator) >= minimum =>
           val operatorSpan = current.span
           advance()
@@ -950,8 +957,22 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
             fail("jez has no '++'. Use '+' to join and '+= 1' to count", Span(operatorSpan.start, current.span.end))
           val level = precedence(operator)
           // `::` groups to the right, as in Scala. Everything else groups to the left.
-          val right = infixExpr(if operator == "::" then level else level + 1)
-          left = node(start)(Expr.Infix(left, operator, right))
+          var right = infixExpr(if operator == "::" then level else level + 1)
+          // `x in 1 to 10` needs no parentheses.
+          if operator == in then
+            while infixOperator.exists(rangeWords) do
+              val word = infixOperator.get
+              advance()
+              val end = infixExpr(level + 1)
+              right = node(right.span.start)(Expr.Infix(right, word, end))
+          val before = left
+          left = node(start) {
+            before match
+              case Expr.Chain(operands, operators) if compared == level && comparing(operator) => Expr.Chain(operands :+ right, operators :+ operator)
+              case Expr.Infix(first, other, second) if compared == level && comparing(operator) => Expr.Chain(List(first, second, right), List(other, operator))
+              case _                                                                          => Expr.Infix(before, operator, right)
+          }
+          compared = if comparing(operator) then level else 0
         case _ => more = false
     left
 
@@ -1080,8 +1101,16 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
       advance()
     val argumentName = Option.when(names.nonEmpty)(names.mkString("."))
     val argumentValue = expr()
-    val spread = accept(Symbol("*"))
-    node(start)(Argument(argumentName, argumentValue, spread))
+    if sameLine && accept(Keyword("for")) then
+      // Everything until the closing parenthesis belongs to it.
+      val sources = List.newBuilder[ForSource]
+      sources ++= forSources()
+      while accept(Keyword("for")) do sources ++= forSources()
+      val all = node(argumentValue.span.start)(Expr.Comprehension(argumentValue, sources.result()))
+      node(start)(Argument(argumentName, all, spread = true))
+    else
+      val spread = accept(Symbol("*"))
+      node(start)(Argument(argumentName, argumentValue, spread))
 
   /** Reads `[...]` both as types and as an index, and keeps what works. */
   private def brackets(start: Int, target: Expr): Expr =

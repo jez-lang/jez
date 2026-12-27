@@ -435,6 +435,10 @@ trait _Collection[out T] {
     _from(result)
   }
 
+  // All elements of the collections in this one, one collection after the other. The compiler gives
+  // '_each', so a program writes 'xs.flatten()'.
+  fn flatten[B](_each: T => _Items[B]): _Same[B] = flatMap(_each)
+
   // The elements for which 'f' is true.
   fn filter(f: T => Bool): _Same[T] = for (x : this if f(x)) yield x
 
@@ -1134,6 +1138,8 @@ record Range(_start: Int, _last: Int, _step: Int) extends _Collection[Int] {
   fn isEmpty: Bool = if (_step > 0) _start > _last else _start < _last
   // The number at an index, where -1 is the last one.
   fn [](index: Int): Int = _start + _position(index, size) * _step
+  // Whether the range has this number. That takes no longer for a long range.
+  fn contains(value: Int): Bool = _isInRange(_start.toLong, _last.toLong, _step.toLong, value.toLong)
 
   fn lazy: Lazy[Int] = {
     vl range = this
@@ -1149,6 +1155,16 @@ record Range(_start: Int, _last: Int, _step: Int) extends _Collection[Int] {
   }
 }
 
+fn _isInRange(start: Long, last: Long, step: Long, value: Long): Bool =
+  (if (step > 0L) start <= value && value <= last else last <= value && value <= start) &&
+    (step == 1L || _place(value, step) == _place(start, step))
+
+// The remainder that is never negative, so that numbers with the same distance to steps have the same one.
+fn _place(value: Long, step: Long): Long = {
+  vl rest = value % step
+  if (rest >= 0L) rest else if (step > 0L) rest + step else rest - step
+}
+
 // The same as a 'Range', for 'Long'.
 record LongRange(_start: Long, _last: Long, _step: Long) extends _Collection[Long] {
   fn isEmpty: Bool = if (_step > 0L) _start > _last else _start < _last
@@ -1158,6 +1174,8 @@ record LongRange(_start: Long, _last: Long, _step: Long) extends _Collection[Lon
     vl count = _count
     if (count < 0) 0 else count
   }
+  // Whether the range has this number. That takes no longer for a long range.
+  fn contains(value: Long): Bool = _isInRange(_start, _last, _step, value)
   // The number at an index, where -1 is the last one.
   fn [](index: Int): Long = _start + _position(index, size).toLong * _step
 
@@ -1297,6 +1315,8 @@ record Lazy[out T](_start: () => () => T+) extends _Collection[T] {
       () => _nextWith(next, f)
     })
   }
+
+  fn flatten[B](_each: T => _Items[B]): Lazy[B] = flatMap(_each)
 
   fn flatMap[B](f: T => _Items[B]): Lazy[B] = {
     vl start = _start
@@ -3205,6 +3225,11 @@ record _Text(_text: String) {
   }
   // Whether the other text is somewhere in this one.
   fn contains(part: String): Bool = _text_find(_text, part, 0) >= 0
+  fn _hasCharacter(value: Char): Bool = {
+    mt result = false
+    for (c : _text if _while(!result)) result = c == value
+    result
+  }
   // Whether this text begins with the other one.
   fn startsWith(part: String): Bool = _text_starts(_text, part)
   // Whether this text ends with the other one.

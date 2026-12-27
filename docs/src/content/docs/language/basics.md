@@ -262,6 +262,28 @@ A single variable isn't faster in a small type. Use `Int` unless there are many 
 
 Operators and their order are the same as in Scala, so `0 until n + 1` means `0 until (n + 1)`. The bit operators `&`, `|`, `^`, `~`, `<<`, `>>` and `>>>` work only on whole numbers.
 
+### Several comparisons
+
+Comparisons can follow each other, as in mathematics:
+
+```jez
+vl age = 23
+vl other = 23
+print(0 < age < 18)
+print(18 <= age < 65)
+print(age == other == 23)
+```
+
+```text title="Output"
+false
+true
+true
+```
+
+`a < b < c` means `a < b && b < c`, but calculates `b` only once, and `c` only if `a < b`. It is just as fast. `==` and `!=` work the same way among themselves. Write parentheses to compare the result of a comparison, as in `(a == b) == isExpected`.
+
+[`x in xs`](/jez/library/collections/#in) tells whether a collection contains a value.
+
 ### Between
 
 `x between a and b` tests a number against two bounds, which are included. A `-` behind a bound leaves it out. A `+` in front says that it is included, which is the same as no mark.

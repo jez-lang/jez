@@ -226,7 +226,7 @@ module.exports = grammar({
         left(LEVEL.XOR, '^'),
         left(LEVEL.AND, choice('&&', '&')),
         left(LEVEL.EQUAL, choice('==', '!=')),
-        left(LEVEL.COMPARE, choice('<', '>', '<=', '>=', '<<', '>>', '>>>')),
+        left(LEVEL.COMPARE, choice('<', '>', '<=', '>=', '<<', '>>', '>>>', 'in')),
         prec.right(LEVEL.CONS, seq(field('left', $._operand), field('operator', '::'), field('right', $._operand))),
         left(LEVEL.ADD, choice('+', '-', '->')),
         left(LEVEL.MULTIPLY, choice('*', '/', '%')),
@@ -248,7 +248,10 @@ module.exports = grammar({
       seq($._expression, '::'),
     ),
     pass_up: $ => prec.left(LEVEL.POSTFIX, seq($._postfix, '?')),
-    arguments: $ => seq('(', list(seq($._expression, optional(alias($._spread, '*')))), ')'),
+    arguments: $ => seq('(', list(choice($._argument, $.comprehension)), ')'),
+    _argument: $ => seq($._expression, optional(alias($._spread, '*'))),
+    // `x * 2 for x : xs`. Every comma after the first `for` stands in front of another source.
+    comprehension: $ => prec.right(seq(field('body', $._expression), 'for', $.source, repeat(seq(choice(',', 'for'), $.source)))),
 
     _simple: $ => choice(
       $.identifier, $.this, $.placeholder, $.number, $.character, $.string, $.boolean,

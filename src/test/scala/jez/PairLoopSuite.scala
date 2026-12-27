@@ -116,13 +116,11 @@ class PairLoopSuite extends ProgramChecks:
       |  vl f = () => { repeat(2) n += 1 }
       |  for (a, b : Vector(1, 2)) print(a)
       |  for (a, b, c : Vector(1).enumerate()) print(a)
-      |  printch("a")
       |}""".stripMargin
   )(
     "test.jez:2:10: expected Int, found String",
     "test.jez:3:10: expected Int, found Long. Convert it with '.toInt'",
     "test.jez:5:28: a function can't change 'n', because it is defined outside it",
     "test.jez:6:8: this pattern fits (_, _), but the value is Int",
-    "test.jez:7:8: this pattern fits (_, _, _), but the value is (Int, Int)",
-    "test.jez:8:3: 'printch' is now called 'printil'"
+    "test.jez:7:8: this pattern fits (_, _, _), but the value is (Int, Int)"
   )
