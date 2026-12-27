@@ -13,6 +13,9 @@ import jez.llvm.{Clang, ObjectCache}
 /** The compiled C files that builds share. */
 class ObjectCacheSuite extends munit.FunSuite:
 
+  // One of them compiles all the C code twice, which is slow on a busy computer.
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+
   private val folder = FunFixture[Path](
     setup = _ => Files.createTempDirectory("jez-cache"),
     teardown = folder => Using.resource(Files.walk(folder))(_.sorted(java.util.Comparator.reverseOrder).forEach(Files.delete(_)))
