@@ -1,7 +1,7 @@
 <idea-plugin>
   <id>jez</id>
   <name>jez</name>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <vendor url="https://github.com/jez-lang/jez">jez-lang</vendor>
   <description><![CDATA[
     <p>The <a href="https://github.com/jez-lang/jez">jez</a> programming language: colors, errors, completion and formatting,
@@ -29,6 +29,7 @@
 
     <platform.lsp.integrationProvider implementation="jez.JezServer$Support"/>
 
+    <newProjectWizard.languageGenerator implementation="jez.JezNewProject"/>
     <configurationType implementation="jez.JezRunType"/>
     <runConfigurationProducer implementation="jez.JezRunProducer"/>
     <runLineMarkerContributor language="jez" implementationClass="jez.JezRunMarkers"/>

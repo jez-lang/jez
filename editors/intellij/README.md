@@ -16,6 +16,7 @@ If you have added a file type or a TextMate bundle for jez by hand, remove both.
 
 ## What it can do
 
+- **New project:** choose **jez** in **File | New | Project**. This makes the same files as `jez new`.
 - **Run:** the arrow next to `fn main` runs the file, and the one next to `name` in `project.jp` the project. The context menu of a file or of the project's folder does the same.
 - **Test:** the arrow next to `@test` runs that test, and all others whose name contains its name. The context menu of a file runs all its tests.
 - **Build:** **Build | Build Project** calls `jez build`, or `jez check` for a project without a program. This is for the folder that you have opened, if it has a `project.jp`.

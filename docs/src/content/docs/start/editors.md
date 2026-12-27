@@ -33,7 +33,7 @@ python3 package.py
 
 Then choose **Settings | Plugins | ⚙ | Install Plugin from Disk…**, and pick `jez.zip`. If the plugin doesn't find the `jez` command, write its path into **Settings | Languages & Frameworks | jez**.
 
-The arrows next to `fn main`, `@test` and the name in `project.jp` run programs and tests, and **Build Project** calls `jez build`.
+**File | New | Project** has jez in its list. The arrows next to `fn main`, `@test` and the name in `project.jp` run programs and tests, and **Build Project** calls `jez build`.
 
 ## Other editors
 
