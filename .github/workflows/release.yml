@@ -1,0 +1,140 @@
+name: Release
+
+# A tag such as v0.3.0 makes a release. It goes to the stores that the repository's variable STORES names,
+# for example "vscode openvsx jetbrains homebrew". tools/RELEASE.md tells what each of them needs.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  compiler:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          version=$(python3 tools/version.py)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::the tag is $GITHUB_REF_NAME, but the version is $version"; exit 1; }
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: sbt archive
+      - run: |
+          tar -xzf target/jez-*.tar.gz -C "$RUNNER_TEMP"
+          printf 'fn main(): Unit = print("Hello, ${1 + 1}")\n' > "$RUNNER_TEMP/hello.jez"
+          jez=$(echo "$RUNNER_TEMP"/jez-*/bin/jez)
+          [ "$("$jez" version)" = "jez ${GITHUB_REF_NAME#v}" ]
+          [ "$("$jez" run "$RUNNER_TEMP/hello.jez")" = "Hello, 2" ]
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compiler
+          path: target/jez-*.tar.gz
+          if-no-files-found: error
+
+  editors:
+    uses: ./.github/workflows/editors.yml
+
+  release:
+    needs: [compiler, editors]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha256: ${{ steps.files.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - id: files
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          cd files
+          mv jez.vsix "jez-vscode-$version.vsix"
+          mv jez.zip "jez-intellij-$version.zip"
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          echo "sha256=$(sha256sum "jez-$version.tar.gz" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v heading="## $version" '/^## / { shown = $0 == heading; next } shown' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "jez $version" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  vscode:
+    needs: release
+    if: contains(vars.STORES, 'vscode')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # instead of a password
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: vscode
+      - run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath jez.vsix
+
+  openvsx:
+    needs: release
+    if: contains(vars.STORES, 'openvsx')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # instead of a password
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: vscode
+      - run: npx --yes ovsx@1.5.0 publish jez.vsix
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_TOKEN }} # not needed with a trusted publisher
+
+  jetbrains:
+    needs: release
+    if: contains(vars.STORES, 'jetbrains')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: intellij
+      - run: |
+          curl --fail-with-body -sS -H "Authorization: Bearer $TOKEN" -F xmlId=io.github.jez-lang -F file=@jez.zip https://plugins.jetbrains.com/api/updates/upload
+        env:
+          TOKEN: ${{ secrets.JETBRAINS_TOKEN }}
+
+  homebrew:
+    needs: release
+    if: contains(vars.STORES, 'homebrew')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: jez
+      - uses: actions/checkout@v6
+        with:
+          repository: jez-lang/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_KEY }}
+          path: tap
+      - run: |
+          version=${GITHUB_REF_NAME#v}
+          mkdir -p tap/Formula
+          sed -e "s/@version@/$version/g" -e "s/@sha256@/$SHA256/" jez/tools/jez.rb > tap/Formula/jez.rb
+          cd tap
+          git add Formula/jez.rb
+          git -c user.name=jez -c user.email=jez@users.noreply.github.com commit -m "jez $version"
+          git push
+        env:
+          SHA256: ${{ needs.release.outputs.sha256 }}

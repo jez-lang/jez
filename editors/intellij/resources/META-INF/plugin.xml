@@ -1,12 +1,19 @@
 <idea-plugin>
-  <id>jez</id>
+  <id>io.github.jez-lang</id>
   <name>jez</name>
-  <version>0.2.0</version>
+  <version>0.3.0</version>
   <vendor url="https://github.com/jez-lang/jez">jez-lang</vendor>
   <description><![CDATA[
-    <p>The <a href="https://github.com/jez-lang/jez">jez</a> programming language: colors, errors, completion and formatting,
-    and building, running and testing of programs and projects. The <code>jez</code> command does the work.</p>
+    <p>Support for the <a href="https://jez-lang.github.io/jez/">jez</a> programming language:</p>
+    <ul>
+      <li>errors, types, completion, rename and fixes while you type</li>
+      <li>colors, folding and formatting</li>
+      <li>new projects, and buttons to build, run and test them</li>
+    </ul>
+    <p>The <code>jez</code> command does the work, so you need to <a href="https://jez-lang.github.io/jez/start/first-program/">install it</a> too.
+    The <a href="https://github.com/jez-lang/jez/tree/main/editors/intellij">source code</a> is open, under the Mozilla Public License 2.0.</p>
   ]]></description>
+  <change-notes>@changes@</change-notes> <!-- package.py takes them from CHANGELOG.md -->
   <idea-version since-build="263"/>
   <depends>com.intellij.modules.platform</depends>
   <depends>com.intellij.modules.lsp</depends>
@@ -18,6 +25,18 @@
     <lang.parserDefinition language="jez project" implementationClass="jez.JezParserDefinition$OfProjectFile"/>
     <lang.syntaxHighlighterFactory language="jez" implementationClass="jez.JezHighlighter$Factory"/>
     <lang.syntaxHighlighterFactory language="jez project" implementationClass="jez.JezHighlighter$Factory"/>
+    <additionalTextAttributes scheme="Default" file="colors/light.xml"/>
+    <additionalTextAttributes scheme="Light" file="colors/light.xml"/>
+    <additionalTextAttributes scheme="Classic Light" file="colors/light.xml"/>
+    <additionalTextAttributes scheme="IntelliJ Light" file="colors/light.xml"/>
+    <additionalTextAttributes scheme="Darcula" file="colors/dark.xml"/>
+    <additionalTextAttributes scheme="Darcula Contrast" file="colors/dark.xml"/>
+    <additionalTextAttributes scheme="Dark" file="colors/dark.xml"/>
+    <additionalTextAttributes scheme="Islands Dark" file="colors/dark.xml"/>
+    <additionalTextAttributes scheme="High contrast" file="colors/dark.xml"/>
+    <colorSettingsPage implementation="jez.JezColorPage"/>
+    <lang.foldingBuilder language="jez" implementationClass="jez.JezEditing$Folding"/>
+    <lang.foldingBuilder language="jez project" implementationClass="jez.JezEditing$Folding"/>
     <lang.commenter language="jez" implementationClass="jez.JezEditing$Comments"/>
     <lang.commenter language="jez project" implementationClass="jez.JezEditing$Comments"/>
     <lang.braceMatcher language="jez" implementationClass="jez.JezEditing$Braces"/>
@@ -26,6 +45,10 @@
     <lang.quoteHandler language="jez project" implementationClass="jez.JezEditing$Quotes"/>
     <lineIndentProvider implementation="jez.JezEditing$LineIndent"/>
     <fileTypeIndentOptionsProvider implementation="jez.JezEditing$IndentSize"/>
+    <fileTypeIndentOptionsProvider implementation="jez.JezEditing$IndentSize$OfProjectFile"/>
+
+    <notificationGroup id="jez" displayType="STICKY_BALLOON"/>
+    <postStartupActivity implementation="jez.JezStart"/>
 
     <platform.lsp.integrationProvider implementation="jez.JezServer$Support"/>
 

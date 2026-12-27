@@ -16,6 +16,8 @@ import java.util.regex.Pattern;
 final class Jez {
   static final String PROJECT_FILE = "project.jp";
 
+  static final String INSTALL_PAGE = "https://jez-lang.github.io/jez/start/first-program/";
+
   /** An error is `src/main.jez:3:9: what is wrong`. */
   static final Pattern PLACE = Pattern.compile("^\\s*(\\S.*?\\.(?:jez|jp)):(\\d+):(\\d+)(?:: (.*))?");
 
@@ -30,7 +32,7 @@ final class Jez {
     return new GeneralCommandLine(find()).withParameters(arguments).withWorkingDirectory(folder).withCharset(StandardCharsets.UTF_8);
   }
 
-  private static String find() throws ExecutionException {
+  static String find() throws ExecutionException {
     var chosen = JezSettings.path();
     if (!chosen.isEmpty()) {
       if (Files.isExecutable(Path.of(chosen))) return chosen;

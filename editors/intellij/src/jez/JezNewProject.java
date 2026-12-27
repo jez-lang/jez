@@ -5,13 +5,10 @@ import com.intellij.ide.wizard.AbstractNewProjectWizardStep;
 import com.intellij.ide.wizard.NewProjectWizardBaseData;
 import com.intellij.ide.wizard.NewProjectWizardStep;
 import com.intellij.ide.wizard.language.LanguageGeneratorNewProjectWizard;
-import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.WriteAction;
-import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.module.ModuleManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ModuleRootModificationUtil;
-import com.intellij.openapi.startup.StartupManager;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VfsUtilCore;
@@ -58,10 +55,7 @@ final class JezNewProject implements LanguageGeneratorNewProjectWizard {
       // Build Project needs a module. The program that jez builds isn't worth searching.
       var module = WriteAction.compute(() -> ModuleManager.getInstance(project).newModule(folder.resolve(".idea").resolve(data.getName() + ".iml"), "EMPTY_MODULE"));
       ModuleRootModificationUtil.updateModel(module, model -> model.addContentEntry(root).addExcludeFolder(VfsUtilCore.pathToUrl(folder.resolve("build").toString())));
-      StartupManager.getInstance(project).runAfterOpened(() -> ApplicationManager.getApplication().invokeLater(() -> {
-        var main = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(folder.resolve("src/main.jez"));
-        if (main != null) new OpenFileDescriptor(project, main).navigate(true);
-      }, project.getDisposed()));
+      project.putUserData(JezStart.FIRST_FILE, folder.resolve("src/main.jez"));
     }
 
     private static void write(Path file, String text) throws IOException {

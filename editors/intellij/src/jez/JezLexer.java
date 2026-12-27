@@ -17,7 +17,7 @@ final class JezLexer extends LexerBase {
   /** `$name` or `${...}` in a string. */
   static final Kind INSERTED = new Kind("INSERTED");
   static final Kind NUMBER = new Kind("NUMBER"), KEYWORD = new Kind("KEYWORD"), ANNOTATION = new Kind("ANNOTATION");
-  static final Kind TYPE = new Kind("TYPE"), CALL = new Kind("CALL"), NAME = new Kind("NAME"), KEY = new Kind("KEY");
+  static final Kind TYPE = new Kind("TYPE"), CALL = new Kind("CALL"), FUNCTION = new Kind("FUNCTION"), NAME = new Kind("NAME"), KEY = new Kind("KEY");
   static final Kind OPERATOR = new Kind("OPERATOR"), SEPARATOR = new Kind("SEPARATOR");
   static final Kind OPEN_BRACE = new Kind("{"), CLOSE_BRACE = new Kind("}");
   static final Kind OPEN_BRACKET = new Kind("["), CLOSE_BRACKET = new Kind("]");
@@ -173,8 +173,16 @@ final class JezLexer extends LexerBase {
     String word = text.subSequence(start, end).toString();
     if (KEYWORDS.contains(word) && at(start - 1) != '.') return KEYWORD;
     if (word.equals("in") && Character.isWhitespace(at(start - 1)) && Character.isWhitespace(at(end))) return KEYWORD;
+    if (followsFn()) return FUNCTION;
     if (Character.isUpperCase(word.charAt(0))) return TYPE;
     return at(end) == '(' ? CALL : NAME;
+  }
+
+  /** Whether this is the name of a new function. */
+  private boolean followsFn() {
+    int before = start - 1;
+    while (at(before) == ' ') before--;
+    return before < start - 1 && at(before) == 'n' && at(before - 1) == 'f' && !isNamePart(at(before - 2)) && at(before - 2) != '.';
   }
 
   private IElementType string() {

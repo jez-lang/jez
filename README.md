@@ -54,6 +54,10 @@ jez is still being built. [What works today](https://jez-lang.github.io/jez/star
 - **Time, math and random numbers:** `jez.time`, `jez.math` and `jez.random`
 - **Tools:** projects, packages, tests, a formatter, and a language server for VS Code, Zed, IntelliJ IDEA and other editors
 
+## Install
+
+Download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases), unpack it, and put its folder `bin` on your `PATH`. It needs Java 17 or newer and `clang`, on macOS or Linux. The releases also have the extensions for VS Code and IntelliJ IDEA.
+
 ## Build
 
 You need JDK 17 or newer, [sbt](https://www.scala-sbt.org/) and `clang` on your `PATH`.
@@ -154,7 +158,7 @@ An index outside an array always stops the program, in release builds too. Loops
 
 Copyright 2026 Milosz Szymczak and the contributors to jez.
 
-This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/. This applies to all files in this repository, except the [code of others](THIRD-PARTY.md).
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/. This applies to all files in this repository, except the [code of others](THIRD-PARTY.md) and the [extension for Zed](editors/zed), which has the Apache License 2.0.
 
 In short: anyone may use and change jez, also in companies. Whoever distributes jez with changed files has to share the source code of those files under the same license. Programs written in jez belong to their authors, who choose their license, as the [runtime exception](RUNTIME-EXCEPTION.md) says.
 

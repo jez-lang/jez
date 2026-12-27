@@ -37,6 +37,7 @@ object Main:
       |  jez format [--check] [file.jez]  write the files of the project, or this one, in the style of jez
       |  jez lsp                          answer the questions of an editor
       |  jez tree file.jez                print the syntax tree
+      |  jez version                      print the version of jez
       |  jez help                         print this
       |
       |A project is a folder with the file project.jp. A program outside of one can
@@ -120,6 +121,9 @@ object Main:
       case List("check", file) if mode == BuildMode.Development =>
         withSource(file)(one => finished(safely(Compiler().check(one.name, one.text, one.packages, one.path))))
       case List("tree", file) if mode == BuildMode.Development => withSource(file)(one => printTree(one.name, one.text))
+      case List("version" | "--version")                         =>
+        println(s"jez ${Option(getClass.getPackage.getImplementationVersion).getOrElse("in development")}")
+        0
       case List("help" | "--help" | "-h")                        =>
         println(usage)
         0

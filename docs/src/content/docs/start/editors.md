@@ -3,21 +3,15 @@ title: Editors
 description: Errors, completion and fixes while you type, in VS Code, Zed, IntelliJ IDEA and other editors, and jez format.
 ---
 
-The `jez` command has a language server, which tells an editor what the compiler knows. There are extensions for VS Code, Zed and IntelliJ IDEA. All need the [`jez` command](https://github.com/jez-lang/jez#build).
+The `jez` command has a language server, which tells an editor what the compiler knows. There are extensions for VS Code, Zed and IntelliJ IDEA. All need the [`jez` command](/jez/start/first-program/).
 
 ## VS Code
 
-Build the extension in the folder `editors/vscode` of the [repository](https://github.com/jez-lang/jez), which needs Python and npm:
-
-```bash
-python3 package.py
-```
-
-Then choose **Extensions: Install from VSIX…** in the command palette, and pick `jez.vsix`. If VS Code doesn't find the `jez` command, write its path into the setting `jez.path`.
+Download `jez-vscode-….vsix` from the [releases](https://github.com/jez-lang/jez/releases). Then choose **Extensions: Install from VSIX…** in the command palette, and pick the file. If VS Code doesn't find the `jez` command, write its path into the setting `jez.path`.
 
 ## Zed
 
-Choose **zed: install dev extension** in the command palette, and pick the folder `editors/zed` of the repository. This needs [Rust](https://rustup.rs/). If Zed doesn't find the `jez` command, name it in the settings:
+Choose **zed: install dev extension** in the command palette, and pick the folder `editors/zed` of the [repository](https://github.com/jez-lang/jez). This needs [Rust](https://rustup.rs/). If Zed doesn't find the `jez` command, name it in the settings:
 
 ```json
 { "lsp": { "jez": { "binary": { "path": "/Users/ann/.local/bin/jez", "arguments": ["lsp"] } } } }
@@ -25,15 +19,9 @@ Choose **zed: install dev extension** in the command palette, and pick the folde
 
 ## IntelliJ IDEA
 
-Build the plugin in the folder `editors/intellij` of the repository. This needs Python, IntelliJ IDEA 2026.3 or newer, and JDK 25 or newer:
+Download `jez-intellij-….zip` from the [releases](https://github.com/jez-lang/jez/releases), without unpacking it. Then choose **Settings | Plugins | ⚙ | Install Plugin from Disk…**, and pick the file. This needs IntelliJ IDEA 2026.3 or newer. If the plugin doesn't find the `jez` command, write its path into **Settings | Languages & Frameworks | jez**.
 
-```bash
-python3 package.py
-```
-
-Then choose **Settings | Plugins | ⚙ | Install Plugin from Disk…**, and pick `jez.zip`. If the plugin doesn't find the `jez` command, write its path into **Settings | Languages & Frameworks | jez**.
-
-**File | New | Project** has jez in its list. The arrows next to `fn main`, `@test` and the name in `project.jp` run programs and tests, and **Build Project** calls `jez build`.
+**File | New | Project** has jez in its list. The arrows next to `fn main`, `@test` and the name in `project.jp` run programs and tests, and **Build Project** calls `jez build`. **Settings | Editor | Color Scheme | jez** changes the colors.
 
 ## Other editors
 
@@ -41,7 +29,7 @@ Every editor that knows the Language Server Protocol can start `jez lsp`, which 
 
 ## A new version
 
-The language server is a part of the `jez` command. After you have [built](https://github.com/jez-lang/jez#build) a new version, choose **jez: Restart the language server** in the command palette of VS Code. In other editors, restart the language server or the editor.
+The language server is a part of the `jez` command. After you have installed a new version, choose **jez: Restart the language server** in the command palette of VS Code. In other editors, restart the language server or the editor.
 
 ## What the editor can do
 

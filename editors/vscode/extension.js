@@ -1,6 +1,6 @@
 // Starts `jez lsp`, which is a part of the compiler.
 
-const { commands, window, workspace } = require('vscode')
+const { commands, env, Uri, window, workspace } = require('vscode')
 const { LanguageClient } = require('vscode-languageclient/node')
 
 let client
@@ -17,7 +17,12 @@ function start() {
     },
   )
   return client.start().catch(error => {
-    window.showErrorMessage(`The jez command could not start. Install it, or write its path into the setting 'jez.path'. (${error.message ?? error})`)
+    const install = 'How to install it', settings = 'Settings'
+    // Nobody has to answer, so nothing waits for this.
+    window.showErrorMessage(`The jez command could not start. Install it, or write its path into the setting 'jez.path'. (${error.message ?? error})`, install, settings).then(answer => {
+      if (answer === install) env.openExternal(Uri.parse('https://jez-lang.github.io/jez/start/first-program/'))
+      if (answer === settings) commands.executeCommand('workbench.action.openSettings', 'jez.path')
+    })
   })
 }
 

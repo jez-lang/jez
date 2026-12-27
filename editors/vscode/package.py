@@ -8,7 +8,7 @@ from xml.sax.saxutils import quoteattr
 
 folder = Path(__file__).resolve().parent
 about = json.loads((folder / "package.json").read_text(encoding="utf-8"))
-files = ["package.json", "extension.js", "language-configuration.json", "README.md", "syntaxes/jez.tmLanguage.json"]
+files = ["package.json", "extension.js", "language-configuration.json", "README.md", "CHANGELOG.md", "LICENSE", "icon.png", "syntaxes/jez.tmLanguage.json"]
 
 # The library that talks to the language server.
 subprocess.run(["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=folder, check=True)
@@ -20,6 +20,8 @@ types = """<?xml version="1.0" encoding="utf-8"?>
   <Default Extension="js" ContentType="application/javascript"/>
   <Default Extension="cjs" ContentType="application/javascript"/>
   <Default Extension="txt" ContentType="text/plain"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Override PartName="/extension/LICENSE" ContentType="text/plain"/>
   <Default Extension="json" ContentType="application/json"/>
   <Default Extension="md" ContentType="text/markdown"/>
   <Default Extension="vsixmanifest" ContentType="text/xml"/>
@@ -36,6 +38,8 @@ manifest = f"""<?xml version="1.0" encoding="utf-8"?>
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value={quoteattr(about["engines"]["vscode"])}/>
     </Properties>
+    <License>extension/LICENSE</License>
+    <Icon>extension/icon.png</Icon>
   </Metadata>
   <Installation>
     <InstallationTarget Id="Microsoft.VisualStudio.Code"/>
@@ -44,6 +48,9 @@ manifest = f"""<?xml version="1.0" encoding="utf-8"?>
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Changelog" Path="extension/CHANGELOG.md" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/icon.png" Addressable="true"/>
   </Assets>
 </PackageManifest>
 """

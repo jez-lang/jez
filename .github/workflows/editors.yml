@@ -1,0 +1,85 @@
+name: Editors
+
+# Builds the extensions as the stores get them. release.yml uses this too.
+on:
+  pull_request:
+    paths: [editors/**, .github/workflows/editors.yml]
+  push:
+    branches: [main]
+    paths: [editors/**, .github/workflows/editors.yml]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 tools/version.py
+
+  vscode:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: npm ci --omit=dev --ignore-scripts
+      - run: npx --yes @vscode/vsce@4.1.1 package --out jez.vsix
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vscode
+          path: editors/vscode/jez.vsix
+          if-no-files-found: error
+
+  intellij:
+    runs-on: ubuntu-latest
+    env:
+      IDEA: 2026.3.1
+      IDEA_SHA256: 4c7d26bd9241e188f6a419c22d22ce08510fd0a769489573626987bed15ea4f5
+      VERIFIER: 1.411
+      VERIFIER_SHA256: d6cc1c1f17761bb5efff187f98b63fb792c7ef2a2fb9202bb5dbea05ebc02bfa
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+      # The plugin is compiled against IntelliJ IDEA itself.
+      - run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://download.jetbrains.com/idea/idea-$IDEA.tar.gz" -o idea.tar.gz
+          echo "$IDEA_SHA256  idea.tar.gz" | sha256sum -c -
+          mkdir idea
+          tar -xzf idea.tar.gz --strip-components=1 -C idea
+          rm idea.tar.gz
+      - run: python3 editors/intellij/package.py "$RUNNER_TEMP/idea"
+      # The store checks every version with this, and rejects those that use what is internal to IntelliJ.
+      - run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://github.com/JetBrains/intellij-plugin-verifier/releases/download/$VERIFIER/verifier-cli-$VERIFIER-all.jar" -o verifier.jar
+          echo "$VERIFIER_SHA256  verifier.jar" | sha256sum -c -
+          java -jar verifier.jar check-plugin "$GITHUB_WORKSPACE/editors/intellij/jez.zip" "$RUNNER_TEMP/idea" -verification-reports-dir reports
+          wrong=$(find reports \( -name 'compatibility-problems.txt' -o -name 'internal-api-usages.txt' -o -name 'override-only-usages.txt' -o -name 'non-extendable-api-usages.txt' -o -name 'invalid-plugin.txt' \) -print)
+          if [ -n "$wrong" ]; then echo "$wrong" | tr '\n' '\0' | xargs -0 cat; exit 1; fi
+          # Nothing of this exists either if the plugin was never looked at.
+          [ -n "$(find reports -name 'verification-verdict.txt')" ]
+      - uses: actions/upload-artifact@v7
+        with:
+          name: intellij
+          path: editors/intellij/jez.zip
+          if-no-files-found: error
+
+  zed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          rustup target add wasm32-wasip2
+          cargo build --release --locked --target wasm32-wasip2 --manifest-path editors/zed/Cargo.toml

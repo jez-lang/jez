@@ -1,7 +1,5 @@
 package jez;
 
-import static com.intellij.openapi.editor.DefaultLanguageHighlighterColors.*;
-
 import com.intellij.lexer.Lexer;
 import com.intellij.openapi.editor.HighlighterColors;
 import com.intellij.openapi.editor.colors.TextAttributesKey;
@@ -16,31 +14,28 @@ import java.util.Map;
 
 final class JezHighlighter extends SyntaxHighlighterBase {
   private static final Map<IElementType, TextAttributesKey> COLORS = Map.ofEntries(
-      color(JezLexer.LINE_COMMENT, "LINE_COMMENT", LINE_COMMENT),
-      color(JezLexer.BLOCK_COMMENT, "BLOCK_COMMENT", BLOCK_COMMENT),
-      color(JezLexer.STRING, "STRING", STRING),
-      color(JezLexer.CHARACTER, "CHARACTER", STRING),
-      color(JezLexer.ESCAPE, "ESCAPE", VALID_STRING_ESCAPE),
-      color(JezLexer.INSERTED, "INSERTED", IDENTIFIER),
-      color(JezLexer.NUMBER, "NUMBER", NUMBER),
-      color(JezLexer.KEYWORD, "KEYWORD", KEYWORD),
-      color(JezLexer.ANNOTATION, "ANNOTATION", METADATA),
-      color(JezLexer.TYPE, "TYPE", CLASS_REFERENCE),
-      color(JezLexer.CALL, "CALL", FUNCTION_CALL),
-      color(JezLexer.KEY, "KEY", INSTANCE_FIELD),
-      color(JezLexer.OPERATOR, "OPERATOR", OPERATION_SIGN),
-      color(JezLexer.OPEN_BRACE, "BRACES", BRACES), color(JezLexer.CLOSE_BRACE, "BRACES", BRACES),
-      color(JezLexer.OPEN_BRACKET, "BRACKETS", BRACKETS), color(JezLexer.CLOSE_BRACKET, "BRACKETS", BRACKETS),
-      color(JezLexer.OPEN_PARENTHESIS, "PARENTHESES", PARENTHESES), color(JezLexer.CLOSE_PARENTHESIS, "PARENTHESES", PARENTHESES),
+      Map.entry(JezLexer.LINE_COMMENT, JezColors.LINE_COMMENT),
+      Map.entry(JezLexer.BLOCK_COMMENT, JezColors.BLOCK_COMMENT),
+      Map.entry(JezLexer.STRING, JezColors.STRING),
+      Map.entry(JezLexer.CHARACTER, JezColors.STRING),
+      Map.entry(JezLexer.ESCAPE, JezColors.ESCAPE),
+      Map.entry(JezLexer.INSERTED, JezColors.INSERTED),
+      Map.entry(JezLexer.NUMBER, JezColors.NUMBER),
+      Map.entry(JezLexer.KEYWORD, JezColors.KEYWORD),
+      Map.entry(JezLexer.ANNOTATION, JezColors.ANNOTATION),
+      Map.entry(JezLexer.TYPE, JezColors.TYPE),
+      Map.entry(JezLexer.FUNCTION, JezColors.FUNCTION),
+      Map.entry(JezLexer.CALL, JezColors.CALL),
+      Map.entry(JezLexer.KEY, JezColors.KEY),
+      Map.entry(JezLexer.OPERATOR, JezColors.OPERATOR),
+      Map.entry(JezLexer.OPEN_BRACE, JezColors.BRACES), Map.entry(JezLexer.CLOSE_BRACE, JezColors.BRACES),
+      Map.entry(JezLexer.OPEN_BRACKET, JezColors.BRACKETS), Map.entry(JezLexer.CLOSE_BRACKET, JezColors.BRACKETS),
+      Map.entry(JezLexer.OPEN_PARENTHESIS, JezColors.PARENTHESES), Map.entry(JezLexer.CLOSE_PARENTHESIS, JezColors.PARENTHESES),
       Map.entry(TokenType.BAD_CHARACTER, HighlighterColors.BAD_CHARACTER));
-
-  private static Map.Entry<IElementType, TextAttributesKey> color(IElementType type, String name, TextAttributesKey like) {
-    return Map.entry(type, TextAttributesKey.createTextAttributesKey("JEZ_" + name, like));
-  }
 
   private final boolean isProjectFile;
 
-  private JezHighlighter(boolean isProjectFile) { this.isProjectFile = isProjectFile; }
+  JezHighlighter(boolean isProjectFile) { this.isProjectFile = isProjectFile; }
 
   @Override public Lexer getHighlightingLexer() { return new JezLexer(isProjectFile); }
   @Override public TextAttributesKey[] getTokenHighlights(IElementType type) { return pack(COLORS.get(type)); }

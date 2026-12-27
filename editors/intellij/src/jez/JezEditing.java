@@ -1,18 +1,30 @@
 package jez;
 
 import com.intellij.codeInsight.editorActions.SimpleTokenSetQuoteHandler;
+import com.intellij.lang.ASTNode;
 import com.intellij.lang.BracePair;
 import com.intellij.lang.Commenter;
 import com.intellij.lang.Language;
 import com.intellij.lang.PairedBraceMatcher;
+import com.intellij.lang.folding.FoldingBuilderEx;
+import com.intellij.lang.folding.FoldingDescriptor;
+import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.fileTypes.FileType;
+import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.TextRange;
+import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.codeStyle.CommonCodeStyleSettings;
 import com.intellij.psi.codeStyle.FileTypeIndentOptionsProvider;
 import com.intellij.psi.codeStyle.lineIndent.LineIndentProvider;
 import com.intellij.psi.tree.IElementType;
+import com.intellij.psi.util.PsiTreeUtil;
+import com.intellij.psi.util.PsiUtilCore;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 
 /** What the editor does while somebody types. The style is that of `jez format`. */
 final class JezEditing {
@@ -67,12 +79,12 @@ final class JezEditing {
       return " ".repeat(Math.max(width, 0));
     }
 
-    private static String lineOf(com.intellij.openapi.editor.Document document, int line) {
+    private static String lineOf(Document document, int line) {
       return document.getCharsSequence().subSequence(document.getLineStartOffset(line), document.getLineEndOffset(line)).toString();
     }
   }
 
-  static final class IndentSize implements FileTypeIndentOptionsProvider {
+  static class IndentSize implements FileTypeIndentOptionsProvider {
     @Override public CommonCodeStyleSettings.IndentOptions createIndentOptions() {
       var options = new CommonCodeStyleSettings.IndentOptions();
       options.INDENT_SIZE = options.CONTINUATION_INDENT_SIZE = options.TAB_SIZE = INDENT;
@@ -82,5 +94,46 @@ final class JezEditing {
     @Override public FileType getFileType() { return JezFileType.INSTANCE; }
     @Override public String getPreviewText() { return "fn main(): Unit = {\n  print(\"Hello\")\n}\n"; }
     @Override public void prepareForReformat(PsiFile file) {}
+
+    static final class OfProjectFile extends IndentSize {
+      @Override public FileType getFileType() { return ProjectFileType.INSTANCE; }
+      @Override public String getPreviewText() { return "name = shop\nfolders {\n  source = src\n}\n"; }
+    }
+  }
+
+  /** Brackets and comments that take more than one line, and the imports. */
+  static final class Folding extends FoldingBuilderEx implements DumbAware {
+    @Override public FoldingDescriptor[] buildFoldRegions(PsiElement root, Document document, boolean isQuick) {
+      var result = new ArrayList<FoldingDescriptor>();
+      var open = new ArrayDeque<PsiElement>();
+      PsiElement firstImport = null, lastImport = null;
+      for (var leaf = PsiTreeUtil.getDeepestFirst(root); leaf != null; leaf = PsiTreeUtil.nextLeaf(leaf)) {
+        var type = PsiUtilCore.getElementType(leaf);
+        if (type == JezLexer.OPEN_BRACE || type == JezLexer.OPEN_BRACKET || type == JezLexer.OPEN_PARENTHESIS) open.push(leaf);
+        else if (type == JezLexer.CLOSE_BRACE || type == JezLexer.CLOSE_BRACKET || type == JezLexer.CLOSE_PARENTHESIS) {
+          if (!open.isEmpty()) {
+            var first = open.pop();
+            add(result, document, first, leaf, first.getText() + "..." + leaf.getText());
+          }
+        } else if (type == JezLexer.BLOCK_COMMENT) add(result, document, leaf, leaf, "/*...*/");
+        else if (type == JezLexer.KEYWORD && open.isEmpty() && leaf.textMatches("import")) {
+          if (firstImport == null) firstImport = leaf;
+          lastImport = leaf;
+        }
+      }
+      if (firstImport != null && firstImport != lastImport) {
+        int start = firstImport.getTextRange().getEndOffset() + 1, end = document.getLineEndOffset(document.getLineNumber(lastImport.getTextRange().getStartOffset()));
+        if (start < end) result.add(new FoldingDescriptor(firstImport.getNode(), new TextRange(start, end), null, "..."));
+      }
+      return result.toArray(FoldingDescriptor.EMPTY_ARRAY);
+    }
+
+    private static void add(List<FoldingDescriptor> result, Document document, PsiElement first, PsiElement last, String text) {
+      var range = new TextRange(first.getTextRange().getStartOffset(), last.getTextRange().getEndOffset());
+      if (document.getLineNumber(range.getStartOffset()) < document.getLineNumber(range.getEndOffset())) result.add(new FoldingDescriptor(first.getNode(), range, null, text));
+    }
+
+    @Override public String getPlaceholderText(ASTNode node) { return "..."; }
+    @Override public boolean isCollapsedByDefault(ASTNode node) { return false; }
   }
 }

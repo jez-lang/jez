@@ -2,9 +2,23 @@
   "name": "jez",
   "displayName": "jez",
   "description": "Errors, completion, colors and formatting for the jez programming language",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "jez-lang",
   "license": "MPL-2.0",
+  "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#26282E",
+    "theme": "dark"
+  },
+  "homepage": "https://jez-lang.github.io/jez/",
+  "bugs": {
+    "url": "https://github.com/jez-lang/jez/issues"
+  },
+  "keywords": [
+    "jez",
+    "language server",
+    "formatter"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/jez-lang/jez.git",

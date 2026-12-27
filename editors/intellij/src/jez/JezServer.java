@@ -2,7 +2,14 @@ package jez;
 
 import com.intellij.execution.ExecutionException;
 import com.intellij.execution.configurations.GeneralCommandLine;
+import com.intellij.notification.Notification;
+import com.intellij.notification.NotificationAction;
+import com.intellij.notification.NotificationType;
+import com.intellij.ide.BrowserUtil;
+import com.intellij.openapi.editor.colors.TextAttributesKey;
+import com.intellij.openapi.options.ShowSettingsUtil;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.Key;
 import com.intellij.openapi.project.ProjectManager;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.newvfs.BulkFileListener;
@@ -49,6 +56,7 @@ final class JezServer extends ProjectWideLspClientDescriptor {
     @Override public LspSemanticTokensCustomizer getSemanticTokensCustomizer() {
       return new LspSemanticTokensSupport() {
         @Override public boolean shouldAskServerForSemanticTokens(PsiFile file) { return true; }
+        @Override public TextAttributesKey getTextAttributesKey(String type, List<String> modifiers) { return JezColors.of(type, modifiers); }
       };
     }
 
@@ -76,7 +84,24 @@ final class JezServer extends ProjectWideLspClientDescriptor {
 
   static final class Support implements LspIntegrationProvider {
     @Override public void fileOpened(Project project, VirtualFile file, LspClientStarter starter) {
-      if (isKnown(file)) starter.ensureClientStarted(new JezServer(project));
+      if (!isKnown(file)) return;
+      try {
+        Jez.find();
+        starter.ensureClientStarted(new JezServer(project));
+      } catch (ExecutionException e) {
+        tellMissing(project, e.getMessage());
+      }
+    }
+
+    private static final Key<Boolean> HAS_TOLD = Key.create("jez.missing");
+
+    private static void tellMissing(Project project, String message) {
+      if (project.getUserData(HAS_TOLD) != null) return;
+      project.putUserData(HAS_TOLD, true);
+      new Notification("jez", "The plugin needs the jez command", message, NotificationType.WARNING)
+          .addAction(NotificationAction.createSimple("How to install it", () -> BrowserUtil.browse(Jez.INSTALL_PAGE)))
+          .addAction(NotificationAction.createSimple("Settings", () -> ShowSettingsUtil.getInstance().showSettingsDialog(project, JezSettings.Page.class)))
+          .notify(project);
     }
 
     @Override public LspClientWidgetItem createWidgetItem(LspClient client, VirtualFile current) {

@@ -1,0 +1,8 @@
+# What the store doesn't need. `vsce` reads this.
+.DS_Store
+icon.svg
+package.py
+package-lock.json
+*.vsix
+**/*.ts
+**/*.map

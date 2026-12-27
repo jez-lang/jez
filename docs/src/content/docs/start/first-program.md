@@ -1,15 +1,32 @@
 ---
 title: Your first program
-description: Build the compiler, then compile and run a jez program.
+description: Install the compiler, then compile and run a jez program.
 ---
 
 ## What you need
 
-There is no ready-made download yet, so you build the compiler from its source code. You need:
+- macOS or Linux
+- Java 17 or newer
+- `clang` on your `PATH`. On macOS, `xcode-select --install` installs it.
 
-- JDK 17 or newer
-- [sbt](https://www.scala-sbt.org/)
-- `clang` on your `PATH`
+## Install it
+
+Download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases) and unpack it, for example into your home folder. Then put its folder `bin` on your `PATH`, or link to the command from a folder that is there already:
+
+```sh
+tar -xzf jez-0.3.0.tar.gz -C ~
+mkdir -p ~/.local/bin
+ln -sf ~/jez-0.3.0/bin/jez ~/.local/bin/jez
+jez version
+```
+
+To update jez, do the same with a newer release.
+
+The first program takes some seconds longer to compile, because jez keeps the compiled C code that programs share. It is in `~/Library/Caches/jez` on macOS and in `~/.cache/jez` on Linux. The variable `JEZ_CACHE` chooses another folder. You can delete it at any time.
+
+### From the source code
+
+To build the compiler yourself, you also need a JDK instead of only Java, and [sbt](https://www.scala-sbt.org/):
 
 ```sh
 git clone https://github.com/jez-lang/jez
@@ -20,8 +37,6 @@ sbt install
 This puts the `jez` command into `~/.local/bin`. If your shell doesn't find it, add that folder to your `PATH`, or choose another one: `sbt "install /some/folder"` puts the command into `/some/folder/bin`.
 
 To update jez, run `git pull` and `sbt install` again. To remove it, delete `~/.local/bin/jez`, `~/.local/lib/jez` and the folder with the cache.
-
-The first program takes some seconds longer to compile, because jez keeps the compiled C code that programs share. It is in `~/Library/Caches/jez` on macOS and in `~/.cache/jez` on Linux. The variable `JEZ_CACHE` chooses another folder. You can delete it at any time.
 
 ## Write and run it
 
