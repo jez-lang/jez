@@ -14,5 +14,5 @@ languages = ["jez"]
 # the grammar is on `main`, its commit has to stand here.
 [grammars.jez]
 repository = "https://github.com/jez-lang/jez"
-rev = "265ca6be0b12aeb8551f1ff20fd5b3d9542b045e"
+rev = "e20b2d9b176fa0bcaa3275b2f9ce405f2b15dded"
 path = "editors/tree-sitter-jez"

@@ -39,7 +39,7 @@
 
 [
   "vl" "mt" "fn" "type" "record" "class" "trait" "enum" "object" "extension" "extends"
-  "if" "else" "match" "case" "for" "yield" "while" "import" "as" "in" "out" "between" "and"
+  "if" "else" "match" "case" "for" "yield" "while" "repeat" "import" "as" "in" "out" "between" "and"
 ] @keyword
 (modifier) @keyword
 (this) @variable.special
