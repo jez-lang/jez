@@ -1,0 +1,46 @@
+// A codec failure, missing shared library or output size violation.
+record CompressionError(message: String) extends Error
+
+// Standard frames for Zstandard, gzip and Brotli. Snappy and LZ4 use raw blocks.
+enum Compression {
+  case Zstd
+  case Gzip
+  case Brotli
+  case Snappy
+  case Lz4
+
+  // Encodes a single block.
+  fn compress(input: Bytes): Result[Bytes, CompressionError] = _run(input, true, 2147483647)
+
+  // Decodes a block, limiting output to 64 MiB by default.
+  fn decompress(input: Bytes, maxBytes: Int = 67108864): Result[Bytes, CompressionError] = _run(input, false, maxBytes)
+
+  fn _run(input: Bytes, encode: Bool, limit: Int): Result[Bytes, CompressionError] = {
+    vl kind = this match {
+      case Zstd   => 0
+      case Gzip   => 1
+      case Brotli => 2
+      case Snappy => 3
+      case Lz4    => 4
+    }
+    if (limit < 0 || input.size > 1073741824) Err(CompressionError("invalid size"))
+    else {
+      vl estimate = if (encode) input.size + input.size / 5 + 256 else input.size + 256
+      mt size = if (estimate < limit) estimate else limit
+      mt out = _fullBytes(size)
+      mt n = _compression_block(kind, encode, input._toArray, out)
+      while (n == -1 && size < limit) {
+        size = if (size > limit / 2) limit else size * 2
+        out = _fullBytes(size)
+        n = _compression_block(kind, encode, input._toArray, out)
+      }
+      if (n < 0) Err(CompressionError(if (n == -3) "codec library unavailable" else if (n == -1) "output exceeds limit" else "invalid compressed block"))
+      else {
+        _resize(out, n)
+        Ok(Vector(out))
+      }
+    }
+  }
+}
+
+private fn _compression_block(kind: Int, encode: Bool, input: Array[Byte], output: Array[Byte]): Int = _native

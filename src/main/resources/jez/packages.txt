@@ -1,3 +1,4 @@
+jez.binary binary.jez
 jez.collections collections/BiMap.jez
 jez.collections collections/BitSet.jez
 jez.collections collections/Counter.jez
@@ -40,6 +41,7 @@ jez.json json/queries.jez
 jez.json json/schemas.jez
 jez.json json/streams.jez
 jez.json json/values.jez
+jez.logging logging.jez
 jez.math math.jez
 jez.math.precise precise.jez
 jez.math.vector vector.jez
@@ -51,6 +53,7 @@ jez.sql sql/migrations.jez
 jez.sql sql/queries.jez
 jez.sql sql/sql.jez
 jez.stream streams.jez
+jez.telemetry telemetry.jez
 jez.time time/lengths.jez
 jez.time time/dates.jez
 jez.time time/zones.jez

@@ -1,0 +1,75 @@
+import jez.http.Url
+import jez.io.{File, Path}
+import jez.time.*
+
+// An object-store or transport error. A zero status indicates no HTTP response.
+record S3Error(message: String, status: Int = 0) extends Error
+
+// Path-style S3 client. Supply an HTTPS endpoint without a trailing slash.
+class S3(vl endpoint: String, vl region: String, accessKey: String, secretKey: String, sessionToken: String = "", vl timeout: Duration = 30.seconds, vl maxBytes: Int = 67108864) {
+  // Reads an object into memory, bounded by maxBytes.
+  fn get(bucket: String, key: String): Result[Bytes, S3Error] = _request("GET", bucket, key)
+  // Replaces an object with a binary payload.
+  fn put(bucket: String, key: String, data: Bytes): Result[Unit, S3Error] = _request("PUT", bucket, key, data).map(_ => ())
+  // Deletes a single key.
+  fn delete(bucket: String, key: String): Result[Unit, S3Error] = _request("DELETE", bucket, key).map(_ => ())
+  // Streams a local file in one PUT.
+  fn upload(bucket: String, key: String, path: Path): Result[Unit, S3Error] =
+    if (path.text.isEmpty) Err(S3Error("empty file path")) else _request("PUT", bucket, key, file = path.text).map(_ => ())
+  // Streams an object into a file, which is only replaced once all of it is there.
+  fn download(bucket: String, key: String, path: Path): Result[Unit, Error] = {
+    vl problem = Array.fill(1, S3Error(""))
+    vl written = File(path)._replace(draft => _request("GET", bucket, key, file = draft) match {
+      case Ok(_) => ""
+      case Err(e) => {
+        problem[0] = e
+        e.message
+      }
+    })
+    if (problem[0].message.isEmpty) written else Err(problem[0])
+  }
+
+  fn _request(method: String, bucket: String, key: String, data: Bytes = Vector[Byte](), file: String = ""): Result[Bytes, S3Error] = {
+    if (!(endpoint.startsWith("http://") || endpoint.startsWith("https://")) || bucket.isEmpty || bucket.contains("/") || bucket == "." || bucket == ".." || key.split("/").exists(part => part == "." || part == "..") || key.isEmpty || timeout.toMilliseconds < 1L || timeout.toMilliseconds > 2147483647L || region.isEmpty || secretKey.isEmpty || accessKey.isEmpty || sessionToken.contains("\r") || sessionToken.contains("\n")) Err(S3Error("invalid S3 request"))
+    else {
+      vl path = Url.encode(key).replace("%2F", "/")
+      vl url = "$endpoint/${Url.encode(bucket)}/$path"
+      vl token = if (sessionToken.isEmpty) "" else "x-amz-security-token: $sessionToken"
+      vl args = MtVector[String]()
+      args.add(url)
+      args.add(method)
+      args.add("aws:amz:$region:s3")
+      args.add(accessKey)
+      args.add(secretKey)
+      args.add(token)
+      args.add(file)
+      vl id = _s3_start(args.toArray, data._toArray, timeout.toMilliseconds.toInt, maxBytes)
+      if (id == 0L) Err(S3Error("cannot start request, check libcurl and arguments"))
+      else using(id, handle => _s3_end(handle), handle => _wait(handle))
+    }
+  }
+}
+
+private fn _wait(id: Long): Result[Bytes, S3Error] = {
+  vl watch = Stopwatch()
+  mt n = _s3_size(id)
+  while (n < 0) {
+    _rest(watch)
+    n = _s3_size(id)
+  }
+  vl out = _fullBytes(n)
+  vl status = Array.fill(1, 0)
+  vl error = _s3_result(id, out, status)
+  if (error.nonEmpty) Err(S3Error(error, status[0])) else Ok(Vector(out))
+}
+
+// Longer, the longer it takes already.
+private fn _rest(watch: Stopwatch): Unit = {
+  vl part = watch.elapsed / 4
+  sleep(if (part < 20.microseconds) 20.microseconds else if (part > 10.milliseconds) 10.milliseconds else part)
+}
+
+private fn _s3_start(args: Array[String], data: Array[Byte], timeout: Int, limit: Int): Long = _native
+private fn _s3_size(id: Long): Int = _native
+private fn _s3_result(id: Long, bytes: Array[Byte], status: Array[Int]): String = _native
+private fn _s3_end(id: Long): Unit = _native

@@ -1,0 +1,5 @@
+name = parquet
+version = 0.1.0
+description = "Apache Parquet columnar files"
+license = MPL-2.0
+native = 2

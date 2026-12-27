@@ -13,3 +13,5 @@ These files keep their own licenses, which are in the files or next to them. All
 The time zones in `src/main/resources/jez/time/zones.bin` come from the [IANA time zone database](https://www.iana.org/time-zones), which is in the public domain.
 
 The Kafka package includes the [librdkafka 2.6.1 public header](packages/kafka/src/rdkafka/rdkafka.h) under the two-clause BSD license in that file. Programs using Kafka load the separately installed librdkafka shared library.
+
+The DuckDB package includes the [DuckDB 1.4.3 C header](packages/duckdb/src/duckdb.h) under the [MIT license](packages/duckdb/LICENSE-duckdb). DuckDB, libcurl and the compression libraries are loaded from the system. The Arrow and Parquet codecs are built separately from Rust crates, including Apache Arrow and Parquet under Apache-2.0. Their [Arrow](packages/arrow/native/Cargo.lock) and [Parquet](packages/parquet/native/Cargo.lock) lockfiles identify the transitive dependencies. Include the relevant notices when distributing those shared libraries.

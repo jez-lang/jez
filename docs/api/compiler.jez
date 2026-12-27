@@ -210,6 +210,9 @@ class Window {
     fn orderBy(columns: Column*): Window = _native
   }
 }
+// === jez.binary
+// Numbers and texts in the bytes of files and messages. The [guide](/jez/library/binary/) has examples.
+
 // === jez.collections
 // Collections for special purposes. The [guide](/jez/library/more-collections/) helps to choose one. Those that begin
 // with `Mt` can be changed. The others stay as they are, and give a new one with the change.
@@ -232,6 +235,9 @@ class Window {
 // === jez.json
 // Values of the program as JSON and back, JSON without a type, paths, schemas, and texts that are too large to keep.
 // The [guide](/jez/library/json/) has examples.
+
+// === jez.logging
+// Messages about what a program does, one line of JSON each. The [guide](/jez/library/logging/) has examples.
 
 // === jez.math
 // Functions for numbers. The [guide](/jez/library/random-math/) has examples. A function without a result for its
@@ -302,6 +308,10 @@ class QueryGroups[K, T] {
 // Values that arrive over time, such as the parts of a file from a server, with steps as for collections. The
 // [guide](/jez/library/streams/) has examples.
 
+// === jez.telemetry
+// How long the parts of a request take, also across several programs, and counters. The [guide](/jez/library/telemetry/)
+// has examples.
+
 // === jez.time
 // Dates, times, lengths of time and time zones. The [guide](/jez/library/time/) has examples, and lists the letters for
 // patterns.
@@ -335,3 +345,31 @@ class QueryGroups[K, T] {
 // === redis
 // Connects to Redis, and sends commands one by one or several at once. `jez add redis` adds this package to a project.
 // Its [README](https://github.com/jez-lang/redis) has examples.
+
+// === arrow
+// Reads and writes Apache Arrow IPC files, with a library that is built from Rust.
+// `jez add arrow` adds this package to a project. Its [README](https://github.com/jez-lang/arrow) has examples.
+
+// === compression
+// Compresses bytes with Zstandard, gzip, Brotli, Snappy or LZ4, and back, with the libraries of the system.
+// `jez add compression` adds this package to a project. Its [README](https://github.com/jez-lang/compression) has examples.
+
+// === duckdb
+// Runs SQL for analysis in the program itself, with the library of DuckDB.
+// `jez add duckdb` adds this package to a project. Its [README](https://github.com/jez-lang/duckdb) has examples.
+
+// === grpc
+// Calls gRPC services and answers such calls, over HTTP/2.
+// `jez add grpc` adds this package to a project. Its [README](https://github.com/jez-lang/grpc) has examples.
+
+// === parquet
+// Reads and writes Apache Parquet files, with a library that is built from Rust.
+// `jez add parquet` adds this package to a project. Its [README](https://github.com/jez-lang/parquet) has examples.
+
+// === protobuf
+// Encodes and decodes messages of Protocol Buffers.
+// `jez add protobuf` adds this package to a project. Its [README](https://github.com/jez-lang/protobuf) has examples.
+
+// === s3
+// Reads, writes and deletes objects in S3 and in what speaks the same protocol.
+// `jez add s3` adds this package to a project. Its [README](https://github.com/jez-lang/s3) has examples.

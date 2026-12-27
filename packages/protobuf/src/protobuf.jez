@@ -1,0 +1,82 @@
+import jez.binary.*
+
+// A wire error at a byte offset.
+record ProtoError(message: String, offset: Int) extends Error
+
+// One protobuf field. Length-delimited values can hold nested messages or packed fields.
+enum Field {
+  case Varint(number: Int, value: Long)
+  case Fixed64(number: Int, bits: Long)
+  case Data(number: Int, bytes: Bytes)
+  case Fixed32(number: Int, bits: Long)
+}
+
+// Maps a record to fields and back without runtime reflection.
+record Codec[T](fields: T => Vector[Field], build: Vector[Field] => Result[T, Error]) {
+  // Encodes a record using this mapping.
+  fn encode(value: T): Result[Bytes, Error] = Ok(Proto.encode(fields(value))?)
+  // Reads the wire format before constructing the record.
+  fn decode(bytes: Bytes): Result[T, Error] = build(Proto.decode(bytes)?)
+}
+
+// Protobuf wire operations. Retains unknown fields, duplicates and input order.
+object Proto {
+  // ZigZag encoding for sint32 and sint64.
+  fn zigZag(value: Long): Long = (value << 1) ^ (value >> 63)
+  // Reverses ZigZag encoding.
+  fn signed(value: Long): Long = (value >>> 1) ^ -(value & 1L)
+
+  // Writes fields of wire types 0, 1, 2 and 5.
+  fn encode(fields: Vector[Field]): Result[Bytes, ProtoError] = {
+    vl out = ByteWriter(littleEndian = true)
+    for (field : fields) {
+      vl id = field match { case Field.Varint(n, _) => n; case Field.Fixed32(n, _) => n; case Field.Fixed64(n, _) => n; case Field.Data(n, _) => n }
+      if (id < 1 || id > 536870911) _invalid(out.size)?
+      vl tag = id.toLong << 3
+      field match {
+        case Field.Varint(_, n)  => { out.varint(tag); out.varint(n) }
+        case Field.Fixed64(_, n) => { out.varint(tag | 1L); out.long(n) }
+        case Field.Data(_, bytes) => {
+          out.varint(tag | 2L)
+          out.varint(bytes.size.toLong)
+          out.write(bytes)
+        }
+        case Field.Fixed32(_, n) => {
+          if (n < 0L || n > 4294967295L) _invalid(out.size)?
+          out.varint(tag | 5L)
+          out.uint(n.toUInt)
+        }
+      }
+    }
+    Ok(out.bytes)
+  }
+
+  // Rejects truncated, overflowing and unsupported wire forms.
+  fn decode(bytes: Bytes): Result[Vector[Field], ProtoError] = _decode(ByteReader(bytes, littleEndian = true)).mapErr(e => ProtoError(e.message, e.offset))
+}
+
+private fn _decode(input: ByteReader): Result[Vector[Field], BinaryError] = {
+  vl fields = MtVector[Field]()
+  while (input.remaining > 0) {
+    vl start = input.offset
+    vl tag = input.varint()?
+    vl id = (tag >>> 3).toInt
+    if (tag < 8L || tag > 4294967295L) _wrong(start)?
+    (tag & 7L).toInt match {
+      case 0 => fields.add(Field.Varint(id, input.varint()?))
+      case 1 => fields.add(Field.Fixed64(id, input.long()?))
+      case 2 => {
+        vl at = input.offset
+        vl size = input.varint()?
+        if (size < 0L || size > input.remaining.toLong) _wrong(at)?
+        fields.add(Field.Data(id, input.take(size.toInt)?.toBytes))
+      }
+      case 5 => fields.add(Field.Fixed32(id, input.uint()?.toLong))
+      case _ => _wrong(start)?
+    }
+  }
+  Ok(fields.toVector)
+}
+
+private fn _invalid(at: Int): Result[Unit, ProtoError] = Err(ProtoError("invalid protobuf field", at))
+private fn _wrong(at: Int): Result[Unit, BinaryError] = Err(BinaryError("invalid protobuf field", at))

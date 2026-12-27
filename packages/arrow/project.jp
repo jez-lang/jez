@@ -1,0 +1,5 @@
+name = arrow
+version = 0.1.0
+description = "Apache Arrow IPC record batches"
+license = MPL-2.0
+native = 2

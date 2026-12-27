@@ -1,0 +1,108 @@
+import jez.time.*
+import jez.http.{Request, Response, Headers}
+
+// A transport or protocol error. Positive codes come from grpc-status.
+record GrpcError(message: String, code: Int = -1) extends Error
+
+private fn _frames(bytes: Bytes): Result[Vector[Bytes], Error] = {
+  vl result = MtVector[Bytes]()
+  mt at = 0
+  while (at < bytes.size) {
+    if (bytes.size - at < 5 || bytes[at] != 0) _bad("invalid or compressed frame")?
+    mt n = 0L
+    for (i : 1 to 4) n = (n << 8) | bytes[at + i].toLong
+    at += 5
+    if (n > (bytes.size - at).toLong) _bad("short gRPC frame")?
+    result.add(bytes[at:at + n.toInt])
+    at += n.toInt
+  }
+  Ok(result.toVector)
+}
+
+private fn _bad(problem: String): Result[Unit, Error] = Err(GrpcError(problem))
+
+// An HTTP/2 client for unary calls and bounded, buffered server streams.
+record Grpc(endpoint: String, timeout: Duration = 30.seconds, maxBytes: Int = 16777216, metadata: Map[String, String] = Map[String, String]()) {
+  // Sends a single serialized message to /package.Service/Method.
+  fn call(method: String, data: Bytes): Result[Vector[Bytes], Error] = {
+    vl limit = timeout.toMilliseconds
+    if (!(endpoint.startsWith("http://") || endpoint.startsWith("https://")) || !method.startsWith("/") || limit < 1L || limit > 99999999L || maxBytes < 0) _bad("invalid endpoint, method or limits")?
+    vl args = MtVector[String]()
+    args.add(endpoint + method)
+    args.add("grpc-timeout: ${limit}m")
+    for ((name, value) : metadata) {
+      vl line = "$name: $value"
+      if (line.contains("\r") || line.contains("\n") || name.contains(":") || name.isEmpty) _bad("invalid metadata")?
+      args.add(line)
+    }
+    vl id = _grpc_start(args.toArray, _frame(data)._toArray, limit.toInt, maxBytes)
+    if (id == 0L) Err(GrpcError("cannot start request, check libcurl and arguments"))
+    else using(id, handle => _grpc_end(handle), handle => _wait(handle))
+  }
+
+  // Serializes the input and decodes exactly one response with the supplied codecs.
+  fn unary[A, B](method: String, input: A, encode: A => Result[Bytes, Error], decode: Bytes => Result[B, Error]): Result[B, Error] = {
+    vl replies = call(method, encode(input)?)?
+    if (replies.size != 1) Err(GrpcError("expected one response")) else decode(replies[0])
+  }
+}
+
+private fn _wait(id: Long): Result[Vector[Bytes], Error] = {
+  vl watch = Stopwatch()
+  mt n = _grpc_size(id)
+  while (n < 0) {
+    _rest(watch)
+    n = _grpc_size(id)
+  }
+  vl out = _fullBytes(n)
+  vl status = Array.fill(1, -1)
+  vl error = _grpc_result(id, out, status)
+  if (error.nonEmpty) Err(GrpcError(error, status[0])) else _frames(Vector(out))
+}
+
+// Longer, the longer it takes already.
+private fn _rest(watch: Stopwatch): Unit = {
+  vl part = watch.elapsed / 4
+  sleep(if (part < 20.microseconds) 20.microseconds else if (part > 10.milliseconds) 10.milliseconds else part)
+}
+
+private fn _grpc_start(args: Array[String], data: Array[Byte], timeout: Int, limit: Int): Long = _native
+private fn _grpc_size(id: Long): Int = _native
+private fn _grpc_result(id: Long, bytes: Array[Byte], status: Array[Int]): String = _native
+private fn _grpc_end(id: Long): Unit = _native
+
+private fn _frame(data: Bytes): Bytes = {
+  vl frame = MtVector[Byte]()
+  frame.add(0)
+  for (i : 0 until 4) frame.add(((data.size >>> (24 - 8 * i)) & 255).toByte)
+  for (b : data) frame.add(b)
+  frame.toVector
+}
+
+// Adapters for registering methods with jez.http.Server.post.
+object GrpcService {
+  // Maps one input message to one result. Codec and handler errors produce a nonzero status.
+  fn unary[A, B](decode: Bytes => Result[A, Error], handle: A => Result[B, Error], encode: B => Result[Bytes, Error]): Request => Response =
+    request => respond(request, bytes => decode(bytes).flatMap(handle).flatMap(encode).map(value => Vector(_only(value))))
+
+  // Sends the returned messages in order, followed by HTTP/2 status trailers.
+  fn respond(request: Request, handle: Bytes => Result[Vector[Bytes], Error]): Response = {
+    if (!request.headers.get("content-type").getOrElse("").startsWith("application/grpc")) Response(415)
+    else _frames(request.body) match {
+      case Ok(messages) if messages.size == 1 => handle(messages[0]) match {
+        case Ok(replies) => Response.inParts("application/grpc", sender => {
+          mt writing = true
+          for (reply : replies if writing) writing = sender.sendBytes(_frame(reply))
+        }, trailers = Some(Headers._create("grpc-status" -> "0")))
+        case Err(e) => _failure(e match {
+          case g: GrpcError if g.code > 0 && g.code <= 16 => g.code
+          case _                                          => 13
+        })
+      }
+      case _ => _failure(3)
+    }
+  }
+}
+
+private fn _failure(code: Int): Response =
+  Response(200, Headers._create("content-type" -> "application/grpc", "grpc-status" -> code.toString))

@@ -1,0 +1,136 @@
+// The package 'jez.binary': numbers and texts in the bytes of files and messages.
+
+// What is wrong with some bytes, and at which of them.
+record BinaryError(message: String, offset: Int) extends Error
+
+// A part of some bytes that isn't copied, so it keeps all of them in memory.
+record ByteRange(source: Bytes, start: Int, size: Int) {
+  // Copies the part. For a small part, that lets go of the rest.
+  fn toBytes: Bytes = source[start:start + size]
+}
+
+// Writes numbers and texts one after the other. Those with a fixed size start with their highest byte, as in
+// most protocols, or with their lowest one if 'littleEndian' is true.
+class ByteWriter(vl littleEndian: Bool = false) {
+  vl _data = MtVector[Byte]()
+
+  // How many bytes there are so far.
+  fn size: Int = _data.size
+  // The bytes so far. They stay the same if more are written afterwards.
+  fn bytes: Bytes = _data.toVector
+
+  // One byte.
+  fn byte(value: Byte): Unit = _data.add(value)
+  // Some bytes, without their count.
+  fn write(value: Bytes): Unit = for (b : value) _data.add(b)
+  // 2 bytes.
+  fn short(value: Short): Unit = _fixed(value.toLong, 2)
+  // 2 bytes.
+  fn ushort(value: UShort): Unit = _fixed(value.toLong, 2)
+  // 4 bytes.
+  fn int(value: Int): Unit = _fixed(value.toLong, 4)
+  // 4 bytes.
+  fn uint(value: UInt): Unit = _fixed(value.toLong, 4)
+  // 8 bytes.
+  fn long(value: Long): Unit = _fixed(value, 8)
+  // 4 bytes in the format of IEEE 754.
+  fn float(value: Float): Unit = _fixed(_float_bits(value).toLong, 4)
+  // 8 bytes in the format of IEEE 754.
+  fn double(value: Double): Unit = _fixed(_double_bits(value), 8)
+
+  // 1 to 10 bytes with 7 bits each, the lowest ones first. Small numbers need the fewest bytes, and negative ones 10.
+  fn varint(value: Long): Unit = {
+    mt rest = value
+    while ((rest & ~127L) != 0L) {
+      _data.add(((rest & 127L) | 128L).toByte)
+      rest = rest >>> 7
+    }
+    _data.add(rest.toByte)
+  }
+
+  // A text in UTF-8, after the count of its bytes as a 'varint'.
+  fn text(value: String): Unit = {
+    vl bytes = value.toBytes
+    varint(bytes.size.toLong)
+    write(bytes)
+  }
+
+  fn _fixed(value: Long, count: Int): Unit =
+    for (i : 0 until count) _data.add(((value >>> (8 * (if (littleEndian) i else count - 1 - i))) & 255L).toByte)
+}
+
+// Reads what a 'ByteWriter' has written. If something is wrong, the reader stays where it was.
+class ByteReader(vl data: Bytes, vl littleEndian: Bool = false) {
+  mt _at = 0
+
+  // How many bytes have been read.
+  fn offset: Int = _at
+  // How many bytes are left.
+  fn remaining: Int = data.size - _at
+
+  // The next bytes, without copying them.
+  fn take(count: Int): Result[ByteRange, BinaryError] =
+    if (count < 0 || count > remaining) Err(BinaryError("$count bytes don't fit in the $remaining that are left", _at))
+    else {
+      vl part = ByteRange(data, _at, count)
+      _at += count
+      Ok(part)
+    }
+
+  // One byte.
+  fn byte(): Result[Byte, BinaryError] = Ok(data[take(1)?.start])
+  // 2 bytes.
+  fn short(): Result[Short, BinaryError] = Ok(_fixed(2)?.toShort)
+  // 2 bytes.
+  fn ushort(): Result[UShort, BinaryError] = Ok(_fixed(2)?.toUShort)
+  // 4 bytes.
+  fn int(): Result[Int, BinaryError] = Ok(((_fixed(4)? << 32) >> 32).toInt)
+  // 4 bytes.
+  fn uint(): Result[UInt, BinaryError] = Ok(_fixed(4)?.toUInt)
+  // 8 bytes.
+  fn long(): Result[Long, BinaryError] = _fixed(8)
+  // 4 bytes in the format of IEEE 754.
+  fn float(): Result[Float, BinaryError] = Ok(_bits_float(int()?))
+  // 8 bytes in the format of IEEE 754.
+  fn double(): Result[Double, BinaryError] = Ok(_bits_double(_fixed(8)?))
+
+  // 1 to 10 bytes with 7 bits each.
+  fn varint(): Result[Long, BinaryError] = {
+    mt count = 0
+    mt result = 0L
+    mt isDone = false
+    while (!isDone && count < remaining && count < 10) {
+      vl next = data[_at + count].toInt
+      result = result | ((next & 127).toLong << (7 * count))
+      // Only one bit of the tenth byte fits.
+      isDone = next < 128 && (count < 9 || next <= 1)
+      count += 1
+    }
+    if (isDone) {
+      _at += count
+      Ok(result)
+    } else Err(BinaryError(if (count == 10) "the number has more than 64 bits" else "the bytes end in the middle of a number", _at))
+  }
+
+  // A text in UTF-8, after the count of its bytes as a 'varint'.
+  fn text(): Result[String, BinaryError] = {
+    vl start = _at
+    vl size = varint()?
+    vl result = if (size < 0L || size > remaining.toLong) Err(BinaryError("the text is longer than the $remaining bytes that are left", start))
+    else take(size.toInt)?.toBytes.toText.mapErr(e => BinaryError(e.message, start))
+    if (result.isErr) _at = start
+    result
+  }
+
+  fn _fixed(count: Int): Result[Long, BinaryError] = {
+    vl start = take(count)?.start
+    mt result = 0L
+    for (i : 0 until count) result = (result << 8) | data[start + (if (littleEndian) count - 1 - i else i)].toLong
+    Ok(result)
+  }
+}
+
+private fn _float_bits(value: Float): Int = _native
+private fn _double_bits(value: Double): Long = _native
+private fn _bits_float(bits: Int): Float = _native
+private fn _bits_double(bits: Long): Double = _native

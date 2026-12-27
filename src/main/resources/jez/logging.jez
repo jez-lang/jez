@@ -1,0 +1,116 @@
+// The package 'jez.logging': messages about what a program does, one line of JSON each.
+
+import jez.io.{File, Path}
+import jez.json.*
+import jez.time.*
+
+// How important a message is.
+enum Level {
+  // For those who look for a mistake.
+  case Debug
+  // What usually happens.
+  case Info
+  // Something is unusual, but the work goes on.
+  case Warn
+  // Something has failed.
+  case Error
+
+  fn _rank: Int = this match {
+    case Debug => 0
+    case Info  => 1
+    case Warn  => 2
+    case Error => 3
+  }
+}
+
+// What a line of a log has in it, for programs that read one with 'Json.read'.
+record LogEvent(time: String, level: String, message: String, fields: Map[String, String])
+
+// Writes messages from the level 'least' on. Each line has the 'fields', and goes to 'sink' without its end. By
+// default, that prints it.
+record Logger(least: Level = Level.Info, fields: Map[String, String] = Map[String, String](), sink: String => Result[Unit, Error] = _printed) {
+  // A logger with one more field in each line, such as the number of an order. This one stays the same.
+  fn withField(name: String, value: String): Logger = Logger(least, fields.updated(name, value), sink)
+
+  // Writes a message with the level 'Debug'.
+  fn debug(message: String, more: (String, String)*): Result[Unit, Error] = _log(Level.Debug, message, more)
+  // Writes a message with the level 'Info'.
+  fn info(message: String, more: (String, String)*): Result[Unit, Error] = _log(Level.Info, message, more)
+  // Writes a message with the level 'Warn'.
+  fn warn(message: String, more: (String, String)*): Result[Unit, Error] = _log(Level.Warn, message, more)
+  // Writes a message with the level 'Error'.
+  fn error(message: String, more: (String, String)*): Result[Unit, Error] = _log(Level.Error, message, more)
+  // Writes a message with any level. A field in 'more' replaces one of the logger with the same name.
+  fn log(level: Level, message: String, more: (String, String)*): Result[Unit, Error] = _log(level, message, more)
+
+  // Whether messages with this level are written.
+  fn writes(level: Level): Bool = level._rank >= least._rank
+
+  fn _log(level: Level, message: String, more: Vector[(String, String)]): Result[Unit, Error] =
+    if (!writes(level)) Ok(())
+    else {
+      mt all = fields
+      for ((name, value) : more) all = all.updated(name, value)
+      sink(LogEvent(Instant.now().toString, level.toString, message, all).toJson())
+    }
+
+  object {
+    // Adds the lines to a file.
+    fn file(path: Path, least: Level = Level.Info): Logger = Logger(least, sink = line => File(path).append("$line\n"))
+  }
+}
+
+private fn _printed(line: String): Result[Unit, Error] = {
+  print(line)
+  Ok(())
+}
+
+private record _LogError(message: String) extends Error
+
+// Writes the lines for 'to' on another thread, so that the work doesn't wait for the disk. Up to 'capacity' lines
+// wait for that. If there are more, 'logger' waits too, so none gets lost. End it with 'close'.
+class AsyncLog(vl to: Logger, vl capacity: Int = 1024) {
+  vl _lines = Channel._create[String](capacity)
+  // 1 once it is closed, and how many lines are on their way into the channel.
+  vl _state = Shared._create(Array.fill(2, 0))
+  vl _writer = {
+    vl lines = _lines
+    vl sink = to.sink
+    Future._create({
+      mt result: Result[Unit, Error] = Ok(())
+      for (line : lines) {
+        vl written = sink(line)
+        if (result.isOk && written.isErr) result = written
+      }
+      result
+    })
+  }
+
+  // The logger for the program, with the fields and the level of 'to'. It gives an error after 'close'.
+  fn logger: Logger = {
+    vl lines = _lines
+    vl state = _state
+    Logger(to.least, to.fields, line => {
+      vl isOpen = state.use(s => {
+        if (s[0] == 0) s[1] += 1
+        s[0] == 0
+      })
+      if (isOpen) using((), _ => state.use(s => s[1] -= 1), _ => Ok(lines.send(line)))
+      else Err(_LogError("the log is closed"))
+    })
+  }
+
+  // Waits until all lines are written, and gives the first error of that. Without it, the last lines can be missing
+  // when the program ends.
+  fn close(): Result[Unit, Error] = {
+    vl isFirst = _state.use(s => {
+      s[0] += 1
+      s[0] == 1
+    })
+    if (isFirst) {
+      while (_state.use(s => s[1]) > 0) sleep(100.microseconds)
+      _lines.close()
+    }
+    _writer.await()
+  }
+}

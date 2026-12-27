@@ -1,0 +1,74 @@
+import s3.*
+import jez.http.*
+import jez.io.{File, Folder}
+import jez.time.*
+
+@test
+fn signedRequest(): Result[Unit, Error] = {
+  vl server = Server(port = 0)
+  server.get("/bucket/key") { request =>
+    if (request.headers.get("Authorization").getOrElse("").startsWith("AWS4-HMAC-SHA256 ") && request.headers.get("x-amz-security-token") == Some("token")) Response(200, body = Bytes(0, 255))
+    else Response(403)
+  }
+  vl address = server.open()?
+  vl running = Future { server.run() }
+  vl client = S3("http://$address", "us-east-1", "demo", "secret", "token")
+  vl got = client.get("bucket", "key")
+  vl missing = client.get("bucket", "absent")
+  server.stop()
+  running.await()?
+  check(got? == Bytes(0, 255))
+  check(missing.isErr)
+  Ok(())
+}
+
+@test
+fn files(): Result[Unit, Error] = File.temporary[Unit](file => {
+  vl server = Server(port = 0)
+  vl stored = Shared(MtMap[String, Bytes]())
+  server.put("/bucket/key") { request =>
+    stored.use(all => all["key"] = request.body)
+    Response(200)
+  }
+  server.get("/bucket/key") { request => Response(200, body = stored.use(all => all["key"])) }
+  server.delete("/bucket/key") { request => Response(204) }
+  vl address = server.open()?
+  vl running = Future { server.run() }
+  vl client = S3("http://$address", "us-east-1", "demo", "secret")
+  file.write("a report")?
+  vl sent = client.upload("bucket", "key", file.path)
+  file.write("old")?
+  vl missing = client.download("bucket", "absent", file.path)
+  vl kept = file.read()?
+  vl loaded = client.download("bucket", "key", file.path)
+  vl deleted = client.delete("bucket", "key")
+  server.stop()
+  running.await()?
+  sent?
+  loaded?
+  deleted?
+  check(missing match { case Err(e: S3Error) => e.status == 404; case _ => false })
+  check(kept == "old")
+  check(file.read()? == "a report")
+  Ok(())
+})
+
+@test
+fn cancelled(): Result[Unit, Error] = Folder.temporary[Unit](folder => {
+  vl server = Server(port = 0)
+  server.get("/bucket/slow") { request => Response.inParts("text/plain", out => for (i : 1 to 100 if out.send("part")) sleep(10.milliseconds)) }
+  vl address = server.open()?
+  vl running = Future { server.run() }
+  vl client = S3("http://$address", "us-east-1", "demo", "secret")
+  vl file = folder.file("report")
+  file.write("old")?
+  vl stopped = Vector(0, 2, 50).map(ms => within(ms.milliseconds) { client.download("bucket", "slow", file.path) }.isErr)
+  sleep(100.milliseconds)
+  vl left = folder.entries()?
+  server.stop()
+  running.await()?
+  check(stopped == Vector(true, true, true))
+  check(left == Vector(file.path))
+  check(file.read()? == "old")
+  Ok(())
+})

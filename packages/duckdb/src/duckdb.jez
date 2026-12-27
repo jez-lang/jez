@@ -1,0 +1,44 @@
+import jez.json.*
+
+// An embedded database or query error.
+record DuckError(message: String) extends Error
+
+// A single connection. Use one operation at a time and close after use.
+class DuckDB(vl _id: Long) {
+  object {
+    // Opens an in-memory database by default, or a persistent file.
+    fn open(path: String = ":memory:"): Result[DuckDB, DuckError] = {
+      vl id = Array.fill(1, 0L)
+      vl error = if (path.contains("\u0000")) "invalid path" else _duck_open(path, id)
+      if (error.isEmpty) Ok(DuckDB(id[0])) else Err(DuckError(error))
+    }
+  }
+
+  fn _run(sql: String, args: Vector[String], rows: Bool): Result[String, DuckError] = {
+    vl ok = Array.fill(1, 0.toByte)
+    vl result = if (sql.contains("\u0000")) "invalid SQL text" else _duck_run(_id, sql, args.toArray, rows, ok)
+    if (ok[0] == 1) Ok(result) else Err(DuckError(result))
+  }
+
+  // Runs one prepared statement with optional string parameters.
+  fn execute(sql: String, args: Vector[String] = Vector[String]()): Result[Unit, DuckError] =
+    _run(sql, args, false).map(_ => ())
+
+  // Reads a SELECT as records matched by column name. Bind values with question marks.
+  fn query[T: _Readable](sql: String, args: Vector[String] = Vector[String]()): Result[Vector[T], Error] = {
+    vl clean = sql.trim
+    vl body = if (clean.endsWith(";")) clean.take(clean.size - 1) else clean
+    vl json = _run("select to_json(jezrow)::varchar from (\n$body\n) as jezrow", args, true)?
+    Ok(Json.read[Vector[T]](json)?)
+  }
+
+  // Disconnects and releases the database handle.
+  fn close(): Result[Unit, DuckError] = {
+    vl error = _duck_close(_id)
+    if (error.isEmpty) Ok(()) else Err(DuckError(error))
+  }
+}
+
+private fn _duck_open(path: String, id: Array[Long]): String = _native
+private fn _duck_run(id: Long, sql: String, args: Array[String], rows: Bool, ok: Array[Byte]): String = _native
+private fn _duck_close(id: Long): String = _native

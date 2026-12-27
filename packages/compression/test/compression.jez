@@ -1,0 +1,16 @@
+import compression.Compression
+
+@test
+fn blocks(): Result[Unit, Error] = {
+  vl text = (0 until 5000).map(i => "hello世界").join("").toBytes
+  for (codec : Vector(Compression.Zstd, Compression.Gzip, Compression.Brotli, Compression.Snappy, Compression.Lz4)) {
+    for (bytes : Vector(text, Bytes(0, 255, 1), Vector[Byte]())) {
+      vl encoded = codec.compress(bytes)?
+      check(codec.decompress(encoded)? == bytes)
+      check(codec.decompress(encoded, bytes.size)? == bytes)
+      if (bytes.nonEmpty) check(codec.decompress(encoded, bytes.size - 1).isErr)
+    }
+  }
+  check(Compression.Gzip.decompress(Bytes(1, 2)).isErr)
+  Ok(())
+}

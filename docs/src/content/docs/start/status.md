@@ -17,7 +17,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, loops over them, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports of definitions, whole packages and what is in types | |
 | [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check`, `test` and `doc`, `jez check --services`, reports on loops with `jez build --report` | |
-| [Packages of others](/jez/start/packages/) | From Git and folders, with a lock file, and from an index | The [index](https://github.com/jez-lang/index) includes `avro`, `kafka`, `mysql`, `postgres`, `pubsub`, `redis` and `sqlite` |
+| [Packages of others](/jez/start/packages/) | From Git and folders, with a lock file, and from an index | The [index](https://github.com/jez-lang/index) includes `arrow`, `avro`, `compression`, `duckdb`, `grpc`, `kafka`, `mysql`, `parquet`, `postgres`, `protobuf`, `pubsub`, `redis`, `s3` and `sqlite` |
 | [Tests](/jez/start/tests/) | `@test`, `check`, `given`, `when`, `then` | |
 | [Editors](/jez/start/editors/) | `jez lsp` with extensions for VS Code and Zed, `jez format` | The extensions aren't in the stores of the editors yet |
 | [Memory](/jez/language/memory/) | Reference counting, changes in place, `weak` fields | |
@@ -35,10 +35,13 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [YAML](/jez/library/yaml/) | `Yaml.read`, `Yaml.parse`, several documents, `toYaml`, `YamlDocument`, which keeps comments and layout | |
 | [HOCON](/jez/library/hocon/) | `Hocon.load`, `Hocon.read`, `Hocon.parse`, includes, references, `toHocon`, `HoconDocument`, which keeps comments and layout | |
 | [Avro](/jez/library/avro/) | The package `avro`: schemas from types, `Dataset.readAvro`, `writeAvro`, changed schemas, `toAvro`, messages with a fingerprint | The schema registry and remote calls |
+| [Binary data](/jez/library/binary/) | `jez.binary`: `ByteWriter`, `ByteReader` | |
 | [Concurrency](/jez/library/concurrency/) | `Future`, `await`, time limits, cancelling, `Scope`, `within`, `using`, `sleep`, `Shared`, `Channel`, `xs.parallel` | |
 | [Streams](/jez/library/streams/) | `jez.stream`: `Stream` with steps, several things at once, errors, time limits, and `Topic` for many readers | |
 | [Network](/jez/library/network/) | `jez.net`: connections over TCP, listeners, time limits, TLS | |
 | [HTTP](/jez/library/http/) | `jez.http`: `Server` with functions for paths and controllers with annotations, `Client`, JSON, limits, HTTP/1.1 and HTTP/2, https, steps, files, forms, cookies, gzip, bodies as streams, server-sent events, WebSockets, a clean end, OpenAPI | |
+| [Logs](/jez/library/logging/) | `jez.logging`: levels, fields, lines of JSON, `AsyncLog` | |
+| [Traces and counters](/jez/library/telemetry/) | `jez.telemetry`: `Span`, `traceparent`, OTLP over HTTP, counters for Prometheus | Gauges, histograms and labels |
 | [SQL](/jez/library/sql/) | `jez.sql` and the packages `postgres`, `sqlite` and `mysql`: safe values in queries, queries from code on fields, rows as records, `COPY`, messages, transactions, results as streams, TLS, migrations, `jez sql check` | |
 | [Dates and time](/jez/library/time/) | `jez.time` | |
 | [Random numbers and math](/jez/library/random-math/) | `jez.math`, `jez.math.precise`, `jez.math.vector`, `jez.random` | |

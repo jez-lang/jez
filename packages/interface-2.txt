@@ -41,6 +41,7 @@ jez: fn _next: T
 jez: fn _number: Int
 jez: fn _only[T](value: T): Array[T]
 jez: fn _readFiles[T](path: String, inChunks: Bool, isTest: Bool, isSafe: Bool, split: (Array[Byte], Int, Bool, Array[Int]) => Int, start: (String, _FileGroup) => _FileStart, read: (_FileGroup, Int, Int, _FileStart, _FilePart[T]) => Unit, next: Array[_Gathered[T]] => Bool): String
+jez: fn _replace(position: Int, entry: (K, V)): Unit
 jez: fn _text: String
 jez: fn _text_bytes(text: String): Int
 jez: fn _toArray: Array[T]
@@ -53,6 +54,27 @@ jez: mt _size: Int
 jez: record _Columns[T]()
 jez: record _FileGroup(_bytes: Array[Byte], _start: Int, _ends: Array[Int], _rest: Int, _problem: String)
 jez: record _FileStart(_from: Int, _lines: Long, _width: Int, _places: Array[Int], _problem: String, _note: String = "")
+jez.http: fn _at(parts: Vector[String], at: Int): _Node
+jez.http: fn _begin(): Unit
+jez.http: fn _create(pairs: (String, String)*): Headers
+jez.http: fn _kind: String
+jez.http: fn _readAll(start: Bytes): Unit
+jez.http: fn _run(): HttpError+
+jez.http: fn _run(): Result[Unit, NetError]
+jez.http: fn _run(): Unit
+jez.http: fn _run(start: Bytes, answer: Request => Response, isStreamed: Request => Bool): Unit
+jez.http: fn _start(connection: Connection, limits: HttpLimits, isServer: Bool, request: Request, protocol: String, rest: Bytes): WebSocket
+jez.http: fn _text(place: Int): String
+jez.http: fn _toArray: Array[(String, String)]
+jez.http: fn _write(name: String): Unit
+jez.http: fn _writeAll(): Unit
+jez.http: private fn _least(a: Duration, b: Duration): Duration
+jez.http: private mt _at
+jez.http: private mt _bytes
+jez.http: private mt _id
+jez.http: private mt _name
+jez.http: private vl _inChunks
+jez.io: fn _replace(write: String => String): Result[Unit, Error]
 jez.io: fn _write(name: String): Unit
 jez.io: fn _written(problem: String): Result[Unit, Error]
 jez.io: private fn _file_bytes(to: Array[Byte]): Unit
@@ -70,6 +92,8 @@ jez.json: fn _json_start_special(): Unit
 jez.json: fn _readAll[T](text: String, how: _Reading, errorOf: Array[Byte] => JsonError = _jsonError): Result[T, JsonError]
 jez.json: fn _write(name: String): Unit
 jez.json: record _Reading(depth: Int, strict: Bool = false, lastWins: Bool = false, extra: _Extra = _Extra.Nothing)
+jez.json: trait _Readable
+jez.json: trait _Written
 jez.net: fn _begin(): Bool
 jez.net: fn _close(): Unit
 jez.net: fn _netError(code: Int): NetError

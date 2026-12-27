@@ -1,0 +1,17 @@
+import duckdb.DuckDB
+
+record Sale(city: String, total: Long)
+
+@test
+fn queries(): Result[Unit, Error] = {
+  vl db = DuckDB.open()?
+  db.execute("create table sales(city varchar, amount int)")?
+  db.execute("insert into sales values (?, 42)", Vector("O'Neil"))?
+  vl found = db.query[Sale]("select city, sum(amount) as total from sales where city = ? group by city;", Vector("O'Neil"))?
+  check(found == Vector(Sale("O'Neil", 42L)))
+  check(db.execute("bad sql").isErr)
+  check(db.execute("select ?").isErr)
+  db.close()?
+  check(db.execute("select 1").isErr)
+  Ok(())
+}

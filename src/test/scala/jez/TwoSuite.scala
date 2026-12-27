@@ -55,6 +55,8 @@ class TwoSuite extends WorkerChecks, Certificates:
           |server.get("/") { () => "hello" }
           |server.get("/long") { (size: Int) => long(size) }
           |server.get("/slow") { (ms: Int) => { sleep(ms.milliseconds); "done" } }
+          |server.get("/sum") { () => Response.inParts("text/plain", out => out.send("hello"), trailers = Some(Headers("sum" -> "5"))) }
+          |server.get("/nothing") { () => Response.inParts("text/plain", out => (), trailers = Some(Headers("sum" -> "0"))) }
           |server.post("/size") { r => Response.ofText("$${r.body.size}") }
           |server.get("/headers") { r => Response.ofText("$${r.headers.get("a")} $${r.headers.get("Cookie")}") }
           |print(server.open()?.port)
@@ -119,6 +121,7 @@ class TwoSuite extends WorkerChecks, Certificates:
       def at(place: Int): Int = java.nio.ByteBuffer.wrap(content).getInt(place)
       kind match
         case 0 => s"data $stream ${String(content, ISO_8859_1).trim.take(40)}${if (flags & 1) == 1 then " end" else ""}"
+        case 1 if (flags & 1) == 1 && content(0) == 0 && content(1) == 3 => s"trailer $stream ${String(content.drop(6), ISO_8859_1)} end"
         case 1 =>
           val status = content(0) match
             case -120 => "200"
@@ -150,6 +153,8 @@ class TwoSuite extends WorkerChecks, Certificates:
       ("an unknown frame", frame(77, 9, 5, zeros) ++ frame(1, 5, 1, home), "head 1 200, data 1 hello end"),
       ("a body", frame(1, 4, 1, post) ++ frame(0, 0, 1, bytes(1, 2)) ++ frame(0, 9, 1, bytes(1, 3, 0)), "head 1 200, data 1 3 end"),
       ("something after the body", frame(1, 4, 1, post) ++ frame(0, 0, 1, bytes(1, 2)) ++ frame(1, 5, 1, header("sum", "1")), "head 1 200, data 1 2 end"),
+      ("headers after the answer", frame(1, 5, 1, get("/sum")), "head 1 200, data 1 hello, trailer 1 5 end"),
+      ("headers after an empty answer", frame(1, 5, 1, get("/nothing")), "head 1 200, trailer 1 0 end"),
       ("too much padding", frame(1, 13, 1, bytes(255) ++ home), "end 0 1"),
       ("something between headers", frame(1, 1, 1, home.take(2)) ++ frame(6, 0, 0, zeros), "end 0 1"),
       ("the end of nothing", frame(9, 4, 1, home), "end 0 1"),
@@ -179,7 +184,9 @@ class TwoSuite extends WorkerChecks, Certificates:
         read(DataInputStream(socket.getInputStream), isLast)
       }
       def ends(line: String): Boolean = line.endsWith(" end") || line.startsWith("end ") || line.startsWith("reset ")
-      for (name, frames, answer) <- expected do assertEquals(talk(start ++ settings ++ frames, ends).mkString(", "), answer, name)
+      for (name, frames, answer) <- expected do
+        // The last part can come alone, and is empty then.
+        assertEquals(talk(start ++ settings ++ frames, ends).filter(_ != "data 1 ").mkString(", "), answer, name)
       assertEquals(talk(start ++ frame(1, 5, 1, home), ends), List("end 0 1"))
       // More at once than allowed, and requests that nobody wants
       val many = (0 until 120).toArray.flatMap(i => frame(1, 5, 2 * i + 1, get("/slow?ms=200")))

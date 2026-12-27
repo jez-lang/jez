@@ -9,7 +9,7 @@ import scala.util.Using
 import jez.lower.BuildMode
 import jez.typed.{BrokenPackage, Library}
 
-/** Packages that use C and what is private in the library, and the two in `packages`. */
+/** Packages that use C and private declarations of the library. */
 class NativePackageSuite extends munit.FunSuite:
 
   private val place = FunFixture[Path](
@@ -114,6 +114,10 @@ class NativePackageSuite extends munit.FunSuite:
     val hint = "needs the package 'avro'. Add it with 'jez add avro', and write 'import avro.*'"
     assertEquals(errorOf("Dataset.readAvro[Int](\"a\")?"), s"a.jez:2:3: 'readAvro' $hint")
     assertEquals(errorOf("List(1).toDataset.writeAvro(\"a\")?"), s"a.jez:2:3: 'writeAvro' $hint")
+  }
+
+  test("s3 and grpc have the same code for transfers") {
+    assertEquals(Files.mismatch(NativePackages.folder("s3").resolve("transfer.h"), NativePackages.folder("grpc").resolve("transfer.h")), -1L)
   }
 
   test("all code of the packages is right") {

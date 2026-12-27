@@ -182,11 +182,17 @@ class File(vl path: Path) {
     vl state = Array.fill(2, 0L)
     vl draft = _file_draft(path.text, state)
     if (_get(state, 0) != 0L) _written(draft)
+    // Something like a pipe has no draft.
+    else if (_get(state, 1) != 0L) _written(write(draft))
     else {
-      vl problem = write(draft)
-      // Something like a pipe has no draft.
-      vl last = if (_get(state, 1) == 0L) _file_finish(draft, problem.isEmpty) else ""
-      _written(if (problem.isEmpty) last else problem)
+      // Work that waits, such as for a server, can be cancelled in the middle.
+      vl isOpen = _Cell(true)
+      using(draft, name => if (isOpen._value) _file_finish(name, false), name => {
+        vl problem = write(name)
+        isOpen._value = false
+        vl last = _file_finish(name, problem.isEmpty)
+        _written(if (problem.isEmpty) last else problem)
+      })
     }
   }
 

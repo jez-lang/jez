@@ -1,0 +1,115 @@
+// The package 'jez.telemetry': how long the parts of a request take, also across several programs, and counters.
+
+import jez.http.*
+import jez.json.*
+import jez.random.Random
+import jez.time.*
+
+// A span or a counter that can't be sent or counted.
+record TelemetryError(message: String) extends Error
+
+// A piece of work that has started, as a part of a trace. The numbers are those of the W3C Trace Context, in hexadecimal.
+// 'parent' is empty for the first span of a trace, and 'start' has nanoseconds since 1970.
+record Span(name: String, trace: String, id: String, parent: String, start: Long, isSampled: Bool = true) {
+  // The header 'traceparent' for requests to other programs, whose spans then belong to this one.
+  fn traceparent: String = "00-$trace-$id-${if (isSampled) "01" else "00"}"
+
+  // Starts a part of this work.
+  fn child(name: String): Span = Span(name, trace, _randomHex(8), id, _nanosNow(), isSampled)
+
+  // Ends the work, with more about it.
+  fn finish(attributes: (String, String)*): FinishedSpan = FinishedSpan(this, _nanosNow(), attributes, None)
+  // Ends work that has failed.
+  fn fail(error: String, attributes: (String, String)*): FinishedSpan = FinishedSpan(this, _nanosNow(), attributes, Some(error))
+
+  object {
+    // Starts a trace. With the header 'traceparent' of a request, the span belongs to the trace of whoever has sent
+    // it. A header that is empty or wrong starts a new trace.
+    fn start(name: String, traceparent: String = ""): Span = {
+      vl parts = traceparent.trim.split("-").toVector
+      // Later versions can have more parts.
+      vl isRight = parts.size >= 4 && _isHex(parts[0], 2) && parts[0] != "ff" && (parts[0] != "00" || parts.size == 4) && _isId(parts[1], 32) && _isId(parts[2], 16) && _isHex(parts[3], 2)
+      if (isRight) Span(name, parts[1], _randomHex(8), parts[2], _nanosNow(), "13579bdf".contains(parts[3].drop(1)))
+      else Span(name, _randomHex(16), _randomHex(8), "", _nanosNow())
+    }
+  }
+}
+
+// A piece of work that is over. 'end' has nanoseconds since 1970.
+record FinishedSpan(span: Span, end: Long, attributes: Vector[(String, String)], error: String+)
+
+private fn _randomHex(size: Int): String = (0 until size).toVector.map(_ => Random.int(0 to 255).toByte).toHex
+private fn _isHex(text: String, size: Int): Bool = text.size == size && _hasOnly(text, c => c >= '0' && c <= '9' || c >= 'a' && c <= 'f')
+private fn _isId(text: String, size: Int): Bool = _isHex(text, size) && !_hasOnly(text, c => c == '0')
+
+private fn _hasOnly(text: String, isRight: Char => Bool): Bool = {
+  mt result = true
+  for (c : text) if (!isRight(c)) result = false
+  result
+}
+private fn _nanosNow(): Long = (Instant.now() - Instant.epoch).toNanoseconds
+
+// The JSON of OTLP, which has 64-bit numbers as texts.
+private record _OtlpValue(stringValue: String)
+private record _OtlpAttribute(key: String, value: _OtlpValue)
+private record _OtlpResource(attributes: Vector[_OtlpAttribute])
+private record _OtlpStatus(code: Int, message: String)
+private record _OtlpSpan(traceId: String, spanId: String, parentSpanId: String, name: String, startTimeUnixNano: String, endTimeUnixNano: String, attributes: Vector[_OtlpAttribute], status: _OtlpStatus)
+private record _OtlpScope(name: String)
+private record _OtlpSpans(scope: _OtlpScope, spans: Vector[_OtlpSpan])
+private record _OtlpService(resource: _OtlpResource, scopeSpans: Vector[_OtlpSpans])
+private record _OtlpRequest(resourceSpans: Vector[_OtlpService])
+private record _OtlpPartial(rejectedSpans: String = "0", errorMessage: String = "")
+private record _OtlpAnswer(partialSuccess: _OtlpPartial+ = None)
+
+private fn _justOne[T](value: T): Vector[T] = Vector(Array.fill(1, value))
+private fn _otlpAttributes(pairs: Vector[(String, String)]): Vector[_OtlpAttribute] = pairs.map(pair => _OtlpAttribute(pair[0], _OtlpValue(pair[1])))
+
+private fn _otlpSpan(done: FinishedSpan): _OtlpSpan = {
+  vl span = done.span
+  vl status = done.error match {
+    case Some(error) => _OtlpStatus(2, error)
+    case None        => _OtlpStatus(0, "")
+  }
+  _OtlpSpan(span.trace, span.id, span.parent, span.name, span.start.toString, done.end.toString, _otlpAttributes(done.attributes), status)
+}
+
+// Sends spans to a collector, as JSON with OTLP over HTTP. 'service' is the name of this program, and 'address' that of
+// the collector without a path.
+class Otlp(vl service: String, vl address: String = "http://127.0.0.1:4318", vl headers: Headers = Headers._create(), vl timeout: Duration = 10.seconds) {
+  vl _client = Client(address, timeout, headers, redirects = 0)
+
+  // Sends spans in one request. It is an error if the collector doesn't take all of them. Spans of a trace that
+  // another program doesn't sample are left out.
+  fn send(spans: Vector[FinishedSpan]): Result[Unit, Error] = {
+    vl sampled = spans.filter(done => done.span.isSampled)
+    if (sampled.isEmpty) Ok(())
+    else {
+      vl resource = _OtlpResource(_otlpAttributes(_justOne(("service.name", service))))
+      vl body = _OtlpRequest(_justOne(_OtlpService(resource, _justOne(_OtlpSpans(_OtlpScope("jez.telemetry"), sampled.map(done => _otlpSpan(done)))))))
+      _client.post("/v1/traces", body)?.json[_OtlpAnswer]()?.partialSuccess match {
+        case Some(part) if part.rejectedSpans != "0" => Err(TelemetryError("the collector has rejected ${part.rejectedSpans} spans: ${part.errorMessage}"))
+        case _                                       => Ok(())
+      }
+    }
+  }
+}
+
+// Counters that several threads can use at once.
+class Metrics {
+  vl _values = Shared._create(MtMap[String, Long]())
+
+  // Adds to a counter, which starts at 0. Its name has letters, digits, '_' and ':', and doesn't start with a digit.
+  fn increment(name: String, amount: Long = 1L): Result[Unit, TelemetryError] = {
+    vl isRight = name.nonEmpty && !(name[0] >= '0' && name[0] <= '9') && _hasOnly(name, c => c == '_' || c == ':' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z')
+    if (!isRight) Err(TelemetryError("'$name' can't be the name of a counter"))
+    else if (amount < 0L) Err(TelemetryError("a counter can't go down"))
+    else {
+      _values.use(values => values[name] = values.get(name).getOrElse(0L) + amount)
+      Ok(())
+    }
+  }
+
+  // All counters in the text format of Prometheus, for an address such as '/metrics'.
+  fn prometheus: String = _values.use(values => values.toVector).map(pair => "# TYPE ${pair[0]} counter\n${pair[0]} ${pair[1]}\n").join("")
+}

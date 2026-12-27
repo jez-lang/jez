@@ -1,0 +1,34 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest # includes clang
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: package
+      - uses: actions/checkout@v6
+        with:
+          repository: jez-lang/jez
+          path: jez
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: sbt install
+        working-directory: jez
+      - run: cargo build --locked --release --manifest-path native/Cargo.toml
+        working-directory: package
+      - run: echo "JEZ_PARQUET_LIB=$PWD/package/native/target/release/libjez_parquet.so" >> "$GITHUB_ENV"
+      - run: ~/.local/bin/jez check && ~/.local/bin/jez test
+        working-directory: package

@@ -1,0 +1,4 @@
+name = protobuf
+version = 0.1.0
+description = "Protocol Buffers wire encoding and typed codecs"
+license = MPL-2.0

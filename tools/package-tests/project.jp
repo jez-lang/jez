@@ -1,0 +1,10 @@
+name = pipeline
+dependencies {
+  protobuf { folder = "../../packages/protobuf" }
+  grpc { folder = "../../packages/grpc" }
+  compression { folder = "../../packages/compression" }
+  s3 { folder = "../../packages/s3" }
+  arrow { folder = "../../packages/arrow" }
+  parquet { folder = "../../packages/parquet" }
+  duckdb { folder = "../../packages/duckdb" }
+}

@@ -1,0 +1,32 @@
+import grpc.*
+import jez.http.Server
+import jez.time.*
+
+@test
+fn invalid(): Unit = {
+  then { Grpc("ftp://example.org").call("/test.Service/Echo", Bytes(1)).isErr }
+  then { Grpc("http://localhost", metadata = Map("id" -> "bad\nname")).call("/test.Service/Echo", Bytes(1)).isErr }
+}
+
+private fn same(data: Bytes): Result[Bytes, Error] = Ok(data)
+
+@test
+fn calls(): Result[Unit, Error] = {
+  vl server = Server(port = 0)
+  server.post("/demo.Test/Echo", GrpcService.unary[Bytes, Bytes](same, same, same))
+  server.post("/demo.Test/Many") { request => GrpcService.respond(request, data => Ok(Vector(data, data))) }
+  server.post("/demo.Test/Missing") { request => GrpcService.respond(request, _ => Err(GrpcError("absent", 5))) }
+  vl address = server.open()?
+  vl running = Future { server.run() }
+  vl client = Grpc("http://$address", timeout = 5.seconds)
+  vl data = (0 until 70000).map(i => (i & 255).toByte).toVector
+  vl echo = client.unary[Bytes, Bytes]("/demo.Test/Echo", data, same, same)
+  vl many = client.call("/demo.Test/Many", data)
+  vl missing = client.call("/demo.Test/Missing", data)
+  server.stop()
+  running.await()?
+  check(echo? == data)
+  check(many? == Vector(data, data))
+  check(missing.isErr)
+  Ok(())
+}

@@ -1,0 +1,18 @@
+import arrow.*
+import jez.io.File
+
+record City(id: Long, name: String, count: Int+)
+record Name(name: String)
+
+@test
+fn roundTrip(): Result[Unit, Error] = File.temporary[Unit](file => {
+  vl rows = Vector(City(1L, "Łódź", None), City(2L, "Lyon", Some(3)))
+  vl path = file.path.text
+  Arrow.write(path, rows)?
+  check(Arrow.read[City](path)? == rows)
+  check(Arrow.read[Name](path, Vector("name"), 1)? == Vector(Name("Łódź")))
+  check(Arrow.read[City](path, Vector("missing")).isErr)
+  check(Arrow.write(path, Vector[City]()).isErr)
+  check(Arrow.read[City](path)? == rows)
+  Ok(())
+})

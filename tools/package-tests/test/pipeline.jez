@@ -1,0 +1,72 @@
+import protobuf.{Codec, Field}
+import grpc.{Grpc, GrpcService}
+import compression.Compression
+import s3.S3
+import arrow.Arrow
+import parquet.Parquet
+import duckdb.DuckDB
+import jez.binary.{ByteReader, ByteWriter}
+import jez.http.{Server, Response}
+import jez.io.Folder
+import jez.logging.{AsyncLog, Logger}
+import jez.telemetry.{Metrics, Span}
+
+record Sale(amount: Long)
+
+private fn sales(): Codec[Sale] = Codec[Sale](s => Vector(Field.Varint(1, s.amount)), input => {
+  mt amount = 0L
+  for (field : input) field match {
+    case Field.Varint(1, n) => amount = n
+    case _                  => ()
+  }
+  Ok(Sale(amount))
+})
+
+private fn pipeline(endpoint: String, folder: Folder): Result[Unit, Error] = {
+  vl span = Span.start("pipeline")
+  vl codec = sales()
+  vl sale = Grpc(endpoint).unary[Sale, Sale]("/demo.Test/Echo", Sale(42L), s => codec.encode(s), b => codec.decode(b))?
+  vl buffer = ByteWriter()
+  buffer.long(sale.amount)
+  vl zipped = Compression.Zstd.compress(buffer.bytes)?
+  vl objects = S3(endpoint, "us-east-1", "demo", "local-test-only")
+  objects.put("jez-test", "report.bin", zipped)?
+  vl bytes = Compression.Zstd.decompress(objects.get("jez-test", "report.bin")?)?
+  Arrow.write(folder.path / "sales.arrow", Vector(Sale(ByteReader(bytes).long()?)))?
+  Parquet.write(folder.path / "sales.parquet", Arrow.read[Sale](folder.path / "sales.arrow")?)?
+  vl db = DuckDB.open()?
+  vl rows = db.query[Sale]("select * from read_parquet(?)", Vector((folder.path / "sales.parquet").text))
+  db.close()?
+  vl counts = Metrics()
+  counts.increment("sales_total", rows?[0].amount)?
+  vl log = AsyncLog(Logger.file(folder.path / "log"))
+  vl written = log.logger.info(counts.prometheus, "trace" -> span.traceparent)
+  log.close()?
+  written?
+  vl line = folder.file("log").read()?
+  if (line.contains("sales_total 42") && line.contains(span.traceparent)) Ok(())
+  else Err(Mismatch("unexpected pipeline result"))
+}
+
+private record Mismatch(message: String) extends Error
+
+@test
+fn allTogether(): Result[Unit, Error] = {
+  vl server = Server(port = 0)
+  vl store = Shared(MtMap[String, Bytes]())
+  vl codec = sales()
+  server.post("/demo.Test/Echo", GrpcService.unary[Sale, Sale](b => codec.decode(b), s => Ok(s), s => codec.encode(s)))
+  server.put("/jez-test/report.bin") { request =>
+    store.use(data => data["report"] = request.body)
+    Response(200)
+  }
+  server.get("/jez-test/report.bin") { request =>
+    Response(200, body = store.use(data => data["report"]))
+  }
+  vl address = server.open()?
+  vl running = Future { server.run() }
+  vl outcome = Folder.temporary[Unit](folder => pipeline("http://$address", folder))
+  server.stop()
+  running.await()?
+  outcome
+}

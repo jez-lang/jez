@@ -1,0 +1,13 @@
+@test
+fn knownWire(): Result[Unit, Error] = {
+  vl fields = Vector(Field.Varint(1, 150L), Field.Data(2, "abc".toBytes), Field.Fixed32(3, 42L), Field.Fixed64(4, -1L))
+  vl data = Proto.encode(fields)?
+  check(data.toHex == "08960112036162631d2a00000021ffffffffffffffff")
+  check(Proto.decode(data)? == fields)
+  check(Proto.signed(Proto.zigZag(-300L)) == -300L)
+  check(Proto.decode(Bytes(8, 128)).isErr)
+  check(Proto.decode(Bytes(18, 10, 0)).isErr)
+  check(Proto.decode(Bytes(0)).isErr)
+  check(Proto.encode(Vector(Field.Varint(0, 0L))).isErr)
+  Ok(())
+}

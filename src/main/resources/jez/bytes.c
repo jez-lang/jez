@@ -92,3 +92,28 @@ int32_t jez_bytes_from_base64(const Text *text, Array *to) {
   int unused = length % 4 == 2 ? 4 : length % 4 == 3 ? 2 : 0;
   return (found & ((1u << unused) - 1)) == 0 ? count : -1;
 }
+
+// The bits of a number with a point, and back.
+int32_t jez_float_bits(float value) {
+  int32_t bits;
+  memcpy(&bits, &value, sizeof bits);
+  return bits;
+}
+
+int64_t jez_double_bits(double value) {
+  int64_t bits;
+  memcpy(&bits, &value, sizeof bits);
+  return bits;
+}
+
+float jez_bits_float(int32_t bits) {
+  float value;
+  memcpy(&value, &bits, sizeof value);
+  return value;
+}
+
+double jez_bits_double(int64_t bits) {
+  double value;
+  memcpy(&value, &bits, sizeof value);
+  return value;
+}

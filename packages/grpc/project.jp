@@ -1,0 +1,5 @@
+name = grpc
+version = 0.1.0
+description = "Unary and server-streaming gRPC over HTTP/2"
+license = MPL-2.0
+native = 2

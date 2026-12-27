@@ -54,6 +54,7 @@ class _TwoStream(vl id: Int, vl method: String, mt window: Long, mt room: Long) 
   mt out: Bytes = Vector[Byte]()
   mt at = 0
   mt isLast = false
+  mt trailers: Bytes+ = None
   mt isSent = false
   mt isReady = false
   mt progress = Stopwatch()
@@ -211,7 +212,7 @@ class _TwoState(vl isServer: Bool, vl bodySize: Long) {
             window -= size
             left -= size
             vl ends = stream.isLast && stream.at == stream.out.size
-            _push(pieces, _Piece(_frameHead(size.toInt, 0, if (ends) 1 else 0, id), 0, 9))
+            _push(pieces, _Piece(_frameHead(size.toInt, 0, if (ends && stream.trailers.isEmpty) 1 else 0, id), 0, 9))
             if (size > 0L) _push(pieces, _Piece(stream.out._toArray, start, stream.at))
             stream.progress = Stopwatch()
             if (stream.at < stream.out.size) ready.add(id)
@@ -219,7 +220,11 @@ class _TwoState(vl isServer: Bool, vl bodySize: Long) {
               stream.isReady = false
               stream.out = Vector[Byte]()
               stream.at = 0
-              if (ends) sent(stream) else stream.waiting._wake()
+              if (ends) {
+                // END_STREAM belongs to the trailing HEADERS, after the last DATA.
+                for (tail : stream.trailers) _push(pieces, _Piece(tail._toArray, 0, tail.size))
+                sent(stream)
+              } else stream.waiting._wake()
             }
           }
         case _ => ()
@@ -271,12 +276,14 @@ class _Two(vl connection: Connection, vl limits: HttpLimits, vl isServer: Bool) 
       case Some(stream) =>
         vl sender = Sender(bytes => _give(id, bytes))
         stream._work(sender)
+        vl trailers = stream._trailers.map(headers => _headFrames(_headerLines(headers), id, true))
         vl isRight = !sender._isBroken && (size < 0L || sender._sent == size)
         _state.use { s => s.streams.get(id) match {
           case Some(stream) =>
             // The client waits for the rest, which never comes.
             if (!isRight) s.reset(stream, _internal, HttpError(0, ""))
             else {
+              stream.trailers = trailers
               stream.isLast = true
               s.makeReady(stream)
             }

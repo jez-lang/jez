@@ -1,0 +1,23 @@
+import jez.io.{File, Path}
+import jez.json.*
+
+// An error opening or decoding a Parquet file.
+record ParquetError(message: String) extends Error
+
+// Reads and writes Apache Parquet files through the Arrow Rust libraries.
+object Parquet {
+  // Infers a schema from nonempty rows. Replaces the file only on success.
+  fn write[T: _Written](path: Path, rows: Vector[T]): Result[Unit, Error] = {
+    vl json = rows.toJson(nulls = true)
+    File(path)._replace(draft => _parquet_rows(draft, json, "[]", 0).drop(1))
+  }
+
+  // Reads records by field name, optionally selecting columns and limiting rows.
+  fn read[T: _Readable](path: Path, columns: Vector[String] = Vector[String](), limit: Int = 2147483647): Result[Vector[T], Error] = {
+    vl json = if (path.text.contains("\u0000") || limit < 0) "!invalid path or negative row limit" else _parquet_rows(path.text, "", columns.toJson(), limit)
+    if (json.startsWith("!")) Err(ParquetError("can't read '$path': ${json.drop(1)}")) else Ok(Json.read[Vector[T]](json)?)
+  }
+}
+
+// The rows as JSON, or '!' and what is wrong. With 'data', it writes that to the file, and the text is empty.
+private fn _parquet_rows(path: String, data: String, columns: String, limit: Int): String = _native
