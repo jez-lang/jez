@@ -52,7 +52,7 @@ jez is still being built. [What works today](https://jez-lang.github.io/jez/star
 - **Formats:** JSON, YAML, HOCON, CSV and binary data, and packages for Avro, Protocol Buffers, Arrow, Parquet and compression
 - **Files and processes:** folders, streams of large files, safe replacing, and other programs with time limits
 - **Time, math and random numbers:** `jez.time`, `jez.math` and `jez.random`
-- **Tools:** projects, packages, tests, a formatter, and a language server for VS Code, Zed and other editors
+- **Tools:** projects, packages, tests, a formatter, and a language server for VS Code, Zed, IntelliJ IDEA and other editors
 
 ## Build
 
@@ -101,7 +101,7 @@ Without installing it, `sbt "run run fib.jez"` does the same as `jez run fib.jez
 
 Without `--release`, a whole number that gets too big stops the program. With it, the number wraps around.
 
-The folders [`editors/vscode`](editors/vscode) and [`editors/zed`](editors/zed) have extensions for VS Code and Zed, with errors, completion, rename and fixes while you type. After changing the compiler, `sbt install` also updates the language server that they start. [Editors](https://jez-lang.github.io/jez/start/editors/) tells how to install them. `jez format` writes the files of a project in one style.
+The folders [`editors/vscode`](editors/vscode), [`editors/zed`](editors/zed) and [`editors/intellij`](editors/intellij) have extensions for VS Code, Zed and IntelliJ IDEA, with errors, completion, rename and fixes while you type. After changing the compiler, `sbt install` also updates the language server that they start. [Editors](https://jez-lang.github.io/jez/start/editors/) tells how to install them. `jez format` writes the files of a project in one style.
 
 ## Documentation
 

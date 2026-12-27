@@ -1,9 +1,9 @@
 ---
 title: Editors
-description: Errors, completion and fixes while you type, in VS Code, Zed and other editors, and jez format.
+description: Errors, completion and fixes while you type, in VS Code, Zed, IntelliJ IDEA and other editors, and jez format.
 ---
 
-The `jez` command has a language server, which tells an editor what the compiler knows. There are extensions for VS Code and Zed. Both need the [`jez` command](https://github.com/jez-lang/jez#build).
+The `jez` command has a language server, which tells an editor what the compiler knows. There are extensions for VS Code, Zed and IntelliJ IDEA. All need the [`jez` command](https://github.com/jez-lang/jez#build).
 
 ## VS Code
 
@@ -22,6 +22,18 @@ Choose **zed: install dev extension** in the command palette, and pick the folde
 ```json
 { "lsp": { "jez": { "binary": { "path": "/Users/ann/.local/bin/jez", "arguments": ["lsp"] } } } }
 ```
+
+## IntelliJ IDEA
+
+Build the plugin in the folder `editors/intellij` of the repository. This needs Python, IntelliJ IDEA 2026.3 or newer, and JDK 25 or newer:
+
+```bash
+python3 package.py
+```
+
+Then choose **Settings | Plugins | ⚙ | Install Plugin from Disk…**, and pick `jez.zip`. If the plugin doesn't find the `jez` command, write its path into **Settings | Languages & Frameworks | jez**.
+
+The arrows next to `fn main`, `@test` and the name in `project.jp` run programs and tests, and **Build Project** calls `jez build`.
 
 ## Other editors
 

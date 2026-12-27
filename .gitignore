@@ -7,6 +7,7 @@ project/target/
 .vscode/
 
 editors/vscode/jez.vsix
+editors/intellij/jez.zip
 editors/zed/grammars/
 editors/zed/extension.wasm
 

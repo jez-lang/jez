@@ -1,0 +1,45 @@
+<idea-plugin>
+  <id>jez</id>
+  <name>jez</name>
+  <version>0.1.0</version>
+  <vendor url="https://github.com/jez-lang/jez">jez-lang</vendor>
+  <description><![CDATA[
+    <p>The <a href="https://github.com/jez-lang/jez">jez</a> programming language: colors, errors, completion and formatting,
+    and building, running and testing of programs and projects. The <code>jez</code> command does the work.</p>
+  ]]></description>
+  <idea-version since-build="263"/>
+  <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.modules.lsp</depends>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <fileType name="jez" language="jez" extensions="jez" implementationClass="jez.JezFileType" fieldName="INSTANCE"/>
+    <fileType name="jez project" language="jez project" fileNames="project.jp" implementationClass="jez.ProjectFileType" fieldName="INSTANCE"/>
+    <lang.parserDefinition language="jez" implementationClass="jez.JezParserDefinition"/>
+    <lang.parserDefinition language="jez project" implementationClass="jez.JezParserDefinition$OfProjectFile"/>
+    <lang.syntaxHighlighterFactory language="jez" implementationClass="jez.JezHighlighter$Factory"/>
+    <lang.syntaxHighlighterFactory language="jez project" implementationClass="jez.JezHighlighter$Factory"/>
+    <lang.commenter language="jez" implementationClass="jez.JezEditing$Comments"/>
+    <lang.commenter language="jez project" implementationClass="jez.JezEditing$Comments"/>
+    <lang.braceMatcher language="jez" implementationClass="jez.JezEditing$Braces"/>
+    <lang.braceMatcher language="jez project" implementationClass="jez.JezEditing$Braces"/>
+    <lang.quoteHandler language="jez" implementationClass="jez.JezEditing$Quotes"/>
+    <lang.quoteHandler language="jez project" implementationClass="jez.JezEditing$Quotes"/>
+    <lineIndentProvider implementation="jez.JezEditing$LineIndent"/>
+    <fileTypeIndentOptionsProvider implementation="jez.JezEditing$IndentSize"/>
+
+    <platform.lsp.integrationProvider implementation="jez.JezServer$Support"/>
+
+    <configurationType implementation="jez.JezRunType"/>
+    <runConfigurationProducer implementation="jez.JezRunProducer"/>
+    <runLineMarkerContributor language="jez" implementationClass="jez.JezRunMarkers"/>
+    <runLineMarkerContributor language="jez project" implementationClass="jez.JezRunMarkers"/>
+    <projectTaskRunner implementation="jez.JezBuildRunner" order="first"/>
+
+    <applicationService serviceImplementation="jez.JezSettings"/>
+    <applicationConfigurable parentId="language" id="jez.settings" displayName="jez" instance="jez.JezSettings$Page"/>
+  </extensions>
+
+  <projectListeners>
+    <listener class="jez.JezServer$ChangedFiles" topic="com.intellij.openapi.vfs.newvfs.BulkFileListener"/>
+  </projectListeners>
+</idea-plugin>
