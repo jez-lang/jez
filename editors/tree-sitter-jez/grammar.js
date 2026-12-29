@@ -293,7 +293,8 @@ module.exports = grammar({
     // Names and values
 
     identifier: _ => token(choice(/[\p{L}_][\p{L}\p{Nd}_]*/, /`[\p{L}\p{Nd}_\- ]+`/)),
-    number: _ => /0[xX][0-9A-Fa-f_]+[lL]?|[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?[lLfFdD]?/,
+    // With a unit, as in `10s` and `1 day`. Only words can have a space in front of them.
+    number: _ => /0[xX][0-9A-Fa-f_]+L?|[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?(L|f|ns|us|\u00b5s|\u03bcs|ms|s|min|h|d|[ \t]*((nano|micro|milli)?seconds?|minutes?|hours?|days?|weeks?|months?|years?))?/,
     character: _ => /'(\\u+[0-9A-Fa-f]{4}|\\.|[^'\\\n])'/,
 
     string: $ => choice(

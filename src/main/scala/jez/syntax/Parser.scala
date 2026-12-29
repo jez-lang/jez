@@ -1024,7 +1024,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
   /** As in Scala, `-5` without a space is one number, so `-5.abs` is `(-5).abs`. */
   private def startsNegativeNumber: Boolean =
     isSymbol("-") && tokens(index + 1).span.start == current.span.end && (peek(1) match
-      case _: TokenKind.WholeNumber | _: TokenKind.DecimalNumber => true
+      case _: TokenKind.WholeNumber | _: TokenKind.DecimalNumber | _: TokenKind.Measure => true
       case _                                                     => false
     )
 
@@ -1038,6 +1038,23 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
     val negative = accept(Symbol("-"))
     val token = kind
     advance()
+    def signed(value: BigDecimal) = if negative then -value else value
+    def measured(value: BigDecimal): Option[Expr] = kind match
+      case Identifier(word) if sameLine && Units.isWord(word) =>
+        advance()
+        Some(node(start)(Expr.Measure(signed(value), word)))
+      case Identifier(unit) if sameLine && Units.isUnit(unit) && (tokens((index + 1).min(tokens.length - 1)) match
+            case Token(Symbol(")" | "," | "}" | "]" | ";") | TokenKind.End, _, _) => true
+            case Token(_, _, startsLine)                                          => startsLine
+          ) =>
+        fail(s"a short unit stands directly behind its number, as in '10$unit'", current.span)
+      case _ => None
+    val withUnit = token match
+      case TokenKind.Measure(value, unit)            => Some(node(start)(Expr.Measure(signed(value), unit)))
+      case TokenKind.WholeNumber(value, false, false) => measured(BigDecimal(value))
+      case TokenKind.DecimalNumber(value, None)       => measured(value)
+      case _                                          => None
+    if withUnit.isDefined then return withUnit.get
     token match
       case TokenKind.WholeNumber(value, hex, long) =>
         node(start)(Expr.WholeNumber(if negative then -value else value, hex, long))
@@ -1171,7 +1188,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
       case Keyword("this") =>
         advance()
         node(start)(Expr.This())
-      case _: TokenKind.WholeNumber | _: TokenKind.DecimalNumber => number()
+      case _: TokenKind.WholeNumber | _: TokenKind.DecimalNumber | _: TokenKind.Measure => number()
       case TokenKind.Character(codePoint) =>
         advance()
         node(start)(Expr.Character(codePoint))
@@ -1323,7 +1340,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
             node(start)(Pattern.Literal(unit))
           case List(single) => single
           case several      => node(start)(Pattern.Tuple(several))
-      case _: TokenKind.WholeNumber | _: TokenKind.DecimalNumber | _: TokenKind.Character | Keyword("true" | "false") =>
+      case _: TokenKind.WholeNumber | _: TokenKind.DecimalNumber | _: TokenKind.Measure | _: TokenKind.Character | Keyword("true" | "false") =>
         literalPattern(primary())
       case Symbol("-") if startsNegativeNumber => literalPattern(number())
       case TokenKind.Text(parts) =>
@@ -1332,7 +1349,9 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
         literalPattern(primary())
       case _ => unexpected("a pattern")
 
-  private def literalPattern(value: Expr): Pattern = Pattern.Literal(value)(using value.span)
+  private def literalPattern(value: Expr): Pattern =
+    if value.isInstanceOf[Expr.Measure] then fail("a pattern can't have a unit. Compare in a condition, as in 'case x if x == 10s'", value.span)
+    Pattern.Literal(value)(using value.span)
 
   private def namePattern(start: Int, first: String): Pattern =
     val names = List.newBuilder[String]

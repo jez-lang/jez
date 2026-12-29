@@ -10,6 +10,9 @@ private[syntax] enum TokenKind:
   case WholeNumber(value: BigInt, hex: Boolean, long: Boolean)
   case DecimalNumber(value: BigDecimal, precision: Option[Precision])
 
+  /** A number with a unit directly behind it, such as `10s`. */
+  case Measure(value: BigDecimal, unit: String)
+
   /** A character in single quotes, as a Unicode code point. */
   case Character(codePoint: Int)
   case Text(parts: List[TextPart])
@@ -20,6 +23,7 @@ private[syntax] enum TokenKind:
     case Keyword(text)    => s"'$text'"
     case Symbol(text)     => s"'$text'"
     case _: WholeNumber | _: DecimalNumber => "a number"
+    case _: Measure       => "a number with a unit"
     case Character(_)     => "a character"
     case Text(_)          => "a string"
     case End              => "the end"

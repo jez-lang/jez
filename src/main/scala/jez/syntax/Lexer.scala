@@ -167,23 +167,42 @@ private final class Lexer(source: String, base: Int, recovery: Option[Recovery])
   private def isDecimal(c: Char): Boolean = c >= '0' && c <= '9'
   private def isHex(c: Char): Boolean = isDecimal(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 
-  private def acceptLetter(lower: Char): Boolean =
-    val found = peek().toLower == lower
+  private def acceptLetter(letter: Char): Boolean =
+    val found = peek() == letter && !startsName(offset + 1)
     if found then offset += 1
     found
 
   private def number(): TokenKind =
     val start = offset
     val result = if peek() == '0' && peek(1).toLower == 'x' then hexNumber() else decimalNumber()
-    if startsName(offset) then
+    val end = offset
+    if !startsName(end) then result
+    else
       name(): Unit
-      fail(s"'${source.substring(start, offset)}' is not a number", place(start, offset))
-    result
+      val unit = source.substring(end, offset)
+      val value = result match
+        case WholeNumber(value, false, false) => Some(BigDecimal(value))
+        case DecimalNumber(value, None)       => Some(value)
+        case _                                => None
+      value.filter(_ => Units.isUnit(unit)) match
+        case Some(value) =>
+          // This is how units such as `km/h` are written, so it can't mean something else.
+          if (peek() == '/' || peek() == '*') && startsName(offset + 1) then
+            val symbol = peek()
+            fail(s"there are no units with '$symbol'. Put spaces around the '$symbol' to calculate with what follows", place(offset, offset + 1))
+          Measure(value, unit)
+        case None =>
+          val advice = unit match
+            case "l"       => ". Write a large 'L' to make it a Long"
+            case "F"       => ". Write a small 'f' to make it a Float"
+            case "D"       => ". A Double has a point, as in 2.0"
+            case _         => ""
+          fail(s"'${source.substring(start, offset)}' is not a number$advice", place(start, offset))
 
   private def hexNumber(): TokenKind =
     offset += 2
     val value = BigInt(digits(isHex), 16)
-    WholeNumber(value, hex = true, long = acceptLetter('l'))
+    WholeNumber(value, hex = true, long = acceptLetter('L'))
 
   private def decimalNumber(): TokenKind =
     val start = offset
@@ -204,10 +223,9 @@ private final class Lexer(source: String, base: Int, recovery: Option[Recovery])
       else ""
     val precision =
       if acceptLetter('f') then Some(Precision.Single)
-      else if acceptLetter('d') then Some(Precision.Double)
       else None
     if fraction.isEmpty && exponent.isEmpty && precision.isEmpty then
-      WholeNumber(BigInt(whole), hex = false, long = acceptLetter('l'))
+      WholeNumber(BigInt(whole), hex = false, long = acceptLetter('L'))
     else
       try DecimalNumber(BigDecimal(whole + fraction + exponent), precision)
       catch case _: NumberFormatException => fail("this number is too large or too small", place(start, offset))

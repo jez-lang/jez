@@ -234,7 +234,7 @@ final class Analysis(loaded: Loaded, marker: Option[Notes.Marker] = None):
 
   /** Whether the code itself names the type. */
   private def isObvious(value: Expr): Boolean = value match
-    case _: (Expr.WholeNumber | Expr.DecimalNumber | Expr.Text | Expr.Bool | Expr.Character | Expr.UnitValue) => true
+    case _: (Expr.WholeNumber | Expr.DecimalNumber | Expr.Measure | Expr.Text | Expr.Bool | Expr.Character | Expr.UnitValue) => true
     case Expr.Call(Expr.Name(name), _)                                    => name.headOption.exists(_.isUpper)
     case Expr.Call(Expr.Brackets(Expr.Name(name), _, Some(_)), _)         => name.headOption.exists(_.isUpper)
     case Expr.Prefix("-", inner)                                          => isObvious(inner)

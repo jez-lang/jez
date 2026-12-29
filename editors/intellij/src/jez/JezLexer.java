@@ -144,6 +144,11 @@ final class JezLexer extends LexerBase {
     return limit;
   }
 
+  /** The units that can have a space in front of them. */
+  private static final java.util.Set<String> UNITS = java.util.Set.of(
+    "nanosecond", "nanoseconds", "microsecond", "microseconds", "millisecond", "milliseconds", "second", "seconds",
+    "minute", "minutes", "hour", "hours", "day", "days", "week", "weeks", "month", "months", "year", "years");
+
   private IElementType number() {
     if (at(start) == '0' && (at(end) == 'x' || at(end) == 'X')) {
       end = nameEnd(end);
@@ -156,7 +161,15 @@ final class JezLexer extends LexerBase {
       int digit = at(end + 1) == '+' || at(end + 1) == '-' ? end + 2 : end + 1;
       if (Character.isDigit(at(digit))) { end = digit; digits(); }
     }
-    end = nameEnd(end); // `L` and the like
+    int digitsEnd = end;
+    end = nameEnd(end); // `L`, or a unit as in `10s`
+    if (end == digitsEnd && !isProjectFile) {
+      // `1 day`
+      int word = end;
+      while (at(word) == ' ' || at(word) == '\t') word++;
+      int wordEnd = nameEnd(word);
+      if (word > end && UNITS.contains(text.subSequence(word, wordEnd).toString())) end = wordEnd;
+    }
     return NUMBER;
   }
 

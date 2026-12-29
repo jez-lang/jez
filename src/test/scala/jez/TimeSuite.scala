@@ -483,3 +483,77 @@ class TimeSuite extends ProgramChecks:
       |print("${start > Instant.ofSeconds(1700000000L)} ${start.floor(1.hours) <= start} ${Instant.ofMilliseconds(-1L)} ${Instant.epoch}")
       |print("${Instant.ofMilliseconds(1999L).floor(1.seconds)} ${Instant.ofMilliseconds(1999L).floor(250.milliseconds)} ${Instant.ofMilliseconds(-1L).floor(24.hours)}")"""
   )("true true true true", "true true 1969-12-31T23:59:59.999Z 1970-01-01T00:00:00Z", "1970-01-01T00:00:01Z 1970-01-01T00:00:01.750Z 1969-12-31T00:00:00Z")
+
+  // Units behind numbers
+
+  testProgram(
+    "units of time behind numbers",
+    """import jez.time.*
+      |
+      |vl limit = 90s
+      |
+      |fn wait(limit: Duration = 10ms): Duration = limit
+      |
+      |fn main(): Unit = {
+      |  vl n = 3
+      |  print("${10s} ${90min} ${1.5h} ${0.1s} ${-1.5s} ${250us} ${5µs} ${7ns} $limit ${wait()} ${wait(5s)}")
+      |  print("${1 day} ${2 weeks} ${1 month} ${-3 years} ${5d} ${1.5 hours} ${10 seconds}")
+      |  print("${6h / 2h} ${1h / 4} ${1h / 0.5} ${10s * 1.5} ${2 * 10s} ${n * 1 day} ${0.5 * 1min} ${10s * n}")
+      |  vl start = DateTime(Date(2026, 12, 29), Time(11, 21))
+      |  print(start + 1 day)
+      |  print(start + 1 day + 2 hours - 5min)
+      |  print(start + 1 day - 2 hours)
+      |  print(start - 1 month)
+      |  print("${10s > 9s} ${60s == 1min} ${5s.toMilliseconds}")
+      |  print(List(3s, 1s, 2s).sorted)
+      |  if (n > 2) 1 day else 2 days
+      |  sleep(1ms)
+      |  vl d: Duration = 2 * 10s
+      |  print(d)
+      |  print(List(x * 1 day for x : 1 to 2))
+      |  vl total = List(1s, 2s).foldLeft(0s, _ + _)
+      |  print(total)
+      |}""".stripMargin
+  )(
+    "PT10S PT1H30M PT1H30M PT0.1S -PT1.5S PT0.00025S PT0.000005S PT0.000000007S PT1M30S PT0.01S PT5S",
+    "P1D P14D P1M -P3Y P5D PT1H30M PT10S",
+    "3.0 PT15M PT2H PT15S PT20S P3D PT30S PT30S",
+    "2026-12-30T11:21",
+    "2026-12-30T13:16",
+    "2026-12-30T09:21",
+    "2026-11-29T11:21",
+    "true true 5000",
+    "List(PT1S, PT2S, PT3S)",
+    "PT20S",
+    "List(P1D, P2D)",
+    "PT3S"
+  )
+
+  testMistakes(
+    "units that don't fit",
+    """import jez.time.*
+      |fn main(): Unit = {
+      |  vl x = 2s
+      |  print(1.5 days)
+      |  print(0.1ns)
+      |  print(9999999999999999h)
+      |  print(9999999999 days)
+      |  print(1 day + 2 hours)
+      |  print(Instant.now() + 1 day)
+      |  print(1 day / 2 days)
+      |  print(10s + 1)
+      |}""".stripMargin
+  )(
+    "test.jez:4:9: a Period needs a whole number. A day can have 23 or 25 hours. An exact length is written in hours, as in '36h'",
+    "test.jez:5:9: a Duration has no parts of a nanosecond",
+    "test.jez:6:9: this is too long for a Duration",
+    "test.jez:7:9: this is too long for a Period",
+    "test.jez:8:17: expected Period, found Duration",
+    "test.jez:9:25: expected Duration, found Period",
+    "test.jez:10:9: '/' doesn't work on Period",
+    "test.jez:11:15: expected Duration, found Int"
+  )
+
+  testMistakes("a unit without the import", "fn main(): Unit = print(10s)")(
+    "test.jez:1:25: units of time such as 's' need 'import jez.time.*'"
+  )

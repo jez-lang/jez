@@ -83,6 +83,43 @@ PT6H30M
 PT4H30M
 ```
 
+### Units behind a number
+
+With `import jez.time.*`, a written number can have a unit:
+
+```jez
+import jez.time.*
+
+fn main(): Unit = {
+  vl start = DateTime(Date(2026, 12, 29), Time(11, 21))
+  print(start + 1 day)
+  print(start + 2 weeks - 90min)
+  print(6h / 2h)
+  print(2 * 1.5s)
+}
+```
+
+```text title="Output"
+2026-12-30T11:21
+2027-01-12T09:51
+3.0
+PT3S
+```
+
+| Written | Type |
+| --- | --- |
+| `7ns`, `250us` or `250µs`, `10ms`, `10s`, `90min`, `1.5h` | `Duration` |
+| `10 seconds`, `1 minute`, `2 hours`, and the other names | `Duration` |
+| `1d`, `1 day`, `2 weeks`, `1 month`, `3 years` | `Period`, for whole numbers |
+
+A short unit stands directly behind its number. A name can have a space in front of it. `10s/x` without spaces is an error, because units such as `km/h` will be written like that: `10s / x` divides.
+
+The unit only belongs to a written number. For a variable there are `n.days` and `n * 1 day`. Units have names of their own, so a program can still have a variable `s` or `h`.
+
+A `Duration` can be multiplied and divided by an `Int` or a `Double`. Dividing it by another `Duration` gives a `Double`.
+
+### Dates and lengths
+
 Months are added before days. A day that the new month doesn't have becomes its last one.
 
 A `Date` only takes a `Period`, and an `Instant` or a `Time` only a `Duration`. `DateTime` and `Zoned` take both. Anything else is an error:
@@ -101,7 +138,7 @@ fn main(): Unit = print(Instant.now() + 1.months)
 
 Between two dates, `daysUntil` gives a number and `until` a `Period`. Subtracting two values of any other type gives a `Duration`.
 
-`toHours`, `toSeconds`, `toMilliseconds` and so on give the whole units in a `Duration`. `a.ratio(b)` says how many times `b` fits into `a`.
+`toHours`, `toSeconds`, `toMilliseconds` and so on give the whole units in a `Duration`. `a / b` or `a.ratio(b)` says how many times `b` fits into `a`.
 
 ## Dates
 

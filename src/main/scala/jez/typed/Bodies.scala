@@ -71,6 +71,9 @@ private final case class TestSections(named: List[(Int, String)])
 
 private object Bodies:
 
+  /** The package with `Duration` and `Period`. */
+  val time: List[String] = List("jez", "time")
+
   /** The functions of the library that need no import. */
   val openFunctions = Set("input", "using")
   /** The closest number with 16 bits. */
@@ -495,6 +498,7 @@ private final class Bodies(
   private def inferJoined(expr: syntax.Expr, hint: Option[Type], scope: Scope): Expr = expr match
     case number: syntax.Expr.WholeNumber   => wholeNumber(number, hint)
     case number: syntax.Expr.DecimalNumber => decimalNumber(number, hint)
+    case measure: syntax.Expr.Measure     => this.measure(measure)
     case syntax.Expr.Bool(value)           => Expr.Bool(value)
     case syntax.Expr.UnitValue()           => Expr.UnitValue
     case syntax.Expr.This() =>
@@ -895,7 +899,6 @@ private final class Bodies(
       return invalid(s"this number is not exact. Write Decimal(\"${number.value.bigDecimal.toPlainString}\")", number.span)
     val tpe = number.precision match
       case Some(syntax.Precision.Single) => Type.Float
-      case Some(syntax.Precision.Double) => Type.Double
       case None                          => hint.map(_.known).filter(tpe => tpe == Type.Float || tpe == Type.Half).getOrElse(Type.Double)
     decimal(number.value, tpe, number.span)
 
@@ -907,6 +910,54 @@ private final class Bodies(
     if rounded.isInfinite then invalid(s"this number is too large for ${tpe.show}", span)
     else if rounded == 0 && value.signum != 0 then invalid(s"this number is too close to 0 for ${tpe.show}", span)
     else Expr.DecimalNumber(rounded, tpe)
+
+  // Units
+
+  /** `10s` or `1 day`. The number is exact, so `0.1s` is too. */
+  private def measure(measure: syntax.Expr.Measure): Expr =
+    val syntax.Expr.Measure(value, unit) = measure
+    def created(name: String, numbers: List[Expr]) =
+      val made = Library.standard.requirement(Bodies.time, name).cases.head
+      Expr.Create(made, Nil, made.parameters.zip(numbers).map(Argument(_, _)))
+    if !typer.usesTime then invalid(s"units of time such as '$unit' need 'import jez.time.*'", measure.span)
+    else
+      syntax.Units.calendar.get(unit) match
+        case Some((months, days)) =>
+          val sizes = List(months, days).map(value * _)
+          if !value.isWhole then
+            val advice = if months == 0 then ". A day can have 23 or 25 hours. An exact length is written in hours, as in '36h'" else ""
+            invalid(s"a Period needs a whole number$advice", measure.span)
+          else if !sizes.forall(_.isValidInt) then invalid("this is too long for a Period", measure.span)
+          else created("Period", sizes.map(size => Expr.WholeNumber(size.toInt, Type.Int)))
+        case None =>
+          val nanos = value * syntax.Units.exact(unit) * 1000000000
+          if !nanos.isWhole then invalid("a Duration has no parts of a nanosecond", measure.span)
+          else
+            val (seconds, rest) = nanos.toBigInt /% BigInt(1000000000)
+            val (whole, part) = if rest.signum < 0 then (seconds - 1, rest + 1000000000) else (seconds, rest)
+            if whole.abs > BigInt("10000000000000") then invalid("this is too long for a Duration", measure.span)
+            else created("Duration", List(Expr.WholeNumber(whole.toLong, Type.Long), Expr.WholeNumber(part.toLong, Type.Int)))
+
+  /** `Duration` or `Period`, if it is one. */
+  private def timeOf(value: Expr): Option[String] = value.tpe.known match
+    case Type.Data(definition, _) if definition.isLibrary && definition.origin == Bodies.time.mkString(".") => Some(definition.name).filter(Set("Duration", "Period"))
+    case _                                                                                                 => None
+
+  /** The function for a number times a length of time, as in `2 * 10s`. */
+  private def timesOf(count: Expr, length: Expr): Option[String] = (count.tpe.known, timeOf(length)) match
+    case (Type.Int, Some(name))          => Some(s"_times$name")
+    case (Type.Double, Some("Duration")) => Some("_timesPart")
+    case _                               => None
+
+  /** `*` or `/` behind a length of time. A `Duration` also takes a `Double`, and `/` another `Duration`. */
+  private def ofTime(symbol: String, length: Expr, right: syntax.Expr, span: Span, scope: Scope): Expr =
+    val value = widened(infer(right, None, scope))
+    (value.tpe.known, timeOf(length)) match
+      case _ if isUnknown(value)                                                           => Expr.Invalid
+      case (Type.Int, _) if methodOf(length.tpe, symbol).isDefined                         => callMethod(length, symbol, List(value), span)
+      case (Type.Double, Some("Duration"))                                                 => callMethod(length, if symbol == "*" then "_part" else "_divided", List(value), span)
+      case _ if symbol == "/" && timeOf(length).contains("Duration") && timeOf(value).contains("Duration") => callMethod(length, "ratio", List(value), span)
+      case _                                                                               => operator(symbol, length, Some(right), span, scope)
 
   // Names
 
@@ -2597,7 +2648,11 @@ private final class Bodies(
         operands(symbol, left, right, hint, scope, widens = true) match
           case Left(data) if data.tpe.isExact => onExact(symbol, data, infer(right, Some(Type.exact), scope), infix.span)
           case Right((leftValue, rightValue)) if leftValue.tpe.isExact || rightValue.tpe.isExact => onExact(symbol, leftValue, rightValue, infix.span)
+          case Left(data) if timeOf(data).isDefined && (symbol == "*" || symbol == "/") => ofTime(symbol, data, right, infix.span, scope)
           case Left(data)                     => operator(symbol, data, Some(right), infix.span, scope)
+          case Right((leftValue, rightValue)) if symbol == "*" && timesOf(leftValue, rightValue).isDefined =>
+            val function = Library.standard.function(Bodies.time, timesOf(leftValue, rightValue).get)
+            Expr.Call(function, Nil, None, function.parameters.zip(List(leftValue, rightValue)).map(Argument(_, _)), isExact = false)(infix.span)
           case Right((leftValue, rightValue)) if op == ArithmeticOp.Add && List(leftValue, rightValue).exists(_.tpe.known == Type.String) =>
             joined(leftValue, rightValue, infix.span)
           case Right((leftValue, rightValue)) => arithmeticOn(op, infix, leftValue, rightValue)

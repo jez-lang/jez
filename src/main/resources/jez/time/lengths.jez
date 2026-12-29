@@ -79,7 +79,11 @@ record Duration(_seconds: Long, _nanos: Int) extends Ordered[Duration],
     if (isNegative == (count < 0)) result else -result
   }
 
-  // How many times the other one fits into this.
+  // The length times or by a number with a fraction, up to the next nanosecond.
+  fn _part(count: Double): Duration = _decimalSeconds(_decimal * count)
+  fn _divided(count: Double): Duration = _decimalSeconds(_decimal / count)
+
+  // How many times the other one fits into this. 'a / b' is the same.
   fn ratio(other: Duration): Double = _decimal / other._decimal
   fn _decimal: Double = _seconds.toDouble + _nanos.toDouble / 1000000000.0
 
@@ -221,6 +225,11 @@ private fn _decimalSeconds(count: Double): Duration = {
   vl whole = _llvm_floor(count)
   _duration(whole.toLong, _llvm_round((count - whole) * 1000000000.0).toLong)
 }
+
+// A number in front of a length, as in '2 * 10s'.
+fn _timesDuration(count: Int, length: Duration): Duration = length * count
+fn _timesPart(count: Double, length: Duration): Duration = length * count
+fn _timesPeriod(count: Int, length: Period): Period = length * count
 
 extension (n: Int) {
   // A 'Duration' of this many nanoseconds.

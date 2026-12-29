@@ -227,4 +227,4 @@ private final class Lifting:
         Expr.For(sources.map(source(_, names)), yields, on(body))
       case Expr.Comprehension(body, sources) => Expr.Comprehension(on(body), sources.map(source(_, names)))
       case Expr.Match(value, cases) => Expr.Match(on(value), cases.map(matchCase(_, names)))
-      case _: (Expr.WholeNumber | Expr.DecimalNumber | Expr.Character | Expr.Bool | Expr.UnitValue | Expr.This | Expr.Super | Expr.Placeholder) => one
+      case _: (Expr.WholeNumber | Expr.DecimalNumber | Expr.Measure | Expr.Character | Expr.Bool | Expr.UnitValue | Expr.This | Expr.Super | Expr.Placeholder) => one

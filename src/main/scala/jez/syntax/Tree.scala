@@ -153,8 +153,11 @@ enum Expr extends Statement:
   /** `long` is true with the ending `L`. `hex` is kept because in Scala `0xFFFFFFFF` is the `Int` -1. */
   case WholeNumber(value: BigInt, hex: Boolean, long: Boolean)(using val span: Span)
 
-  /** `precision` is given by the ending `f` or `d`. */
+  /** `precision` is given by the ending `f`. */
   case DecimalNumber(value: BigDecimal, precision: Option[Precision])(using val span: Span)
+
+  /** A number with a unit, such as `10s` or `1 day`. */
+  case Measure(value: BigDecimal, unit: String)(using val span: Span)
 
   /** A character in single quotes, as a Unicode code point. */
   case Character(codePoint: Int)(using val span: Span)
@@ -228,7 +231,26 @@ enum Expr extends Statement:
 final case class Bound(value: Expr, isIncluded: Boolean)(using val span: Span) extends Node
 
 enum Precision:
-  case Single, Double
+  case Single
+
+/** The units that can stand behind a number. */
+object Units:
+  /** Units of an exact length of time, with the seconds that they have. */
+  val exact: Map[String, BigDecimal] =
+    val seconds = List("nanosecond" -> BigDecimal("1e-9"), "microsecond" -> BigDecimal("1e-6"), "millisecond" -> BigDecimal("1e-3"), "second" -> BigDecimal(1), "minute" -> BigDecimal(60), "hour" -> BigDecimal(3600))
+    val short = List("ns", "us", "ms", "s", "min", "h").zip(seconds.map(_._2))
+    // There are two characters that look like this, the sign for micro and the Greek letter.
+    (seconds.flatMap((name, size) => List(name -> size, s"${name}s" -> size)) ++ short ++ List("\u00b5s" -> BigDecimal("1e-6"), "\u03bcs" -> BigDecimal("1e-6"))).toMap
+
+  /** Units of the calendar, with their months and days. */
+  val calendar: Map[String, (Int, Int)] =
+    val sizes = List("day" -> (0, 1), "week" -> (0, 7), "month" -> (1, 0), "year" -> (12, 0))
+    sizes.flatMap((name, size) => List(name -> size, s"${name}s" -> size)).toMap + ("d" -> (0, 1))
+
+  def isUnit(name: String): Boolean = exact.contains(name) || calendar.contains(name)
+
+  /** Whether a space can stand between a number and this unit, as in `1 day`. */
+  def isWord(name: String): Boolean = name.length > 3 && isUnit(name) || name == "day"
 
 enum TextPiece:
   case Characters(value: String)

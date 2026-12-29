@@ -180,7 +180,7 @@ private final class Formatter(source: String, tree: SourceFile):
           bodyStarts += Iterator.iterate(index)(_ - 1).find(at => at == 0 || pieces(at - 1).symbol != "(").get
       case one: Definition.Function if one.name.startsWith("[") =>
         for index <- find("fn", one.span.start, one.span.end) do glued ++= index + 2 to index + one.name.length
-      case one: (Expr.WholeNumber | Expr.DecimalNumber) => for index <- indexAt.get(one.span.start) if pieces(index).symbol == "-" do before += index
+      case one: (Expr.WholeNumber | Expr.DecimalNumber | Expr.Measure) => for index <- indexAt.get(one.span.start) if pieces(index).symbol == "-" do before += index
       case _ => ()
     part match
       case all: Iterable[?] =>

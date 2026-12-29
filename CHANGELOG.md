@@ -4,6 +4,10 @@
 
 ## 0.5.0
 
+Programs from before may need changes for the first one:
+
+- The endings `d`, `l`, `D` and `F` of numbers are gone, since `2d` means two days now. Write `2.0`, `5L` and `1.5f`.
+- Units of time behind a number, with `import jez.time.*`: `10s`, `90min`, `1.5h`, `1 day`, `2 weeks`. `6h / 2h` is a number, and `2 * 10s`, `10s * 1.5` and `n * 1 day` work.
 - Comparisons with several values: `age > any(limits)`, and the same with `all`, `none`, `atLeast(2, …)`, `atMost(2, …)` and `exactly(2, …)`
 - `value under function { … }` applies a function, then the block, and then goes back with the inverse. `@inverse(other)` says which function that is.
 - `using(door) { … }` calls the methods with `@open` and `@close` before and after the block. The closing one can give a `Result` now.

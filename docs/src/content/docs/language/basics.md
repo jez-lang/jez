@@ -119,6 +119,7 @@ good
 | `5L` | `Long` |
 | `1.5`, `1e9` | `Double` |
 | `1.5f` | `Float` |
+| `10s`, `1.5h`, `1 day` | a [length of time](/jez/library/time/#units-behind-a-number), with `import jez.time.*` |
 
 Written numbers adapt to the type that is needed, and so does a calculation made only of written numbers. A variable needs a conversion:
 
