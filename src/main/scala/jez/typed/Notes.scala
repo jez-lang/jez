@@ -39,6 +39,8 @@ private[jez] final class Notes(val marker: Option[Notes.Marker] = None, onlyDefi
   /** Texts that solve an error if they stand in the place of others. */
   val replacements: ListBuffer[Replacement] = ListBuffer.empty
 
+  val forgotten: ListBuffer[Forgotten] = ListBuffer.empty
+
   /** What could stand at the marker. */
   var candidates: List[Candidate] = Nil
 
@@ -69,6 +71,8 @@ private[jez] object Notes:
 
   final case class Undefined(name: String, span: Span, isMember: Boolean)
   final case class Missing(span: Span, lines: List[String])
+  /** A `Result` that nothing uses, and whether `?` could stand behind it. */
+  final case class Forgotten(span: Span, canPassOn: Boolean)
   final case class Replacement(title: String, span: Span, text: String)
 
   /** `source` is the class or function of the service, or the place of the value that was passed. */

@@ -33,7 +33,7 @@ class TlsSuite extends WorkerChecks, Certificates:
     val source = program(
       s"""|vl listener = Listener.open(0)?
           |vl certificate = ${certificate("good")}
-          |vl server = Future { listener.serve(plain => plain.secureAs(certificate).map(c => echo(c))) }
+          |vl server = Future { listener.serve(plain => { vl _ = plain.secureAs(certificate).map(c => echo(c)) }) }
           |vl c = Connection.openSecure("localhost", listener.address.port, trust = Some($trust))?
           |vl text = long(5000000)
           |vl sent = Future { c.write(text).isOk && c.finish().isOk }
@@ -54,7 +54,7 @@ class TlsSuite extends WorkerChecks, Certificates:
          |  mt goesOn = true
          |  while (goesOn) c.readBytes() match {
          |    case Ok(Some(bytes)) => goesOn = c.writeBytes(bytes).isOk
-         |    case _               => { c.finish(); goesOn = false }
+         |    case _               => { vl _ = c.finish(); goesOn = false }
          |  }
          |}""".stripMargin
     )

@@ -8,8 +8,9 @@ import scala.util.Using
 
 /** A part of the library that doesn't come with the compiler, such as the driver for PostgreSQL. It can use what is
   * private in the library, and C. `sources` are its jez files by their paths, and `files` those in C.
+  * `isOwn` is for the project that somebody works on, and not one that it uses.
   */
-final case class NativePackage(name: String, sources: List[(String, String)], files: List[NativePackage.CodeFile]):
+final case class NativePackage(name: String, sources: List[(String, String)], files: List[NativePackage.CodeFile], isOwn: Boolean = false):
 
   /** The files in C, as the package names them. Those in a folder are only for others to include. Only a program that
     * uses the package needs them, and they can be large, so this reads them each time.
@@ -27,13 +28,13 @@ object NativePackage:
   val versions: Set[Int] = Set(1, 2)
 
   /** Reads the files in a folder. An editor can have newer texts of them. */
-  def in(name: String, folder: Path, read: Path => String): NativePackage =
+  def in(name: String, folder: Path, read: Path => String, isOwn: Boolean = false): NativePackage =
     val (code, others) = files(folder).partition(isCode)
     val sources = others.map(file => file.toAbsolutePath.normalize.toString -> read(file))
     val inC = code.map { file =>
       CodeFile(folder.relativize(file).iterator.asScala.mkString("/"), file.toAbsolutePath.normalize, Files.size(file), Files.getLastModifiedTime(file))
     }
-    NativePackage(name, sources, inC)
+    NativePackage(name, sources, inC, isOwn)
 
   /** The files of a native package in C. */
   def codeIn(folder: Path): List[Path] = files(folder).filter(isCode)

@@ -114,7 +114,7 @@ class SqlQuerySuite extends Databases:
        |  db.from[Int]
        |  db.from[Bad]
        |  db.from[Thing]
-       |  db.insert((1, 2))
+       |  db.insert((1, 2)).isOk
        |  db.from[User].join(db.from[User], _.id == _.id).where(name == "a")
        |  db.from[User].where(_.shape == Shape.Point)
        |  db.from[User].map(u => u.name.trim)

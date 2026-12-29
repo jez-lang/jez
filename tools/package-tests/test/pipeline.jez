@@ -38,11 +38,10 @@ private fn pipeline(endpoint: String, folder: Folder): Result[Unit, Error] = {
   vl rows = db.query[Sale]("select * from read_parquet(?)", Vector((folder.path / "sales.parquet").text))
   db.close()?
   vl counts = Metrics()
-  counts.increment("sales_total", rows?[0].amount)?
+  counts.increment("sales_total", rows?[0].amount)
   vl log = AsyncLog(Logger.file(folder.path / "log"))
-  vl written = log.logger.info(counts.prometheus, "trace" -> span.traceparent)
+  log.logger.info(counts.prometheus, "trace" -> span.traceparent)
   log.close()?
-  written?
   vl line = folder.file("log").read()?
   if (line.contains("sales_total 42") && line.contains(span.traceparent)) Ok(())
   else Err(Mismatch("unexpected pipeline result"))

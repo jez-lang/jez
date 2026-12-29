@@ -9,13 +9,13 @@ description: Paths, files, folders and temporary files.
 import jez.io.File
 
 fn copyNotes(): Result[Unit, Error] = {
+  File("notes.txt").write("Buy milk")?
   vl text = File("notes.txt").read()?
   File("copy.txt").write(text)?
   Ok(())
 }
 
 fn main(): Unit = {
-  File("notes.txt").write("Buy milk")
   copyNotes() match {
     case Ok(_)      => print("Copied")
     case Err(error) => print(error.message)

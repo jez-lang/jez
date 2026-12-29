@@ -43,7 +43,7 @@ final class Modules(project: Project, packages: Map[String, Modules.Module]):
       override def pathFor(from: List[String], path: List[String]): List[String] =
         val module = from.headOption.filter(packages.contains).getOrElse("")
         def start(name: String) = packages(name).native match
-          case Some(own) => natives.getOrElseUpdate(name, Library.add(NativePackage.in(own, packages(name).source, read)))
+          case Some(own) => natives.getOrElseUpdate(name, Library.add(NativePackage.in(own, packages(name).source, read, isOwn = name.isEmpty)))
           case None      => if name.isEmpty then Nil else List(name)
         if path.head == "jez" then path
         else

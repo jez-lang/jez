@@ -271,6 +271,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
   /** Whether this checks the library itself. */
   val isLibrary: Boolean = standard.isEmpty
 
+  /** Whether a `Result` that nothing uses is an error. Only the authors of a package could change it there, so it isn't one in the packages of others. */
+  lazy val looksAtResults: Boolean = !file.path.headOption.exists(_.contains(jez.Dependencies.mark)) && (!isLibrary || Library.nativesIn(List(file.path)).forall(_.isOwn))
+
   private val statements = file.tree.statements
   private val origin = if isMain then "" else file.name
   private val fileFunctions = statements.collect { case function: Definition.Function => function }

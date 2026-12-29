@@ -32,19 +32,26 @@ record Logger(least: Level = Level.Info, fields: Map[String, String] = Map[Strin
   // A logger with one more field in each line, such as the number of an order. This one stays the same.
   fn withField(name: String, value: String): Logger = Logger(least, fields.updated(name, value), sink)
 
-  // Writes a message with the level 'Debug'.
-  fn debug(message: String, more: (String, String)*): Result[Unit, Error] = _log(Level.Debug, message, more)
+  // Writes a message with the level 'Debug'. The first line of the program that can't be written, for example because
+  // the disk is full, is reported on the error output. 'log' gives the error of each line.
+  fn debug(message: String, more: (String, String)*): Unit = _write(Level.Debug, message, more)
   // Writes a message with the level 'Info'.
-  fn info(message: String, more: (String, String)*): Result[Unit, Error] = _log(Level.Info, message, more)
+  fn info(message: String, more: (String, String)*): Unit = _write(Level.Info, message, more)
   // Writes a message with the level 'Warn'.
-  fn warn(message: String, more: (String, String)*): Result[Unit, Error] = _log(Level.Warn, message, more)
+  fn warn(message: String, more: (String, String)*): Unit = _write(Level.Warn, message, more)
   // Writes a message with the level 'Error'.
-  fn error(message: String, more: (String, String)*): Result[Unit, Error] = _log(Level.Error, message, more)
-  // Writes a message with any level. A field in 'more' replaces one of the logger with the same name.
+  fn error(message: String, more: (String, String)*): Unit = _write(Level.Error, message, more)
+  // Writes a message with any level. A field in 'more' replaces one of the logger with the same name. Unlike
+  // the others, it gives the error if that fails.
   fn log(level: Level, message: String, more: (String, String)*): Result[Unit, Error] = _log(level, message, more)
 
   // Whether messages with this level are written.
   fn writes(level: Level): Bool = level._rank >= least._rank
+
+  fn _write(level: Level, message: String, more: Vector[(String, String)]): Unit = _log(level, message, more) match {
+    case Ok(_)  => ()
+    case Err(e) => _log_failed(e.message)
+  }
 
   fn _log(level: Level, message: String, more: Vector[(String, String)]): Result[Unit, Error] =
     if (!writes(level)) Ok(())
@@ -59,6 +66,9 @@ record Logger(least: Level = Level.Info, fields: Map[String, String] = Map[Strin
     fn file(path: Path, least: Level = Level.Info): Logger = Logger(least, sink = line => File(path).append("$line\n"))
   }
 }
+
+// Says it once in a program, on the error output.
+private fn _log_failed(message: String): Unit = _native
 
 private fn _printed(line: String): Result[Unit, Error] = {
   print(line)

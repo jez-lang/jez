@@ -122,11 +122,11 @@ class SqlSuite extends Databases:
     "test.jez:5:88: a value in quotes or in a comment is not a value for the database. Leave out the quotes, also for a text",
     "test.jez:5:100: a value in quotes or in a comment is not a value for the database. Leave out the quotes, also for a text"
   )
-  mistakes("a value without a form", """db.run("select $thing, ${'a'}")""")(
-    "test.jez:5:77: a value of a query is JSON in a database, but it is a class. Use a record for data",
-    "test.jez:5:86: a value of a query can't be a Char, because databases have no type for it. Use a String"
+  mistakes("a value without a form", """vl _ = db.run("select $thing, ${'a'}")""")(
+    "test.jez:5:84: a value of a query is JSON in a database, but it is a class. Use a record for data",
+    "test.jez:5:93: a value of a query can't be a Char, because databases have no type for it. Use a String"
   )
-  mistakes("a type that can't be a row", """db.all[WithThing]("select 1"); db.all[Zoned]("select 1")""")(
-    "test.jez:5:61: the field 'thing' of WithThing is JSON in a database, but it is a class. Use a record for data",
-    "test.jez:5:92: a column can't be a Zoned, because databases don't keep the zone. Use '.instant'"
+  mistakes("a type that can't be a row", """vl _ = db.all[WithThing]("select 1"); vl _ = db.all[Zoned]("select 1")""")(
+    "test.jez:5:68: the field 'thing' of WithThing is JSON in a database, but it is a class. Use a record for data",
+    "test.jez:5:106: a column can't be a Zoned, because databases don't keep the zone. Use '.instant'"
   )

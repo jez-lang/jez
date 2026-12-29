@@ -288,7 +288,7 @@ private final class SqlQueries(bodies: Bodies, datasets: Datasets, errors: Error
       val (first, second) = (elementOf(data), elementOf(right))
       bodies.infer(condition, Some(Type.Function(List(first, second), Type.Bool)), scope.copy(rows = None)) match
         case Expr.Lambda(List(a, b), body) if !isBroken(body) =>
-          val test = bodies.conform(body, Type.Bool, condition)
+          val test = bodies.conform(body, Type.Bool, condition, scope)
           val shape = shapeOf(first)
           val result = if isLeft && !JsonCode.isOption(second) then Type.option(second) else second
           val (setup1, query1) = ready(data, "_forJoin")

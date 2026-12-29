@@ -68,7 +68,8 @@ fn _bodyFrom(connection: Connection, limits: HttpLimits, start: Bytes, left: Lon
       s.expects = false
       expects
     }
-    if (expects) connection.write("HTTP/1.1 100 Continue\r\n\r\n")
+    // If that fails, reading the body notices it.
+    if (expects) { vl _ = connection.write("HTTP/1.1 100 Continue\r\n\r\n") }
     vl http = HttpConnection(connection, allowed)
     http._resume(start, left)
     http._useBody(limit, part => {

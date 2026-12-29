@@ -1226,8 +1226,9 @@ private fn _cancelOn(server: _Server, process: Int, key: Bytes): Unit = _connect
     _pg_put_int(process)
     _pg_put_bytes(key._toArray)
     _pg_end(place)
-    connection.writeBytes(Vector(_finished()))
-    connection.readBytes()
+    // If that fails, the server goes on, and its answer isn't used.
+    vl _ = connection.writeBytes(Vector(_finished()))
+    vl _ = connection.readBytes()
     connection.close()
 }
 

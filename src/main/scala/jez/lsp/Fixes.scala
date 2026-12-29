@@ -21,7 +21,7 @@ final class Fixes(workspace: Workspace, file: Path, analysis: Analysis, source: 
     val notes = analysis.notes
     (notes.undefined.toList.flatMap(imports) ++ notes.missingCases.toList.flatMap(cases) ++ notes.missingMethods.toList.flatMap(methods) ++ notes.replacements.toList.map { one =>
       Fix(one.title, one.span, List(one.span -> one.text))
-    }).filter(fix => isHere(fix.span)).distinct
+    } ++ notes.forgotten.toList.filter(one => isHere(one.span)).flatMap(results)).filter(fix => isHere(fix.span)).distinct
 
   // Imports
 
@@ -47,6 +47,21 @@ final class Fixes(workspace: Workspace, file: Path, analysis: Analysis, source: 
             val lineEnd = source.text.indexOf('\n', last.span.end - source.start)
             if lineEnd < 0 then Span(last.span.end, last.span.end) -> s"\n${line.stripLineEnd}" else Span(source.start + lineEnd + 1, source.start + lineEnd + 1) -> line
           case None => Span(source.start, source.start) -> s"$line\n"
+
+  // Results
+
+  private lazy val lines: Set[Span] = nodes(statements).collect { case Expr.Block(inside) => inside.collect { case line: Expr => line.span } }.flatten.toSet
+
+  private def results(one: Notes.Forgotten): List[Fix] =
+    def at(offset: Int, text: String) = Span(offset, offset) -> text
+    val span = one.span
+    val isSimple = nodes(statements).exists {
+      case expr: (Expr.Call | Expr.Name | Expr.Select) => expr.span == span
+      case _                                           => false
+    }
+    val passOn = if isSimple then List(at(span.end, "?")) else List(at(span.start, "("), at(span.end, ")?"))
+    val ignore = if lines(span) then List(at(span.start, "vl _ = ")) else List(at(span.start, "{ vl _ = "), at(span.end, " }"))
+    Option.when(one.canPassOn)(Fix("Pass the error on with '?'", span, passOn)).toList :+ Fix("Ignore the error with 'vl _ ='", span, ignore)
 
   // Cases and methods
 

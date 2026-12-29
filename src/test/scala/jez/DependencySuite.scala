@@ -103,6 +103,16 @@ class DependencySuite extends munit.FunSuite:
     assertEquals(place.run().linesIterator.filter(_.startsWith("main")).toList, List("main.jez:1:20: 'hidden' is private in the package 'tools'", "main.jez:1:28: the package 'tools' has no 'other'"))
   }
 
+  place.test("a Result that nothing looks at is only an error in the project itself") { place =>
+    val save = "fn save(): Result[Int, String] = Err(\"full\")\n"
+    place.write("tools/project.jp", "name = tools")
+    place.write("tools/src/a.jez", s"${save}fn all(): Unit = save()\nfn each[T](xs: List[T]): Unit = for (x : xs) save()\n")
+    place.project("dependencies.tools.folder = ../tools", "import tools.{all, each}\nfn main(): Unit = {\n  all()\n  each(List(1))\n  print(1)\n}\n")
+    assertEquals(place.run(), "1")
+    place.project("dependencies.tools.folder = ../tools", "import tools.save\nfn main(): Unit = {\n  save()\n  print(1)\n}\n")
+    assert(place.run().startsWith("main.jez:3:3: nothing looks at this Result"))
+  }
+
   place.test("Git, with several lines of versions and a lock file") { place =>
     place.publish("money", "1.0.0", "record Amount(cents: Int)\nfn show(a: Amount): String = \"one ${a.cents}\"\n")
     place.publish("money", "1.1.0", "record Amount(cents: Int)\nfn show(a: Amount): String = \"one.one ${a.cents}\"\n")

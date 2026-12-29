@@ -62,7 +62,7 @@ class SqlCopySuite extends Databases:
       """|vl heard = db.listen("news", "Other")?
          |db.notify("news", "one")?
          |db.notify("Other")?
-         |db.transaction(tx => { tx.notify("news", "never")?; vl r: Result[Int, Error] = Err(SqlError(SqlProblem.Other, "no")); r })
+         |vl _ = db.transaction(tx => { tx.notify("news", "never")?; vl r: Result[Int, Error] = Err(SqlError(SqlProblem.Other, "no")); r })
          |db.transaction(tx => { tx.notify("news", "two") })?
          |print(heard.take(3).toVector())
          |vl more = db.listen("it's \"so\"")?

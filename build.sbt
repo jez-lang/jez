@@ -2,7 +2,7 @@ scalaVersion := "3.9.0" // the current LTS line
 
 name := "jez"
 organization := "jez"
-version := "0.3.0" // tools/version.py changes it, also for the editors
+version := "0.4.0" // tools/version.py changes it, also for the editors
 
 scalacOptions ++= Seq(
   "-deprecation",

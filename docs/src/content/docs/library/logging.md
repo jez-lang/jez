@@ -46,7 +46,21 @@ fn main(): Unit = Logger(sink = line => show(line)).warn("slow", "ms" -> "1200")
 Warn: slow Map(ms -> 1200)
 ```
 
-Each function gives a `Result` with the error of the sink, such as a full disk. Most programs go on without looking at it.
+## When a line can't be written
+
+`debug`, `info`, `warn` and `error` give nothing back, and the program goes on if the sink fails, for example because the disk is full. The first time, the program says so on the error output. After that it stays quiet, even if more lines are lost.
+
+`log` takes the level as its first value and gives a `Result`, for a line that must not get lost:
+
+```jez
+import jez.logging.*
+
+fn main(): Result[Unit, Error] = {
+  vl log = Logger.file("payments.log")
+  log.log(Level.Info, "paid", "order" -> "42")?
+  Ok(())
+}
+```
 
 ## Without waiting for the disk
 
@@ -63,6 +77,6 @@ fn main(): Result[Unit, Error] = {
 }
 ```
 
-Up to 1024 lines wait for the disk, or as many as `capacity` says. If there are more, `log` waits too, so no line gets lost. `close()` waits until all lines are written, and gives the first error of that. Without it, the last lines can be missing when the program ends.
+Up to 1024 lines wait for the disk, or as many as `capacity` says. If there are more, the logger waits too, so no line gets lost. `close()` waits until all lines are written, and gives the first error of that. Without it, the last lines can be missing when the program ends.
 
 The API has everything about [`jez.logging`](/jez/api/jez.logging/).

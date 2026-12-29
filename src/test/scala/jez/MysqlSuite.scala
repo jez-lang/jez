@@ -313,7 +313,7 @@ class MysqlSuite extends Certificates, DatabaseCommands:
        |  Ok(own + other.await()?)
        |})?
        |print(few.one[Int]("select 1")?)
-       |few.run("kill connection_id()")
+       |vl _ = few.run("kill connection_id()")
        |print(few.one[Int]("select 1")?)""".stripMargin
   )("the query took longer than PT0.2S", "1", "0", "false", "1", "1")
 

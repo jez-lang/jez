@@ -82,7 +82,7 @@ class NetSuite extends WorkerChecks:
        |  vl text = long("$n", 3000000)
        |  vl writer = Future {
        |    vl result = c.write(text)
-       |    c.finish()
+       |    vl _ = c.finish()
        |    result
        |  }
        |  vl reader = Future {
@@ -183,7 +183,7 @@ class NetSuite extends WorkerChecks:
     """|fn ask(port: Int, n: Int): String+ = Connection.open("127.0.0.1", port) match {
        |  case Err(_) => None
        |  case Ok(c) =>
-       |    c.write("n${n - 1}")
+       |    vl _ = c.write("n${n - 1}")
        |    sleep(100.milliseconds)
        |    c.readBytes() match {
        |      case Ok(Some(bytes)) => bytes.toText.toOption
@@ -204,7 +204,7 @@ class NetSuite extends WorkerChecks:
          |  vl c = Connection.open("localhost", port, 5.seconds)
          |  c.map(o => {
          |    vl reader = Future { o.readBytes().map(b => b.map(x => x.toText)) }
-         |    o.write("text $n")
+         |    vl _ = o.write("text $n")
          |    vl first = reader.await()
          |    "$first ${o.write(long("x", 400000)).isOk} ${o.readBytes().isOk} ${Connection.open("127.0.0.1", port).isOk}"
          |  })

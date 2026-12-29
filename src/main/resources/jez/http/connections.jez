@@ -105,7 +105,8 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
         _goesOn = false
         // The answer can still read it, and then it is too late for this.
         if (isInParts) {
-          if (body._takeExpects()) connection.write("HTTP/1.1 100 Continue\r\n\r\n")
+          // If that fails, reading the body notices it.
+          if (body._takeExpects()) { vl _ = connection.write("HTTP/1.1 100 Continue\r\n\r\n") }
         } else _dropBody()
     }
   }

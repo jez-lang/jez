@@ -47,6 +47,46 @@ class TyperSuite extends munit.FunSuite:
   testBodyError("vl s = MtSet(1); for (i : 1 to 3) «s.append(i)", "'append' gives a new MtSet and leaves this one as it is, but nothing uses the result")
   testBodyError("vl v = Vector(1); if (v.isEmpty) «v.append(2)", "'append' gives a new Vector and leaves this one as it is, but nothing uses the result")
   testBodyError("vl t = \"a\"; «t.replace(\"a\", \"b\"); vl u = t", "'replace' gives a new String and leaves this one as it is, but nothing uses the result")
+
+  // Results that nobody looks at
+  private val unseen = "nothing looks at this Result, so nobody would notice its error. Put '?' behind it to pass the error on, or 'vl _ =' in front of it to ignore it"
+  private def testUnseen(marked: String)(using munit.Location): Unit =
+    testError(s"$marked\nfn save(n: Int): Result[Int, String] = Err(\"full\")\nfn done(): Int = 1\n", unseen)
+
+  testUnseen("fn main(): Unit = «save(1)")
+  testUnseen("fn main(): Unit = { «save(1); print(1) }")
+  testUnseen("fn main(): Unit = { «save(1).map(_ + 1); print(1) }")
+  testUnseen("fn main(): Unit = if (done() > 0) «save(1)")
+  testUnseen("fn main(): Unit = { if (done() > 0) print(1) else «save(1); print(2) }")
+  testUnseen("fn main(): Unit = { done() match { case 1 => «save(1); case _ => () }; print(2) }")
+  testUnseen("fn main(): Unit = for (x : List(1, 2)) «save(x)")
+  testUnseen("fn main(): Unit = repeat(2) { «save(1) }")
+  testUnseen("fn main(): Unit = while (done() > 1) «save(1)")
+  testUnseen("fn main(): Unit = List(1, 2).foreach(x => «save(x))")
+  testUnseen("fn all(f: Int => Unit): Unit = f(1)\nfn main(): Unit = all { x => «save(x) }")
+  testUnseen("fn each[T](xs: List[T], f: T => Result[T, String]): Unit = for (x : xs) «f(x)\nfn main(): Unit = each(List(1), save)")
+  testUnseen("class Box { vl n = 1; «save(1); vl m = 2 }\nfn main(): Unit = print(Box().m)")
+  testUnseen("class Box { vl n = 1; «save(1) }\nfn main(): Unit = print(Box().n)")
+
+  test("a Result that something looks at, or that is ignored on purpose") {
+    val source =
+      """fn save(n: Int): Result[Int, String] = Ok(n)
+        |fn both(): Result[Unit, String] = {
+        |  save(1)?
+        |  for (x : 1 to 2) save(x)?
+        |  vl _ = save(3)
+        |  List(1).foreach(x => { vl _ = save(x) })
+        |  List(1).headOption
+        |  Ok(())
+        |}
+        |fn main(): Unit = print(both())""".stripMargin
+    assertEquals(Parser.parse(source).left.map(List(_)).flatMap(Typer.check).left.toOption, None)
+  }
+
+  // Its own error could be the reason, so there is only that one.
+  testError("fn save(n: Int): Result[Int, String] = Ok(n)\nfn main(): Unit = { save(«x); print(1) }", "'x' is not defined")
+  testError("fn save(n: Int): Result[Int, String] = Ok(n)\nfn main(): Unit = { save(1).map(n => «x); print(1) }", "'x' is not defined")
+
   testBodyError("«one", "'one' is a function. Call it with parentheses")
   testBodyError("«seven()", "'seven' is called without parentheses")
   testBodyError("vl x = 1; «x()", "'x' is a value, not a function")

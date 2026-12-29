@@ -274,7 +274,7 @@ class SqliteSuite extends WorkerChecks, DatabaseCommands:
        |sleep(20.milliseconds)
        |for (f : gone) f.cancel()
        |print(db.one[Int]("select count(*) from numbers")?)
-       |db.run("delete from numbers where a < 0")""".stripMargin
+       |db.run("delete from numbers where a < 0")?""".stripMargin
   private val manyShown = List("Ok(20000)", "10000", "Err(stop)", "Err(no such table: nowhere)", "(30000, 300020000)", "30100", "100", "Ok(300020000)", "30100")
 
   test("limits and scopes around the work")(check("vl db = Sqlite.open(\"limited.db\")?\n" + OtherDatabases.limits)(OtherDatabases.limitsShown*))

@@ -100,7 +100,14 @@ class Metrics {
   vl _values = Shared._create(MtMap[String, Long]())
 
   // Adds to a counter, which starts at 0. Its name has letters, digits, '_' and ':', and doesn't start with a digit.
-  fn increment(name: String, amount: Long = 1L): Result[Unit, TelemetryError] = {
+  // Another name or a negative amount stops the program. If they come from outside, use 'tryIncrement'.
+  fn increment(name: String, amount: Long = 1L): Unit = tryIncrement(name, amount) match {
+    case Ok(_)  => ()
+    case Err(e) => _stop(e.message)
+  }
+
+  // The same, but a wrong name or a negative amount is an error.
+  fn tryIncrement(name: String, amount: Long = 1L): Result[Unit, TelemetryError] = {
     vl isRight = name.nonEmpty && !(name[0] >= '0' && name[0] <= '9') && _hasOnly(name, c => c == '_' || c == ':' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z')
     if (!isRight) Err(TelemetryError("'$name' can't be the name of a counter"))
     else if (amount < 0L) Err(TelemetryError("a counter can't go down"))

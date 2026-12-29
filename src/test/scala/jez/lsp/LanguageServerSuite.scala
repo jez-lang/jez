@@ -420,6 +420,24 @@ class LanguageServerSuite extends munit.FunSuite:
     )
   }
 
+  editor.test("fixes for a Result that nobody looks at") { editor =>
+    val save = "fn save(n: Int): Result[Int, String] = Err(\"full\")\n"
+    val (passOn, ignore) = ("Pass the error on with '?'", "Ignore the error with 'vl _ ='")
+    // `?` only helps where the function can give the error back.
+    assertEquals(fixed(editor, save + "fn main(): Unit = {\n  sa|ve(1)\n  print(1)\n}\n"), (List(ignore), save + "fn main(): Unit = {\n  vl _ = save(1)\n  print(1)\n}\n"))
+    assertEquals(fixed(editor, save + "fn main(): Unit = {\n  print(1)\n  sa|ve(1)\n}\n"), (List(ignore), save + "fn main(): Unit = {\n  print(1)\n  vl _ = save(1)\n}\n"))
+    assertEquals(fixed(editor, save + "fn main(): Unit = sa|ve(1)\n"), (List(ignore), save + "fn main(): Unit = { vl _ = save(1) }\n"))
+    assertEquals(
+      fixed(editor, save + "fn all(): Result[Unit, String] = {\n  sa|ve(1)\n  Ok(())\n}\n"),
+      (List(passOn, ignore), save + "fn all(): Result[Unit, String] = {\n  save(1)?\n  Ok(())\n}\n")
+    )
+    assertEquals(fixed(editor, save + "fn all(): Result[Unit, Int] = {\n  sa|ve(1)\n  Ok(())\n}\n")._1, List(ignore))
+    assertEquals(
+      fixed(editor, save + "fn all(): Result[Unit, String] = {\n  if (true) sa|ve(1) else save(2)\n  Ok(())\n}\n"),
+      (List(passOn, ignore), save + "fn all(): Result[Unit, String] = {\n  (if (true) save(1) else save(2))?\n  Ok(())\n}\n")
+    )
+  }
+
   editor.test("formatting") { editor =>
     editor.open("one.jez", "fn main():Unit={\nprint( 1 )\n}")
     val edits = editor.request("textDocument/formatting", editor.document("one.jez")).toOption.get.items

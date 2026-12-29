@@ -61,7 +61,7 @@ class SqlPoolSuite extends Databases:
          |  vl undone: Result[Int, Error] = tx.transaction(t2 => { t2.transaction(t3 => add(t3, 2))?; Err(SqlError(SqlProblem.Other, "no")) })
          |  print(told(undone))
          |  // An error that the program ignores
-         |  print(told(tx.transaction(t2 => { add(t2, 3)?; add(t2, 1); Ok(1) })))
+         |  print(told(tx.transaction(t2 => { add(t2, 3)?; vl _ = add(t2, 1); Ok(1) })))
          |  add(tx, 4)
          |})))
          |// Options

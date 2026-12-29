@@ -36,7 +36,8 @@ import jez.telemetry.*
 fn main(): Unit = {
   vl collector = Otlp("shop", "http://127.0.0.1:4318")
   vl span = Span.start("checkout")
-  collector.send(Vector(span.finish()))
+  // The program also works if no collector is there.
+  vl _ = collector.send(Vector(span.finish()))
 }
 ```
 
@@ -80,12 +81,11 @@ Without the header, or with a wrong one, `Span.start` begins a new trace. If the
 ```jez
 import jez.telemetry.*
 
-fn main(): Result[Unit, Error] = {
+fn main(): Unit = {
   vl metrics = Metrics()
-  metrics.increment("orders_total")?
-  metrics.increment("orders_total", 2L)?
+  metrics.increment("orders_total")
+  metrics.increment("orders_total", 2L)
   print(metrics.prometheus.trim)
-  Ok(())
 }
 ```
 
@@ -93,5 +93,7 @@ fn main(): Result[Unit, Error] = {
 # TYPE orders_total counter
 orders_total 3
 ```
+
+The name of a counter has letters, digits, `_` and `:`, and doesn't start with a digit. Another name or a negative amount stops the program. If the name comes from outside, use `tryIncrement`, which gives a `Result` instead.
 
 The API has everything about [`jez.telemetry`](/jez/api/jez.telemetry/).

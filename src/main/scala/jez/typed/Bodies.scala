@@ -265,7 +265,7 @@ private final class Bodies(
     case Bodies.line =>
       val line = call.args.head.value
       val value = inference.completing(infer(line, None, scope))
-      Some(if value.tpe.known == Type.Bool then checked(value, line.span, scope) else notForgotten(value, line.span))
+      Some(if value.tpe.known == Type.Bool then checked(value, line.span, scope) else notForgotten(value, line.span, scope))
     case "check" if isFree(name, scope) =>
       call.args match
         case List(syntax.Argument(None, condition, false)) => Some(checked(check(condition, Type.Bool, scope), condition.span, scope))
@@ -337,11 +337,11 @@ private final class Bodies(
       case syntax.Expr.Match(value, cases) if !isOpen =>
         matching(value, cases, expr.span, scope)(_.map((body, inner) => check(body, expected, inner)))
       case syntax.Expr.Block(statements) if !isOpen => block(statements, scope)(check(_, expected, _), expected, expr.span)
-      case _ => conform(infer(expr, Some(expected), scope), expected, expr)
+      case _ => conform(infer(expr, Some(expected), scope), expected, expr, scope)
 
-  private[typed] def conform(typed: Expr, expected: Type, source: syntax.Expr): Expr =
+  private[typed] def conform(typed: Expr, expected: Type, source: syntax.Expr, scope: Scope): Expr =
     val tpe = typed.tpe.known
-    if expected.known == Type.Unit && tpe != Type.Unit then dropped(notForgotten(typed, source.span))
+    if expected.known == Type.Unit && tpe != Type.Unit then dropped(notForgotten(typed, source.span, scope))
     else convert(typed, expected).map(checkCopy(_, source.span)).getOrElse {
       val hint = source match
         case syntax.Expr.If(_, _, None)                         => ". An 'if' without 'else' has no value"
@@ -417,9 +417,13 @@ private final class Bodies(
     fits(tpe, general)
   }
 
-  /** Reports a `Future` whose result nothing can wait for, and a changed copy that is lost. */
-  private def notForgotten(value: Expr, span: Span): Expr =
+  /** Reports a `Future` whose result nothing can wait for, an error that nobody would notice, and a changed copy that is lost. */
+  private def notForgotten(value: Expr, span: Span, scope: Scope): Expr =
     value.tpe.known match
+      // Another error in it is reported already, and could be the reason.
+      case Type.Data(DataType.Result, args) if typer.looksAtResults && !errors.all.exists(one => span.start <= one.span.start && one.span.start < span.end && one.message != unseen) =>
+        for notes <- typer.notes do notes.forgotten += Notes.Forgotten(span, canPassOn(args.last, scope))
+        invalid(unseen, span)
       case Type.Data(DataType.Future, _) => invalid("nothing uses this Future. Give it a name, or wait for it with 'await()'", span)
       case _ =>
         value match
@@ -429,6 +433,13 @@ private final class Bodies(
               case other                    => other.show
             invalid(s"'${Bodies.shownName(function.name)}' gives a new $kind and leaves this one as it is, but nothing uses the result", span)
           case _ => value
+
+  /** Whether `?` could end the function around with this error. */
+  private def canPassOn(error: Type, scope: Scope): Boolean = scope.ending.flatMap(_.result).exists(_.known match
+    case Type.Data(DataType.Result, needed) => convert(Expr.Read(Variable("error", error, mutable = false)), needed.last).isDefined
+    case _                                  => false)
+
+  private val unseen = "nothing looks at this Result, so nobody would notice its error. Put '?' behind it to pass the error on, or 'vl _ =' in front of it to ignore it"
 
   /** Whether an argument has an error itself, which is reported already. */
   private def isBroken(value: Expr): Boolean = value match
@@ -499,12 +510,12 @@ private final class Bodies(
 
     case syntax.Expr.If(condition, thenBranch, Some(elseBranch)) =>
       val test = check(condition, Type.Bool, scope)
-      sameType(together(List(thenBranch -> scope, elseBranch -> scope), hint), "the branches of this 'if'", expr.span) match
+      sameType(together(List(thenBranch -> scope, elseBranch -> scope), hint), "the branches of this 'if'", expr.span, List(thenBranch -> scope, elseBranch -> scope)) match
         case List(thenValue, elseValue) => Expr.If(test, thenValue, elseValue)
         case _                          => Expr.Invalid
 
     case syntax.Expr.Match(value, cases) =>
-      matching(value, cases, expr.span, scope)(bodies => sameType(together(bodies, hint), "the cases of this 'match'", expr.span))
+      matching(value, cases, expr.span, scope)(bodies => sameType(together(bodies, hint), "the cases of this 'match'", expr.span, bodies))
 
     case syntax.Expr.While(condition, body) =>
       Expr.While(check(condition, Type.Bool, scope), check(body, Type.Unit, scope))(Some(expr.span))
@@ -678,7 +689,7 @@ private final class Bodies(
     case None =>
       val typed = infer(body, None, scope)
       // A `?` in the body can have found out what the result must be.
-      scope.ending.flatMap(_.result).fold(typed)(conform(typed, _, body))
+      scope.ending.flatMap(_.result).fold(typed)(conform(typed, _, body, scope))
 
   /** Whether an argument is a function value whose parameters get their types from the call. */
   private def needsTypes(expr: syntax.Expr): Boolean = expr match
@@ -730,10 +741,11 @@ private final class Bodies(
 
   // Branches
 
-  /** Makes the values of several branches fit together. Returns an empty list if they don't. */
-  private def sameType(values: List[Expr], what: String, span: Span): List[Expr] =
+  /** Makes the values of several branches fit together. Returns an empty list if they don't. `written` has the code of each. */
+  private def sameType(values: List[Expr], what: String, span: Span, written: List[(syntax.Expr, Scope)]): List[Expr] =
     if values.exists(isUnknown) then Nil
-    else if values.exists(_.tpe.known == Type.Unit) then values.map(v => if v.tpe.known == Type.Unit then v else dropped(v))
+    else if values.exists(_.tpe.known == Type.Unit) then
+      values.zip(written).map { case (v, (code, scope)) => if v.tpe.known == Type.Unit then v else dropped(notForgotten(v, code.span, scope)) }
     else
       values.tail.find(v => !inference.same(values.head.tpe, v.tpe)) match
         case None => values
@@ -1702,7 +1714,7 @@ private final class Bodies(
       if !element.known.isInstanceOf[Type.Open] then values.map(check(_, element, scope))
       else if values.isEmpty then Nil
       else
-        val same = sameType(together(values.map(_ -> scope), None), "the elements of this collection", span)
+        val same = sameType(together(values.map(_ -> scope), None), "the elements of this collection", span, values.map(_ -> scope))
         for first <- same.headOption do inference.same(element, first.tpe): Unit
         same
     if typed.length < values.length || typed.exists(isUnknown) then Expr.Invalid
@@ -3170,7 +3182,7 @@ private final class Bodies(
               case _ =>
                 field.tpe = Some(Type.Unknown)
                 names += name -> Entry.Broken
-        case expr: syntax.Expr => before += Statement.Run(inference.completing(infer(expr, None, early)))
+        case expr: syntax.Expr => before += Statement.Run(notForgotten(inference.completing(infer(expr, None, early)), expr.span, early))
         case other             => errors.notYet(describe(other), other.span)
     // From here on, a changeable field is the one of the object.
     val fixed = names.filter {
@@ -3179,7 +3191,7 @@ private final class Bodies(
     }
     val late = scope.copy(names = fixed, self = Some(self))
     for case expr: syntax.Expr <- code.drop(lastValue + 1) do
-      after += Statement.Run(inference.completing(infer(expr, None, late)))
+      after += Statement.Run(notForgotten(inference.completing(infer(expr, None, late)), expr.span, late))
     constructor.before = before.result()
     constructor.after = after.result()
 
@@ -3214,7 +3226,7 @@ private final class Bodies(
       case Nil                            => withoutValue
       case List(expr: syntax.Expr)        => last(expr, scope)
       case (expr: syntax.Expr) :: more =>
-        typed += Statement.Run(notForgotten(inference.completing(infer(expr, None, scope)), expr.span))
+        typed += Statement.Run(notForgotten(inference.completing(infer(expr, None, scope)), expr.span, scope))
         run(more, scope)
       case (value: Definition.Value) :: more => run(more, inference.completing(define(value, scope, typed += _)))
       case (_: Definition.Function) :: _ =>

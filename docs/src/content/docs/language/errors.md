@@ -94,7 +94,7 @@ Results have the methods `map`, `flatMap`, `mapErr`, `foreach`, `exists`, `foral
 
 ### Results that nobody looks at
 
-A line such as `File("log.txt").write("done")` can fail, and then nothing happens: the program goes on, and the error is lost. That is allowed. Put `?` after it to pass the error on. If you leave it out on purpose, `vl _ =` shows that to others:
+A line such as `File("log.txt").write("done")` can fail. If nothing looked at its `Result`, the program would go on and the error would be lost, so the compiler doesn't allow it. Put `?` behind it to pass the error on, or `vl _ =` in front of it to ignore the error on purpose:
 
 ```jez
 import jez.io.File
@@ -109,7 +109,9 @@ fn main(): Unit = {
 goes on
 ```
 
-Two things are errors, because a line with them can't do anything: a `Future` that nobody waits for, and a method that gives a changed copy, such as `names.sorted` for a `Vector`.
+This also holds in loops, in branches, and in functions that give `Unit`, such as the one for `foreach`. There, `vl _ =` needs braces: `files.foreach(f => { vl _ = f.delete() })`. An optional may be left alone, because it has no error. Editors offer both ways out as a fix.
+
+Two more things are errors, because a line with them can't do anything: a `Future` that nobody waits for, and a method that gives a changed copy, such as `names.sorted` for a `Vector`.
 
 ## Loops over optionals and results
 

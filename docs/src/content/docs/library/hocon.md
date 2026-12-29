@@ -60,11 +60,11 @@ import jez.hocon.*
 import jez.io.File
 import jez.json.Json
 
-fn main(): Unit = {
+fn main(): Result[Unit, Error] = {
   File("defaults.conf").write("""
     http { host = localhost, port = 80 }
     tags = [web]
-    """)
+    """)?
   File("app.conf").write("""
     include "defaults"
 
@@ -72,9 +72,10 @@ fn main(): Unit = {
     http.port = \${?SHOP_PORT}
     url = "http://"\${http.host}":"\${http.port}
     tags += new
-    """)
+    """)?
   print(Hocon.load[Json]("app.conf"))
   print(Hocon.load[Json]("app.conf", variables = Map("SHOP_PORT" -> "1234")))
+  Ok(())
 }
 ```
 

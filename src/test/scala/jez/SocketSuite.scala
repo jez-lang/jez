@@ -10,12 +10,12 @@ class SocketSuite extends WorkerChecks, Certificates:
         |vl room = Topic[String]()
         |server.around(basicAuth((n, p) => p == "x"), under = "/secret")
         |server.socket("/echo", echo)
-        |server.socket("/moves", s => { s.jsonMessages[Move]().foreach(m => { s.sendJson(Move(m.y, m.x)); () }) })
+        |server.socket("/moves", s => { vl _ = s.jsonMessages[Move]().foreach(m => { s.sendJson(Move(m.y, m.x)); () }) })
         |server.socket("/secret/{name}", s => { s.send("hello $${s.request.params("name")} $${s.protocol}"); () }, protocols = Vector("b", "a"))
         |server.socket("/chat/{name}") { s =>
         |  vl out = Future { room.stream.foreach(t => { s.send(t); () }) }
         |  vl name = s.request.params("name")
-        |  s.texts.foreach(t => if (t == "readers") { s.send("$${room.readers}"); () } else room.send("$$name: $$t"))
+        |  vl _ = s.texts.foreach(t => if (t == "readers") { s.send("$${room.readers}"); () } else room.send("$$name: $$t"))
         |}
         |vl port = server.open()?.port
         |vl running = Future { server.run(Some(5.seconds)) }
@@ -61,7 +61,7 @@ class SocketSuite extends WorkerChecks, Certificates:
     """|import jez.stream.*
        |record Move(x: Int, y: Int)
        |fn echo(s: WebSocket): Unit = {
-       |  s.messages.foreach(m => m match {
+       |  vl _ = s.messages.foreach(m => m match {
        |    case Text(t)   => { s.send(t); () }
        |    case Binary(b) => { s.sendBytes(b); () }
        |  })
@@ -105,7 +105,7 @@ class SocketSuite extends WorkerChecks, Certificates:
     def problem(body: String): String =
       Compiler().compile("test.jez", program(body), BuildMode.Development, java.nio.file.Path.of("unused"), Packages.none).left.map(_.linesIterator.next()).swap.getOrElse("none")
     assertEquals(
-      problem("vl server = Server()\nvl seen = MtVector[String]()\nserver.socket(\"/a\") { s => s.texts.foreach(t => { seen.add(t); () }) }"),
+      problem("vl server = Server()\nvl seen = MtVector[String]()\nserver.socket(\"/a\") { s => { vl _ = s.texts.foreach(t => { seen.add(t); () }) } }"),
       "test.jez:18:3: a route of a Server can't use 'seen', because the content of MtVector[String] can change"
     )
   }

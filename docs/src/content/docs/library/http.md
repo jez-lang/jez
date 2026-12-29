@@ -375,7 +375,7 @@ fn main(): Result[Unit, Error] = {
   server.socket("/chat/{name}") { socket =>
     vl name = socket.request.params["name"]
     vl news = Future { room.stream.foreach(text => { socket.send(text); () }) }
-    socket.texts.foreach(text => room.send("$name: $text"))
+    vl _ = socket.texts.foreach(text => room.send("$name: $text"))
     news.cancel()
   }
   vl address = server.open()?
@@ -480,12 +480,16 @@ A `Client` only needs an address with `https://`. For a server, `Certificate.rea
 import jez.http.*
 import jez.net.*
 
-fn main(): Unit = Certificate.read("cert.pem", "key.pem") match {
+fn serve(): Result[Unit, Error] = {
+  vl certificate = Certificate.read("cert.pem", "key.pem")?
+  vl server = Server(port = 8443, certificate = Some(certificate))
+  server.get("/hello") { () => "Hello" }
+  server.run()
+}
+
+fn main(): Unit = serve() match {
+  case Ok(_)  => ()
   case Err(e) => print(e.message)
-  case Ok(certificate) =>
-    vl server = Server(port = 8443, certificate = Some(certificate))
-    server.get("/hello") { () => "Hello" }
-    server.run()
 }
 ```
 

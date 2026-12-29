@@ -115,9 +115,9 @@ class Client(
     vl response = Response(head.status, head.headers, _parts = Some(_Parts(http._bodyInParts(timeout))))
     if (response.status < 400) Ok(response)
     else {
-      // Only its start, if it is long.
+      // Only its start, if it is long. The request has failed anyway, so nothing is lost if the rest is missing.
       vl all = MtVector[Byte]()
-      response.stream.take(16).foreach(part => if (all.size < 65536) for (b : part._toArray) all.add(b))
+      vl _ = response.stream.take(16).foreach(part => if (all.size < 65536) for (b : part._toArray) all.add(b))
       _failed(request, Response(head.status, head.headers, all.toVector))
     }
   }

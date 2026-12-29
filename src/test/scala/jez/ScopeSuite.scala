@@ -26,7 +26,7 @@ class ScopeSuite extends WorkerChecks:
       |  print(Scope.run(s => { vl a = s.start { load(10) }; vl b = s.start { load(20) }; Ok(a.await() + b.await()) }))
       |  print(Scope.run(s => { vl a = s.start { load(5000) }; vl b = s.start { load(20, false) }; Ok(a.await() + b.await()) }))
       |  print(Scope.run(s => { s.start { using(1, x => { sleep(10.milliseconds); print("closed") }) { x => load(5000) } }; sleep(10.milliseconds); vl n = load(1, false)?; Ok(n) }))
-      |  print(Scope.run(s => { s.start { s.start { load(20); print("inner"); Ok(1) }; Ok(2) }; Ok(3) }))
+      |  print(Scope.run(s => { s.start { s.start { load(20)?; print("inner"); Ok(1) }; Ok(2) }; Ok(3) }))
       |  print(Scope.run(s => { s.start { load(20, false) }; Ok(3) }))
       |  print(within(20.milliseconds) { Scope.run(s => { vl a = s.start { using(1, x => print("closed late")) { x => load(5000) } }; Ok(a.await()) }) })
       |  print(Future { Scope.run(s => { vl a = s.start { load(7) }; Ok(a.await()) }) }.await())
@@ -87,7 +87,7 @@ class ScopeSuite extends WorkerChecks:
   )("Ok(5000)", "5000", "Ok(201)", "Ok(12502500)", "Ok(Vector())")
 
   for (name, body, message) <- List(
-      ("a scope after its end", "vl kept = Scope.run(s => Ok(s))\n  kept.map(s => s.start { Ok(1) })", "this Scope has ended, so it can't start anything"),
+      ("a scope after its end", "vl kept = Scope.run(s => Ok(s))\n  print(kept.map(s => s.start { Ok(1) }).isOk)", "this Scope has ended, so it can't start anything"),
       ("a task without a result", "vl tasks = Shared(MtVector[Task[Int]]())\n  vl r = Scope.run(s => { vl t = s.start { load(1, false) }; tasks.use(all => all.add(t)); load(50) })\n  print(tasks.use(all => all[0]).await())", "this task has no result, because its Scope has ended"),
       ("a scope that is stuck", "vl c = Channel[Int](1)\n  print(Scope.run(s => { s.start { Ok(c.receive()) }; Ok(1) }))", "the program is stuck, because everything waits for something else")
     )

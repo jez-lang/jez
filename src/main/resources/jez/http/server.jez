@@ -236,7 +236,8 @@ private fn _answerAll(connection: Connection, site: _Site, state: Shared[_Server
     case None    => true
   })
   if (!isReady) {
-    if (certificate.isEmpty) connection.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    // The connection ends in any case.
+    if (certificate.isEmpty) { vl _ = connection.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") }
     connection.close()
   } else {
     vl http = HttpConnection(connection, limits)

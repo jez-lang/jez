@@ -1,5 +1,9 @@
 # Changes
 
+## 0.4.0
+
+- Two fixes for a `Result` that nothing looks at: pass the error on with `?`, or ignore it with `vl _ =`
+
 ## 0.3.0
 
 - Colors for types, traits, cases, functions, parameters, fields and changeable variables, which **Settings | Editor | Color Scheme | jez** can change

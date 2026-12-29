@@ -46,16 +46,17 @@ trait DatabaseCommands extends munit.FunSuite:
     assertEquals(shown(folder)(DatabaseTools.migrate), (0, "applied 001_users.sql\napplied 2_more.sql"))
     assertEquals(shown(folder)(DatabaseTools.migrate), (0, "nothing to do"))
     assertEquals(shown(folder)(DatabaseTools.check), (0, "2 queries are fine"))
-    write(folder, "src/main.jez", source + "fn wrong(db: Database): Unit = {\n  db.first[(Int, Int, Int)](\"select id, name from shop_users\")\n  db.run(\"update shop_users set nam = 1\")\n}\n")
+    write(folder, "src/main.jez", source + "fn wrong(db: Database): Result[Unit, Error] = {\n  db.first[(Int, Int, Int)](\"select id, name from shop_users\")?\n  db.run(\"update shop_users set nam = 1\")?\n  Ok(())\n}\n")
     val (status, problems) = shown(folder)(DatabaseTools.check)
     assertEquals(status, 1)
     assertEquals(problems.linesIterator.filter(_.startsWith("src/")).toList, mistakes)
     // Numbered parameters are a rendering for PostgreSQL. Quoted names must stay as written.
     write(folder, "src/main.jez", """import jez.sql.*
                                     |record Named(@name("col\$1") value: Int)
-                                    |fn read(db: Database, n: Int): Unit = {
-                                    |  db.one[Named]("select $n as \"col\$1\"")
-                                    |  db.one[String]("select '\$10' where $n in ($n,$n,$n,$n,$n,$n,$n,$n,$n)")
+                                    |fn read(db: Database, n: Int): Result[Unit, Error] = {
+                                    |  db.one[Named]("select $n as \"col\$1\"")?
+                                    |  db.one[String]("select '\$10' where $n in ($n,$n,$n,$n,$n,$n,$n,$n,$n)")?
+                                    |  Ok(())
                                     |}""".stripMargin)
     assertEquals(shown(folder)(DatabaseTools.check), (0, "2 queries are fine"))
     // A file with a mistake

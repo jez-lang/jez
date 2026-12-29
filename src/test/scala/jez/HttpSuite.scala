@@ -26,10 +26,10 @@ class HttpSuite extends WorkerChecks:
        |      vl shown = "${r.method} ${r.path} ${r.queryText} [${r.headers.map(h => "${h[0]}=${h[1]}").join("|")}] ${r.body.toText.getOrElse("?")};"
        |      goesOn = (r.path match {
        |        case "/parts" =>
-       |          http.startParts(Response(200))
-       |          http.writePart("one".toBytes)
-       |          http.writePart("".toBytes)
-       |          http.writePart("a long second part".toBytes)
+       |          vl _ = http.startParts(Response(200))
+       |          vl _ = http.writePart("one".toBytes)
+       |          vl _ = http.writePart("".toBytes)
+       |          vl _ = http.writePart("a long second part".toBytes)
        |          http.endParts()
        |        case "/none"   => http.write(Response(204, body = "x".toBytes))
        |        case "/inject" => http.write(Response(200, Headers("X" -> "a\r\nSet-Cookie: b\u0000", "Content-Length" -> "99", "Connection" -> "close"), "ok".toBytes))
@@ -245,7 +245,7 @@ class HttpSuite extends WorkerChecks:
       |    c.write(start)?
       |    vl watch = Stopwatch()
       |    // Something always happens, but the whole takes too long.
-      |    vl more = Future { for (i : 0 until 20) { sleep(50.milliseconds); if (!start.isEmpty) c.write("a") } }
+      |    vl more = Future { for (i : 0 until 20) { sleep(50.milliseconds); if (!start.isEmpty) { vl _ = c.write("a") } } }
       |    print(c.readBytes()?.map(b => b.toText.getOrElse("").split("\r\n")[0]))
       |    print(watch.elapsed > 250.milliseconds && watch.elapsed < 900.milliseconds)
       |    c.close()

@@ -549,7 +549,8 @@ class _LeaseDriver(vl _base: _Base, vl _lease: _Lease, vl _token: Array[Long], v
     Ok(_LeaseDriver(_base, _lease, _beginOn(_lease.link, _token, _limit, readOnly)?, _limit, false))
 
   fn _commit(): Result[Unit, SqlError] = _end(true)
-  fn _undo(): Unit = _end(false)
+  // The transaction has failed already, and that error is the one to report.
+  fn _undo(): Unit = { vl _ = _end(false) }
   fn _end(isRight: Bool): Result[Unit, SqlError] = {
     vl result = _endOn(_lease.link, _token, _limit, isRight)
     if (_isOuter) _base.give(_lease)

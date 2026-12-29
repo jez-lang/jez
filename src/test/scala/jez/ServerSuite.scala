@@ -102,7 +102,7 @@ class ServerSuite extends WorkerChecks:
   }
 
   test("a route can't use changeable data") {
-    val source = "import jez.http.*\n\nfn main(): Unit = {\n  vl seen = MtMap[String, Int]()\n  vl server = Server()\n  server.get(\"/\") { r =>\n    seen[\"a\"] = 1\n    Response(200)\n  }\n  server.run()\n}\n"
+    val source = "import jez.http.*\n\nfn main(): Unit = {\n  vl seen = MtMap[String, Int]()\n  vl server = Server()\n  server.get(\"/\") { r =>\n    seen[\"a\"] = 1\n    Response(200)\n  }\n  print(server.run())\n}\n"
     val error = inFolder(folder => Compiler().compile("a.jez", source, BuildMode.Development, folder.resolve("program"))).swap.toOption.get
     assert(error.contains(":6:3: a route of a Server can't use 'seen', because the content of MtMap[String, Int] can change"), error)
   }
@@ -259,7 +259,7 @@ class ServerSuite extends WorkerChecks:
     )
     val answers = cases.flatMap((location, _) => List(moved(302, location), ok("a")))
     val requests = cases.flatMap((_, target) => List(s"0 GET /b/c/d;p?q HTTP/1.1|$base||", s"0 GET $target HTTP/1.1|$base||"))
-    checkClient(List(answers), s"for (_ : 0 until ${cases.size}) c.get(c.base.replace(\"/base/\", \"/b/c/d;p?q\"))")()(requests*)
+    checkClient(List(answers), s"for (_ : 0 until ${cases.size}) { vl _ = c.get(c.base.replace(\"/base/\", \"/b/c/d;p?q\")) }")()(requests*)
     // These lead nowhere.
     val nowhere = List("mailto:a@b", "http:g", "ftp://127.0.0.1/a")
     checkClient(List(nowhere.map(moved(302, _))), """for (_ : 0 until 3) show(c.get("x"))""")("0 None", "0 None", "0 None")(List.fill(3)(s"0 GET /base/x HTTP/1.1|$base||")*)
@@ -267,8 +267,8 @@ class ServerSuite extends WorkerChecks:
 
   test("paths behind the base of a client") {
     val cases = List("x" -> "/base/x", "/x" -> "/base/x", "" -> "/base", "?a=1" -> "/base?a=1", "x?a/../b" -> "/base/x?a/../b", "#s" -> "/base", "x#s" -> "/base/x", "../x" -> "/x", "a/./b/../c" -> "/base/a/c")
-    checkClient(List(cases.map(_ => ok("a"))), s"for (p : Vector(${cases.map(one => s"\"${one._1}\"").mkString(", ")})) c.get(p)")()(cases.map((_, target) => s"0 GET $target HTTP/1.1|$base||")*)
-    val key = """vl k = Client(c.base + "?key=1"); k.get(""); k.get("x"); k.get("?b=2#s"); k.get("x#s", Vector("b" -> "3"))"""
+    checkClient(List(cases.map(_ => ok("a"))), s"for (p : Vector(${cases.map(one => s"\"${one._1}\"").mkString(", ")})) { vl _ = c.get(p) }")()(cases.map((_, target) => s"0 GET $target HTTP/1.1|$base||")*)
+    val key = """vl k = Client(c.base + "?key=1"); vl _ = (k.get(""), k.get("x"), k.get("?b=2#s"), k.get("x#s", Vector("b" -> "3")))"""
     checkClient(List(List.fill(4)(ok("a"))), key)()(List("/base?key=1", "/base/x", "/base?b=2", "/base/x?b=3").map(target => s"0 GET $target HTTP/1.1|$base||")*)
   }
 
@@ -285,7 +285,7 @@ class ServerSuite extends WorkerChecks:
         sent(0, "GET", "/base/x", false), sent(0, "GET", "/a", false)
       )
     }
-    checkClient(List(answers), """for (_ : 0 until 5) { c.post("x", 1); c.put("x", 1); c.delete("x"); c.get("x") }""")()(requests*)
+    checkClient(List(answers), """for (_ : 0 until 5) { vl _ = (c.post("x", 1), c.put("x", 1), c.delete("x"), c.get("x")) }""")()(requests*)
   }
 
   test("the time limit is for all of a request") {

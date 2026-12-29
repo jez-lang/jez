@@ -23,9 +23,9 @@ class LoggingSuite extends WorkerChecks:
       |  log.info("two\nlines", "a" -> "\"")
       |  log.warn("other", "id" -> "2")
       |  log.error("bad")
-      |  log.log(Level.Debug, "nothing")
+      |  log.log(Level.Debug, "nothing")?
       |  print("${log.writes(Level.Debug)} ${log.writes(Level.Info)}")
-      |  print(Logger(sink = line => Err(Full("full"))).info("a").mapErr(e => e.message))
+      |  print(Logger(sink = line => Err(Full("full"))).log(Level.Warn, "a").mapErr(e => e.message))
       |  Ok(())
       |}""".stripMargin
   )(
@@ -44,12 +44,12 @@ class LoggingSuite extends WorkerChecks:
       |fn main(): Result[Unit, Error] = File.temporary[Unit](file => {
       |  vl output = AsyncLog(Logger.file(file.path), 3)
       |  vl log = output.logger
-      |  vl work = (1 to 8).toVector.map(i => Future { (1 to 50).toVector.filter(n => log.info("$i $n").isOk).size })
+      |  vl work = (1 to 8).toVector.map(i => Future { (1 to 50).toVector.filter(n => log.log(Level.Info, "$i $n").isOk).size })
       |  print(work.map(one => one.await()).sum)
       |  output.close()?
       |  output.close()?
       |  print(file.read()?.trim.split("\n").size)
-      |  print(log.info("late").mapErr(e => e.message))
+      |  print(log.log(Level.Info, "late").mapErr(e => e.message))
       |  // Whoever is in the middle of it gets its line out or an error.
       |  vl count = Shared(MtVector[Int]())
       |  vl slow = AsyncLog(Logger(sink = line => {
@@ -58,7 +58,7 @@ class LoggingSuite extends WorkerChecks:
       |    Ok(())
       |  }), 1)
       |  vl busy = slow.logger
-      |  vl writers = (1 to 20).toVector.map(i => Future { busy.info("$i").isOk })
+      |  vl writers = (1 to 20).toVector.map(i => Future { busy.log(Level.Info, "$i").isOk })
       |  sleep(3.milliseconds)
       |  slow.close()?
       |  print(writers.map(one => one.await()).filter(ok => ok).size == count.use(all => all.size))
@@ -68,10 +68,10 @@ class LoggingSuite extends WorkerChecks:
       |    Ok(())
       |  }), 1)
       |  vl other = stuck.logger
-      |  print(within(5.milliseconds) { for (i : 1 to 9) other.info("a")?; Ok(()) }.isErr)
+      |  print(within(5.milliseconds) { for (i : 1 to 9) other.log(Level.Info, "a")?; Ok(()) }.isErr)
       |  stuck.close()?
       |  vl broken = AsyncLog(Logger(sink = line => Err(Full("full"))))
-      |  print(broken.logger.info("a"))
+      |  print(broken.logger.log(Level.Info, "a"))
       |  print(broken.close().mapErr(e => e.message))
       |  Ok(())
       |})""".stripMargin
@@ -79,6 +79,22 @@ class LoggingSuite extends WorkerChecks:
 
   test("a log on another thread") {
     for mode <- BuildMode.values; outcome <- runWith(async, mode, List(1, 4)) do assertEquals(outcome, written, mode.toString)
+  }
+
+  // The program goes on, but a full disk doesn't stay unseen.
+  test("only the first line that can't be written is reported") {
+    val source =
+      """import jez.logging.*
+        |record Full(message: String) extends Error
+        |fn main(): Unit = {
+        |  vl log = Logger(sink = line => Err(Full("full")))
+        |  log.debug("nothing")
+        |  for (n : 1 to 3) log.info("$n")
+        |  log.error("a")
+        |  print("goes on")
+        |}""".stripMargin
+    for mode <- BuildMode.values; outcome <- runWith(source, mode, List(1)) do
+      assertEquals(outcome, Outcome(0, "goes on\n", "a line of the log can't be written, and others may be missing too: full\n"), mode.toString)
   }
 
   test("no races in a log") {
@@ -164,8 +180,8 @@ class LoggingSuite extends WorkerChecks:
       |  for (one : work) one.await()
       |  metrics.increment("b", 0L)
       |  print(metrics.prometheus)
-      |  for (name : Vector("", "1a", "a b", "é")) print(metrics.increment(name).mapErr(e => e.message))
-      |  print(metrics.increment("b", -1L).mapErr(e => e.message))
+      |  for (name : Vector("", "1a", "a b", "é")) print(metrics.tryIncrement(name).mapErr(e => e.message))
+      |  print(metrics.tryIncrement("b", -1L).mapErr(e => e.message))
       |}""".stripMargin
   )(
     "# TYPE jobs:done_2 counter\njobs:done_2 400\n# TYPE b counter\nb 0\n",

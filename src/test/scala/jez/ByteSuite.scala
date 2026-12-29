@@ -158,7 +158,7 @@ class ByteSuite extends ProgramChecks:
       |  print(Json.schemaOf[All])
       |  print(Avro.schemaOf[All])
       |  vl rows = List(all, All(0, 0, 0, 0, 0, None)).toDataset
-      |  rows.writeCsv("FILE")
+      |  vl _ = rows.writeCsv("FILE")
       |  print(Dataset.readCsv[All]("FILE").map(_.toList) == Ok(rows.toList))
       |  print(rows.agg(max(_.e), min(_.a), max(_.a)))
       |  print(rows.sorted(_.a).toList.map(_.a))

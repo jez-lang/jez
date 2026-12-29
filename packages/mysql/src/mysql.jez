@@ -713,7 +713,8 @@ class _Line(vl server: _Server, vl connection: Connection, vl thread: Long, vl f
     vl result = _run("commit", token, limit)
     vl isOver = _isOver
     vl isUndone = result == Err(_undone)
-    if (!result.isOk && !isOver) _run("rollback", token, limit)
+    // Nobody else may get a connection in the middle of a transaction.
+    if (!result.isOk && !isOver && !_run("rollback", token, limit).isOk) _break(_ended)
     _give(token)
     result match {
       case Err(e) if isOver && !isUndone => Err(SqlError(SqlProblem.Unknown, "nobody knows whether the transaction counts, because the server didn't confirm its end: ${e.message}", e.code))
@@ -737,10 +738,13 @@ class _Line(vl server: _Server, vl connection: Connection, vl thread: Long, vl f
       s.cursors = _room[Long](0)
       all
     }
-    if (cursors.nonEmpty) _ask(token, 5.seconds, reader => {
-      for (number : cursors) reader.write(_aboutPlan(25, number))?
-      Ok(())
-    })
+    if (cursors.nonEmpty) {
+      // If the server can't be reached, '_ask' ends the connection, and its cursors with it.
+      vl _ = _ask(token, 5.seconds, reader => {
+        for (number : cursors) reader.write(_aboutPlan(25, number))?
+        Ok(())
+      })
+    }
     _state.use { s => if (s.placeOf(token) == 0) s.tokens = _room[Array[Long]](0) }
     _wakeNext(free)
   }
@@ -756,7 +760,8 @@ class _Line(vl server: _Server, vl connection: Connection, vl thread: Long, vl f
     case Ok(line) =>
       vl token = _newSignal()
       line._take(token)
-      line._run("kill $thread", token, 5.seconds)
+      // This is only so that the server doesn't work in vain.
+      vl _ = line._run("kill $thread", token, 5.seconds)
       line.connection.close()
     case Err(_) => ()
   }
@@ -1122,7 +1127,10 @@ class _LeaseDriver(vl _pool: _Pool, vl _lease: _Lease, vl _token: Array[Long], v
     else Ok(_LeaseDriver(_pool, _lease, _lease.line._begin(_token, _limit)?, _limit, _level))
 
   fn _commit(): Result[Unit, SqlError] = if (_isInner) _lease.line._end(_token, _limit, true) else _lease.line._finish(_token, _limit)
-  fn _undo(): Unit = if (_isInner) _lease.line._end(_token, _limit, false) else _lease.line._rollBack(_token)
+  fn _undo(): Unit =
+    // If that fails, '_end' ends the connection, and the whole transaction with it.
+    if (_isInner) { vl _ = _lease.line._end(_token, _limit, false) }
+    else _lease.line._rollBack(_token)
 
   fn _cursor(query: Sql, fields: String, count: Int): Result[_Cursor, SqlError] = _open(query, fields, count, false)
 

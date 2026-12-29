@@ -171,6 +171,18 @@ void jez_print_error(const Text *message) {
   fputc('\n', stderr);
 }
 
+// A log can fail for each of its lines, so only the first one is reported.
+void jez_log_failed(const Text *message) {
+  static int is_reported;
+  if (__atomic_exchange_n(&is_reported, 1, __ATOMIC_RELAXED) != 0) return;
+  fflush(stdout);
+  flockfile(stderr);
+  fputs("a line of the log can't be written, and others may be missing too: ", stderr);
+  fwrite(message->bytes, 1, (size_t)message->length, stderr);
+  fputc('\n', stderr);
+  funlockfile(stderr);
+}
+
 static int test_status;
 
 bool jez_test_chosen(int32_t index) { return argument_count > 1 && atoi(argument_values[1]) == index; }

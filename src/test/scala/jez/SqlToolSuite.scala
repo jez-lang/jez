@@ -27,11 +27,12 @@ class SqlToolSuite extends Databases, DatabaseCommands:
       |""".stripMargin
 
   private val wrong =
-    """fn wrong(db: Database, name: String): Unit = {
-      |  db.first[(Int, Int)]("select id, name from users")
-      |  db.run("update users set nam = $name")
-      |  db.run("update users set age = $name")
-      |  db.from[Lost].all()
+    """fn wrong(db: Database, name: String): Result[Unit, Error] = {
+      |  db.first[(Int, Int)]("select id, name from users")?
+      |  db.run("update users set nam = $name")?
+      |  db.run("update users set age = $name")?
+      |  db.from[Lost].all()?
+      |  Ok(())
       |}
       |""".stripMargin
 
@@ -39,7 +40,7 @@ class SqlToolSuite extends Databases, DatabaseCommands:
     val code =
       """import jez.sql.*
         |fn read(db: Database, n: Int): Unit = {
-        |  db.one[String]("select '\$10' as \"col\$1\" where $n > 0 /* \$1 */")
+        |  vl _ = db.one[String]("select '\$10' as \"col\$1\" where $n > 0 /* \$1 */")
         |}""".stripMargin
     val queries = Compiler().queriesIn(Loader.load("check.jez", code, Packages.none)).fold(fail(_), identity)
     assertEquals(queries.flatMap(_.text), List("select '$10' as \"col$1\" where \u0001 > 0 /* $1 */"))

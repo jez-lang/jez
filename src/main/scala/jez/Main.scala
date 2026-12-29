@@ -65,7 +65,8 @@ object Main:
 
   def main(args: Array[String]): Unit =
     // Trees are walked by recursion, and long functions make deep trees.
-    var status = 0
+    // It stays 1 if the compiler itself fails.
+    var status = 1
     val thread = Thread(null, () => status = (try command(args.toList) catch case broken: BrokenPackage => failure(broken.getMessage)), "jez", 1L << 29)
     thread.start()
     thread.join()

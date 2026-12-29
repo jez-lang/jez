@@ -194,13 +194,13 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       val result = needed.getOrElse(inference.open(TypeParam("the result", syntax.Variance.Exact), expr.span))
       val function = bodies.infer(expr, Some(Type.Function(List(element), result)), scope.copy(rows = None))
       function match
-        case Expr.Lambda(List(row), body) => OnRow(row, needed.fold(body)(bodies.conform(body, _, expr)))
+        case Expr.Lambda(List(row), body) => OnRow(row, needed.fold(body)(bodies.conform(body, _, expr, scope)))
         case Expr.Invalid                 => OnRow(Variable("row", element, mutable = false), Expr.Invalid)
         case _ =>
           val row = Variable("row", element, mutable = false)
           function.tpe.known match
             case Type.Function(List(input), output) if inference.same(input, element) =>
-              OnRow(row, needed.fold(Expr.CallValue(function, List(Expr.Read(row)), output))(bodies.conform(Expr.CallValue(function, List(Expr.Read(row)), output), _, expr)))
+              OnRow(row, needed.fold(Expr.CallValue(function, List(Expr.Read(row)), output))(bodies.conform(Expr.CallValue(function, List(Expr.Read(row)), output), _, expr, scope)))
             case other => OnRow(row, bodies.invalid(s"expected a function of ${element.show}, found ${other.show}", expr.span))
     else
       val row = Variable("row", element, mutable = false)
@@ -1023,7 +1023,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         val first = elementOf(data)
         bodies.infer(condition, Some(Type.Function(List(first, second), Type.Bool)), scope.copy(rows = None)) match
           case Expr.Lambda(List(a, b), body) =>
-            val all = conditions(bodies.conform(body, Type.Bool, condition))
+            val all = conditions(bodies.conform(body, Type.Bool, condition, scope))
             val (keys, others) = all.partitionMap(key(_, a, b))
             val key1 = together(keys.map((left, _) => OnRow(a, left)), first)
             val key2 = together(keys.map((_, right) => OnRow(b, right)), second)
