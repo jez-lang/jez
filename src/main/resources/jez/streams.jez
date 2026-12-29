@@ -673,6 +673,7 @@ class Topic[T](vl room: Int = 100) {
   }
 
   // Ends all of its streams, when they have given everything that was sent.
+  @close
   fn close(): Unit = _state.use { s =>
     s.isClosed = true
     s.keep(reader => {

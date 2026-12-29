@@ -24,10 +24,12 @@ enum Json {
 
     // Reads any JSON. 'lastWins' allows a key several times in an object, of which the last one
     // counts.
+    @inverse(toJson)
     fn parse(text: String, lastWins: Bool = false, limits: JsonLimits = JsonLimits()): Result[Json, JsonError] =
       Json.read[Json](text, false, lastWins, limits)
 
     // Reads a value of any type that has a form in JSON. An unknown field is a mistake if 'strict' is true.
+    @inverse(toJson)
     fn read[T: _Readable](
       text: String,
       strict: Bool = false,
@@ -50,10 +52,12 @@ enum Json {
     }
 
     // The same as 'parse' for bytes, which have to be a text in UTF-8.
+    @inverse(toJsonBytes)
     fn parseBytes(bytes: Bytes, lastWins: Bool = false, limits: JsonLimits = JsonLimits()): Result[Json, JsonError] =
       Json.readBytes[Json](bytes, false, lastWins, limits)
 
     // The same as 'read' for bytes, which have to be a text in UTF-8.
+    @inverse(toJsonBytes)
     fn readBytes[T: _Readable](
       bytes: Bytes,
       strict: Bool = false,

@@ -51,6 +51,7 @@ class WebSocket(vl request: Request, vl protocol: String, vl _core: _SocketCore,
 
   // Says goodbye, and waits for the same from the other side, but for 2 seconds at most.
   // Messages that nobody has read by then are lost. Programs can use the codes from 3000 to 4999.
+  @close
   fn close(code: Int = 1000, reason: String = ""): Unit = {
     if (code != 1000 && code != 1001 && !(code >= 1007 && code <= 1014) && code != 1003 && (code < 3000 || code > 4999)) _stop("a WebSocket can't close with the code $code")
     vl text = reason.toBytes

@@ -1365,6 +1365,13 @@ private final class Bodies(
           case (Some(index), _) if steps.canStep(receiver)  => jsonStep(receiver, index, brackets.span, scope)
           case (Some(slice: syntax.Expr.Slice), _)          => this.slice(receiver, slice, brackets.span, scope)
           case (Some(index), Type.String)                   => Expr.Element(receiver, check(index, Type.Int, scope), Type.Char)(brackets.span)
+          case (Some(index), row) if Datasets.isOfTables(row, "Row") =>
+            val place = infer(index, None, scope)
+            place.tpe.known match
+              case Type.Unknown => Expr.Invalid
+              case Type.String  => callMethod(receiver, "_named", List(place), brackets.span)
+              case Type.Int     => callMethod(receiver, "_placed", List(place), brackets.span)
+              case other        => invalid(s"a column of a Row has a name or an index, so this can't be ${other.show}", index.span)
           case (Some(index), Type.Data(definition, args)) if definition.isTuple =>
             index match
               case syntax.Expr.WholeNumber(value, _, _) if value >= 0 && value < args.length =>
@@ -1429,6 +1436,7 @@ private final class Bodies(
           case List(syntax.Argument(None, window, false)) => Some(datasets.over(function, args, window, call.span, scope))
           case _                                          => Some(invalid("'over' takes one window", call.span))
       case syntax.Expr.Name(_) if typer.isLibrary => builtin(name, typeArgs, call, hint, scope)
+      case syntax.Expr.Name("using") if call.args.length <= 2 && !typer.isLibrary && isFree("using", scope) => Some(usingMarked(call, scope))
       case syntax.Expr.Name("inject") if isFree("inject", scope) => Some(injection(typeArgs, call, scope))
       case syntax.Expr.Name(word) if isQuantifier(word, scope) =>
         ignoreArguments(call.args, scope)
@@ -2090,7 +2098,7 @@ private final class Bodies(
   private def values(expr: syntax.Expr, scope: Scope): Expr = range(expr, scope).getOrElse(infer(expr, None, scope))
 
   /** Still finds the errors inside the arguments of a call that has one itself. */
-  private def ignoreArguments(args: List[syntax.Argument], scope: Scope): Expr =
+  private[typed] def ignoreArguments(args: List[syntax.Argument], scope: Scope): Expr =
     args.foreach(arg => infer(arg.value, Some(Type.Unknown), scope))
     Expr.Invalid
 
@@ -2595,6 +2603,7 @@ private final class Bodies(
           case Right((leftValue, rightValue)) => arithmeticOn(op, infix, leftValue, rightValue)
     else if symbol == "in" then isIn(left, right, infix.span, isInfix = true, scope)((left, inner) => infixMethod(syntax.Expr.Infix(left, symbol, right)(using infix.span), inner))
     else if comparisons.contains(symbol) && hasQuantifier(List(left, right), scope) then quantified(List(left, right), List(symbol), infix.span, scope)
+    else if comparisons.contains(symbol) && typer.usesTables && isWithCell(left, right, scope) then withCell(left, symbol, right, infix.span, scope)
     else if comparisons.contains(symbol) then
       val op = comparisons(symbol)
       if op == CompareOp.Equal || op == CompareOp.NotEqual then
@@ -2880,6 +2889,14 @@ private final class Bodies(
 
   private def between(between: syntax.Expr.Between, scope: Scope): Expr =
     val syntax.Expr.Between(value, low, high) = between
+    if typer.usesTables then
+      val cell = infer(value, None, scope)
+      if isCell(cell.tpe) then
+        val (setup, name, inner) = bound(cell, scope)
+        val read = syntax.Expr.Name(name)(using value.span)
+        val isAbove = withCell(read, if low.isIncluded then ">=" else ">", low.value, between.span, inner)
+        val isBelow = withCell(read, if high.isIncluded then "<=" else "<", high.value, between.span, inner)
+        return if isUnknown(isAbove) || isUnknown(isBelow) then Expr.Invalid else after(setup, Expr.Both(isAbove, isBelow))
     val found = together(List(value, low.value, high.value).map(_ -> scope), None)
     val parts = if found.exists(_.tpe.isExact) then found.map(toExact(_, between.span)) else found
     val tpe = parts.head.tpe
@@ -2928,6 +2945,8 @@ private final class Bodies(
 
   private def infixMethod(infix: syntax.Expr.Infix, scope: Scope): Expr =
     val receiver = infer(infix.left, None, scope)
+    if infix.operator == "under" && !isUnknown(receiver) && Members.dataOf(receiver.tpe).flatMap(Members.method(_, "under")).isEmpty && !hasExtension(receiver.tpe, "under") then
+      return under(infix, receiver, scope)
     val method = operatorMethod(infix.operator, receiver, infix.span).map(_._1)
     for found <- method if !found.isInfix do
       errors.report(s"'${infix.operator}' needs a dot and parentheses, because it is not marked 'infix'", infix.span)
@@ -2936,6 +2955,327 @@ private final class Bodies(
       infer(infix.right, Some(Type.Unknown), scope): Unit
       if isUnknown(receiver) then Expr.Invalid
       else invalid(s"${receiver.tpe.show} has no member '${infix.operator}'", infix.span)
+
+  private def isCell(tpe: Type): Boolean = Datasets.isOfTables(tpe, "Cell")
+
+  /** Whether one side of a comparison is a value of a `Row`, which can be compared with other types. */
+  private def isWithCell(left: syntax.Expr, right: syntax.Expr, scope: Scope): Boolean =
+    val first = infer(left, None, scope)
+    isCell(first.tpe) || !isUnknown(first) && isCell(infer(right, Some(first.tpe), scope).tpe)
+
+  private def withCell(left: syntax.Expr, symbol: String, right: syntax.Expr, span: Span, scope: Scope): Expr =
+    def cell(value: Expr, span: Span): Expr =
+      def made(name: String, value: Expr) =
+        val function = Library.standard.function(Datasets.tables, name)
+        Expr.Call(function, Nil, None, List(Argument(function.parameters.head, value)), isExact = false)(span)
+      value.tpe.known match
+        case Type.Unknown                          => Expr.Invalid
+        case _ if isCell(value.tpe)                => value
+        case Type.ULong                            => invalid("a cell can't be compared with a ULong. Convert it with '.toLong'", span)
+        case Type.Long                             => made("_wholeCell", value)
+        case _: Type.Whole                         => made("_wholeCell", Expr.Convert(value, Type.Long)(span))
+        case Type.Double                           => made("_numberCell", value)
+        case Type.Float | Type.Half                => made("_numberCell", Expr.Convert(value, Type.Double)(span))
+        case Type.Bool                             => made("_truthCell", value)
+        case Type.String                           => made("_textCell", value)
+        case other => invalid(s"a cell can be compared with a number, a String or a Bool, not with ${other.show}. Convert the cell with '.as[${other.show}]'", span)
+    val (first, second) = (cell(infer(left, None, scope), left.span), cell(infer(right, None, scope), right.span))
+    if isUnknown(first) || isUnknown(second) then Expr.Invalid
+    else if symbol == "==" || symbol == "!=" then
+      val function = Library.standard.function(Datasets.tables, "_sameCells")
+      val same = Expr.Call(function, Nil, None, function.parameters.zip(List(first, second)).map(Argument(_, _)), isExact = false)(span)
+      if symbol == "==" then same else Expr.Compare(CompareOp.Equal, same, Expr.Bool(false))
+    else callMethod(first, symbol, List(second), span)
+
+  /** The type of the value in a `Result`, or the type itself. */
+  private def inOk(tpe: Type): Type = tpe.known match
+    case Type.Data(DataType.Result, List(value, _)) => value.known
+    case other                                      => other
+
+  /** Ends the function around it with the error of a `Result`, as `?` does. Any other value stays. */
+  private def passedUp(value: Expr, span: Span, scope: Scope): Expr = value.tpe.known match
+    case Type.Data(DataType.Result, _) =>
+      val (setup, name, inner) = bound(value, scope)
+      after(setup, passUp(syntax.Expr.PassUp(syntax.Expr.Name(name)(using span))(using span), None, inner))
+    case _ => value
+
+  /** Runs code in a function of its own, so that an error in it ends only this code. The result is a `Result` if there can be one. */
+  private def contained(span: Span, scope: Scope)(code: Scope => Expr): Expr =
+    val function = lambda(Nil, None, span, scope) { (_, _, inner) =>
+      val value = code(inner)
+      inner.ending.flatMap(_.result).map(_.known) match
+        case _ if isUnknown(value) => Expr.Invalid
+        case None                  => value
+        case Some(Type.Data(definition, args)) =>
+          inference.same(args.head, value.tpe): Unit
+          val whole = definition.cases.head
+          Expr.Create(whole, args, List(Argument(whole.parameters.head, value)))
+        case _ => Expr.Invalid
+    }
+    function.tpe.known match
+      case Type.Function(_, result) => Expr.CallValue(function, Nil, result)
+      case _                        => Expr.Invalid
+
+  /** An argument in front of the others. Its place says that it isn't the block at the end of the call. */
+  private def asFirst(value: syntax.Expr): syntax.Argument = syntax.Argument(None, value, spread = false)(using Span(value.span.start, value.span.start))
+
+  /** The block after a call, without the brackets around it. */
+  private def blockOf(expr: syntax.Expr): Option[syntax.Expr] = expr match
+    case syntax.Expr.Block(List(only: syntax.Expr))                                          => blockOf(only)
+    case _: (syntax.Expr.Lambda | syntax.Expr.ShortLambda | syntax.Expr.MatchLambda) => Some(expr)
+    case _                                                                                  => None
+
+  /** `value under function { x => ... }`: applies the function, then the block, and then the inverse of the function. */
+  private def under(infix: syntax.Expr.Infix, typed: Expr, scope: Scope): Expr =
+    val span = infix.span
+    infix.right match
+      case pass @ syntax.Expr.PassUp(inner) => passUp(syntax.Expr.PassUp(infix.copy(right = inner)(using span))(using pass.span), None, scope)
+      case syntax.Expr.Call(target, args) if args.lastOption.exists(arg => arg.name.isEmpty && !arg.spread && blockOf(arg.value).isDefined) =>
+        val block = blockOf(args.last.value).get
+        target match
+          case syntax.Expr.Tuple(List(there, back)) if args.length == 1 => underPair(typed, there, back, block, span, scope)
+          case _                                                       => underMarked(infix.left, typed, target, args.init, block, span, scope)
+      case other =>
+        invalid("'under' needs a function and a block after it, as in 'x under f { y => ... }'. Put parentheses around all of it to go on with the result", other.span)
+
+  /** `value under (there, back) { ... }`, for functions without `@inverse`. */
+  private def underPair(value: Expr, there: syntax.Expr, back: syntax.Expr, block: syntax.Expr, span: Span, scope: Scope): Expr =
+    val (setup, name, named) = bound(value, scope)
+    def apply(function: syntax.Expr, input: Expr, inner: Scope): Expr =
+      val typed = infer(function, Some(Type.Function(List(input.tpe), inference.open(DataType.Option.typeParams.head, function.span))), inner)
+      typed.tpe.known match
+        case Type.Function(List(needed), result) => convert(input, needed).fold(invalid(s"this function needs ${needed.show}, not ${input.tpe.show}", function.span))(input => Expr.CallValue(typed, List(input), result))
+        case Type.Unknown                        => Expr.Invalid
+        case other                               => invalid(s"'under' needs two functions here, but this is ${other.show}", function.span)
+    val whole = contained(span, named) { inner =>
+      val changed = passedUp(apply(there, infer(syntax.Expr.Name(name)(using span), None, inner), inner), there.span, inner)
+      val worked = onBlock(changed, block, inner)
+      if isUnknown(worked) then Expr.Invalid else backTo(value.tpe, passedUp(apply(back, worked, inner), back.span, inner), "the second function", back.span)
+    }
+    after(setup, whole)
+
+  private def underMarked(written: syntax.Expr, typed: Expr, target: syntax.Expr, args: List[syntax.Argument], block: syntax.Expr, span: Span, scope: Scope): Expr =
+    val (function, _) = target match
+      case syntax.Expr.Brackets(inner, _, Some(types)) => (inner, Some(types))
+      case other                                       => (other, None)
+    given Span = target.span
+    // A method of the value comes after everything else with this name.
+    val method = function match
+      case syntax.Expr.Name(name) if !functions.contains(name) && isFree(name, scope) && !scope.owner.exists(_.companion.contains(name)) && typer.memberOf(name).isEmpty => Some(name)
+      case _                                                                                       => None
+    def fail(message: String) =
+      ignoreArguments(args, scope)
+      invalid(message, target.span)
+    val (_, first, named) = bound(typed, scope)
+    val called = method.fold(function)(syntax.Expr.Select(syntax.Expr.Name(first), _))
+    val shown = nameOf(function)
+    meaning(called, None, named) match
+      case Meaning.Value(value) if isUnknown(value) => ignoreArguments(args, scope); Expr.Invalid
+      case Meaning.Function(found, receiver, _) if method.isEmpty && found.takesSelf => fail(s"'under' calls a method on the value before it, so write only its name: 'x under $shown { y => ... }'")
+      case Meaning.Function(found, receiver, _) if found.inverse.isEmpty =>
+        fail(s"nothing says how to undo '$shown'. Mark it with '@inverse(...)', or pass both functions, as in 'x under ($shown, back) { y => ... }'")
+      case Meaning.Function(found, receiver, _) =>
+        // A written number adapts to the function.
+        val needed = if method.isEmpty && isWritten(written) then found.parameters.headOption.map(_.variable.tpe).filter(tpe => tpe.isNumeric || tpe.isExact) else None
+        val value = needed.fold(typed)(check(written, _, scope))
+        val (setup, start, withStart) = bound(value, scope)
+        val statements = scala.collection.mutable.ListBuffer.from(setup)
+        var inner = withStart
+        // The inverse gets the same arguments for parameters with the same names, so they are evaluated only once.
+        val parameters = if method.isEmpty then found.parameters.drop(1) else found.parameters
+        val kept = args.zipWithIndex.map { (arg, index) =>
+          val name = arg.name.orElse(parameters.lift(index).map(_.name))
+          val isShared = !arg.spread && name.exists(name => found.inverse.exists(_.parameters.exists(_.name == name)))
+          if !isShared || isWritten(arg.value) || needsTypes(arg.value) then name -> arg
+          else
+            val (more, read, next) = bound(infer(arg.value, None, inner), inner)
+            statements ++= more
+            inner = next
+            name -> arg.copy(value = syntax.Expr.Name(read)(using arg.span))(using arg.span)
+        }
+        val shared = kept.collect { case (Some(name), arg) if !arg.spread => name -> arg.value }.toMap
+        val startName = syntax.Expr.Name(start)
+        val whole = contained(span, inner) { inner =>
+          def typedTarget(name: syntax.Expr) = target match
+            case brackets: syntax.Expr.Brackets => brackets.copy(target = name)(using brackets.span)
+            case _                              => name
+          val there = method match
+            case Some(name) if found.params.isEmpty => syntax.Expr.Select(startName, name)
+            case Some(name)                         => syntax.Expr.Call(typedTarget(syntax.Expr.Select(startName, name)), kept.map(_._2))
+            case None                               => syntax.Expr.Call(typedTarget(function), asFirst(startName) :: kept.map(_._2))
+          val changed = passedUp(infer(there, None, inner), target.span, inner)
+          val worked = onBlock(changed, block, inner)
+          if isUnknown(worked) then Expr.Invalid
+          else
+            val back = undone(found.inverse.get, worked, value.tpe, shared, target.span, inner)
+            backTo(value.tpe, passedUp(back, target.span, inner), s"'${found.inverse.get.name}'", target.span)
+        }
+        after(statements.toList, whole)
+      case _ => fail(s"'under' needs a function with an '@inverse', and '$shown' isn't one")
+
+  private def backTo(needed: Type, value: Expr, what: String, span: Span): Expr =
+    if isUnknown(value) || needed.known == Type.Unknown then Expr.Invalid
+    else convert(value, needed).getOrElse(invalid(s"$what gives ${value.tpe.show}, but 'under' started with ${needed.show}", span))
+
+  /** What the block of `under` makes of a value. If it assigns to its parameter and gives nothing itself, that is what the parameter holds in the end. */
+  private def onBlock(value: Expr, block: syntax.Expr, scope: Scope): Expr =
+    def isRoot(target: syntax.Expr, name: String): Boolean = target match
+      case syntax.Expr.Name(found)            => found == name
+      case syntax.Expr.Select(inner, _)       => isRoot(inner, name)
+      case syntax.Expr.Brackets(inner, _, _)  => isRoot(inner, name)
+      case _                                  => false
+    def assigns(code: Any, name: String): Boolean = code match
+      case syntax.Expr.Assign(target, _, _) if isRoot(target, name) => true
+      case parts: Iterable[?]                                       => parts.exists(assigns(_, name))
+      case part: Product                                            => part.productIterator.exists(assigns(_, name))
+      case _                                                        => false
+    def run(name: Option[String], span: Span, body: syntax.Expr)(scopeWith: Variable => Scope): Expr =
+      val isChanged = name.exists(assigns(body, _))
+      val variable = Variable(name.getOrElse("_"), value.tpe, mutable = isChanged)
+      for notes <- typer.notes; name <- name do notes.defineLocal(variable, name, span)
+      val inner = scopeWith(variable)
+      val typed = infer(body, Some(value.tpe), inner)
+      val result = typed.tpe.known match
+        case Type.Unit if isChanged && value.tpe.known != Type.Unit => Expr.Block(List(Statement.Run(typed)), Expr.Read(variable))
+        case Type.Data(DataType.Result, _) if inOk(value.tpe) == value.tpe.known => conform(passedUp(typed, body.span, inner), value.tpe, body, inner)
+        case _ => conform(typed, value.tpe, body, inner)
+      if isUnknown(result) then Expr.Invalid else Expr.Block(List(Statement.Define(variable, value)), result)
+    if isUnknown(value) then
+      infer(block, Some(Type.Unknown), scope): Unit
+      Expr.Invalid
+    else
+      block match
+        case syntax.Expr.Lambda(List(syntax.LambdaParam(name, None)), body) =>
+          run(name, block.span, body)(variable => scope.copy(names = scope.names ++ name.map(_ -> Entry.Defined(variable))))
+        case syntax.Expr.ShortLambda(1, body) => run(None, block.span, body)(variable => scope.copy(placeholders = List(variable)))
+        case syntax.Expr.MatchLambda(cases) =>
+          run(None, block.span, syntax.Expr.Match(syntax.Expr.Name(hidden)(using block.span), cases)(using block.span))(variable => scope.copy(names = scope.names.updated(hidden, Entry.Defined(variable))))
+        case _ =>
+          val function = check(block, Type.Function(List(value.tpe), value.tpe), scope)
+          if isUnknown(function) then Expr.Invalid else Expr.CallValue(function, List(value), value.tpe)
+
+  /** Calls the inverse of a function. `shared` are the arguments that it can also need, by the names of the parameters. */
+  private def undone(function: Signature, value: Expr, needed: Type, shared: Map[String, syntax.Expr], span: Span, scope: Scope): Expr =
+    given Span = span
+    val (setup, name, inner) = bound(value, scope)
+    val read = syntax.Expr.Name(name)
+    val more = (if function.takesSelf then function.parameters else function.parameters.drop(1)).flatMap(p => shared.get(p.name).map(value => syntax.Argument(Some(p.name), value, spread = false)))
+    val hint = function.result.known match
+      case Type.Data(DataType.Result, List(_, error)) => Type.Data(DataType.Result, List(needed, error))
+      case _                                          => needed
+    val result =
+      if !function.takesSelf then
+        val receiver = function.owner.filter(_ => function.self.isDefined).map(data => Expr.Create(data.cases.head, Nil, Nil, span))
+        invoke(function, receiver, isExact = false, None, Some(asFirst(read) :: more), span, Some(hint), inner)
+      else
+        val receiver = methodFor(function, infer(read, None, inner), span)
+        receiver.fold(invalid(s"'${function.name}' doesn't work on ${value.tpe.show}, so it can't undo this", span)) { (method, receiver) =>
+          invoke(method, Some(receiver), isExact = false, None, Option.when(method.params.isDefined)(more), span, Some(hint), inner)
+        }
+    after(setup, result)
+
+  /** The method that a value has in place of `function`, and the value to call it on. */
+  private def methodFor(function: Signature, value: Expr, span: Span): Option[(Signature, Expr)] = extensionOf(function) match
+    case Some(extension) =>
+      val opens = extension.typeParams.map(inference.open(_, span))
+      convert(value, extension.target.replace(extension.typeParams.zip(opens).toMap)).map(function -> _)
+    case None =>
+      val receiver = withMethods(value).getOrElse(value)
+      for owner <- function.owner; _ <- Members.as(receiver.tpe, owner); method <- methodOf(receiver.tpe, function.name) yield method -> receiver
+
+  /** Finds the function in an `@inverse`. */
+  private[typed] def findInverse(function: Signature, annotation: syntax.Annotation, scope: Scope): Unit =
+    val result = inOk(function.result)
+    def method(name: String) =
+      if !function.takesSelf && function.parameters.isEmpty then None
+      else if function.takesSelf && name == function.name then Some(function)
+      else
+        val value = Expr.Read(Variable("value", result, mutable = false))
+        inference.completing(withMethods(value).orElse(Some(value)).flatMap(value => methodOf(value.tpe, name)).orElse(extended(value, name, annotation.span).map(_._1)))
+    def other(name: String) = function.owner.flatMap(owner => if owner.isObject then owner.methods.get(name) else owner.companion.get(name)).orElse(functions.get(name)).orElse(scope.owner.flatMap(_.companion.get(name)))
+    val found = annotation.args match
+      case List(syntax.Argument(None, syntax.Expr.Name(name), false)) =>
+        val both = if function.takesSelf then method(name).orElse(other(name)) else other(name).orElse(method(name))
+        both.toRight(s"there is no function '$name' here, and ${result.show} has no method with this name")
+      case List(syntax.Argument(None, syntax.Expr.Select(syntax.Expr.Name(typeName), name), false)) =>
+        types.get(typeName).orElse(Option.when(typeName == "Bytes")(DataType.Bytes)).flatMap(data => if data.isObject then data.methods.get(name) else data.companion.get(name)).toRight(s"'$typeName' has no function '$name'")
+      case _ => Left("'@inverse' needs the name of the function that undoes this one, as in '@inverse(toCelsius)'")
+    found match
+      case _ if result == Type.Unknown => ()
+      case Left(problem)               => errors.report(problem, annotation.span)
+      case Right(_) if !function.takesSelf && function.parameters.isEmpty => errors.report("a function without parameters has nothing to undo", annotation.span)
+      case Right(inverse) =>
+        for notes <- typer.notes; written <- annotation.args.headOption do notes.use(inverse, written.span, Notes.Position.Last)
+        function.writtenInverse = Some(inverse)
+        // A program can't change what holds for the library, which others use as well.
+        if inverse.impliedInverse.isEmpty && inverse.isLibrary == function.isLibrary then inverse.impliedInverse = Some(function)
+
+  /** Reports if the types of a function and the one in its `@inverse` don't fit. */
+  private[typed] def checkInverse(function: Signature, annotation: syntax.Annotation, scope: Scope): Unit =
+    for inverse <- function.writtenInverse do
+      val start = if function.takesSelf then function.self.map(_.tpe) else function.parameters.headOption.map(_.variable.tpe)
+      val more = if function.takesSelf then function.parameters else function.parameters.drop(1)
+      val names = more.map(p => p.name -> Entry.Defined(Variable(p.name, p.variable.tpe, mutable = false)))
+      val shared = more.map(p => p.name -> (syntax.Expr.Name(p.name)(using annotation.span): syntax.Expr)).toMap
+      for needed <- start do
+        inference.completing {
+          val value = Expr.Read(Variable("value", inOk(function.result), mutable = false))
+          val back = undone(inverse, value, needed, shared, annotation.span, scope.copy(names = scope.names ++ names))
+          if !isUnknown(back) && convert(Expr.Read(Variable("value", inOk(back.tpe), mutable = false)), needed).isEmpty then
+            errors.report(s"'${inverse.name}' gives ${inOk(back.tpe).show}, so it can't undo '${function.name}', which starts with ${needed.show}", annotation.span)
+        }: Unit
+
+  /** `using(value) { ... }`, which calls the methods with `@open` and `@close`. */
+  private def usingMarked(call: syntax.Expr.Call, scope: Scope): Expr =
+    given Span = call.span
+    call.args match
+      case List(syntax.Argument(None, resource, false), syntax.Argument(None, work, false)) if blockOf(work).isDefined =>
+        val typed = infer(resource, None, scope)
+        def marked(is: Signature => Boolean): Option[Signature] = Members.dataOf(typed.tpe).flatMap { data =>
+          (data :: Members.ancestors(data)).flatMap(_.definition.methods.values).find(is).map(_.name).flatMap(Members.method(data, _)).map(_.signature)
+        }
+        if isUnknown(typed) then { ignoreArguments(call.args.drop(1), scope); Expr.Invalid }
+        else
+          marked(_.closes) match
+            case None =>
+              ignoreArguments(call.args.drop(1), scope)
+              invalid(s"'using' doesn't know how to end ${typed.tpe.show}. Mark one of its methods with '@close', or pass a function, as in 'using(x, _.close()) { x => ... }'", resource.span)
+            case Some(closing) =>
+              val (setup, name, named) = bound(typed, scope)
+              val read = syntax.Expr.Name(name)(using resource.span)
+              def callOf(method: Signature, on: syntax.Expr) = syntax.Expr.Call(syntax.Expr.Select(on, method.name), Nil)
+              val opening = marked(_.opens)
+              val canFail = inOk(closing.result) != closing.result.known
+              def run(inner: Scope): Expr =
+                val end = syntax.Expr.Lambda(List(syntax.LambdaParam(Some("resource"), None)), callOf(closing, syntax.Expr.Name("resource")))(using resource.span)
+                val args = List(asFirst(read), asFirst(end), syntax.Argument(None, work, spread = false)(using work.span))
+                def usingAs(name: String) = invoke(Library.standard.function(name), None, isExact = false, None, Some(args), call.span, None, inner)
+                if !canFail then usingAs("using")
+                else
+                  // Whether the block gives a `Result` decides how to look at both.
+                  val errorsBefore = errors.count
+                  val block = infer(work, Some(Type.Function(List(typed.tpe), inference.open(DataType.Option.typeParams.head, work.span))), inner)
+                  block.tpe.known match
+                    case _ if errors.count > errorsBefore => Expr.Invalid
+                    case Type.Function(List(_), result) =>
+                      val function = Library.standard.function(if inOk(result) == result.known then "_usingOk" else "_usingResult")
+                      val (before, blockName, next) = bound(block, inner)
+                      val all = args.init :+ syntax.Argument(None, syntax.Expr.Name(blockName)(using work.span), spread = false)(using work.span)
+                      after(before, invoke(function, None, isExact = false, None, Some(all), call.span, None, next))
+                    case _ => Expr.Invalid
+              val whole = opening match
+                case None => run(named)
+                case Some(open) if inOk(open.result) == open.result.known =>
+                  val opened = invoke(open, Some(infer(read, None, named)), isExact = false, None, Some(Nil), call.span, None, named)
+                  after(List(Statement.Run(opened)), run(named))
+                case Some(open) =>
+                  contained(call.span, named) { inner =>
+                    val opened = passedUp(invoke(open, Some(infer(read, None, inner)), isExact = false, None, Some(Nil), call.span, None, inner), call.span, inner)
+                    val ran = run(inner)
+                    after(List(Statement.Run(opened)), passedUp(ran, call.span, inner))
+                  }
+              after(setup, whole)
+      case _ => invalid("'using' needs a value and a block, as in 'using(x) { x => ... }', or also a function between them that ends the use", call.span)
 
   /** Types both sides, or only the left one if it is data or has an extension for the operator, whose methods decide about the right side.
     * With `widens`, a type that only stores numbers becomes the one that it calculates as.

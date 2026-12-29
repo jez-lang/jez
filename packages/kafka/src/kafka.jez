@@ -65,6 +65,7 @@ class Producer(vl _id: Long) {
   }
 
   // Releases native resources. Call once, also on failure.
+  @close
   fn close(): Result[Unit, KafkaError] = _call(_id, 3)
 }
 
@@ -88,6 +89,7 @@ class Consumer(vl _id: Long) {
   // Commits the offset immediately after the outstanding message.
   fn commit(): Result[Unit, KafkaError] = _call(_id, 2)
   // Releases native resources. Call once, also on failure.
+  @close
   fn close(): Result[Unit, KafkaError] = _call(_id, 3)
 }
 

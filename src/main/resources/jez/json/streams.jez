@@ -532,6 +532,7 @@ class JsonWriter(_write: Array[String] => String, _finish: Bool => String, _limi
   }
 
   // Writes what is left. Returns the first thing that went wrong since the start.
+  @close
   fn close(): Result[Unit, Error] = {
     if (!isClosed) {
       checkEnd()

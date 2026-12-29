@@ -157,6 +157,7 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
 
   // Ends 'run', and all connections with it. Requests that have started get their answer
   // if that takes no longer than 'grace'. This gives back at once, and 'run' when all is over.
+  @close
   fn stop(grace: Duration = Duration.zero): Unit = _stopServer(_state, grace)
 
   // What the server answers to a request, without a connection. This is useful for tests.

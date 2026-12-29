@@ -165,6 +165,7 @@ object Typer:
     typers.foreach(_.declareFunctions())
     typers.foreach(_.findFunctions(others ++ typers))
     typers.foreach(_.checkTypes())
+    for check <- shared.early.toList do check()
     for check <- shared.later.toList do check()
     for complete <- shared.constructors.values.toList do complete()
     for complete <- shared.values.values.toList do complete()
@@ -176,6 +177,9 @@ object Typer:
 
     /** What can only be checked once all definitions are known. */
     val later = ListBuffer.empty[() => Unit]
+
+    /** What the code of functions needs to know about others, once all definitions are known. */
+    val early = ListBuffer.empty[() => Unit]
 
     /** What can only be checked once every open type is known. */
     val atEnd = ListBuffer.empty[() => Unit]
@@ -273,6 +277,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
 
   /** Whether a `Result` that nothing uses is an error. Only the authors of a package could change it there, so it isn't one in the packages of others. */
   lazy val looksAtResults: Boolean = !file.path.headOption.exists(_.contains(jez.Dependencies.mark)) && (!isLibrary || Library.nativesIn(List(file.path)).forall(_.isOwn))
+
+  /** Whether the file can have rows whose columns are only known while the program runs. */
+  lazy val usesTables: Boolean = !isLibrary && file.imports.exists(_.path.startsWith(Datasets.tables))
 
   private val statements = file.tree.statements
   private val origin = if isMain then "" else file.name
@@ -1185,6 +1192,17 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     )
     Annotations(errors, notes).readFunction(signature, function)
     for annotation <- function.annotations.find(_.name == "service") if signature.isService do addService(signature, annotation, function.span)
+    for annotation <- function.annotations.find(_.name == "inverse") do
+      val scope = scopeFor(place, typeNames)
+      if place.isInstanceOf[Place.Local] then errors.report("a function inside another one can't have an '@inverse'. Pass both to 'under', as in 'x under (f, g) { y => ... }'", annotation.span)
+      else shared.early += (() => bodies.findInverse(signature, annotation, scope))
+      if !isLibrary then later += (() => bodies.checkInverse(signature, annotation, scope))
+    for annotation <- function.annotations if annotation.name == "open" || annotation.name == "close" do
+      def isMarked(one: Signature) = if annotation.name == "open" then one.opens else one.closes
+      later += { () =>
+        for owner <- signature.owner; other <- owner.methods.values.find(one => isMarked(one) && (one ne signature)) if isMarked(signature) && signature.name > other.name do
+          errors.report(s"'${owner.name}' already has '@${annotation.name}' at '${other.name}'", annotation.span)
+      }
     for notes <- notes do notes.define(signature, function.name, function.span)
     later += { () =>
       val locals = entriesOf(signature)

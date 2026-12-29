@@ -157,14 +157,18 @@ fn hypot[T: _Decimal](a: T, b: T): T = _hypot(a, b)
 // 'e' to the power of 'x'.
 fn exp[T: _Decimal](x: T): T = _exp(x)
 // 2 to the power of 'x'.
+@inverse(log2)
 fn exp2[T: _Decimal](x: T): T = _exp2(x)
 // 10 to the power of 'x'.
+@inverse(log10)
 fn exp10[T: _Decimal](x: T): T = _exp10(x)
 // 'exp(x) - 1', which is also precise for an 'x' close to 0.
+@inverse(log1p)
 fn expm1[T: _Decimal](x: T): T = _expm1(x)
 // 'log(1 + x)', which is also precise for an 'x' close to 0.
 fn log1p[T: _Decimal](x: T): T = _log1p(x)
 // The natural logarithm, to the base 'e'.
+@inverse(exp)
 fn log[T: _Decimal](x: T): T = _log(x)
 // The logarithm to the base 2.
 fn log2[T: _Decimal](x: T): T = _log2(x)
@@ -188,6 +192,7 @@ fn atan[T: _Decimal](x: T): T = _atan(x)
 // The angle of the point (x, y), from -pi to pi.
 fn atan2[T: _Decimal](y: T, x: T): T = _atan2(y, x)
 // An angle in degrees as one in radians.
+@inverse(toDegrees)
 fn toRadians[T: _Decimal](degrees: T): T = _convert[T](_convert[Double](degrees) * (pi / 180))
 // An angle in radians as one in degrees.
 fn toDegrees[T: _Decimal](radians: T): T = _convert[T](_convert[Double](radians) * (180 / pi))

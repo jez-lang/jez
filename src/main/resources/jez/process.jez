@@ -117,6 +117,7 @@ class Process(vl _running: _Running) {
   fn await(): Int = _running._end()
 
   // Asks it to end, with SIGTERM. A program can take its time for that, or ignore it.
+  @close
   fn stop(): Unit = _process_signal(_running._socket._id, false)
   // Ends it at once, with SIGKILL.
   fn kill(): Unit = _process_signal(_running._socket._id, true)

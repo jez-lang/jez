@@ -219,7 +219,38 @@ give back 5
 - If the work is cancelled while it still opens something, there is nothing to close yet.
 - A mistake that stops the program, such as an index that doesn't exist, cleans up nothing.
 
-Files, connections and other things of the library need no `using`. They close when nothing refers to them any more.
+A class can say how its use ends. Then `using` needs no function for it:
+
+```jez
+class Door(vl name: String) {
+  @open fn unlock(): Unit = print("unlock $name")
+  @close fn lock(): Result[Unit, String] = {
+    print("lock $name")
+    if (name == "old") Err("the lock is broken") else Ok(())
+  }
+}
+
+fn main(): Unit = {
+  print(using(Door("new")) { door => door.name.size })
+  print(using(Door("old")) { door => door.name.size })
+}
+```
+
+```text title="Output"
+unlock new
+lock new
+Ok(3)
+unlock old
+lock old
+Err(the lock is broken)
+```
+
+- `using` calls the method with `@open` before the block, and the one with `@close` after it. Only `@close` is needed.
+- The methods can have any name. They get no arguments, and give `Unit` or a `Result` with `Unit`. If one of them gives a `Result`, so does `using`.
+- If `@open` gives an error, neither the block nor `@close` runs. If the block and `@close` both give an error, that of the block counts.
+- A trait can have them too. Then `using` also works in functions for any type with that trait.
+
+Files, connections and other things of the library close when nothing refers to them any more. `using` closes them earlier. It works with `Connection`, `Listener`, `HttpConnection`, `WebSocket`, `Server`, `Database`, `AsyncLog`, `JsonWriter`, `Channel`, `Topic` and `Process`, which `using` asks to end.
 
 ### What cancelling doesn't do
 

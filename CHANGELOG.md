@@ -5,6 +5,9 @@
 ## 0.5.0
 
 - Comparisons with several values: `age > any(limits)`, and the same with `all`, `none`, `atLeast(2, …)`, `atMost(2, …)` and `exactly(2, …)`
+- `value under function { … }` applies a function, then the block, and then goes back with the inverse. `@inverse(other)` says which function that is.
+- `using(door) { … }` calls the methods with `@open` and `@close` before and after the block. The closing one can give a `Result` now.
+- `jez.tables` with `Dataset.readCsv[Row]`, for files whose columns are only known while the program runs
 
 ## 0.4.0
 

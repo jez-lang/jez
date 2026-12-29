@@ -286,6 +286,66 @@ Dataset(Visit(/shop, List(), Some(ann)))
 
 `readAvro` and `writeAvro` are for files in [Avro](/jez/library/avro/), which are compressed and have their schema with them. They need the package `avro`, and `import avro.*` in the file.
 
+## Rows without a known type
+
+A record for the rows gives the most speed and lets the compiler check the names. For a file whose columns you don't know, `Row` from `jez.tables` takes what is there:
+
+```jez
+import jez.io.*
+import jez.tables.*
+
+record Visit(name: String, age: Int, city: String+)
+
+fn main(): Result[Unit, Error] = {
+  File("visits.csv").write("name,age,city,zip\nAnn,30,Oslo,0150\nBo,41,,0250\nCy,17,Rome,00100\n")?
+  vl table = Dataset.readCsv[Row]("visits.csv")?
+  print(table.columns)
+  print(table.show())
+  print(table.filter(r => r["age"] >= 18).map(r => r["name"].as[String]))
+  print(table.groupBy(r => r["city"].isMissing).agg(sum(r => r["age"].or(0))))
+  print(table.to[Visit]?.filter(age < 18))
+  Ok(())
+}
+```
+
+```text title="Output"
+Vector(name: String, age: Int, city: String+, zip: String)
+name  age  city  zip
+----  ---  ----  -----
+Ann    30  Oslo  0150
+Bo     41        0250
+Cy     17  Rome  00100
+Dataset(Some(Ann), Some(Bo))
+Dataset(47, 41)
+Dataset(Visit(Cy, 17, Some(Rome)))
+```
+
+`r["age"]` and `r[0]` give a `Cell`, and `r[-1]` the last one:
+
+| Use | Meaning |
+| --- | --- |
+| `r["age"].as[Int]` | The value as this type, or `None` if it is missing or doesn't fit. Every type that [JSON](/jez/library/json/) can hold works, such as `Date`. |
+| `r["age"].or(0)` | The value, or this one if it is missing or doesn't fit |
+| `r["age"] > 18`, `r["city"] == "Oslo"` | Compares with a number, a `String` or a `Bool`. With a missing value, only `!=` is true. Asking for the order of a text and a number stops the program. |
+| `r["age"].isMissing` | Whether there is no value |
+| `r.get("age")` | `None` if there is no such column, where `r["age"]` stops the program |
+
+The steps of a `Dataset` take functions such as `r => r["age"]` here, because the names of the columns aren't known. A table has some methods of its own:
+
+| Method | Meaning |
+| --- | --- |
+| `columns` | The name and type of each column, with a `+` if values are missing. A table without rows has none. |
+| `show(rows = 10)` | The first rows as a text |
+| `column("age")` | All values of a column |
+| `select("name", "age")` | Only these columns |
+| `sortBy("age", reverse = true)` | The rows in the order of a column. Missing values count as the smallest. |
+| `to[Visit]` | A `Dataset` of records, or an error that says what doesn't fit in the first wrong row. Other columns don't matter. |
+
+- `readCsv` finds out the types: `Int`, `Long`, `Double` or `Bool` if all values of a column fit, otherwise `String`. Numbers that would lose something stay texts, such as `0150`, and so do dates. With `types = false`, all columns are texts.
+- `readJsonl[Row]` makes a column of each key. Lists and objects in it have the type `Json`. For [Avro](/jez/library/avro/), `Dataset.readAvro[Json](path)?.toRows` does the same.
+- `writeCsv` and `writeJsonl` work too.
+- `inChunks` doesn't, because the types depend on the whole file.
+
 ## Files that don't fit in memory
 
 With `inChunks = true`, `readCsv`, `readJsonl` and `readAvro` give a `ChunkedDataset`. It reads about 16 MB at a time, and forgets the rows once all steps are done with them. All cores work on each chunk.

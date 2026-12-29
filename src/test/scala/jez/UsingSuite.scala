@@ -12,6 +12,9 @@ class UsingSuite extends WorkerChecks:
       |  fn close(): Unit = print("- $name")
       |  fn closeSlowly(time: Duration): Unit = { sleep(time); print("- $name") }
       |}
+      |class Slow(vl name: String) {
+      |  @close fn close(): Result[Unit, String] = { sleep(5.milliseconds); print("closed $name"); Err("late") }
+      |}
       |fn odd(n: Int): Result[Int, String] = if (n % 2 == 0) Err("$n is even") else Ok(n)
       |""".stripMargin
 
@@ -166,3 +169,67 @@ class UsingSuite extends WorkerChecks:
           |""".stripMargin
       runWith(source, BuildMode.Release, List(4), options = List(s"-fsanitize=$name")).foreach(checkLocks)
     }
+
+  testProgram(
+    "a type that says itself how its use starts and ends",
+    """class Door(vl name: String, breaks: Bool = false, stuck: Bool = false) {
+      |  @open fn unlock(): Result[Unit, String] = if (stuck) Err("stuck") else { print("unlock $name"); Ok(()) }
+      |  @close fn lock(): Result[Unit, String] = { print("lock $name"); if (breaks) Err("broken") else Ok(()) }
+      |}
+      |trait Ends { @close fn stop(): Unit }
+      |class Lamp extends Ends { override fn stop(): Unit = print("off") }
+      |fn both[T: Ends](x: T): Int = using(x) { _ => 5 }
+      |fn go(): Result[Int, String] = {
+      |  vl n = using(Door("q")) { d => 7 }?
+      |  Ok(n + 1)
+      |}
+      |fn main(): Unit = {
+      |  print(using(Door("a")) { d => d.name.size })
+      |  print(using(Door("b", breaks = true)) { d => d.name.size })
+      |  print(using(Door("c", stuck = true)) { d => print("no"); 1 })
+      |  print(using(Door("d", breaks = true)) { d => vl x: Result[Int, String] = Err("work"); x })
+      |  print(using(Door("e")) { d => vl x: Result[Int, String] = Ok(3); Ok(x? + 1) }.isOk)
+      |  using(Lamp()) { l => print("on") }
+      |  print(using(Lamp()) { _ => 3 })
+      |  print(both(Lamp()))
+      |  print(go())
+      |  vl _ = using(Door("z")) { d => print("in") }
+      |}""".stripMargin
+  )("unlock a", "lock a", "Ok(1)", "unlock b", "lock b", "Err(broken)", "Err(stuck)", "unlock d", "lock d", "Err(work)", "unlock e", "lock e", "true", "on", "off", "off", "3", "off", "5", "unlock q", "lock q", "Ok(8)", "unlock z", "in", "lock z")
+
+  check(
+    "a type that says itself how its use ends, in cancelled work",
+    """|  vl job = Future { using(Channel[Int](1)) { c => c.send(1); sleep(1.minutes) }; print("never") }
+       |  vl other = Future { vl _ = using(Slow("s")) { s => sleep(1.minutes) }; print("never") }
+       |  sleep(20.milliseconds)
+       |  job.cancel()
+       |  other.cancel()
+       |  sleep(60.milliseconds)
+       |  print("end")"""
+  )("closed s", "end")
+
+  testMistakes(
+    "types that don't say it, or wrongly",
+    """class Box { fn a(): Unit = () }
+      |class Two {
+      |  @close fn a(): Unit = ()
+      |  @close fn b(): Unit = ()
+      |  @open fn c: Int = 3
+      |  @open fn d(x: Int): Unit = ()
+      |  @open private fn e(): Unit = ()
+      |}
+      |@close fn i(): Unit = ()
+      |fn main(): Unit = {
+      |  using(Box()) { b => b.a() }
+      |  using(Two()) { t => 3 }
+      |  using(3)
+      |}""".stripMargin
+  )(
+    "test.jez:4:3: 'Two' already has '@close' at 'a'",
+    "test.jez:5:3: 'c' needs parentheses, because it does something",
+    "test.jez:6:3: 'using' can't give arguments to 'd', so its parameters need defaults",
+    "test.jez:7:3: 'using' can't call 'e', because it is private",
+    "test.jez:9:1: '@close' needs a method, which 'using' calls on its value",
+    "test.jez:11:9: 'using' doesn't know how to end Box. Mark one of its methods with '@close', or pass a function, as in 'using(x, _.close()) { x => ... }'",
+    "test.jez:13:3: 'using' needs a value and a block, as in 'using(x) { x => ... }', or also a function between them that ends the use"
+  )

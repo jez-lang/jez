@@ -501,6 +501,18 @@ final class Signature(
   /** Whether `inject` can call it to create something. */
   var isService: Boolean = false
 
+  /** Whether `using` calls it before or after its block. */
+  var opens: Boolean = false
+  var closes: Boolean = false
+
+  /** The function in its `@inverse`, or the one that names this one there. */
+  var writtenInverse: Option[Signature] = None
+  var impliedInverse: Option[Signature] = None
+  def inverse: Option[Signature] = writtenInverse.orElse(impliedInverse)
+
+  /** Whether it says something about the value that it is called on. The value of an object is always the same. */
+  def takesSelf: Boolean = self.isDefined && !owner.exists(_.isObject)
+
   private var checkedBody: Expr = Expr.Invalid
   @volatile private var bodyCheck: Option[() => Expr] = None
 

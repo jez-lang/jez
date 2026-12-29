@@ -61,6 +61,15 @@ private object Datasets:
 
   /** The package with the functions behind those that estimate. */
   val sketches: List[String] = List("jez", "sketches")
+
+  /** The package with rows whose columns are only known while the program runs. */
+  val tables: List[String] = List("jez", "tables")
+
+  /** Whether it is a type of `jez.tables`, such as `Row`. */
+  def isOfTables(tpe: Type, name: String): Boolean = tpe.known match
+    case Type.Data(definition, _) => definition.isLibrary && definition.name == name && definition.origin == tables.mkString(".")
+    case _                        => false
+
   val windowOnly: Set[String] = Set("rowNumber", "rank", "lag", "lead")
 
   /** What else a program can use on a `Dataset`. */
@@ -253,6 +262,12 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     val definition = data.tpe.known.asInstanceOf[Type.Data].definition
     val missing = needsAll(data.tpe, name)
     if missing.isDefined then return bodies.invalid(missing.get, span)
+    if (name == "writeCsv" || name == "writeJsonl") && Datasets.isOfTables(elementOf(data), "Row") then
+      val function = Library.standard.function(Datasets.tables, s"_${name}Rows")
+      val options = fileOptions(function, name, "rows", written, span, scope)
+      if isChunked(data.tpe) then return bodies.invalid(s"'$name' needs all rows of a table at once. Use 'collect()' first", span)
+      else if options.exists(_.value == Expr.Invalid) then return Expr.Invalid
+      else return Expr.Call(function, Nil, None, options :+ Argument(function.parameters.last, data), isExact = false)(span)
     if name == "writeCsv" then return writeCsv(data, written, span, scope)
     if name == "writeJsonl" then return writeObjects(data, name, written, span, scope)
     if name == "writeAvro" then return writeObjects(data, name, written, span, scope)
@@ -704,6 +719,16 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     val example = Map("readCsv" -> "Dataset.readCsv[Person](\"people.csv\")", "readJsonl" -> "Dataset.readJsonl[Event](\"events.jsonl\")", "readAvro" -> "Dataset.readAvro[Event](\"events.avro\")")(name)
     typeArgs.orElse(fromHint) match
       case Some(List(element)) if element.known == Type.Unknown => Expr.Invalid
+      case Some(List(element)) if Datasets.isOfTables(element, "Row") =>
+        def wrong(message: String) =
+          bodies.ignoreArguments(others, scope)
+          bodies.invalid(message, call.span)
+        if inChunks then wrong("rows without a known type need the whole file, so 'inChunks' doesn't work with Row")
+        else if name == "readAvro" then wrong("'readAvro' can't read a Row directly. Use 'Dataset.readAvro[Json](path)?.toRows'")
+        else
+          val function = Library.standard.function(Datasets.tables, s"_${name}Rows")
+          val written = fileOptions(function, name, "", others, call.span, scope)
+          if written.exists(_.value == Expr.Invalid) then Expr.Invalid else Expr.Call(function, Nil, None, written, isExact = false)(call.span)
       case Some(List(element)) => if name == "readCsv" then readCsv(element, others, inChunks, call, scope) else readObjects(element, name, others, inChunks, call, scope)
       case Some(several)       => bodies.invalid(s"'$name' takes 1 type argument, not ${several.length}", call.span)
       case None                => bodies.invalid(s"'$name' needs the type of the rows, as in '$example'", call.span)

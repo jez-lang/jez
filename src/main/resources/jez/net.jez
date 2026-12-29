@@ -134,6 +134,7 @@ class Connection(vl _socket: _Socket, vl timeout: Duration) {
   }
 
   // Ends all calls that wait for this connection. It also closes when nothing refers to it any more.
+  @close
   fn close(): Unit = _socket._close()
 
   // For the clean end of a server, as 'net.c' says.
@@ -242,6 +243,7 @@ class Listener(vl _socket: _Socket, vl timeout: Duration) {
   }
 
   // Takes no more connections, and ends 'accept' and 'serve'.
+  @close
   fn close(): Unit = _socket._close()
   // The address at which others can connect, with the port that the system has chosen.
   fn address: Address = _socket._address(true)

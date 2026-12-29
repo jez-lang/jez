@@ -1,0 +1,574 @@
+// The package 'jez.tables': rows of a 'Dataset' whose columns are only known while the program runs.
+//
+// All rows of a table have the same '_Sheet', which keeps the values by column. A row is only a
+// position in it, so steps such as 'filter' and 'sorted' copy no values.
+
+import jez.json.{Json, _Readable, _allMistakes, _json_put_raw, _readJsonl, _addJsonRow, _writeJsonl, _Reading, JsonError}
+
+// One value of a row. 'as' gives it as a type, and '==', '<' and the like compare it with a value.
+enum Cell extends Ordered[Cell] {
+  case Missing
+  case Whole(value: Long)
+  case Number(value: Double)
+  case Truth(value: Bool)
+  case Text(value: String)
+  // A list or an object from JSON.
+  case Nested(json: Json)
+
+  // Whether the file has no value here.
+  fn isMissing: Bool = this match {
+    case Cell.Missing => true
+    case _            => false
+  }
+
+  // The value as another type, which can be any that JSON can hold. 'None' if it is missing or doesn't fit.
+  // A text with a number in it also fits a number, and everything fits a 'String'.
+  fn as[T: _Readable](): T+ = this match {
+    case Cell.Missing => None
+    case _ => _json.as[T]() match {
+      case Ok(value) => Some(value)
+      case Err(_) => _otherJson.as[T]() match {
+        case Ok(value) => Some(value)
+        case Err(_)    => None
+      }
+    }
+  }
+
+  // The value as the type of 'default', which is the result if the value is missing or doesn't fit.
+  fn or[T: _Readable](default: T): T = as[T]() match {
+    case Some(value) => value
+    case None        => default
+  }
+
+  // Missing values come first, then false and true, numbers, texts, and what is nested.
+  fn compare(other: Cell): Int = (this, other) match {
+    case (Cell.Whole(a), Cell.Whole(b))   => _order(a, b)
+    case (Cell.Text(a), Cell.Text(b))     => _order(a, b)
+    case (Cell.Truth(a), Cell.Truth(b))   => _order(if (a) 1 else 0, if (b) 1 else 0)
+    case (Cell.Nested(a), Cell.Nested(b)) => _order(a.toString, b.toString)
+    case _                                => if (_rank == 2 && other._rank == 2) _order(_double, other._double) else _order(_rank, other._rank)
+  }
+
+  // A comparison with a missing value is false.
+  fn <(other: Cell): Bool = _canCompare(other) && compare(other) < 0
+  // The same for '<='.
+  fn <=(other: Cell): Bool = _canCompare(other) && compare(other) <= 0
+  // The same for '>'.
+  fn >(other: Cell): Bool = _canCompare(other) && compare(other) > 0
+  // The same for '>='.
+  fn >=(other: Cell): Bool = _canCompare(other) && compare(other) >= 0
+
+  fn _write(name: String): Unit = printil(_text)
+
+  fn _text: String = this match {
+    case Cell.Missing       => ""
+    case Cell.Whole(value)  => value.toString
+    case Cell.Number(value) => value.toString
+    case Cell.Truth(value)  => value.toString
+    case Cell.Text(value)   => value
+    case Cell.Nested(json)  => json.toString
+  }
+
+  // Whether the value is the same, also if one is a whole number and the other one isn't.
+  fn _equals(other: Cell): Bool = (isMissing && other.isMissing) || (_rank == other._rank && compare(other) == 0)
+
+  fn _canCompare(other: Cell): Bool = {
+    if (isMissing || other.isMissing) false
+    else if (_rank == other._rank) true
+    else {
+      _stop("${_kind} '$_text' can't be compared with ${other._kind} '${other._text}'")
+      false
+    }
+  }
+
+  fn _rank: Int = this match {
+    case Cell.Missing                   => 0
+    case Cell.Truth(_)                  => 1
+    case Cell.Whole(_) | Cell.Number(_) => 2
+    case Cell.Text(_)                   => 3
+    case Cell.Nested(_)                 => 4
+  }
+
+  fn _kind: String = this match {
+    case Cell.Missing                   => "a missing value"
+    case Cell.Truth(_)                  => "the Bool"
+    case Cell.Whole(_) | Cell.Number(_) => "the number"
+    case Cell.Text(_)                   => "the text"
+    case Cell.Nested(_)                 => "the JSON"
+  }
+
+  fn _double: Double = this match {
+    case Cell.Whole(value)  => value.toDouble
+    case Cell.Number(value) => value
+    case _                  => 0.0
+  }
+
+  fn _json: Json = this match {
+    case Cell.Missing       => Json.Null
+    case Cell.Whole(value)  => Json.Whole(value)
+    case Cell.Number(value) => Json.Decimal(value)
+    case Cell.Truth(value)  => Json.Bool(value)
+    case Cell.Text(value)   => Json.Text(value)
+    case Cell.Nested(json)  => json
+  }
+
+  // The same value in another form: a text as what it looks like, and all others as a text.
+  fn _otherJson: Json = this match {
+    case Cell.Missing => Json.Null
+    case Cell.Text(value) => _asNumber(value) match {
+      case Some(cell) => cell._json
+      case None       => if (value == "true") Json.Bool(true) else if (value == "false") Json.Bool(false) else Json.Text(value)
+    }
+    case _ => Json.Text(_text)
+  }
+}
+
+fn _order[T: Ordered](a: T, b: T): Int = if (a < b) -1 else if (b < a) 1 else 0
+
+fn _asNumber(text: String): Cell+ =
+  if (_text_is_whole(text, 64)) Some(Cell.Whole(_text_to_whole(text)))
+  else if (_text_is_decimal(text)) Some(Cell.Number(_text_to_decimal(text)))
+  else None
+
+fn _wholeCell(value: Long): Cell = Cell.Whole(value)
+fn _numberCell(value: Double): Cell = Cell.Number(value)
+fn _truthCell(value: Bool): Cell = Cell.Truth(value)
+fn _textCell(value: String): Cell = Cell.Text(value)
+fn _sameCells(a: Cell, b: Cell): Bool = a._equals(b)
+
+// The name of a column, the type of its values, and whether some can be missing.
+record Column(name: String, kind: String, canMiss: Bool) {
+  fn _write(shown: String): Unit = printil(if (canMiss) "$name: $kind+" else "$name: $kind")
+}
+
+// The values of a column. 'missing' is empty if none are.
+enum _Cells {
+  case Wholes(values: Vector[Long], missing: Vector[Bool])
+  case Numbers(values: Vector[Double], missing: Vector[Bool])
+  case Truths(values: Vector[Bool], missing: Vector[Bool])
+  case Texts(values: Vector[String], missing: Vector[Bool])
+  case Mixed(values: Vector[Cell])
+
+  fn at(index: Int): Cell = this match {
+    case _Cells.Wholes(values, missing)  => if (_isMissing(missing, index)) Cell.Missing else Cell.Whole(values[index])
+    case _Cells.Numbers(values, missing) => if (_isMissing(missing, index)) Cell.Missing else Cell.Number(values[index])
+    case _Cells.Truths(values, missing)  => if (_isMissing(missing, index)) Cell.Missing else Cell.Truth(values[index])
+    case _Cells.Texts(values, missing)   => if (_isMissing(missing, index)) Cell.Missing else Cell.Text(values[index])
+    case _Cells.Mixed(values)            => values[index]
+  }
+
+  fn column(name: String): Column = this match {
+    case _Cells.Wholes(values, missing) =>
+      Column(name, if (values.forall(value => value >= -2147483648L && value <= 2147483647L)) "Int" else "Long", missing.nonEmpty)
+    case _Cells.Numbers(_, missing) => Column(name, "Double", missing.nonEmpty)
+    case _Cells.Truths(_, missing)  => Column(name, "Bool", missing.nonEmpty)
+    case _Cells.Texts(_, missing)   => Column(name, "String", missing.nonEmpty)
+    case _Cells.Mixed(values)       => Column(name, "Json", values.exists(_.isMissing))
+  }
+}
+
+fn _isMissing(missing: Vector[Bool], index: Int): Bool = missing.size > 0 && missing[index]
+
+record _Sheet(names: Vector[String], places: Map[String, Int], columns: Vector[_Cells], kinds: Vector[Column])
+
+fn _sheetOf(names: Vector[String], columns: Vector[_Cells]): _Sheet = {
+  mt places = Map[String, Int]()
+  mt i = 0
+  for (name : names) {
+    if (!places.contains(name)) places = places.updated(name, i)
+    i += 1
+  }
+  _Sheet(names, places, columns, columns.zip(names).map(pair => pair[0].column(pair[1])))
+}
+
+fn _rowsOf(table: _Sheet, size: Int): Dataset[Row] = {
+  mt rows = _room[Row](size)
+  for (i : 0 until size) _push(rows, Row(table, i))
+  _datasetOf(rows)
+}
+
+// A row whose columns are only known while the program runs. 'row["age"]' and 'row[0]' give a value.
+record Row(_sheet: _Sheet, _index: Int) {
+  // The value in this column, or 'None' if there is no such column.
+  fn get(name: String): Cell+ = _sheet.places.get(name).map(place => _sheet.columns[place].at(_index))
+
+  // The names of all columns.
+  fn names: Vector[String] = _sheet.names
+
+  // All values, in the order of the columns.
+  fn cells: Vector[Cell] = _sheet.columns.map(_.at(_index))
+
+  // The row as an object of JSON. Missing values are left out.
+  fn toJsonValue: Json = _object(Set[String]())
+
+  // Whether both have the same columns with the same values.
+  fn ==(other: Row): Bool = names == other.names && cells == other.cells
+
+  fn _write(shown: String): Unit = {
+    vl parts = _sheet.names.zip(cells).map(pair => "${pair[0]}: ${pair[1]._text}")
+    printil("Row(${parts.join(", ")})")
+  }
+
+  fn _named(name: String): Cell = _sheet.places.get(name) match {
+    case Some(place) => _sheet.columns[place].at(_index)
+    case None =>
+      _stop("there is no column '$name', only ${_sheet.names.join(", ")}")
+      Cell.Missing
+  }
+
+  fn _placed(place: Int): Cell = {
+    vl size = _sheet.columns.size
+    vl index = if (place < 0) place + size else place
+    if (index < 0 || index >= size) _stop("there is no column $place, because the table has $size")
+    _sheet.columns[index].at(_index)
+  }
+
+  // The columns in 'others' get their other form.
+  fn _object(others: Set[String]): Json = {
+    mt fields = _room[(String, Json)](_sheet.names.size)
+    for (i : 0 until _sheet.names.size) {
+      vl cell = _sheet.columns[i].at(_index)
+      vl name = _sheet.names[i]
+      if (!cell.isMissing) _push(fields, (name, if (others.contains(name)) cell._otherJson else cell._json))
+    }
+    Json.Object(Vector(fields))
+  }
+}
+
+extension (table: Dataset[Row]) {
+  // The name and the type of each column. A table without rows has none.
+  fn columns: Vector[Column] = table.headOption match {
+    case Some(row) => row._sheet.kinds
+    case None      => Vector[Column]()
+  }
+
+  // The values of one column.
+  fn column(name: String): Vector[Cell] = Vector(table._map((rows, i) => _row(rows, i)._named(name))._toArray)
+
+  // Only these columns, in this order.
+  fn select(names: String*): Dataset[Row] = {
+    vl rows = table._toArray
+    if (rows.size == 0) table
+    else _fromCells(names, names.map(name => {
+      mt cells = _room[Cell](rows.size)
+      for (row : rows) _push(cells, row._named(name))
+      Vector(cells)
+    }), rows.size)
+  }
+
+  // The rows in the order of a column. Missing values come first, or last with 'reverse'.
+  fn sortBy(name: String, reverse: Bool = false): Dataset[Row] =
+    if (reverse) table._sortedWith((rows, i) => _row(rows, i)._named(name), (a, b) => b.compare(a) < 0, 0)
+    else table._sortedWith((rows, i) => _row(rows, i)._named(name), (a, b) => a.compare(b) < 0, 0)
+
+  // The rows as values of a type whose fields have the names of columns. The error names what doesn't fit in
+  // the first row that is wrong. Other columns don't matter.
+  fn to[T: _Readable](): Result[Dataset[T], Error] = {
+    mt others = Set[String]()
+    mt result: Result[Dataset[T], Error]+ = None
+    while (result.isEmpty) {
+      vl form = others
+      vl made = table._map((rows, i) => _row(rows, i)._object(form).as[T]())._toArray
+      mt wrong = -1
+      mt i = 0
+      while (wrong < 0 && i < made.size) {
+        if (!_get(made, i).isOk) wrong = i
+        i += 1
+      }
+      if (wrong < 0) {
+        mt values = _room[T](made.size)
+        for (one : made) one match {
+          case Ok(value) => _push(values, value)
+          case Err(_)    => ()
+        }
+        result = Some(Ok(_datasetOf(values)))
+      } else {
+        vl row = _get(table._toArray, wrong)
+        vl mistakes = _mistakesIn[T](row._object(form))
+        mt isNew = false
+        for (mistake : mistakes) {
+          vl name = _columnIn(mistake.path)
+          // A text can stand for a number, and a number for a text.
+          if (row._sheet.places.contains(name) && !others.contains(name)) {
+            others = others + _setOf(_only(name))
+            isNew = true
+          }
+        }
+        if (!isNew) result = Some(Err(_TableError("row ${wrong + 1}: ${mistakes.map(_.message).join("; ")}")))
+      }
+    }
+    result match {
+      case Some(found) => found
+      case None        => Err(_TableError(""))
+    }
+  }
+
+  // The first rows as a text, with the columns below each other.
+  fn show(rows: Int = 10): String = {
+    vl some = table.take(rows)._toArray
+    if (some.size == 0) "(no rows)"
+    else {
+      vl names = _get(some, 0).names
+      vl lines = Vector(some).map(_.cells.map(_cutText))
+      vl kinds = _get(some, 0)._sheet.kinds
+      vl widths = Vector(Array.tabulate(names.size) { i => lines.map(_[i].size).foldLeft(names[i].size, (a, b) => if (a > b) a else b) })
+      fn line(texts: Vector[String]): String = {
+        mt parts = _room[String](texts.size)
+        for (i : 0 until texts.size) {
+          vl space = _times(" ", widths[i] - texts[i].size)
+          vl isNumber = kinds[i].kind == "Int" || kinds[i].kind == "Long" || kinds[i].kind == "Double"
+          _push(parts, if (isNumber) space + texts[i] else if (i == texts.size - 1) texts[i] else texts[i] + space)
+        }
+        vl whole = Vector(parts).join("  ")
+        mt end = whole.size
+        while (end > 0 && whole[end - 1] == ' ') end -= 1
+        whole.take(end)
+      }
+      vl rule = widths.map(width => _times("-", width)).join("  ")
+      line(names) + "\n" + rule + "\n" + lines.map(line).join("\n")
+    }
+  }
+}
+
+fn _times(text: String, count: Int): String = Vector(Array.fill(count, text)).join("")
+
+fn _cutText(cell: Cell): String = {
+  vl text = cell._text.replace("\n", " ")
+  if (text.size > 40) text.take(39) + "…" else text
+}
+
+record _TableError(message: String) extends Error
+
+fn _mistakesIn[T](json: Json): Vector[JsonError] = {
+  vl text = json.toString
+  vl first = JsonError("this row doesn't fit", "", 0, 0)
+  _allMistakes[T](text, _Reading(128, false, false), first).map(one => JsonError(one.reason, one.path, 0, 0))
+}
+
+// The column that the path of a mistake starts with.
+fn _columnIn(path: String): String = {
+  vl start = if (path.startsWith("\$.")) path.drop(2) else path
+  mt end = start.size
+  for (i : 0 until start.size) if (i < end && (start[i] == '.' || start[i] == '[')) end = i
+  start.take(end)
+}
+
+extension (rows: Dataset[Json]) {
+  // A table with a column for each key in the rows. Whatever is no object goes to a column 'value'.
+  fn toRows: Dataset[Row] = {
+    vl all = rows._toArray
+    mt places = Map[String, Int]()
+    mt names = _room[String](8)
+    fn fieldsOf(json: Json): Vector[(String, Json)] = json match {
+      case Json.Object(fields) => fields
+      case _                   => Vector(_only(("value", json)))
+    }
+    for (json : all) for (field : fieldsOf(json)) if (!places.contains(field[0])) {
+      places = places.updated(field[0], names.size)
+      _push(names, field[0])
+    }
+    vl columns = MtVector[Vector[Cell]]()
+    for (name : names) {
+      mt cells = _room[Cell](all.size)
+      for (json : all) {
+        mt found = Cell.Missing
+        for (field : fieldsOf(json)) if (field[0] == name) found = _cellOf(field[1])
+        _push(cells, found)
+      }
+      columns.add(Vector(cells))
+    }
+    _fromCells(Vector(names), columns.toVector, all.size)
+  }
+}
+
+fn _cellOf(json: Json): Cell = json match {
+  case Json.Null | Json.Missing(_) => Cell.Missing
+  case Json.Bool(value)            => Cell.Truth(value)
+  case Json.Whole(value)           => Cell.Whole(value)
+  case Json.Decimal(value)         => Cell.Number(value)
+  case Json.Text(value)            => Cell.Text(value)
+  case _                           => Cell.Nested(json)
+}
+
+fn _fromCells(names: Vector[String], columns: Vector[Vector[Cell]], size: Int): Dataset[Row] =
+  _rowsOf(_sheetOf(names, columns.map(_packed)), size)
+
+// Keeps the values as one type if they all have it.
+fn _packed(cells: Vector[Cell]): _Cells = {
+  mt wholes = 0
+  mt numbers = 0
+  mt truths = 0
+  mt texts = 0
+  mt missing = 0
+  for (cell : cells) cell match {
+    case Cell.Missing   => missing += 1
+    case Cell.Whole(_)  => wholes += 1
+    case Cell.Number(_) => numbers += 1
+    case Cell.Truth(_)  => truths += 1
+    case Cell.Text(_)   => texts += 1
+    case Cell.Nested(_) => ()
+  }
+  vl isMissing = if (missing == 0) Vector[Bool]() else cells.map(_.isMissing)
+  vl needed = cells.size - missing
+  if (needed == texts) _Cells.Texts(cells.map(_._text), isMissing)
+  else if (needed == wholes) _Cells.Wholes(cells.map(cell => cell match {
+    case Cell.Whole(value) => value
+    case _                 => 0L
+  }), isMissing)
+  else if (needed == wholes + numbers) _Cells.Numbers(cells.map(_._double), isMissing)
+  else if (needed == truths) _Cells.Truths(cells.map(cell => cell match {
+    case Cell.Truth(value) => value
+    case _                 => false
+  }), isMissing)
+  else _Cells.Mixed(cells)
+}
+
+// Reading and writing files
+
+// The header of the file, which the first start of a file finds.
+class _Header {
+  mt names: Vector[String]+ = None
+}
+
+fn _readCsvRows(
+  path: String,
+  delimiter: String = ",",
+  header: Bool = true,
+  nullValue: String = "",
+  ignoreInvalidRows: Bool = false,
+  types: Bool = true
+): Result[Dataset[Row], Error] = {
+  vl found = _Header()
+  vl wrong = _csvDelimiterProblem(delimiter)
+  vl none = _room[String](0)
+  vl add = (reader: Array[Byte], places: Array[Int], rows: _Gathered[(Vector[String], Vector[Bool])]) => {
+    vl width = places.size
+    mt texts = _room[String](width)
+    mt missing = _room[Bool](width)
+    for (i : 0 until width) {
+      _push(texts, _csv_field_text(reader, i))
+      _push(missing, _csv_field_is_null(reader, i))
+    }
+    rows._addRow((Vector(texts), Vector(missing)))
+  }
+  vl read: Result[Dataset[(Vector[String], Vector[Bool])], Error] =
+    if (wrong.nonEmpty) Err(_TableError(wrong))
+    else _allRows(next => _readFiles(
+      path,
+      false,
+      false,
+      true,
+      (bytes, from, isLast, ends) => _csv_split(bytes, from, isLast, delimiter, 131072, ends),
+      (file, group) => _rowsStart(file, group, delimiter, header, found),
+      (group, first, end, begin, into) => _readSlices(group, first, end, delimiter, nullValue, ignoreInvalidRows, begin._width, begin._places, none, none, add, into),
+      next
+    ))
+  read.map(rows => {
+    vl all = rows._toArray
+    vl names = found.names.getOrElse(Vector[String]())
+    vl places = Vector(Array.tabulate(names.size) { i => i })
+    vl columns = places._parallelMap(place => _columnOf(all, place, types))
+    _rowsOf(_sheetOf(names, columns), all.size)
+  })
+}
+
+fn _rowsStart(file: String, group: _FileGroup, delimiter: String, header: Bool, found: _Header): _FileStart = {
+  vl reader = _csvHeader(group, delimiter)
+  vl width = _csv_next(reader)
+  mt problem = ""
+  if (width == -1) {
+    if (header) problem = "$file is empty, but needs a header"
+  } else if (width < 0) problem = "$file:${_csv_line(reader)}: a quote is not closed or has text behind it"
+  else {
+    vl names = Vector(Array.tabulate(width) { i => if (header) _csv_field_text(reader, i) else "column${i + 1}" })
+    found.names match {
+      case None         => found.names = Some(names)
+      case Some(before) => if (before != names) problem = "$file has other columns than the files before it: ${names.join(", ")}"
+    }
+    for (name : names) if (problem.isEmpty && names.count(_ == name) > 1) problem = "$file:${_csv_line(reader)}: the header has the column '$name' twice"
+  }
+  vl count = if (width < 0) 0 else width
+  vl places = Array.tabulate(count) { i => i }
+  vl result =
+    if (header) _FileStart(_csv_position(reader, group._bytes), _csv_next_line(reader) - 1L, count, places, problem)
+    else _FileStart(group._start, 0L, count, places, problem)
+  _csv_keep(group._bytes, delimiter, "")
+  result
+}
+
+// The texts of a column, as the type that all of them have.
+fn _columnOf(rows: Array[(Vector[String], Vector[Bool])], place: Int, types: Bool): _Cells = {
+  mt anyMissing = false
+  mt isWhole = types
+  mt isNumber = types
+  mt isTruth = types
+  mt isAnything = false
+  for (row : rows) {
+    if (row[1][place]) anyMissing = true
+    else {
+      isAnything = true
+      if (isWhole || isNumber || isTruth) {
+        vl text = row[0][place]
+        if (isTruth && text != "true" && text != "false") isTruth = false
+        if (isWhole || isNumber) {
+          vl kind = _numberKind(text)
+          if (kind != 1) isWhole = false
+          if (kind == 0 || kind == 1 && !_text_is_whole(text, 54)) isNumber = false
+        }
+      }
+    }
+  }
+  mt missing = _room[Bool](if (anyMissing) rows.size else 0)
+  if (anyMissing) for (row : rows) _push(missing, row[1][place])
+  vl gaps = Vector(missing)
+  if (isAnything && isWhole) {
+    mt values = _room[Long](rows.size)
+    for (row : rows) _push(values, if (row[1][place]) 0L else _text_to_whole(row[0][place]))
+    _Cells.Wholes(Vector(values), gaps)
+  } else if (isAnything && isNumber) {
+    mt values = _room[Double](rows.size)
+    for (row : rows) _push(values, if (row[1][place]) 0.0 else _text_to_decimal(row[0][place]))
+    _Cells.Numbers(Vector(values), gaps)
+  } else if (isAnything && isTruth) {
+    mt values = _room[Bool](rows.size)
+    for (row : rows) _push(values, row[0][place] == "true")
+    _Cells.Truths(Vector(values), gaps)
+  } else {
+    mt values = _room[String](rows.size)
+    for (row : rows) _push(values, row[0][place])
+    _Cells.Texts(Vector(values), gaps)
+  }
+}
+
+// 1 for a whole number, 2 for another number, and 0 for a text. Numbers that would lose something,
+// such as '007', '+48' or one with too many digits, are texts.
+fn _numberKind(text: String): Int = {
+  vl digits = if (text.startsWith("-")) text.drop(1) else text
+  if (digits.isEmpty || digits[0] < '0' || digits[0] > '9') 0
+  else if (digits.size > 1 && digits[0] == '0' && digits[1] != '.' && digits[1] != 'e' && digits[1] != 'E') 0
+  else if (text == "-0") 0
+  else if (_text_is_whole(text, 64)) 1
+  else if ((text.contains(".") || text.contains("e") || text.contains("E")) && _text_is_decimal(text)) 2
+  else 0
+}
+
+fn _readJsonlRows(path: String, strict: Bool = false, ignoreInvalidRows: Bool = false): Result[Dataset[Row], Error] =
+  _readJsonl[Json](path, strict, ignoreInvalidRows, (reader, rows) => _addJsonRow[Json](reader, rows)).map(_.toRows)
+
+fn _writeCsvRows(path: String, delimiter: String = ",", header: Bool = true, nullValue: String = "", rows: Dataset[Row]): Result[Unit, Error] = {
+  vl names = rows.headOption match {
+    case Some(row) => row.names.toArray
+    case None      => _room[String](0)
+  }
+  if (names.size == 0) Err(_TableError("a table without rows has no columns to write"))
+  else _writeCsv[Row](path, delimiter, header, nullValue, _asChunk(rows), names, names.size == 1, (writer, columns, i) => {
+    vl row = _row(columns, i)
+    for (cell : row.cells) cell match {
+      case Cell.Missing => _csv_put_null(writer)
+      case _            => _csv_put_text(writer, cell._text, true)
+    }
+  })
+}
+
+fn _writeJsonlRows(path: String, rows: Dataset[Row]): Result[Unit, Error] =
+  _writeJsonl[Row](path, _asChunk(rows), (columns, i) => _json_put_raw(_row(columns, i).toJsonValue.toString))

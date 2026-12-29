@@ -76,6 +76,21 @@ private final class Annotations(errors: Errors, notes: Option[Notes]):
           case Type.Data(DataType.Result, _) => wrong(s"'$name' gives a Result, but creating a service can't fail. Call it in 'main', and pass what it gives to 'inject'")
           case Type.Data(DataType.Option, _) => wrong(s"'$name' gives an optional, but a service is always there. Call it in 'main', and pass what it gives to 'inject'")
           case _                            => signature.isService = true
+      for annotation <- source.annotations if annotation.name == "open" || annotation.name == "close" do
+        def wrong(problem: String) = errors.report(problem, annotation.span)
+        val name = s"'@${annotation.name}'"
+        val givesUnit = signature.result.known match
+          case Type.Unit | Type.Unknown                      => true
+          case Type.Data(DataType.Result, List(value, _))    => value.known == Type.Unit
+          case _                                             => false
+        if annotation.args.nonEmpty then wrong(s"$name takes no arguments")
+        else if !signature.place.isInstanceOf[jez.typed.Place.Method] then wrong(s"$name needs a method, which 'using' calls on its value")
+        else if signature.isPrivate then wrong(s"'using' can't call '${signature.name}', because it is private")
+        else if signature.params.isEmpty then wrong(s"'${signature.name}' needs parentheses, because it does something")
+        else if signature.parameters.exists(!_.hasDefault) then wrong(s"'using' can't give arguments to '${signature.name}', so its parameters need defaults")
+        else if !givesUnit then wrong(s"'${signature.name}' has to give Unit or a Result with Unit, because nothing gets what it gives")
+        else if annotation.name == "open" then signature.opens = true
+        else signature.closes = true
     val params = signature.parameters.zip(source.params.getOrElse(Nil)).filter(_._2.annotations.nonEmpty)
     // Only the library can say how to count references. See `isLent` in the internal tree.
     val (lent, others) = params.partition((_, param) => signature.isLibrary && param.annotations.map(_.name) == List("_lent"))
@@ -192,7 +207,10 @@ private[jez] object Annotations:
     "header" -> List(Place.Parameter),
     "cookie" -> List(Place.Parameter),
     "test" -> List(Place.Function),
-    "service" -> List(Place.Class, Place.Object, Place.Function)
+    "service" -> List(Place.Class, Place.Object, Place.Function),
+    "open" -> List(Place.Function),
+    "close" -> List(Place.Function),
+    "inverse" -> List(Place.Function)
   )
 
   /** What each annotation does, for an editor. */
@@ -213,7 +231,10 @@ private[jez] object Annotations:
     "header" -> "The parameter gets this header of the request",
     "cookie" -> "The parameter gets this cookie of the request",
     "test" -> "A test, which `jez test` runs",
-    "service" -> "`inject` creates it and passes it to the parameters that it fits"
+    "service" -> "`inject` creates it and passes it to the parameters that it fits",
+    "open" -> "`using` calls the method before its block",
+    "close" -> "`using` calls the method after its block, also if the work is cancelled",
+    "inverse" -> "The function that undoes this one, for `under`. It holds in both directions."
   )
 
   /** The annotations for an editor, only those for a place if that is known. */

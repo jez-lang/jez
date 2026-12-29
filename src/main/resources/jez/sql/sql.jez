@@ -333,6 +333,7 @@ class Database(vl _driver: _Driver) {
   fn within(limit: Duration): Database = Database(_driver._within(limit))
 
   // Ends all connections. That also happens when nothing refers to the database any more.
+  @close
   fn close(): Unit = _driver._close()
 }
 

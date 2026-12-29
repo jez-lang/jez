@@ -233,6 +233,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   // Ends the connection after the last answer. If the client still sends
   // something, closing at once could make it lose that answer. So this waits for
   // the client to close too, but for 2 seconds at most.
+  @close
   fn close(): Unit = {
     _goesOn = false
     _dropBody()

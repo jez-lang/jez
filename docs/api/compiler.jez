@@ -308,6 +308,10 @@ class QueryGroups[K, T] {
 // Values that arrive over time, such as the parts of a file from a server, with steps as for collections. The
 // [guide](/jez/library/streams/) has examples.
 
+// === jez.tables
+// Rows of a `Dataset` whose columns are only known while the program runs. The
+// [guide](/jez/library/datasets/#rows-without-a-known-type) has examples.
+
 // === jez.telemetry
 // How long the parts of a request take, also across several programs, and counters. The [guide](/jez/library/telemetry/)
 // has examples.

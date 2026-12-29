@@ -53,6 +53,7 @@ jez.sql sql/migrations.jez
 jez.sql sql/queries.jez
 jez.sql sql/sql.jez
 jez.stream streams.jez
+jez.tables tables.jez
 jez.telemetry telemetry.jez
 jez.time time/lengths.jez
 jez.time time/dates.jez

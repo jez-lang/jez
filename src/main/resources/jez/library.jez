@@ -493,6 +493,7 @@ trait _Collection[out T] {
   }
 
   // The elements from the last one to the first one.
+  @inverse(reversed)
   fn reversed: _Same[T] = {
     vl items = _fresh
     _reverse(items)
@@ -3271,6 +3272,7 @@ record _Text(_text: String) {
   // All but the first characters, of which this many are left out.
   fn drop(count: Int): String = _text_part(_text, count, _text.size)
   // The characters from the last one to the first one.
+  @inverse(reversed)
   fn reversed: String = _slice(None, None, Some(-1))
   // The whole number that the text stands for, or 'None' if it is something else or doesn't fit.
   fn toInt: Int+ = if (_text_is_whole(_text, 32)) Some(_text_to_whole(_text).toInt) else None
@@ -3383,8 +3385,10 @@ record _Bytes(_bytes: Vector[Byte]) {
   fn toText: Result[String, Error] =
     if (_bytes_are_text(_bytes._toArray)) Ok(_bytes_text(_bytes._toArray)) else Err(_BytesError("these bytes are not text in UTF-8"))
   // Two hexadecimal digits for each byte.
+  @inverse(fromHex)
   fn toHex: String = _bytes_hex(_bytes._toArray)
   // The bytes in Base64. 'forUrl = true' uses only characters that need no '%' in an address.
+  @inverse(fromBase64)
   fn toBase64(forUrl: Bool = false): String = _bytes_base64(_bytes._toArray, forUrl)
 
   object {
@@ -5697,6 +5701,22 @@ fn using[R, T](resource: R, close: R => Unit, work: R => T): T = {
   _get(result._results, 0)
 }
 
+// 'using' for a 'close' that can fail. The error of the work comes first.
+fn _usingResult[R, T, E](resource: R, close: R => Result[Unit, E], work: R => Result[T, E]): Result[T, E] = {
+  vl ends = _Outcome(_room[Result[Unit, E]](1))
+  vl result = using(resource, r => _push(ends._results, close(r)), work)
+  result match {
+    case Err(_) => result
+    case Ok(_) => _get(ends._results, 0) match {
+      case Ok(_)      => result
+      case Err(error) => Err(error)
+    }
+  }
+}
+
+fn _usingOk[R, T, E](resource: R, close: R => Result[Unit, E], work: R => T): Result[T, E] =
+  _usingResult[R, T, E](resource, close, r => Ok(work(r)))
+
 // 'jez.core.Cancelling' lets this give back 'false' if the work is cancelled.
 fn _reachesEnd[T](work: () => T, result: _Outcome[T]): Bool = {
   _border()
@@ -5925,6 +5945,7 @@ class Channel[T](vl _state: Array[Long], vl _values: _Values[T]) {
   }
 
   // No more values can be sent. Those that are in there can still be received.
+  @close
   fn close(): Unit = _channel_close(_state)
 
   object {

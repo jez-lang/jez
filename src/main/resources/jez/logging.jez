@@ -112,6 +112,7 @@ class AsyncLog(vl to: Logger, vl capacity: Int = 1024) {
 
   // Waits until all lines are written, and gives the first error of that. Without it, the last lines can be missing
   // when the program ends.
+  @close
   fn close(): Result[Unit, Error] = {
     vl isFirst = _state.use(s => {
       s[0] += 1

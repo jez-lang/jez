@@ -33,6 +33,7 @@ class DuckDB(vl _id: Long) {
   }
 
   // Disconnects and releases the database handle.
+  @close
   fn close(): Result[Unit, DuckError] = {
     vl error = _duck_close(_id)
     if (error.isEmpty) Ok(()) else Err(DuckError(error))
