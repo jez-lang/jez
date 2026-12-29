@@ -3,13 +3,13 @@
 The compiler and the extensions of the editors have the same version. A tag makes a [release](https://github.com/jez-lang/jez/releases) with the files to download, and sends them to the stores that are set up.
 
 ```bash
-python3 tools/version.py 0.4.0   # writes the version into all files
+python3 tools/version.py 0.5.0   # writes the version into all files
 ```
 
 Then write what is new into the four files `CHANGELOG.md` that it names, commit, and wait until CI is green on `main`:
 
 ```bash
-git tag v0.4.0 && git push origin v0.4.0
+git tag v0.5.0 && git push origin v0.5.0
 ```
 
 A published version can't change. If something is wrong with it, publish another one.
@@ -39,7 +39,7 @@ Add this to `extensions.toml`, run `pnpm sort-extensions`, and open the pull req
 [jez]
 submodule = "extensions/jez"
 path = "editors/zed"
-version = "0.3.0"
+version = "0.5.0"
 ```
 
 For a new version, check out its tag in `extensions/jez`, and change `version`. Zed only takes extensions with certain licenses, and the MPL isn't one of them, so `editors/zed` has the Apache License 2.0.

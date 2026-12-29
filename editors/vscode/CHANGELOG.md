@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.0
+
+- Colors for units: `10s`, `200m`, `5 miles`, `20km/h` and `unit mile = 1609.344m`
+- `between` and `and` in `x between a and b` are keywords
+- With jez 0.5: completion and explanations for `@unit`, `@inverse`, `@open` and `@close`
+
 ## 0.4.0
 
 - Two fixes for a `Result` that nothing looks at: pass the error on with `?`, or ignore it with `vl _ =`

@@ -115,7 +115,7 @@
         { "name": "storage.type.jez", "match": "\\b(vl|mt|fn|type|record|class|trait|enum|object|extension)\\b" },
         { "name": "storage.modifier.jez", "match": "\\b(extends|private|override|infix|weak)\\b" },
         { "name": "keyword.control.jez", "match": "(?<!\\.)\\b(if|else|match|case|for|yield|while|repeat|import)\\b" },
-        { "name": "keyword.operator.jez", "match": "(?<=\\s)in(?=\\s)" },
+        { "name": "keyword.operator.jez", "match": "(?<=\\s)(in|between|and)(?=\\s)" },
         { "name": "constant.language.jez", "match": "\\b(true|false)\\b" },
         { "name": "variable.language.jez", "match": "\\b(this|super)\\b" }
       ]

@@ -235,7 +235,11 @@ class ProgramSuite extends ProgramChecks:
         ++ List.tabulate(250)(i => Math.scalb(1.0f, i - 125))
     val expected = (doubles ++ floats).map(_.toString)
     // `BigDecimal` writes the exact value, so this doesn't depend on how Scala shortens it.
-    val written = doubles.map(d => s"print(${java.math.BigDecimal(d)}d)") ++ floats.map(f => s"print(${java.math.BigDecimal(f.toDouble)}f)")
+    def exact(d: Double) = {
+      val digits = java.math.BigDecimal(d).toString
+      if digits.contains(".") || digits.contains("E") then digits else s"$digits.0"
+    }
+    val written = doubles.map(d => s"print(${exact(d)})") ++ floats.map(f => s"print(${java.math.BigDecimal(f.toDouble)}f)")
     // One function each, because clang takes long over a single huge one.
     val groups = written.grouped(50).toList
     val functions = groups.zipWithIndex.map((group, i) => s"fn part$i(): Unit = {\n${group.mkString("\n")}\n}\n").mkString

@@ -25,7 +25,7 @@ class ComprehensionSuite extends ProgramChecks:
       |  vl a = 5
       |  print("${0 < a < 10} ${0 < a < 5} ${0 <= a <= 5 <= 6} ${1 < seen(2) < seen(3) < seen(1) < seen(9)}")
       |  print("${seen(3) < seen(2) < seen(5)} ${a == 5 == 5} ${a == a == 6} ${"x" == "x" != "y"} ${'a' <= 'q' <= 'z'} ${0.5 < a.toDouble < 5.5}")
-      |  print("${0L < a.toLong < 10} ${(1 to 9).filter(3 <= _ < 6)} ${10 > a > 3 && 1 < 2} ${(a == 5) == true} ${1 < 2 == 3 < 4} ${1d < 2 < 3}")
+      |  print("${0L < a.toLong < 10} ${(1 to 9).filter(3 <= _ < 6)} ${10 > a > 3 && 1 < 2} ${(a == 5) == true} ${1 < 2 == 3 < 4} ${1.0 < 2 < 3}")
       |  vl numbers = Vector(1, 2, 3)
       |  vl names = Set("Andrzej", "Ola")
       |  if (1.in(numbers)) printil("one ")

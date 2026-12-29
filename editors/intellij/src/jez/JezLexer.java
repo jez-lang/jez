@@ -191,7 +191,7 @@ final class JezLexer extends LexerBase {
     String word = text.subSequence(start, end).toString();
     if (KEYWORDS.contains(word) && at(start - 1) != '.') return KEYWORD;
     if (word.equals("unit") && startsUnit()) return KEYWORD;
-    if (word.equals("in") && Character.isWhitespace(at(start - 1)) && Character.isWhitespace(at(end))) return KEYWORD;
+    if ((word.equals("in") || word.equals("between") || word.equals("and")) && Character.isWhitespace(at(start - 1)) && Character.isWhitespace(at(end))) return KEYWORD;
     if (followsFn()) return FUNCTION;
     if (Character.isUpperCase(word.charAt(0))) return TYPE;
     return at(end) == '(' ? CALL : NAME;
