@@ -29,6 +29,8 @@
 
 (function_definition name: (_) @function)
 (type_definition name: (identifier) @type)
+(unit_definition "unit" @keyword name: (identifier) @number)
+(measured_unit (identifier) @type)
 (record_definition name: (identifier) @type)
 (class_definition name: (identifier) @type)
 (trait_definition name: (identifier) @type)
@@ -55,6 +57,7 @@
 ["," "." ":" ";"] @punctuation.delimiter
 
 (number) @number
+(quantity unit: (identifier) @number)
 (boolean) @boolean
 (character) @string
 (string) @string

@@ -1,5 +1,9 @@
 # Changes
 
+## 0.5.0
+
+- Colors for units: `10s`, `200m`, `5 miles`, `Quantity[km/h]` and `unit mile = 1609.344m`
+
 ## 0.4.0
 
 - Two fixes for a `Result` that nothing looks at: pass the error on with `?`, or ignore it with `vl _ =`
