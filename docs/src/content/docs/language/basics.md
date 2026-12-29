@@ -284,6 +284,42 @@ true
 
 [`x in xs`](/jez/library/collections/#in) tells whether a collection contains a value.
 
+### Comparing with several values
+
+`any`, `all` and `none` compare with all values of a collection at once:
+
+```jez
+vl age = 25
+vl limits = List(10, 20, 30)
+print(age > any(limits))
+print(age < all(40, 50, 60))
+print(age == none(limits))
+print(age > atLeast(2, limits))
+```
+
+```text title="Output"
+true
+true
+true
+true
+```
+
+| Comparison | True if it holds for |
+| --- | --- |
+| `age > any(limits)` | at least one value |
+| `age > all(limits)` | every value, also if there are none |
+| `age > none(limits)` | no value |
+| `age > atLeast(2, limits)` | 2 values or more |
+| `age > atMost(2, limits)` | 2 values or fewer |
+| `age > exactly(2, limits)` | 2 values, no more and no fewer |
+
+- They work with `==`, `!=`, `<`, `<=`, `>` and `>=`, on one of the sides. Alone they have no value.
+- All comparisons of a chain are for the same value: `0 < any(xs) < 9` needs one that is between both.
+- Everything is evaluated once, and it stops as soon as the answer is clear, like `exists` and `forall`.
+- `!= any(...)` would be true nearly always, so it isn't allowed. Write `== none(...)`.
+
+A function of your own with one of these names counts first.
+
 ### Between
 
 `x between a and b` tests a number against two bounds, which are included. A `-` behind a bound leaves it out. A `+` in front says that it is included, which is the same as no mark.

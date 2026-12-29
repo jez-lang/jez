@@ -321,6 +321,29 @@ trait _Collection[out T] {
     result
   }
 
+  // For the message of a test, when there is one.
+  fn _firstWhere(f: T => Bool): T = find(f) match {
+    case Some(value) => value
+    case None        => _fail("this collection gives other elements the second time")
+  }
+
+  // For comparisons such as 'a > atLeast(2, values)'. They stop as soon as the answer is clear.
+  fn _atLeast(least: Int, f: T => Bool): Bool = {
+    mt found = 0
+    for (x : this if _while(found < least)) if (f(x)) found += 1
+    found >= least
+  }
+  fn _atMost(most: Int, f: T => Bool): Bool = {
+    mt found = 0
+    for (x : this if _while(found <= most)) if (f(x)) found += 1
+    found <= most
+  }
+  fn _exactly(wanted: Int, f: T => Bool): Bool = {
+    mt found = 0
+    for (x : this if _while(found <= wanted)) if (f(x)) found += 1
+    found == wanted
+  }
+
   // Whether an element equals this value.
   fn contains(value: T): Bool = {
     mt result = false

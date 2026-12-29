@@ -87,6 +87,15 @@ private object Bodies:
 
   private val injectForm = "'inject' needs the type to create, and in parentheses what the program itself creates, as in 'inject[App](settings)'"
 
+  /** The words that compare with several values at once, and whether they start with a number. */
+  val quantifiers: Map[String, Boolean] = Map("any" -> false, "all" -> false, "none" -> false, "atLeast" -> true, "atMost" -> true, "exactly" -> true)
+
+  /** How a word looks in a comparison. */
+  def quantifierForm(word: String): String = s"'x > $word(${if quantifiers(word) then "2, " else ""}values)'"
+
+  /** A comparison with several values, for the message of a test: what runs before it, and what to show. */
+  private final case class Several(setup: List[Statement], value: Expr, shown: List[(String, List[PrintPiece])])
+
   /** What only functions with `@test` can call. */
   private val inTests = Set("given", "when", "then", "check")
 
@@ -294,9 +303,12 @@ private final class Bodies(
     def shown(value: Expr) =
       val quote = if value.tpe.known == Type.String then List(PrintPiece.Characters("\"")) else Nil
       quote ++ (PrintPiece.Value(value) :: quote)
-    def canShow(tpe: Type) = tpe.known != Type.Unknown && !Members.holdsFunction(tpe) && !Datasets.isChunked(tpe)
     condition match
       case _ if isUnknown(condition) => Expr.Invalid
+      case _ if several.exists(_._1 eq condition) =>
+        val parts = several.find(_._1 eq condition).get._2
+        val pieces = parts.shown.flatMap((name, pieces) => PrintPiece.Characters(s"\n  ${(name + ":").padTo(6, ' ')} ") :: pieces)
+        after(parts.setup, Expr.If(parts.value, Expr.UnitValue, failed(pieces*)))
       case Expr.Compare(op, left, right) if canShow(left.tpe) && canShow(right.tpe) =>
         val sides = List(Variable("left", left.tpe, mutable = false), Variable("right", right.tpe, mutable = false))
         val List(first, second) = sides.map(Expr.Read(_)): @unchecked
@@ -1291,7 +1303,7 @@ private final class Bodies(
         for notes <- typer.notes; one <- cases do notes.replacements += Notes.Replacement(s"Write $one", span, one.stripPrefix("'").stripSuffix("'"))
         invalid(s"'$name' needs the name of its enum here. Write ${cases.mkString(" or ")}", span)
     else
-      val message = if Bodies.inTests(name) then s"'$name' can only be called in a function with '@test'" else if name == "inject" then Bodies.injectForm else s"'$name' is not defined"
+      val message = if Bodies.inTests(name) then s"'$name' can only be called in a function with '@test'" else if name == "inject" then Bodies.injectForm else if Bodies.quantifiers.contains(name) then s"'$name' only works on one side of a comparison, as in ${Bodies.quantifierForm(name)}" else s"'$name' is not defined"
       typer.undefined(name, message, span)
       Expr.Invalid
 
@@ -1418,6 +1430,9 @@ private final class Bodies(
           case _                                          => Some(invalid("'over' takes one window", call.span))
       case syntax.Expr.Name(_) if typer.isLibrary => builtin(name, typeArgs, call, hint, scope)
       case syntax.Expr.Name("inject") if isFree("inject", scope) => Some(injection(typeArgs, call, scope))
+      case syntax.Expr.Name(word) if isQuantifier(word, scope) =>
+        ignoreArguments(call.args, scope)
+        Some(invalid(s"'$word' only works on one side of a comparison, as in ${Bodies.quantifierForm(word)}", call.span))
       case syntax.Expr.Name(_) if scope.test.isDefined && typeArgs.isEmpty => testCall(name, call, scope)
       case _                                      => None
     known.getOrElse(callFound(call, target, typeArgs, name, hint, scope))
@@ -2579,6 +2594,7 @@ private final class Bodies(
             joined(leftValue, rightValue, infix.span)
           case Right((leftValue, rightValue)) => arithmeticOn(op, infix, leftValue, rightValue)
     else if symbol == "in" then isIn(left, right, infix.span, isInfix = true, scope)((left, inner) => infixMethod(syntax.Expr.Infix(left, symbol, right)(using infix.span), inner))
+    else if comparisons.contains(symbol) && hasQuantifier(List(left, right), scope) then quantified(List(left, right), List(symbol), infix.span, scope)
     else if comparisons.contains(symbol) then
       val op = comparisons(symbol)
       if op == CompareOp.Equal || op == CompareOp.NotEqual then
@@ -2646,8 +2662,175 @@ private final class Bodies(
         val others = compared(middle, found, more, inner)
         if isUnknown(first) || isUnknown(others) then Expr.Invalid else after(setup, Expr.Both(first, others))
       case Nil => Expr.Invalid
-    val (setup, left, tpe, inner) = operand(chain.operands.head, None, scope)
-    after(setup, compared(left, tpe, chain.operators.zip(chain.operands.tail), inner))
+    if hasQuantifier(chain.operands, scope) then quantified(chain.operands, chain.operators, chain.span, scope)
+    else
+      val (setup, left, tpe, inner) = operand(chain.operands.head, None, scope)
+      after(setup, compared(left, tpe, chain.operators.zip(chain.operands.tail), inner))
+
+  // Comparisons with several values
+
+  /** A program can have a function of its own with this name. */
+  private def isQuantifier(name: String, scope: Scope): Boolean =
+    Bodies.quantifiers.contains(name) && !typer.isLibrary && isFree(name, scope) && !functions.contains(name)
+
+  private def quantifier(expr: syntax.Expr, scope: Scope): Option[(String, syntax.Expr.Call)] = expr match
+    case call @ syntax.Expr.Call(syntax.Expr.Name(word), _) if isQuantifier(word, scope) => Some(word -> call)
+    case _                                                                             => None
+
+  private def hasQuantifier(operands: List[syntax.Expr], scope: Scope): Boolean = operands.exists(quantifier(_, scope).isDefined)
+
+  /** The comparisons with several values, for the messages of tests. */
+  private val several = scala.collection.mutable.ListBuffer.empty[(Expr, Bodies.Several)]
+
+  /** `a > any(values)`: compares with each value in place of the word, which says how many have to fit. All comparisons
+    * of a chain are for the same value. Everything is evaluated once, from left to right.
+    */
+  private def quantified(operands: List[syntax.Expr], operators: List[String], span: Span, scope: Scope): Expr =
+    val found = operands.flatMap(quantifier(_, scope))
+    val (word, call) = found.head
+    val place = operands.indexWhere(quantifier(_, scope).isDefined)
+    val isCounting = Bodies.quantifiers(word)
+    val (numbers, values) = call.args.splitAt(if isCounting then 1 else 0)
+    def wrong(message: String, span: Span) =
+      ignoreArguments(call.args, scope)
+      invalid(message, span)
+    if found.length > 1 then
+      found.foreach((_, one) => ignoreArguments(one.args, scope))
+      invalid(s"only one side of a comparison can have several values, but this has '$word' and '${found(1)._1}'", found(1)._2.span)
+    else if operators.contains("!=") && (word == "any" || word == "none") then
+      val (better, meaning) = if word == "any" then ("none", "nearly always true, because one other value is enough") else ("all", "the same as '== all'")
+      wrong(s"'!= $word' is $meaning. Write '== $better'${if word == "any" then " if it should equal none of them" else ""}", call.span)
+    else if values.isEmpty then wrong(s"'$word' needs a collection or several values, as in ${Bodies.quantifierForm(word)}", call.span)
+    else if call.args.exists(arg => arg.name.isDefined || arg.spread) then
+      wrong(s"'$word' takes a collection as it is, or several values, as in ${Bodies.quantifierForm(word)}", call.args.find(arg => arg.name.isDefined || arg.spread).get.span)
+    else
+      val setup = scala.collection.mutable.ListBuffer.empty[Statement]
+      var inner = scope
+      var isWrong = false
+      /** Evaluates an operand and gives it a name. A written number still has to adapt to the other side, so it stays. */
+      def keep(value: syntax.Expr, hint: Option[Type]): (syntax.Expr, Option[Type]) =
+        if isWritten(value) then (value, None)
+        else
+          val typed = infer(value, hint, scope)
+          if isUnknown(typed) then isWrong = true
+          val (before, name, next) = bound(typed, inner)
+          setup ++= before
+          inner = next
+          (syntax.Expr.Name(name)(using value.span), Some(typed.tpe))
+      def elementsOf(collection: syntax.Expr): Option[List[syntax.Expr]] = collection match
+        case syntax.Expr.Call(syntax.Expr.Name(name @ ("List" | "Vector")), args)
+            if isTypeName(name, scope) && types(name).isLibrary && args.nonEmpty && args.length <= 64 && args.forall(arg => arg.name.isEmpty && !arg.spread && isWritten(arg.value)) =>
+          Some(args.map(_.value))
+        case _ => None
+      val before = operands.take(place).foldLeft((List.empty[syntax.Expr], Option.empty[Type])) { case ((kept, hint), value) =>
+        val (one, tpe) = keep(value, hint)
+        (kept :+ one, tpe.orElse(hint))
+      }
+      val least = numbers.headOption.map { number =>
+        val (statements, read) = named(check(number.value, Type.Int, scope))
+        if isUnknown(read) then isWrong = true
+        setup ++= statements
+        read
+      }
+      val few =
+        if values.length == 1 then elementsOf(values.head.value)
+        else if values.length <= 8 || values.length <= 64 && values.forall(arg => isWritten(arg.value)) then
+          Some(values.map(arg => keep(arg.value, before._2)._1))
+        else None
+      val collection = Option.when(few.isEmpty) {
+        val source = if values.length == 1 then values.head.value else syntax.Expr.Call(syntax.Expr.Name("Vector")(using call.span), values)(using call.span)
+        val typed = infer(source, None, scope)
+        val (statements, read) = if isPlain(typed) then (Nil, typed) else named(typed)
+        setup ++= statements
+        if isUnknown(typed) then isWrong = true
+        else if elementOf(typed.tpe).isEmpty then
+          isWrong = true
+          errors.report(s"'$word' needs a collection or several values, but this is one ${typed.tpe.show}", source.span)
+        read
+      }
+      val behind = operands.drop(place + 1).foldLeft((List.empty[syntax.Expr], before._2)) { case ((kept, hint), value) =>
+        val (one, tpe) = keep(value, hint)
+        (kept :+ one, tpe.orElse(hint))
+      }
+      def comparison(value: syntax.Expr): syntax.Expr = (before._1 ::: value :: behind._1, operators) match
+        case (List(left, right), List(operator)) => syntax.Expr.Infix(left, operator, right)(using span)
+        case (all, _)                            => syntax.Expr.Chain(all, operators)(using span)
+      def number(value: Long) = Expr.WholeNumber(value, Type.Int)
+      if isWrong then Expr.Invalid
+      else
+        val several = few match
+          case Some(elements) =>
+            // After the first mistake, the others would only say the same.
+            val fits = elements.foldLeft(List.empty[Expr])((all, one) => if all.exists(isUnknown) then all else all :+ infer(comparison(one), Some(Type.Bool), inner))
+            if fits.exists(isUnknown) then None
+            else
+              def how = fits.map(fit => Expr.If(fit, number(1), number(0))).reduce[Expr](Expr.Arithmetic(ArithmeticOp.Add, _, _)(span))
+              Some(word match
+                case "any"     => fits.reduce(Expr.Either(_, _))
+                case "all"     => fits.reduce(Expr.Both(_, _))
+                case "none"    => Expr.Not(fits.reduce(Expr.Either(_, _)))
+                case "atLeast" => Expr.Compare(CompareOp.GreaterOrEqual, how, least.get)
+                case "atMost"  => Expr.Compare(CompareOp.LessOrEqual, how, least.get)
+                case _         => Expr.Compare(CompareOp.Equal, how, least.get))
+          // Looking it up can be faster than comparing with each, and a database can do it too.
+          case None if operators == List("==") && (word == "any" || word == "none") && !hasMember(collection.get.tpe, "keys") =>
+            val isThere = this.found((before._1 ::: behind._1).head, collection.get, span, inner)
+            Option.when(!isUnknown(isThere))(if word == "any" then isThere else Expr.Not(isThere))
+          case None =>
+            val all = collection.get
+            val name = s"$hidden of several"
+            val body = comparison(syntax.Expr.Name(name)(using call.span))
+            val function = syntax.Expr.Lambda(List(syntax.LambdaParam(Some(name), None)(using call.span)), body)(using span)
+            val typed = infer(function, Some(Type.Function(List(elementOf(all.tpe).get), Type.Bool)), inner)
+            if isUnknown(typed) then None
+            else
+              Some(word match
+                case "any"  => callMethod(all, "exists", List(typed), span)
+                case "all"  => callMethod(all, "forall", List(typed), span)
+                case "none" => Expr.Not(callMethod(all, "exists", List(typed), span))
+                case _      => callMethod(all, s"_$word", List(least.get, typed), span))
+        /** The first element that doesn't fit, for the message of a test. */
+        def wrongOne = collection.filter(_ => word == "all" || word == "none").map { all =>
+          val fits = comparison(syntax.Expr.Name(s"$hidden of several")(using call.span))
+          val body = if word == "all" then syntax.Expr.Prefix("!", fits)(using span) else fits
+          val function = syntax.Expr.Lambda(List(syntax.LambdaParam(Some(s"$hidden of several"), None)(using call.span)), body)(using span)
+          callMethod(all, "_firstWhere", List(infer(function, Some(Type.Function(List(elementOf(all.tpe).get), Type.Bool)), inner)), span)
+        }
+        several.fold(Expr.Invalid) { value =>
+          val result = after(setup.toList, value)
+          if scope.test.isDefined then this.several += result -> Bodies.Several(setup.toList, value, shownParts(word, before._1, behind._1, least, few, collection, wrongOne, inner))
+          result
+        }
+
+  /** What a failed test shows of a comparison with several values. */
+  private def shownParts(
+      word: String,
+      before: List[syntax.Expr],
+      behind: List[syntax.Expr],
+      least: Option[Expr],
+      few: Option[List[syntax.Expr]],
+      collection: Option[Expr],
+      wrongOne: Option[Expr],
+      scope: Scope
+  ): List[(String, List[PrintPiece])] =
+    import PrintPiece.{Characters, Value}
+    def shown(value: Expr) =
+      val quote = if value.tpe.known == Type.String then List(Characters("\"")) else Nil
+      if !canShow(value.tpe) then List(Characters("...")) else quote ::: Value(value) :: quote
+    def joined(values: List[syntax.Expr], hint: Option[Type]) =
+      values.map(one => shown(infer(one, hint, scope))).reduceOption((all, one) => all ::: Characters(", ") :: one).getOrElse(Nil)
+    val element = collection.flatMap(all => elementOf(all.tpe)).orElse(few.toList.flatten.find(!isWritten(_)).map(infer(_, None, scope).tpe))
+    val others = (before ++ behind).find(!isWritten(_)).map(infer(_, None, scope).tpe)
+    val how = Characters(if least.isEmpty then s"$word of " else s"$word ") :: least.toList.flatMap(count => List(Value(count), Characters(" of ")))
+    val several = how ::: collection.map(shown).getOrElse(joined(few.get, element.orElse(others)))
+    def side(values: List[syntax.Expr]) = joined(values, others.orElse(element))
+    val sides =
+      if behind.isEmpty && before.length == 1 then List("left" -> side(before), "right" -> several)
+      else if before.isEmpty && behind.length == 1 then List("left" -> several, "right" -> side(behind))
+      else List("values" -> several)
+    sides ++ wrongOne.map(one => "wrong" -> shown(one))
+
+  private def canShow(tpe: Type): Boolean = tpe.known != Type.Unknown && !Members.holdsFunction(tpe) && !Datasets.isChunked(tpe)
 
   /** `value in values` and `value.in(values)`. `own` handles a type that defines `in` itself. */
   private def isIn(value: syntax.Expr, values: syntax.Expr, span: Span, isInfix: Boolean, scope: Scope)(own: (syntax.Expr, Scope) => Expr): Expr =

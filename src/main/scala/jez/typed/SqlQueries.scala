@@ -542,7 +542,10 @@ private final class SqlQueries(bodies: Bodies, datasets: Datasets, errors: Error
 
   private def libraryCall(function: Signature, receiver: Option[Expr], args: List[Expr], env: Map[Variable, Found]): Code =
     def code(part: Expr) = textOf(part, env)
-    def no: Nothing = impossible(s"a database can't call '${Bodies.shownName(function.name)}' here. $instead")
+    def no: Nothing =
+      if receiver.exists(one => Members.as(one.tpe, DataType.Collection).isDefined) && Set("exists", "forall", "_atLeast", "_atMost", "_exactly")(function.name) then
+        impossible("a database can't go through a collection of the program here. '== any(...)' and '== none(...)' work, and others with the values themselves, as in '> any(1, 2)'")
+      else impossible(s"a database can't call '${Bodies.shownName(function.name)}' here. $instead")
     val target = receiver.getOrElse(no)
     val owner = function.owner.getOrElse(no)
 

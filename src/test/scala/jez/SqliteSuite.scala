@@ -90,6 +90,21 @@ class SqliteSuite extends WorkerChecks, DatabaseCommands:
     )("Vector((3, O'Neil; drop table x --), (1, O'Neil; drop table x --))", "Vector()", "Vector(1, 3)", "Vector(1, 3)", "Vector(1, 3)", "Ok(2)", "Ok(0)", "Ok(4)", "false")
   }
 
+  test("comparisons with several values in a query") {
+    check(
+      """|vl db = Sqlite.open("sqlite::memory:")?
+         |db.runScript("create table person (id integer primary key, age int); insert into person values (1, 20), (2, 30), (3, 40)")?
+         |vl ids = List(1, 3)
+         |vl low = 25
+         |print(db.from[Person].where(id == any(ids)).map(_.id).orderBy(id).all()?)
+         |print(db.from[Person].where(id == none(ids)).map(_.id).all()?)
+         |print(db.from[Person].where(age > all(low, 35)).map(_.id).all()?)
+         |print(db.from[Person].where(age < any(low, 35) && id != all(1, 7)).map(_.id).all()?)
+         |print(db.from[Person].where(age >= atLeast(2, 10, low, 30)).map(_.id).orderBy(id).all()?)""".stripMargin,
+      "@table(\"person\")\nrecord Person(id: Int, age: Int)"
+    )("Vector(1, 3)", "Vector(2)", "Vector(3)", "Vector(2)", "Vector(2, 3)")
+  }
+
   project.test("migrations and checks") { folder =>
     checkCommands(folder, "sqlite:shop.db", "integer primary key", List("src/main.jez:11:3: the query gives 2 columns, but the type in the program needs more", "src/main.jez:12:3: no such column: nam"))
     // Nothing of a file with a mistake counts.

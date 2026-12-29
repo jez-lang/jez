@@ -124,6 +124,7 @@ class SqlQuerySuite extends Databases:
        |  db.from[User].where(1, 2)
        |  db.from[User].where(id = 3)
        |  db.from[User].map((name, Thing(id)))
+       |  db.from[User].where(id > any((1 to 3).toList))
        |}
        |fn main(): Unit = ()""".stripMargin
   )(
@@ -151,5 +152,6 @@ class SqlQuerySuite extends Databases:
     "test.jez:34:3: Query[String] has no member 'update'",
     "test.jez:35:3: 'where' takes 1 argument, not 2",
     "test.jez:36:23: 'where' has no parameter 'id'",
-    "test.jez:37:28: a database can't run this. Do it with the rows that come back, or write the query as a text"
+    "test.jez:37:28: a database can't run this. Do it with the rows that come back, or write the query as a text",
+    "test.jez:38:23: a database can't go through a collection of the program here. '== any(...)' and '== none(...)' work, and others with the values themselves, as in '> any(1, 2)'"
   )

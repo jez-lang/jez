@@ -2,6 +2,10 @@
 
 [tools/RELEASE.md](tools/RELEASE.md) tells how to publish a version. The editors have [their](editors/vscode/CHANGELOG.md) [own](editors/zed/CHANGELOG.md) [lists](editors/intellij/CHANGELOG.md).
 
+## 0.5.0
+
+- Comparisons with several values: `age > any(limits)`, and the same with `all`, `none`, `atLeast(2, …)`, `atMost(2, …)` and `exactly(2, …)`
+
 ## 0.4.0
 
 Programs from before may need changes for the first three:

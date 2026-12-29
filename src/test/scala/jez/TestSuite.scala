@@ -118,6 +118,42 @@ class TestSuite extends munit.FunSuite:
     assertNoDiff(run(source, isSequential = true), expected)
   }
 
+  test("comparisons with several values") {
+    val source =
+      """@test
+        |fn several(): Unit = {
+        |  vl xs = List(4, 9, 1)
+        |  check(3 < all(xs))
+        |  check("c" == any("a", "b"))
+        |  check(atLeast(2, xs) > 5)
+        |  check("b" < none(List("a", "c").map(x => x)))
+        |  check(0 < all(xs) < 9)
+        |  check(4 == any(xs))
+        |}
+        |""".stripMargin
+    assertNoDiff(
+      run(source),
+      """FAILED  several
+        |  a.jez:4:9: 3 < all(xs)
+        |    left:  3
+        |    right: all of List(4, 9, 1)
+        |    wrong: 1
+        |  a.jez:5:9: "c" == any("a", "b")
+        |    left:  "c"
+        |    right: any of "a", "b"
+        |  a.jez:6:9: atLeast(2, xs) > 5
+        |    left:  atLeast 2 of List(4, 9, 1)
+        |    right: 5
+        |  a.jez:7:9: "b" < none(List("a", "c").map(x => x))
+        |    left:  "b"
+        |    right: none of List(a, c)
+        |    wrong: "c"
+        |  a.jez:8:9: 0 < all(xs) < 9
+        |    values: all of List(4, 9, 1)
+        |    wrong: 9""".stripMargin
+    )
+  }
+
   test("a definition of the program counts first") {
     assertNoDiff(run("fn check(a: Int): Unit = print(\"own $a\")\n@test fn a(): Unit = check(2)"), "ok      a")
   }
