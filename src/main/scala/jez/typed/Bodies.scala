@@ -1931,6 +1931,7 @@ private final class Bodies(
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
       case "_longHash" => Some(made(Operation.LongHash, Type.Long, value(0)))
       case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Bool))
+      case "_unitTable" => Some(Expr.Text(syntax.Units.table))
       case "_unitName" => Some(made(Operation.UnitName(typeArgs.get.head), Type.String))
       case "_isText"  => Some(made(Operation.IsText(typeArgs.get.head), Type.Bool))
       case "_asText"  => Some(made(Operation.AsText, Type.String, value(0)))

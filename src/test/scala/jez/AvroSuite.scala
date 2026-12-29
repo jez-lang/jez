@@ -60,6 +60,18 @@ class AvroSuite extends WorkerChecks:
     )
   }
 
+  test("quantities") {
+    lines(
+      """import jez.units.*
+        |record Trip(way: Length, @unit("km/h") speed: Speed+, @decimal(9, 2) @unit("cm") size: Quantity[m, Decimal], @unit("m") steps: Quantity[m, Int], @unit("ms") took: Duration)
+        |fn trip(): Trip = Trip(5km, Some(20m/s), 1.25m, 7m, 1.5s)
+        |""".stripMargin,
+      "Avro.schemaOf[Trip]" ->
+        """{"type":"record","name":"Trip","fields":[{"name":"way","type":"string"},{"name":"speed","type":["null","double"],"default":null},{"name":"size","type":{"type":"bytes","logicalType":"decimal","precision":9,"scale":2}},{"name":"steps","type":"int"},{"name":"took","type":"double"}]}""",
+      "Avro.read[Trip](trip().toAvro) == Ok(trip())" -> "true"
+    )
+  }
+
   test("values and their bytes") {
     lines(
       """@tag("kind") enum Shape { case Circle(r: Double); @name("sq") case Square(side: Int) }

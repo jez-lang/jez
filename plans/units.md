@@ -61,7 +61,7 @@ The compiler checks the dimension, and the running program knows nothing of it. 
 1. *(built)* Endings, `Duration` and `Period`: `10s`, `1 day`, and `6h / 2h`. Useful alone.
 2. *(built)* `Quantity` with its types, the units above, `to`, `in` and printing
 3. *(built)* `unit` for own ones, functions for any dimension, and `sqrt`
-4. Files (JSON, CSV), the editors and docs
+4. *(built)* Files (JSON, CSV), the editors and docs. A quantity is a text with its unit, and `@unit("km/h")` before a field makes it a number.
 
 ## Answers
 

@@ -285,6 +285,7 @@ private[jez] object SqlCode:
     case Type.Float             => Some('f' -> false)
     case known if known.isExact => Some('x' -> false)
     case data: Type.Data if data == Type.bytes => Some('y' -> false)
+    case data: Type.Data if Quantities.isQuantity(data.definition) => None
     case data: Type.Data if data.definition.isImported && times.contains(data.definition.name) && data.definition.isLibrary => Some(times(data.definition.name) -> false)
     case data: Type.Data if JsonCode.isJson(data) => Some('j' -> false)
     case data: Type.Data if JsonCode.hasOnlyNames(data.definition) => Some('e' -> false)
@@ -387,6 +388,7 @@ private[jez] object SqlCode:
       case Type.ULong | Type.Half | Type.Char => Some(s"$what can't be ${article(tpe)}, because databases have no type for it. ${instead(tpe.known)}")
       case data: Type.Data if data.definition.isLibrary && data.definition.name == "Zoned" => Some(s"$what can't be a Zoned, because databases don't keep the zone. Use '.instant'")
       case data: Type.Data if isSql(data) => Some(s"$what can't be a Sql")
+      case data: Type.Data if Quantities.isQuantity(data.definition) => Some(s"$what can't be ${article(tpe)}, because databases have no units. Use a number, as in 'x.in(${Quantities.unitOf(tpe)})'")
       case known =>
         kindOf(known) match
           case None => Some(s"$what can't be ${article(tpe)}")

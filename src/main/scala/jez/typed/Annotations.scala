@@ -5,12 +5,12 @@ import jez.syntax.{Annotation, Span, TextPiece}
 
 /** What a field or a case is called outside the program, for example in a file. `aliases` are more names to accept when
   * reading. What is skipped is neither read nor written. `digits` are how many a `Decimal` has in Avro, in all and behind
-  * the point. `isGiven` tells whether an annotation says the name.
+  * the point. `isGiven` tells whether an annotation says the name. With a `unit`, files only have the number in it.
   */
-final case class Naming(name: String, aliases: List[String] = Nil, isSkipped: Boolean = false, digits: Option[(Int, Int)] = None, isGiven: Boolean = false)
+final case class Naming(name: String, aliases: List[String] = Nil, isSkipped: Boolean = false, digits: Option[(Int, Int)] = None, isGiven: Boolean = false, unit: Option[syntax.Scale] = None)
 
 /** Reads annotations such as `@name("e-mail")`. Only jez itself defines them. */
-private final class Annotations(errors: Errors, notes: Option[Notes]):
+private final class Annotations(errors: Errors, notes: Option[Notes], typer: Typer):
   import Annotations.*
 
   /** Applies the annotations of a type to its cases and their fields. */
@@ -31,6 +31,8 @@ private final class Annotations(errors: Errors, notes: Option[Notes]):
         if data.isEnum then dataCase.naming = naming(dataCase.name, ofCase, Place.Case, hasDefault = false, renamed)
         for (field, param) <- dataCase.parameters.zip(params) do
           field.naming = naming(field.name, param.annotations, Place.Field, param.default.isDefined, renamed)
+          for annotation <- one(param.annotations, Place.Field, "unit"); scale <- unit(annotation, field.name, field.variable.tpe) do
+            field.naming = field.naming.copy(unit = Some(scale))
           for annotation <- param.annotations.find(_.name == "decimal") if !hasDecimal(field.variable.tpe) do
             errors.report(s"'@decimal' is for a Decimal, and '${field.name}' has none", annotation.span)
         val fields = dataCase.parameters.zip(params).filterNot(_._1.naming.isSkipped)
@@ -158,6 +160,26 @@ private final class Annotations(errors: Errors, notes: Option[Notes]):
       errors.report("'@decimal' needs how many digits a number has in all, at most 38, and how many of them behind the point, as in '@decimal(10, 2)'", annotation.span)
       None
 
+  /** `@unit("km/h")` */
+  private def unit(annotation: Annotation, field: String, tpe: Type): Option[syntax.Scale] =
+    def wrong(message: String) =
+      errors.report(message, annotation.span)
+      None
+    text(annotation).flatMap { unit =>
+      typer.noteUnits(unit, annotation.args.head.value.span.end - 1)
+      val parts = syntax.Units.parts(unit).map(_._2)
+      if tpe.known == Type.Unknown then None
+      else UnitInFile.powersOf(tpe) match
+        case None => wrong(s"'@unit' is for a quantity or a Duration, and '$field' is ${JsonCode.article(tpe)}")
+        case Some(powers) => syntax.Units.read(unit, typer.factor) match
+          case None if parts.exists(typer.isOwnUnit) => None // Its definition has an error.
+          case None =>
+            val name = parts.find(typer.factor(_).isEmpty).get
+            wrong(if syntax.Units.calendar.contains(name) then s"'$name' has no fixed length, so it can't be the unit of a field" else s"there is no unit '$name'")
+          case Some(scale) if scale.powers != powers => wrong(s"'$unit' doesn't measure what ${JsonCode.article(tpe)} does")
+          case found                                 => found
+    }
+
   /** Whether a type is a `Decimal`, or holds some without a record around them. */
   private def hasDecimal(tpe: Type): Boolean = tpe.known match
     case tpe if tpe.isExact               => true
@@ -198,6 +220,7 @@ private[jez] object Annotations:
     "tag" -> List(Place.Enum),
     "table" -> List(Place.Record),
     "decimal" -> List(Place.Field),
+    "unit" -> List(Place.Field),
     "path" -> List(Place.Class),
     "get" -> List(Place.Function),
     "post" -> List(Place.Function),
@@ -222,6 +245,7 @@ private[jez] object Annotations:
     "tag" -> "The key that tells the cases of an enum apart in files, instead of `type`",
     "table" -> "The table of the record in a database",
     "decimal" -> "How many digits a `Decimal` has in Avro, in all and behind the point",
+    "unit" -> "The unit of a quantity or a `Duration` in files, which then only have the number",
     "path" -> "What the paths of all routes of a controller start with",
     "get" -> "Answers `GET` requests for this path",
     "post" -> "Answers `POST` requests for this path",
@@ -241,7 +265,7 @@ private[jez] object Annotations:
   private[jez] def candidates(place: Option[Place] = None): List[Notes.Candidate] =
     known.toList.filter((_, places) => place.forall(places.contains)).map((name, _) => Notes.Candidate(name, Notes.Kind.Word, ""))
 
-  private val examples = Map("name" -> "e-mail", "alias" -> "mail", "tag" -> "kind", "table" -> "users", "header" -> "X-Id", "cookie" -> "session", "test" -> "large orders get a discount") ++ ("path" :: methods.keys.toList).map(_ -> "/users")
+  private val examples = Map("name" -> "e-mail", "alias" -> "mail", "tag" -> "kind", "table" -> "users", "unit" -> "km/h", "header" -> "X-Id", "cookie" -> "session", "test" -> "large orders get a discount") ++ ("path" :: methods.keys.toList).map(_ -> "/users")
 
   private val rules: Map[String, String => String] = Map(
     "snakeCase" -> (words(_).map(_.toLowerCase).mkString("_")),

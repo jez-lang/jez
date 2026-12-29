@@ -97,7 +97,7 @@ private[jez] object JsonSchemas:
         val names = (dataCase.naming.name :: dataCase.naming.aliases).map(quoted)
         s"${quoted(key)}:${if names.length == 1 then s"""{"const":${names.head}}""" else names.mkString("""{"enum":[""", ",", "]}")}"
       }
-      val properties = tagged.toList ++ (for (field, tpe) <- fields; name <- field.naming.name :: field.naming.aliases yield s"${quoted(name)}:${schema(tpe)}")
+      val properties = tagged.toList ++ (for (field, tpe) <- fields; name <- field.naming.name :: field.naming.aliases yield s"${quoted(name)}:${schema(UnitInFile.typeOf(field.naming, tpe))}")
       val required = tag.toList ++ fields.collect {
         case (field, tpe) if !field.hasDefault && !JsonCode.isOption(tpe) && field.naming.aliases.isEmpty => field.naming.name
       }

@@ -201,7 +201,7 @@ final class Analysis(loaded: Loaded, marker: Option[Notes.Marker] = None):
     result
 
   enum Sort:
-    case Class, Enum, Trait, Case, TypeName, TypeParameter, Parameter, Variable, Field, Function, Method
+    case Class, Enum, Trait, Case, TypeName, TypeParameter, Parameter, Variable, Field, Function, Method, Unit
 
   /** The sort of a definition, and whether it can change. */
   def sortOf(what: AnyRef): (Sort, Boolean) = what match
@@ -215,6 +215,7 @@ final class Analysis(loaded: Loaded, marker: Option[Notes.Marker] = None):
     case _: TypeParam        => (Sort.TypeParameter, false)
     case data: DataType      => (if data.isEnum then Sort.Enum else if data.isTrait then Sort.Trait else Sort.Class, false)
     case _: jez.typed.DataCase => (Sort.Case, false)
+    case _: jez.typed.ProgramUnit =>  (Sort.Unit, false)
     case _                   => (Sort.TypeName, false)
 
   // Types that nothing in the source says

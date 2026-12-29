@@ -48,6 +48,137 @@ extension [U](x: Quantity[U, Decimal]) {
   fn toDouble: Quantity[U, Double] = Quantity(x._value.toDouble)
 }
 
+// Files
+
+// The number that a field with '@unit' has in a file. 'times' and 'by' are whole numbers.
+fn _scaled(value: Double, times: Double, by: Double): Double = value * times / by
+fn _scaledExact(value: Decimal, times: String, by: String): Decimal = {
+  vl more = if (times == "1") value else value * _exactFrom(times)
+  if (by == "1") more else more / _exactFrom(by)
+}
+// The way back, which is 'None' for what the type can't hold.
+fn _wholeOf(value: Double): Int+ = {
+  vl near = _llvm_round(value)
+  vl room = 0.000000001 * (if (near < 0.0) 0.0 - near else near)
+  if (value - near <= room && near - value <= room && near >= -2147483648.0 && near <= 2147483647.0) Some(near.toInt) else None
+}
+private fn _llvm_round[T](x: T): T = _native("local", "ends")
+fn _exactOfFile(value: Decimal, times: String, by: String): Decimal+ = {
+  vl size = value.toDouble * times.toDouble.getOrElse(0.0)
+  if (size > 1000000000000000000000000.0 || size < -1000000000000000000000000.0) None else Some(_scaledExact(value, times, by))
+}
+
+record _QuantityError(message: String) extends Error
+
+// How much of the basic unit something is, as 'times / by', and the powers of the basic units.
+record _Size(times: Double, by: Double, powers: Vector[Int]) {
+  fn joined(other: _Size, isDivided: Bool): _Size =
+    if (isDivided) _Size(times * other.by, by * other.times, powers.zip(other.powers).map((a, b) => a - b))
+    else _Size(times * other.times, by * other.by, powers.zip(other.powers).map((a, b) => a + b))
+}
+
+private vl _sizes: Map[String, _Size] = _unitTable().split("\n").map(line => {
+  vl parts = line.split(" ")
+  parts[0] -> _Size(parts[1].toDouble.getOrElse(1.0), parts[2].toDouble.getOrElse(1.0), parts[3].split(",").map(power => power.toInt.getOrElse(0)))
+}).toMap
+
+private fn _sizeOf(unit: String): _Size+ = {
+  mt result: _Size+ = _sizes.get("1")
+  mt start = 0
+  mt isDivided = false
+  for (i : 0 to unit.size) {
+    if (i == unit.size || unit[i] == '/' || unit[i] == '*') {
+      vl next = _partOf(unit[start:i])
+      result = result match {
+        case Some(before) => next match {
+          case Some(size) => Some(before.joined(size, isDivided))
+          case None       => None
+        }
+        case None => None
+      }
+      isDivided = i < unit.size && unit[i] == '/'
+      start = i + 1
+    }
+  }
+  result
+}
+
+// One unit, which can have a power, as in 'm2'.
+private fn _partOf(name: String): _Size+ = _sizes.get(name) match {
+  case Some(size) => Some(size)
+  case None if name.size > 1 && name[-1] >= '2' && name[-1] <= '9' => _sizes.get(name[:-1]) match {
+    case Some(one) => {
+      mt result = one
+      for (i : 1 until (name[-1:].toInt.getOrElse(1))) result = result.joined(one, false)
+      Some(result)
+    }
+    case None => None
+  }
+  case None => None
+}
+
+// The number in a text such as '72 km/h', and how to get to the basic unit from there.
+record _Written(number: String, times: Double, by: Double)
+
+private fn _written[U](text: String): Result[_Written, Error] = {
+  vl end = _numberEnd(text)
+  vl number = text[:end]
+  vl unit = text[end:].trim
+  vl basic = _unitName[U]()
+  if (end == 0) Err(_QuantityError("'$text' is not a number with a unit, such as '1 $basic'"))
+  else if (unit.isEmpty) Err(_QuantityError("'$text' has no unit. It needs one such as '$basic'"))
+  else if (unit == basic) Ok(_Written(number, 1.0, 1.0))
+  else (_sizeOf(unit), _sizeOf(basic)) match {
+    case (Some(size), Some(wanted)) if size.powers == wanted.powers => Ok(_Written(number, size.times, size.by))
+    case (Some(_), _)                                               => Err(_QuantityError("'$unit' doesn't measure what '$basic' does"))
+    case _                                                          => Err(_QuantityError("there is no unit '$unit'"))
+  }
+}
+
+// Where the number at the start of the text ends.
+private fn _numberEnd(text: String): Int = {
+  fn digits(from: Int): Int = {
+    mt at = from
+    while (at < text.size && text[at] >= '0' && text[at] <= '9') at += 1
+    at
+  }
+  vl start = if (text.startsWith("-")) 1 else 0
+  vl whole = digits(start)
+  vl fraction = if (whole > start && whole < text.size && text[whole] == '.') digits(whole + 1) else whole
+  // The 'e' of an exponent has digits behind it.
+  if (whole == start) 0
+  else if (fraction < text.size && (text[fraction] == 'e' || text[fraction] == 'E')) {
+    vl from = if (fraction + 1 < text.size && (text[fraction + 1] == '-' || text[fraction + 1] == '+')) fraction + 2 else fraction + 1
+    vl end = digits(from)
+    if (end > from) end else fraction
+  } else fraction
+}
+
+fn _parseDouble[U](text: String): Result[Quantity[U, Double], Error] = {
+  vl from = _written[U](text)?
+  from.number.toDouble match {
+    case Some(value) => Ok(Quantity(value * from.times / from.by))
+    case None        => Err(_QuantityError("'$text' is not a number with a unit"))
+  }
+}
+
+fn _parseDecimal[U](text: String): Result[Quantity[U, Decimal], Error] = {
+  vl from = _written[U](text)?
+  vl value = Decimal.parse(from.number)?
+  if (from.times == from.by) Ok(Quantity(value))
+  else if (from.times > 1000000000000000.0 || from.by > 1000000000000000.0 || value.abs.toDouble > 1000000000000000000.0) Err(_QuantityError("'$text' is too large or too small"))
+  else Ok(Quantity(value * from.times.toLong.toDecimal / from.by.toLong.toDecimal))
+}
+
+fn _parseInt[U](text: String): Result[Quantity[U, Int], Error] = {
+  vl exact = _parseDecimal[U](text)?._value
+  if (!exact.isWhole) Err(_QuantityError("'$text' is not a whole number of ${_unitName[U]()}"))
+  else exact._text.split(".")[0].toInt match {
+    case Some(whole) => Ok(Quantity(whole))
+    case None        => Err(_QuantityError("'$text' doesn't fit in an Int"))
+  }
+}
+
 // A length, such as '1m'.
 type Length = Quantity[m]
 // An area, such as '1m2'.

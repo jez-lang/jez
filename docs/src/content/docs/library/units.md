@@ -184,3 +184,31 @@ fn main(): Unit = {
 ```
 
 As with `*` and `/`, a result without a unit is a plain number, and one that only measures time is a `Duration`. A `Duration` itself is no `Quantity`, so it can't be an argument of such a function.
+
+## Files
+
+In [JSON](/jez/library/json/), CSV, [YAML](/jez/library/yaml/), [HOCON](/jez/library/hocon/) and [Avro](/jez/library/avro/), a quantity is a text with its basic unit. Reading takes every unit from the list above that fits, with or without a space:
+
+```jez
+import jez.json.*
+import jez.time.*
+import jez.units.*
+
+record Trip(way: Length, @unit("km/h") speed: Speed, @unit("ms") pause: Duration)
+
+fn main(): Unit = {
+  print(Trip(5km, 20m/s, 1.5s).toJson())
+  print(Json.read[Length]("\"1.2 km\""))
+  print(Json.read[Length]("\"5 kg\"").mapErr(_.message))
+}
+```
+
+```text title="Output"
+{"way":"5000.0 m","speed":72.0,"pause":1500.0}
+Ok(1200.0 m)
+Err(this is not a Length: 5 kg (line 1, column 1))
+```
+
+A number without a unit is an error, because nothing says what it means. If a file has such numbers, `@unit("km/h")` before the field gives their unit. The field can be a quantity, a `Duration` or an optional one of these, and the compiler checks that the unit fits. Only here, files can also use [your own units](#your-own-units), as in `@unit("mile")`.
+
+A [database](/jez/library/sql/) has no units, so a column can't be a quantity. Store a number instead, such as `way.in(m)`.

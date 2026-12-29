@@ -218,6 +218,141 @@ class UnitsSuite extends ProgramChecks:
     "test.jez:24:40: there is no unit whose square is U"
   )
 
+  testProgram("quantities in files", """import jez.io.*
+      |import jez.json.*
+      |import jez.time.*
+      |import jez.units.*
+      |
+      |unit mile = 1609.344m
+      |
+      |record Trip(
+      |  name: String,
+      |  way: Length,
+      |  @unit("km/h") speed: Speed,
+      |  @unit("ms") took: Duration,
+      |  @unit("mile") far: Length+,
+      |  top: Speed+,
+      |  steps: Quantity[m, Int],
+      |  @unit("km") whole: Quantity[m, Int],
+      |  @unit("cm") exact: Quantity[m, Decimal],
+      |  price: Quantity[m, Decimal]
+      |)
+      |enum Move { case Go(@unit("km/h") speed: Speed); case Stop }
+      |
+      |fn show[T](x: Result[T, Error]): Unit = x match { case Ok(v) => print(v); case Err(e) => print("error: ${e.message}") }
+      |
+      |fn main(): Result[Unit, Error] = {
+      |  vl a = Trip("a", 5km, 72km/h, 1.5s, Some(2mile), None, 10m, 2500m, 1.25m, 0.1m)
+      |  vl b = Trip("b", 0.1m + 0.2m, 1m/s, 90min, None, Some(3m/s), 7m, 1m, 1km, 2m)
+      |  print(a.toJson())
+      |  print(b.toJson())
+      |  print(Json.read[Trip](a.toJson())? == a)
+      |  print(Json.read[Trip](b.toJson())? == b)
+      |  print(Move.Go(36km/h).toJson())
+      |  show(Json.read[Move]("{\"type\":\"Go\",\"speed\":18}"))
+      |  for (t : List("72 km/h", "72km/h", "1e3 cm/ms", "-5 m/s", "0.5 km/s", "1 mile/h", "5 kg", "20", "x", "", "3 m*Hz", "2 J/N/s"))
+      |    show(Json.read[Speed]("\"$t\""))
+      |  show(Json.read[Speed]("20"))
+      |  for (t : List("5 mm", "3 km", "3000000 km", "1.0 m", "2 m")) show(Json.read[Quantity[m, Int]]("\"$t\""))
+      |  for (t : List("5 mm", "0.1 km", "1e30 km", "1.10 m")) show(Json.read[Quantity[m, Decimal]]("\"$t\""))
+      |  show(Json.read[Map[Length, Int]]("{\"1 km\": 2}"))
+      |  print(Map(1m -> 2).toJson())
+      |  print((1 / 5m).toJson())
+      |  show(Json.read[Trip]("{\"name\":\"b\",\"way\":\"1 m\",\"speed\":3,\"took\":1e300,\"steps\":\"1 m\",\"whole\":0.0005,\"exact\":3,\"price\":\"1 m\"}"))
+      |  vl data = List(a, b).toDataset
+      |  data.writeCsv("t.csv")?
+      |  for (line : File("t.csv").read()?.split("\n")) print(line)
+      |  print(Dataset.readCsv[Trip]("t.csv")?.toList == List(a, b))
+      |  data.writeJsonl("t.jsonl")?
+      |  print(Dataset.readJsonl[Trip]("t.jsonl")?.toList == List(a, b))
+      |  Ok(())
+      |}""".stripMargin)(
+    """{"name":"a","way":"5000.0 m","speed":72.0,"took":1500.0,"far":2.0,"steps":"10 m","whole":2.5,"exact":125.00,"price":"0.1 m"}""",
+    """{"name":"b","way":"0.30000000000000004 m","speed":3.6,"took":5400000.0,"top":"3.0 m/s","steps":"7 m","whole":0.001,"exact":100000,"price":"2 m"}""",
+    """true""",
+    """true""",
+    """{"type":"Go","speed":36.0}""",
+    """Go(5.0 m/s)""",
+    """20.0 m/s""",
+    """20.0 m/s""",
+    """10000.0 m/s""",
+    """-5.0 m/s""",
+    """500.0 m/s""",
+    """error: this is not a Speed: 1 mile/h (line 1, column 1)""",
+    """error: this is not a Speed: 5 kg (line 1, column 1)""",
+    """error: this is not a Speed: 20 (line 1, column 1)""",
+    """error: this is not a Speed: x (line 1, column 1)""",
+    """error: this is not a Speed:  (line 1, column 1)""",
+    """3.0 m/s""",
+    """2.0 m/s""",
+    """error: expected a text, found 20 (line 1, column 1)""",
+    """error: this is not a Quantity[m, Int]: 5 mm (line 1, column 1)""",
+    """3000 m""",
+    """error: this is not a Quantity[m, Int]: 3000000 km (line 1, column 1)""",
+    """1 m""",
+    """2 m""",
+    """0.005 m""",
+    """100.0 m""",
+    """error: this is not a Quantity[m, Decimal]: 1e30 km (line 1, column 1)""",
+    """1.10 m""",
+    """Map(1000.0 m -> 2)""",
+    """{"1.0 m":2}""",
+    "\"0.2 1/m\"",
+    """error: took: this number doesn't fit in a Duration (line 1, column 42)""",
+    """name,way,speed,took,far,top,steps,whole,exact,price""",
+    """a,5000.0 m,72.0,1500.0,2.0,,10 m,2.5,125.00,0.1 m""",
+    """b,0.30000000000000004 m,3.6,5400000.0,,3.0 m/s,7 m,0.001,100000,2 m""",
+    "",
+    """true""",
+    """true"""
+  )
+
+  testProgram("quantities in YAML, HOCON and schemas", """import jez.hocon.*
+      |import jez.time.*
+      |import jez.units.*
+      |import jez.yaml.*
+      |import jez.json.*
+      |
+      |record Config(limit: Speed, @unit("s") wait: Duration, @unit("km") way: Length = 5km, all: List[Length] = List(1m))
+      |
+      |fn main(): Result[Unit, Error] = {
+      |  print(Hocon.read[Config]("limit = 50 km/h\nwait = 1.5"))
+      |  print(Yaml.read[Config]("limit: 50 km/h\nwait: 2\nway: 0.5\nall: [2 m, 30 cm]\n"))
+      |  vl c = Config(5m/s, 1s)
+      |  print(c.toYaml())
+      |  print(Json.schemaOf[Config])
+      |  Ok(())
+      |}""".stripMargin)(
+    "Ok(Config(13.88888888888889 m/s, PT1.5S, 5000.0 m, List(1.0 m)))",
+    "Ok(Config(13.88888888888889 m/s, PT2S, 500.0 m, List(2.0 m, 0.3 m)))",
+    "limit: 5.0 m/s", "wait: 1.0", "way: 5.0", "all:", "  - 1.0 m", "",
+    """{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"limit":{"type":"string"},"wait":{"type":"number"},"way":{"type":"number"},"all":{"type":"array","items":{"type":"string"}}},"required":["limit","wait"]}"""
+  )
+
+  testMistakes("'@unit' in wrong places", """import jez.time.*
+      |import jez.units.*
+      |record A(
+      |  @unit("km/h") a: Length,
+      |  @unit("foo") b: Length,
+      |  @unit("m") c: Int,
+      |  @unit("day") d: Duration,
+      |  @unit e: Length,
+      |  @unit("m") f: List[Length],
+      |  @unit("km") g: Length = 5m
+      |)
+      |fn main(): Unit = ()""".stripMargin)(
+    "test.jez:4:3: 'km/h' doesn't measure what a Length does",
+    "test.jez:5:3: there is no unit 'foo'",
+    "test.jez:6:3: '@unit' is for a quantity or a Duration, and 'c' is an Int",
+    "test.jez:7:3: 'day' has no fixed length, so it can't be the unit of a field",
+    "test.jez:8:3: '@unit' needs one text, as in '@unit(\"km/h\")'",
+    "test.jez:9:3: '@unit' is for a quantity or a Duration, and 'f' is a List[Length]"
+  )
+
+  testMistakes("quantities in a database", "import jez.sql.*\nimport jez.units.*\nrecord A(id: Int, way: Length)\nfn f(db: Database): Unit = { vl x = db.from[A] }\nfn main(): Unit = ()")(
+    "test.jez:4:37: the field 'way' of A can't be a Length, because databases have no units. Use a number, as in 'x.in(m)'"
+  )
+
   testMistakes("endings that are no units", "fn main(): Unit = print(\"${5D} ${1x} ${1d/s} ${10s/x}\")")(
     "test.jez:1:28: there is no unit 'D'. A Double has a point, as in 2.0",
     "test.jez:1:34: there is no unit 'x'",

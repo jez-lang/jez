@@ -93,7 +93,8 @@ final class JsonCode(keyOf: Type => String):
         case Some(false) => raw(key)
         case None        => inOrder(List(call("_json_put_comma"), raw(key)))
       val place = s"the field '${field.name}' of ${dataCase.name}"
-      val written = inOrder(List(start, write(tpe, read(index)(tpe), nulls, place)))
+      val inFile = UnitInFile.write(field.naming, read(index)(tpe))
+      val written = inOrder(List(start, write(inFile.tpe, inFile, nulls, place)))
       tpe.known match
         case Type.Data(DataType.Option, List(inner)) =>
           if needsComma.contains(false) then needsComma = None
@@ -169,6 +170,14 @@ final class JsonCode(keyOf: Type => String):
     case Type.Unknown    => Expr.Invalid // An error is known already.
     case other           => throw IllegalArgumentException(s"$other can't be read from JSON")
 
+  /** Reads a field, which can have a unit. */
+  private def readField(parameter: Parameter, tpe: Type, reader: Expr): Expr =
+    if parameter.naming.unit.isEmpty then read(tpe, reader)
+    else
+      val inFile = UnitInFile.typeOf(parameter.naming, tpe)
+      def failed(result: Expr) = Expr.Block(List(Statement.Run(call("_json_fail", reader, Expr.Text(s"this number doesn't fit in ${article(tpe)}")))), result)
+      ifPresent(read(inFile, reader), inFile)(UnitInFile.read(parameter.naming, tpe, _, failed))(none(tpe))
+
   /** Reads the key of an object. */
   def readKey(tpe: Type, reader: Expr): Expr = tpe.known match
     case Type.String  => call("_readKeyText", reader)
@@ -189,13 +198,12 @@ final class JsonCode(keyOf: Type => String):
 
   /** Reads a type of the library that has a text of its own, such as `Date`. */
   private def parsed(data: Type.Data, text: Expr, reader: Expr): Expr =
-    val parse = parserOf(data)
     val name = data.definition.name
     val input = if name == "Duration" || name == "Period" then call("_lengthText", reader, text, Expr.Bool(name == "Period")) else text
-    val result = Expr.Call(parse, Nil, None, List(Argument(parse.parameters.head, input)), isExact = false)(nowhere)
+    val result = parse(data, input)
     val value = Variable("value", data, mutable = false)
     val List(ok, err) = DataType.Result.cases: @unchecked
-    val failed = Expr.Block(List(Statement.Run(call("_json_fail", reader, Expr.Format(List(PrintPiece.Characters(s"this is not a ${data.definition.name}: "), PrintPiece.Value(text)))))), none(data))
+    val failed = Expr.Block(List(Statement.Run(call("_json_fail", reader, Expr.Format(List(PrintPiece.Characters(s"this is not ${if Quantities.isQuantity(data.definition) then article(data) else s"a $name"}: "), PrintPiece.Value(text)))))), none(data))
     Expr.Match(result, List(
       Branch(Pattern.Fits(ok, List(Pattern.Bind(value, Pattern.Anything))), None, some(Expr.Read(value))),
       Branch(Pattern.Fits(err, List(Pattern.Anything)), None, failed)
@@ -246,8 +254,8 @@ final class JsonCode(keyOf: Type => String):
   private def readFields(data: Type.Data, dataCase: DataCase, others: List[String], reader: Expr): Expr =
     val fields = fieldsOf(data, dataCase).map((parameter, tpe) => (parameter, Variable(parameter.name, Type.option(tpe), mutable = true), tpe))
     val object_ = eachField(fields.map(_._1), others, reader, call("_json_unknown", reader)) { index =>
-      val (_, variable, tpe) = fields(index)
-      List(ifPresent(Expr.Read(variable), tpe)(_ => call("_json_twice", reader))(Expr.UnitValue), Expr.Assign(variable, read(tpe, reader)))
+      val (parameter, variable, tpe) = fields(index)
+      List(ifPresent(Expr.Read(variable), tpe)(_ => call("_json_twice", reader))(Expr.UnitValue), Expr.Assign(variable, readField(parameter, tpe, reader)))
     }
     val defined = fields.map((_, variable, tpe) => Statement.Define(variable, none(tpe)))
     Expr.Block(defined :+ Statement.Run(object_), create(data, dataCase, fields, reader))
@@ -338,8 +346,9 @@ final class JsonCode(keyOf: Type => String):
   private def checkFields(data: Type.Data, dataCase: DataCase, others: List[String], reader: Expr, errors: Expr): Expr =
     val fields = fieldsOf(data, dataCase).map((parameter, tpe) => (parameter, Variable(parameter.name, Type.Bool, mutable = true), tpe))
     val object_ = eachField(fields.map(_._1), others, reader, goingOn(reader, errors)(call("_json_unknown", reader))) { index =>
-      val (_, isThere, tpe) = fields(index)
-      List(Expr.If(Expr.Read(isThere), call("_collectTwice", reader, errors), Expr.UnitValue), Expr.Assign(isThere, Expr.Bool(true)), check(tpe, reader, errors))
+      val (parameter, isThere, tpe) = fields(index)
+      val checked = if parameter.naming.unit.isEmpty then check(tpe, reader, errors) else goingOn(reader, errors)(readField(parameter, tpe, reader))
+      List(Expr.If(Expr.Read(isThere), call("_collectTwice", reader, errors), Expr.UnitValue), Expr.Assign(isThere, Expr.Bool(true)), checked)
     }
     val missing = for (parameter, isThere, tpe) <- fields if !parameter.hasDefault && !isOption(tpe) yield
       Expr.If(Expr.Read(isThere), Expr.UnitValue, call("_collectMissing", reader, errors, Expr.Text(parameter.naming.name)))
@@ -422,12 +431,16 @@ private[jez] object JsonCode:
     case _               => false
 
   /** Whether it is a type of the library that is written as a text, such as `Date`. */
-  private[typed] def hasOwnText(data: Type.Data): Boolean =
+  private[typed] def hasOwnText(data: Type.Data): Boolean = Quantities.isQuantity(data.definition) ||
     data.definition.isLibrary && (data.definition.isImported || data.isExact) && data.definition.isRecord && data.args.isEmpty
       && data.definition.companion.get("parse").exists(_.parameters.headOption.exists(_.variable.tpe.known == Type.String))
 
-  /** The function that makes a value of its text. */
-  private[typed] def parserOf(data: Type.Data): Signature = data.definition.companion.getOrElse("_parse", data.definition.companion("parse"))
+  /** Makes a value of its text. This gives a `Result`. */
+  private[typed] def parse(data: Type.Data, text: Expr): Expr =
+    if Quantities.isQuantity(data.definition) then UnitInFile.parse(data, text)
+    else
+      val function = data.definition.companion.getOrElse("_parse", data.definition.companion("parse"))
+      Expr.Call(function, Nil, None, List(Argument(function.parameters.head, text)), isExact = false)(nowhere)
 
   private[typed] def hasOnlyNames(definition: DataType): Boolean =
     definition.isEnum && !(definition eq DataType.Option) && definition.cases.forall(_.params.isEmpty)

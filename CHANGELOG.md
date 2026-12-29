@@ -10,6 +10,7 @@ Programs from before may need changes for the first one:
 - Units of time behind a number, with `import jez.time.*`: `10s`, `90min`, `1.5h`, `1 day`, `2 weeks`. `6h / 2h` is a number, and `2 * 10s`, `10s * 1.5` and `n * 1 day` work.
 - `jez.units`: `200m / 10s` is a `Speed`, and `200m + 10s` is an error. `speed.to(km/h)` converts. The numbers can be a `Double`, an `Int` or a `Decimal`.
 - `unit mile = 1609.344m` defines a unit, for `5 mile` or `60mile/h`. `sqrt(9m2)` is `3m`, and `Quantity[U*V]` is the type of a product in a function for any units.
+- Quantities in JSON, CSV, YAML, HOCON and Avro: `"20.0 m/s"`, and only the number for a field with `@unit("km/h")`, which also works for a `Duration`
 - `x between a and b` works for all types that extend `Ordered`, such as `Duration`.
 - Comparisons with several values: `age > any(limits)`, and the same with `all`, `none`, `atLeast(2, …)`, `atMost(2, …)` and `exactly(2, …)`
 - `value under function { … }` applies a function, then the block, and then goes back with the inverse. `@inverse(other)` says which function that is.

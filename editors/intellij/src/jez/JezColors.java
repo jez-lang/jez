@@ -45,6 +45,7 @@ final class JezColors {
       case "parameter" -> PARAMETER;
       case "variable" -> modifiers.contains("mutable") ? CHANGEABLE : VARIABLE;
       case "property" -> FIELD;
+      case "number" -> NUMBER;
       case "function", "method" -> modifiers.contains("declaration") ? FUNCTION : CALL;
       default -> null;
     };

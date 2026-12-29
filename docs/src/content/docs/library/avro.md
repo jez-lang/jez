@@ -135,7 +135,7 @@ Err(the message was written with an unknown schema, whose fingerprint is -458164
 | Record, tuple | `record` |
 | Enum without fields | `enum` |
 | Enum with fields | A union with a `record` for each case |
-| `Char`, `Duration`, `Period` and other types of `jez.time` | `string` |
+| `Char`, `Duration`, `Period`, other types of `jez.time`, and [quantities](/jez/library/units/#files) | `string`, or a number for a field with `@unit` |
 
 - A `Decimal` needs the annotation `@decimal(10, 2)` before its field: how many digits there are in all, at most 38, and how many of them behind the point. A number with more digits isn't rounded, but is a mistake when writing. A list or a map of `Decimal` takes the annotation too.
 - Times have microseconds. Smaller parts of a second are cut off.

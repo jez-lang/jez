@@ -451,6 +451,7 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
           case analysis.Sort.Field         => "property"
           case analysis.Sort.Function      => "function"
           case analysis.Sort.Method        => "method"
+          case analysis.Sort.Unit          => "number"
         )
         val modifiers = List(one.isDefinition, isMutable, one.key.exists(_.isLibrary)).zipWithIndex.collect { case (true, bit) => 1 << bit }.sum
         val lineStep = nextLine - 1 - line
@@ -464,7 +465,7 @@ object LanguageServer:
   /** What the editor gets instead of an answer. */
   final class Problem(message: String, val code: Int = -32803) extends Exception(message)
 
-  private val tokenTypes = List("type", "class", "enum", "interface", "typeParameter", "parameter", "variable", "property", "enumMember", "function", "method")
+  private val tokenTypes = List("type", "class", "enum", "interface", "typeParameter", "parameter", "variable", "property", "enumMember", "function", "method", "number")
   private val tokenModifiers = List("declaration", "mutable", "defaultLibrary")
 
   private def absolute(name: String): Path = Path.of(name).toAbsolutePath.normalize

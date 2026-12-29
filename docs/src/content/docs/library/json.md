@@ -67,13 +67,14 @@ fn main(): Unit = {
 | `Bytes` | A text in Base64 |
 | [`Decimal`](/jez/library/decimal/) | A number with all of its digits: `0.10` |
 | Types of `jez.time`, such as `Date` and `Duration` | A text, as `print` writes it: `"2026-03-05"`, `"PT1H30M"` |
+| [Quantities](/jez/library/units/#files) | A text with the unit, `"20.0 m/s"`, or a number for a field with `@unit("km/h")` |
 | `Int+` | The value, or `null` |
 | A record | An object |
 | An enum whose cases have no fields | The name of the case, `"Red"` |
 | Any other enum | An object with the name of the case in `type`: `{"type":"Circle","r":1.0}` |
 | A tuple | A list |
 | `Array`, `Vector`, `List`, `Set` and other collections | A list |
-| `Map`, `MtMap`, `SortedMap`, `OrderedMap` | An object. The keys can be a `String`, a `Char`, a whole number, an enum whose cases have no fields, or a type of `jez.time`. |
+| `Map`, `MtMap`, `SortedMap`, `OrderedMap` | An object. The keys can be a `String`, a `Char`, a whole number, an enum whose cases have no fields, a type of `jez.time` or a quantity. |
 | `Json` | What it stands for |
 
 A `Range`, a `Dataset`, a `Counter`, a `BiMap` and an `MtPriorityQueue` can be written, but not read. Read a `Vector` or a `Map` first. JSON has no `NaN` and no infinite numbers, so writing one stops the program.

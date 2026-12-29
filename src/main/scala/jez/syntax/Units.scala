@@ -123,6 +123,22 @@ object Units:
       for before <- result; next <- factor(name) yield if symbol == '/' then before / next else before * next
     }
 
+  /** The size of a unit as two whole numbers without a common factor. */
+  def fraction(scale: Scale): (BigInt, BigInt) =
+    val digits = List(scale.numerator, scale.denominator).map(_.bigDecimal.stripTrailingZeros.scale).max.max(0)
+    val shift = BigDecimal(BigInt(10).pow(digits))
+    val (times, by) = ((scale.numerator * shift).toBigInt, (scale.denominator * shift).toBigInt)
+    val shared = times.gcd(by)
+    (times / shared, by / shared)
+
+  /** A line for each unit that a text can have, as `units.jez` reads it. Angles have no exact size. */
+  lazy val table: String =
+    val all = ("1" -> Scale(1, 1, nothing)) :: single.toList.filterNot((_, scale) => scale.powers == nothing).sortBy(_._1)
+    all.map { (name, scale) =>
+      val (times, by) = fraction(scale)
+      s"$name $times $by ${scale.powers.mkString(",")}"
+    }.mkString("\n")
+
   /** Whether something without `/` and `*` is a unit. */
   def isUnit(name: String): Boolean = calendar.contains(name) || factor(name).isDefined
 

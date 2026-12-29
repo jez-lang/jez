@@ -226,6 +226,9 @@ private fn _decimalSeconds(count: Double): Duration = {
   _duration(whole.toLong, _llvm_round((count - whole) * 1000000000.0).toLong)
 }
 
+// The length for a number of seconds in a file, if a 'Duration' can hold it.
+fn _lengthOf(count: Double): Duration+ = if (count > -10000000000000.0 && count < 10000000000000.0) Some(_decimalSeconds(count)) else None
+
 // Calculating with other units, as in '200m / 10s'.
 fn _secondsOf(length: Duration): Double = length._decimal
 fn _exactSeconds(length: Duration): Decimal = length._seconds.toDecimal + length._nanos.toDecimal / 1000000000.toDecimal

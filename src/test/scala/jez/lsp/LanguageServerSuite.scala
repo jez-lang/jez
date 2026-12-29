@@ -291,12 +291,12 @@ class LanguageServerSuite extends munit.FunSuite:
     editor.write("project.jp", "name = shop\n")
     editor.open("src/main.jez", "")
     def at(text: String, wanted: String*) = offered(editor, text, wanted*)
-    val all = "alias; close; cookie; decimal; delete; get; header; inverse; name; names; open; patch; path; post; put; service; skip; table; tag; test"
+    val all = "alias; close; cookie; decimal; delete; get; header; inverse; name; names; open; patch; path; post; put; service; skip; table; tag; test; unit"
     assertEquals(at("@se|\nclass A"), "path; service")
     assertEquals(at("@|\nobject A"), "service")
     assertEquals(at("@service @|\nclass A"), "path; service")
     assertEquals(at("@|\nfn f(): Int = 1"), "close; delete; get; inverse; open; patch; post; put; service; test")
-    assertEquals(at("record A(@| x: Int)"), "alias; decimal; name; skip")
+    assertEquals(at("record A(@| x: Int)"), "alias; decimal; name; skip; unit")
     assertEquals(at("fn f(): Int = 1\n@|"), all)
     assertEquals(at("// @|"), "")
     assertEquals(at("fn f(): String = \"a@|\""), "")
@@ -363,10 +363,13 @@ class LanguageServerSuite extends munit.FunSuite:
       """import jez.units.*
         |unit mile = 1609.344m
         |unit mph = 1mile/h
+        |record Trip(@unit("mile/h") speed: Speed)
         |fn square(way: Quantity[mile]): Quantity[mile2] = way * way
         |fn main(): Unit = print("${5 mile} ${square(2mile).to(km*mile)} ${60mph}")
         |""".stripMargin
     editor.open("one.jez", text)
+    // The name of `mile`, as a number
+    assertEquals(editor.request("textDocument/semanticTokens/full", editor.document("one.jez")).toOption.get("data").items.map(_.int.get).take(5).toList, List(1, 5, 4, 11, 1))
     for place <- List("unit mi", "Quantity[mi", "{5 mi") do
       val found = editor.ask("rename", "one.jez", after(text, place), "newName" -> "way").map(editor.applied(_, Map("one.jez" -> text))("one.jez"))
       assertEquals(found, Right(text.replace("mile", "way")), place)

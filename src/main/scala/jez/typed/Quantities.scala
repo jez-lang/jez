@@ -2,6 +2,9 @@ package jez.typed
 
 import jez.syntax.{Scale, Span, Units}
 
+/** A unit that a program defines, such as `unit mile = 1609.344m`. */
+private[jez] trait ProgramUnit
+
 /** Numbers with a unit. Their types tell what they measure, and the running program only has the numbers. */
 object Quantities:
 
@@ -15,6 +18,11 @@ object Quantities:
     def unapply(tpe: Type): Option[(Type, Type)] = tpe.known match
       case Type.Data(definition, List(unit, number)) if isQuantity(definition) => Some((unit.known, number.known))
       case _                                                                   => None
+
+  /** The basic unit of a quantity, as it is written. */
+  def unitOf(tpe: Type): String = tpe match
+    case Of(unit, _) => unit.show
+    case _           => ""
 
   /** The type of the number in a quantity. Other types stay as they are. */
   def numberIn(tpe: Type): Type = tpe match
@@ -36,6 +44,92 @@ object Quantities:
 
   /** Whether quantities can have numbers of this type. */
   def canHold(tpe: Type): Boolean = tpe.known == Type.Double || tpe.known == Type.Int || tpe.isExact
+
+/** What a field with `@unit("km/h")` has in files: only the number, in this unit. The field is a quantity or a
+  * `Duration`, or an optional one.
+  */
+private[jez] object UnitInFile:
+  import JsonCode.{ifPresent, none, some}
+  import Quantities.Of
+
+  private val nowhere = Span(0, 0)
+
+  private def isDuration(tpe: Type): Boolean = tpe.known match
+    case Type.Data(definition, Nil) => definition.isLibrary && definition.name == "Duration" && definition.origin == Bodies.time.mkString(".")
+    case _                          => false
+
+  /** What a type measures, if a field of it can have `@unit`. */
+  def powersOf(tpe: Type): Option[List[Int]] = tpe.known match
+    case Type.Data(DataType.Option, List(inner)) if !JsonCode.isOption(inner) => powersOf(inner)
+    case Of(Type.Measured(powers, others), _) if others.isEmpty               => Some(powers)
+    case other                                                              => Option.when(isDuration(other))(Units.time)
+
+  /** The type of the field in files. */
+  def typeOf(naming: Naming, tpe: Type): Type = naming.unit.fold(tpe) { scale =>
+    tpe.known match
+      case Type.Data(DataType.Option, List(inner)) => Type.option(typeOf(naming, inner))
+      // In another unit, a whole number can have a fraction.
+      case Of(_, Type.Int) => if isBasic(scale) then Type.Int else Type.Double
+      case Of(_, number)   => number
+      case _               => Type.Double
+  }
+
+  private def isBasic(scale: Scale): Boolean = scale.numerator == scale.denominator
+
+  /** The value for a file. */
+  def write(naming: Naming, value: Expr): Expr = naming.unit.fold(value) { scale =>
+    value.tpe.known match
+      case Type.Data(DataType.Option, List(inner)) => ifPresent(value, inner)(found => some(write(naming, found)))(none(typeOf(naming, inner)))
+      case Of(_, _)                                => scaled(numberOf(value), scale, isBack = false)
+      case _                                       => scaled(inTime("_secondsOf", value), scale, isBack = false)
+  }
+
+  /** Makes the field of what a file has. The result is an optional, and `failed` stands for a number that doesn't fit. */
+  def read(naming: Naming, tpe: Type, found: Expr, failed: Expr => Expr): Expr = tpe.known match
+    case _ if naming.unit.isEmpty => some(found)
+    case Type.Data(DataType.Option, List(inner)) =>
+      ifPresent(found, typeOf(naming, inner))(one => ifPresent(read(naming, inner, one, failed), inner)(value => some(some(value)))(none(tpe)))(some(none(inner)))
+    case known =>
+      val scale = naming.unit.get
+      known match
+        case Of(unit, number) =>
+          def made(value: Expr) = some(quantity(unit, value))
+          if isBasic(scale) then made(found)
+          else if number == Type.Double then made(scaled(found, scale, isBack = true))
+          else
+            val result = if number == Type.Int then inUnits("_wholeOf", scaled(found, scale, isBack = true)) else inUnits("_exactOfFile", found :: textsOf(scale)*)
+            ifPresent(result, number)(made)(failed(none(tpe)))
+        case _ => ifPresent(inTime("_lengthOf", scaled(found, scale, isBack = true)), known)(some)(failed(none(tpe)))
+
+  /** A number in the basic unit as one in this unit, or the other way round. */
+  private def scaled(value: Expr, scale: Scale, isBack: Boolean): Expr =
+    if isBasic(scale) then value
+    else
+      val (size, part) = Units.fraction(scale)
+      val (times, by) = if isBack then (size, part) else (part, size)
+      if value.tpe.isExact then inUnits("_scaledExact", value, Expr.Text(times.toString), Expr.Text(by.toString))
+      else
+        val start = if value.tpe.known == Type.Double then value else Expr.Convert(value, Type.Double)(nowhere)
+        inUnits("_scaled", start, Expr.DecimalNumber(times.toDouble, Type.Double), Expr.DecimalNumber(by.toDouble, Type.Double))
+
+  private def textsOf(scale: Scale): List[Expr] =
+    val (times, by) = Units.fraction(scale)
+    List(Expr.Text(times.toString), Expr.Text(by.toString))
+
+  private def definition = Library.standard.requirement(Quantities.path, "Quantity").cases.head
+  private def numberOf(value: Expr): Expr = Expr.Field(value, definition, 0, Quantities.numberIn(value.tpe))
+  private def quantity(unit: Type, number: Expr): Expr = Expr.Create(definition, List(unit, number.tpe.known), List(Argument(definition.parameters.head, number)))
+
+  /** Reads a text such as `72 km/h`. The result is a `Result`. */
+  def parse(data: Type.Data, text: Expr): Expr =
+    val Of(unit, number) = data: @unchecked
+    call(Quantities.path, s"_parse${number.show}", List(unit), text)
+
+  private def inUnits(name: String, args: Expr*): Expr = call(Quantities.path, name, Nil, args*)
+  private def inTime(name: String, args: Expr*): Expr = call(Bodies.time, name, Nil, args*)
+  private def call(path: List[String], name: String, typeArgs: List[Type], args: Expr*): Expr =
+    val function = Library.standard.function(path, name)
+    Expr.Call(function, typeArgs, None, function.parameters.zip(args).map(Argument(_, _)), isExact = false)(nowhere)
 
 /** What the expressions of a file need for quantities. */
 private final class Quantities(bodies: Bodies, typer: Typer):
@@ -195,15 +289,11 @@ private final class Quantities(bodies: Bodies, typer: Typer):
     if measured != Type.Measured(scale.powers) then bodies.invalid(s"'$unit' doesn't measure what a ${value.tpe.show} does", span)
     else
       // Whole numbers have no rounding of their own, so 20m/s are exactly 72km/h.
-      val digits = List(scale.numerator, scale.denominator).map(_.bigDecimal.stripTrailingZeros.scale).max.max(0)
-      val shift = BigDecimal(BigInt(10).pow(digits))
-      val factors = List("*" -> scale.denominator, "/" -> scale.numerator).map((symbol, size) => symbol -> size * shift).toMap
-      val (times, by) = (factors("*").toBigInt, factors("/").toBigInt)
-      val shared = times.gcd(by)
+      val (by, times) = Units.fraction(scale)
       val isExact = number.tpe.isExact
       def constant(size: BigInt) = if isExact then bodies.exactly(size.toString, span) else Expr.DecimalNumber(size.toDouble, Type.Double)
       val start = if isExact || number.tpe.known == Type.Double then number else Expr.Convert(number, Type.Double)(span)
-      val result = List("*" -> times / shared, "/" -> by / shared).filter(_._2 != 1).foldLeft(start) { case (before, (symbol, size)) =>
+      val result = List("*" -> times, "/" -> by).filter(_._2 != 1).foldLeft(start) { case (before, (symbol, size)) =>
         bodies.calculated(symbol, before, constant(size), span)
       }
       if !keepsUnit then result
