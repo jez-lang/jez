@@ -188,6 +188,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "repeat",
           "named": true
         },
@@ -284,6 +288,10 @@
           },
           {
             "type": "prefix",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -423,6 +431,10 @@
             "named": true
           },
           {
+            "type": "quantity",
+            "named": true
+          },
+          {
             "type": "repeat",
             "named": true
           },
@@ -524,6 +536,10 @@
         },
         {
           "type": "prefix",
+          "named": true
+        },
+        {
+          "type": "quantity",
           "named": true
         },
         {
@@ -662,6 +678,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "record_definition",
           "named": true
         },
@@ -695,6 +715,10 @@
         },
         {
           "type": "unit",
+          "named": true
+        },
+        {
+          "type": "unit_definition",
           "named": true
         },
         {
@@ -821,6 +845,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "record_definition",
           "named": true
         },
@@ -854,6 +882,10 @@
         },
         {
           "type": "unit",
+          "named": true
+        },
+        {
+          "type": "unit_definition",
           "named": true
         },
         {
@@ -941,6 +973,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "select",
           "named": true
         },
@@ -1017,6 +1053,10 @@
           },
           {
             "type": "placeholder",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -1127,6 +1167,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "repeat",
           "named": true
         },
@@ -1219,6 +1263,10 @@
           },
           {
             "type": "placeholder",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -1447,6 +1495,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "record_definition",
           "named": true
         },
@@ -1480,6 +1532,10 @@
         },
         {
           "type": "unit",
+          "named": true
+        },
+        {
+          "type": "unit_definition",
           "named": true
         },
         {
@@ -1655,6 +1711,10 @@
           },
           {
             "type": "prefix",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -2024,6 +2084,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "record_definition",
           "named": true
         },
@@ -2057,6 +2121,10 @@
         },
         {
           "type": "unit",
+          "named": true
+        },
+        {
+          "type": "unit_definition",
           "named": true
         },
         {
@@ -2294,6 +2362,10 @@
             "named": true
           },
           {
+            "type": "quantity",
+            "named": true
+          },
+          {
             "type": "repeat",
             "named": true
           },
@@ -2463,6 +2535,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "record_definition",
           "named": true
         },
@@ -2496,6 +2572,10 @@
         },
         {
           "type": "unit",
+          "named": true
+        },
+        {
+          "type": "unit_definition",
           "named": true
         },
         {
@@ -2595,6 +2675,10 @@
           },
           {
             "type": "prefix",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -2897,6 +2981,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "repeat",
           "named": true
         },
@@ -2993,6 +3081,10 @@
         },
         {
           "type": "prefix",
+          "named": true
+        },
+        {
+          "type": "quantity",
           "named": true
         },
         {
@@ -3104,6 +3196,10 @@
           },
           {
             "type": "prefix",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -3221,6 +3317,10 @@
             "named": true
           },
           {
+            "type": "quantity",
+            "named": true
+          },
+          {
             "type": "repeat",
             "named": true
           },
@@ -3332,6 +3432,10 @@
           },
           {
             "type": "prefix",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -3451,6 +3555,10 @@
           },
           {
             "type": "prefix",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -3638,6 +3746,10 @@
             "named": true
           },
           {
+            "type": "quantity",
+            "named": true
+          },
+          {
             "type": "select",
             "named": true
           },
@@ -3747,6 +3859,10 @@
         },
         {
           "type": "prefix",
+          "named": true
+        },
+        {
+          "type": "quantity",
           "named": true
         },
         {
@@ -3881,6 +3997,10 @@
           },
           {
             "type": "prefix",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -4086,6 +4206,10 @@
           },
           {
             "type": "prefix",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -4320,6 +4444,10 @@
             "named": true
           },
           {
+            "type": "quantity",
+            "named": true
+          },
+          {
             "type": "repeat",
             "named": true
           },
@@ -4504,6 +4632,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "select",
           "named": true
         },
@@ -4634,6 +4766,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "select",
           "named": true
         },
@@ -4651,6 +4787,32 @@
         },
         {
           "type": "unit",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "quantity",
+    "named": true,
+    "fields": {
+      "unit": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "number",
           "named": true
         }
       ]
@@ -4821,6 +4983,10 @@
             "named": true
           },
           {
+            "type": "quantity",
+            "named": true
+          },
+          {
             "type": "repeat",
             "named": true
           },
@@ -4935,6 +5101,10 @@
             "named": true
           },
           {
+            "type": "quantity",
+            "named": true
+          },
+          {
             "type": "repeat",
             "named": true
           },
@@ -5030,6 +5200,10 @@
           },
           {
             "type": "placeholder",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -5142,6 +5316,10 @@
         },
         {
           "type": "prefix",
+          "named": true
+        },
+        {
+          "type": "quantity",
           "named": true
         },
         {
@@ -5298,6 +5476,10 @@
             "named": true
           },
           {
+            "type": "quantity",
+            "named": true
+          },
+          {
             "type": "select",
             "named": true
           },
@@ -5445,6 +5627,10 @@
           "named": true
         },
         {
+          "type": "quantity",
+          "named": true
+        },
+        {
           "type": "record_definition",
           "named": true
         },
@@ -5478,6 +5664,10 @@
         },
         {
           "type": "unit",
+          "named": true
+        },
+        {
+          "type": "unit_definition",
           "named": true
         },
         {
@@ -5642,6 +5832,10 @@
         },
         {
           "type": "prefix",
+          "named": true
+        },
+        {
+          "type": "quantity",
           "named": true
         },
         {
@@ -6000,6 +6194,154 @@
     "fields": {}
   },
   {
+    "type": "unit_definition",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "size": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "assignment",
+            "named": true
+          },
+          {
+            "type": "between",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "brackets",
+            "named": true
+          },
+          {
+            "type": "call",
+            "named": true
+          },
+          {
+            "type": "case_block",
+            "named": true
+          },
+          {
+            "type": "character",
+            "named": true
+          },
+          {
+            "type": "for",
+            "named": true
+          },
+          {
+            "type": "function_block",
+            "named": true
+          },
+          {
+            "type": "group",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if",
+            "named": true
+          },
+          {
+            "type": "infix",
+            "named": true
+          },
+          {
+            "type": "lambda",
+            "named": true
+          },
+          {
+            "type": "match",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pass_up",
+            "named": true
+          },
+          {
+            "type": "placeholder",
+            "named": true
+          },
+          {
+            "type": "prefix",
+            "named": true
+          },
+          {
+            "type": "quantity",
+            "named": true
+          },
+          {
+            "type": "repeat",
+            "named": true
+          },
+          {
+            "type": "select",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "this",
+            "named": true
+          },
+          {
+            "type": "tuple",
+            "named": true
+          },
+          {
+            "type": "unit",
+            "named": true
+          },
+          {
+            "type": "while",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "annotation",
+          "named": true
+        },
+        {
+          "type": "modifier",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "value_definition",
     "named": true,
     "fields": {
@@ -6180,6 +6522,10 @@
             "named": true
           },
           {
+            "type": "quantity",
+            "named": true
+          },
+          {
             "type": "repeat",
             "named": true
           },
@@ -6314,6 +6660,10 @@
             "named": true
           },
           {
+            "type": "quantity",
+            "named": true
+          },
+          {
             "type": "repeat",
             "named": true
           },
@@ -6425,6 +6775,10 @@
           },
           {
             "type": "prefix",
+            "named": true
+          },
+          {
+            "type": "quantity",
             "named": true
           },
           {
@@ -6768,6 +7122,10 @@
   },
   {
     "type": "type",
+    "named": false
+  },
+  {
+    "type": "unit",
     "named": false
   },
   {

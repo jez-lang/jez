@@ -9,6 +9,7 @@ sealed abstract class Type:
   final def known: Type = this match
     case open: Type.Open => open.solution.fold(open)(_.known)
     case same: Type.Same => same.resolved
+    case unit: Type.Measured if unit.others.keysIterator.exists(other => other.known ne other) => unit.resolved
     case other           => other
 
   /** Whether calculations have whole numbers of this type as their results. */
@@ -56,6 +57,7 @@ sealed abstract class Type:
     case Type.Data(definition, args)  => Type.Data(definition, args.map(_.replace(params)))
     case Type.Function(inputs, result) => Type.Function(inputs.map(_.replace(params)), result.replace(params))
     case Type.Same(container, element) => Type.Same(container.replace(params), element.replace(params)).known
+    case unit: Type.Measured if unit.others.nonEmpty => unit.changed(_.replace(params))
     case other                        => other
 
   /** The type as it is written in jez. */
@@ -74,10 +76,10 @@ sealed abstract class Type:
       // The keys of the generated code need all of it, so they use longer names.
       case Quantities.Of(unit, number) if name(known.asInstanceOf[Type.Data].definition) == "Quantity" =>
         unit match
-          case Type.Measured(powers) if number == Type.Double => jez.syntax.Units.nameOf(powers).getOrElse(s"Quantity[${unit.shown(name)}]")
+          case Type.Measured(powers, others) if number == Type.Double && others.isEmpty => jez.syntax.Units.nameOf(powers).getOrElse(s"Quantity[${unit.shown(name)}]")
           case _ if number == Type.Double                    => s"Quantity[${unit.shown(name)}]"
           case _                                             => s"Quantity[${unit.shown(name)}, ${number.shown(name)}]"
-      case Type.Measured(powers)                                     => jez.syntax.Units.show(powers)
+      case Type.Measured(powers, others)                             => jez.syntax.Units.show(powers, others.toList.map((other, power) => other.shown(name) -> power).sorted)
       case Type.Data(definition, args)                               => s"${name(definition)}[${args.map(_.shown(name)).mkString(", ")}]"
       case Type.Param(param)                                         => param.name
       case Type.Function(List(input), result)                        => s"${inside(input)} => ${result.shown(name)}"
@@ -156,8 +158,32 @@ object Type:
   final case class Data(definition: DataType, args: List[Type]) extends Type
   final case class Function(params: List[Type], result: Type) extends Type
 
-  /** What a `Quantity` measures, as the powers of the basic units in `Units`. There are no values of this type. */
-  final case class Measured(powers: List[Int]) extends Type
+  /** What a `Quantity` measures, as the powers of the basic units in `Units`. There are no values of this type.
+    * `others` are type parameters and types that aren't known yet, with their powers. One of them alone stands for itself.
+    */
+  final case class Measured(powers: List[Int], others: Map[Type, Int] = Map.empty) extends Type:
+    def resolved: Type = changed(_.known)
+    def changed(change: Type => Type): Type = others.foldLeft(Measured(powers): Type) { case (before, (other, power)) => product(before, change(other), power) }
+
+  /** The unit that `first * second`, or with another power `first * second^power`, has. */
+  def product(first: Type, second: Type, power: Int = 1): Type =
+    def parts(tpe: Type): Measured = tpe.known match
+      case unit: Measured => unit
+      case other          => Measured(jez.syntax.Units.nothing, Map(other -> 1))
+    if first.known == Unknown || second.known == Unknown then Unknown
+    else
+      val (a, b) = (parts(first), parts(second))
+      val others = (a.others.keySet ++ b.others.keySet).iterator.map(other => other -> (a.others.getOrElse(other, 0) + power * b.others.getOrElse(other, 0))).filter(_._2 != 0).toMap
+      simplified(Measured(a.powers.zip(b.powers).map(_ + power * _), others))
+
+  /** The unit whose power this is, as the square root needs it. Empty if there is none. */
+  def root(unit: Type, degree: Int): Option[Type] = unit.known match
+    case Measured(powers, others) if (powers ++ others.values).forall(_ % degree == 0) => Some(simplified(Measured(powers.map(_ / degree), others.map((other, power) => other -> power / degree))))
+    case _ => None
+
+  private def simplified(unit: Measured): Type = unit match
+    case Measured(jez.syntax.Units.nothing, others) if others.size == 1 && others.head._2 == 1 => others.head._1
+    case _                                                                                    => unit
 
   /** A type parameter, inside the definition that has it. */
   final case class Param(param: TypeParam) extends Type

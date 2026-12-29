@@ -2058,8 +2058,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case Operation.HasRank(tpe) => Core.BoolConst(hasRank(actual(tpe)))
       case Operation.UnitName(tpe) =>
         actual(tpe) match
-          case Type.Measured(powers) => Core.TextConst(jez.syntax.Units.show(powers))
-          case _                     => Core.TextConst("")
+          case Type.Measured(jez.syntax.Units.nothing, _) => Core.TextConst("")
+          case Type.Measured(powers, _)                   => Core.TextConst(jez.syntax.Units.show(powers))
+          case _                                          => Core.TextConst("")
       case Operation.IsText(tpe) => Core.BoolConst(actual(tpe) == Type.String)
       case Operation.AsText      => expr(arg(0))
       // The order of a sum can also matter for a `Decimal`, if it has too many digits.

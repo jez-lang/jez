@@ -106,7 +106,38 @@ A quantity doesn't remember the unit that it was written in. It prints in the ba
 
 Both also work with a `Duration`: `90min.in(h)` is `1.5`.
 
-Quantities can be sorted, added up with `sum`, and used as the keys of a map. A function can take any of them:
+Quantities can be sorted, added up with `sum`, and used as the keys of a map.
+
+## Your own units
+
+`unit` in front of a name defines another one, outside of functions. Its size is a written number with a unit, and can be multiplied and divided:
+
+```jez
+import jez.units.*
+
+unit mile = 1609.344m
+unit miles = 1 mile
+unit mph = 1mile/h
+
+fn main(): Unit = {
+  print(5 miles)
+  print(100km/h.to(mph))
+  vl way: Quantity[mile] = 3km + 1 mile
+  print(way.in(miles))
+}
+```
+
+```text title="Output"
+8046.72 m
+62.1371192237334 mph
+2.864113576712002
+```
+
+It works everywhere that the others do, also with powers, as in `3mile2`. A space can stand in front of it if nothing else follows that belongs to the number, so write `(5 miles).to(km)`. A name can't be one of the units above or end with a digit. Other files import a unit like a function, and `private` keeps it in its package.
+
+## Functions for all units
+
+`sqrt(9m2)` is `3.0 m`, and `cbrt` works in the same way, with `import jez.math.*`. A function can take any unit:
 
 ```jez
 import jez.units.*
@@ -125,3 +156,31 @@ fn main(): Unit = {
 10.0 kg
 3.5 m
 ```
+
+The type of a result can calculate with these units:
+
+```jez
+import jez.math.*
+import jez.units.*
+
+fn product[U, V](a: Quantity[U], b: Quantity[V]): Quantity[U*V] = a * b
+fn ratio[U, V](a: Quantity[U], b: Quantity[V]): Quantity[U/V] = a / b
+fn distance[U](a: Quantity[U], b: Quantity[U]): Quantity[U] = sqrt(a * a + b * b)
+fn side[U](area: Quantity[U2]): Quantity[U] = sqrt(area)
+
+fn main(): Unit = {
+  print(product(2m, 3N))
+  print(ratio(6m, 2m))
+  print(distance(3m, 4m))
+  print(side(16m2))
+}
+```
+
+```text title="Output"
+6.0 J
+3.0
+5.0 m
+4.0 m
+```
+
+As with `*` and `/`, a result without a unit is a plain number, and one that only measures time is a `Duration`. A `Duration` itself is no `Quantity`, so it can't be an argument of such a function.

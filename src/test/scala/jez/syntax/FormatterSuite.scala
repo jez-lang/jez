@@ -163,8 +163,8 @@ class FormatterSuite extends munit.FunSuite:
 
   test("units stay without spaces") {
     check(
-      "fn f(a: Quantity[ m / s2 ,Decimal]): Unit = { print(m/s); print(5m/s.to( km / h )); print(1   day) }\n",
-      "fn f(a: Quantity[m/s2, Decimal]): Unit = { print(m / s); print(5m/s.to(km/h)); print(1 day) }\n"
+      "fn f(a: Quantity[ m / s2 ,Decimal]): Unit = { print(m/s); print(5m/s.to( km / h )); print(1   day) }\nprivate  unit  mile=1609.344m\n",
+      "fn f(a: Quantity[m/s2, Decimal]): Unit = { print(m / s); print(5m/s.to(km/h)); print(1 day) }\nprivate unit mile = 1609.344m\n"
     )
   }
 

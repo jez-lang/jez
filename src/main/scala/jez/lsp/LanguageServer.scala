@@ -319,6 +319,7 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
       case one @ Definition.EnumCase(name, _, _)               => made(name, 22, one.span, Nil)
       case one @ Definition.Object(_, name, _, inside, _)      => made(name, 2, one.span, inside)
       case one @ Definition.Alias(_, name, _, _)               => made(name, 26, one.span, Nil)
+      case one @ Definition.Unit(_, name, _)                   => made(name, 14, one.span, Nil)
       case one: Definition.Extension                           => made(one.target.name, 3, one.span, one.members)
       case Definition.Companion(inside)                        => all(inside)
       case one: Definition.Value                               => one.target.names.flatMap(made(_, 14, one.span, Nil))

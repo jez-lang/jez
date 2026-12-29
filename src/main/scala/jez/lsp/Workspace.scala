@@ -133,6 +133,7 @@ object Workspace:
     val own = tree.statements.flatMap {
       case Definition.Function(_, name, _, _, _, _, _) if names(name) => List(Candidate(name, Kind.Function, ""))
       case Definition.Value(_, _, target, _, _)                       => target.names.filter(names).map(Candidate(_, Kind.Value, ""))
+      case Definition.Unit(_, name, _) if names(name)                 => List(Candidate(name, Kind.Value, ""))
       case _                                                          => Nil
     }
     val types = (names -- own.map(_.name)).toList.map(Candidate(_, Kind.Type, ""))

@@ -66,7 +66,26 @@ private final class Inference(errors: Errors):
     case (Type.Same(a, firstElement), Type.Same(b, secondElement)) => unify(a, b) && unify(firstElement, secondElement)
     case (same: Type.Same, other)                                  => solveSame(same, other)
     case (other, same: Type.Same)                                  => solveSame(same, other)
+    case (unit: Type.Measured, other) => sameUnit(unit, other)
+    case (other, unit: Type.Measured) => sameUnit(unit, other)
     case (a, b) => a == b
+
+  /** Units are the same if nothing is left when one is divided by the other. One that is open can take what is left. */
+  private def sameUnit(first: Type.Measured, second: Type): Boolean =
+    second match
+      case _: (Type.Measured | Type.Param) =>
+        Type.product(first, second, -1) match
+          case Type.Measured(powers, others) =>
+            val isEmpty = others.isEmpty && powers.forall(_ == 0)
+            isEmpty || others.iterator.collect { case (open: Type.Open, power) => (open, power) }.exists { (open, power) =>
+              val rest = Type.Measured(powers.map(-_), (others - open).map((other, power) => other -> -power))
+              if power > 0 then Type.root(rest, power).exists(solve(open, _))
+              else Type.root(Type.product(Type.Measured(powers.map(_ => 0)), rest, -1), -power).exists(solve(open, _))
+            }
+          // Something other than a number is left, with nothing around it.
+          case open: Type.Open => solve(open, Type.Measured(first.powers.map(_ => 0)))
+          case _               => false
+      case _ => false
 
   /** What a collection has as elements can tell what is still open in the type of a method's result. */
   private def solveSame(same: Type.Same, other: Type): Boolean =
@@ -89,6 +108,7 @@ private final class Inference(errors: Errors):
     case Type.Data(_, args) => args.exists(contains(_, open))
     case Type.Function(params, result) => (result :: params).exists(contains(_, open))
     case Type.Same(container, element) => contains(container, open) || contains(element, open)
+    case Type.Measured(_, others)      => others.contains(open)
     case _                  => false
 
   /** Code with an error says nothing about the types around it. */
@@ -98,6 +118,7 @@ private final class Inference(errors: Errors):
       case Type.Data(_, args) => args.foreach(arg => forget(arg.known))
       case Type.Function(params, result) => (result :: params).foreach(part => forget(part.known))
       case Type.Same(_, element)         => forget(element.known)
+      case Type.Measured(_, others)      => others.keys.foreach(other => forget(other.known))
       case _                  => ()
     true
 

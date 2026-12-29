@@ -65,6 +65,10 @@ module.exports = grammar({
     [$.lambda_parameter, $.placeholder, $.wildcard],
     [$._simple, $.constructor_pattern],
     [$._simple, $.path_pattern],
+    // `unit mile = 1609.344m`, where `unit` is a name everywhere else.
+    [$._simple, $.unit_definition],
+    // `5 miles` can go on as in `5 max 6`.
+    [$._simple, $.quantity],
   ],
 
   rules: {
@@ -86,6 +90,7 @@ module.exports = grammar({
       $.value_definition,
       $.function_definition,
       $.type_definition,
+      $.unit_definition,
       $.record_definition,
       $.class_definition,
       $.trait_definition,
@@ -130,6 +135,9 @@ module.exports = grammar({
     type_definition: $ => seq(
       optional($._start), 'type', field('name', $.identifier), optional($.type_parameters), '=', field('type', $._type),
     ),
+    unit_definition: $ => prec.dynamic(1, seq(
+      optional($._start), alias($.identifier, 'unit'), field('name', $.identifier), '=', field('size', $._expression),
+    )),
     record_definition: $ => seq(
       optional($._start), 'record', field('name', $.identifier), optional($.type_parameters), $.parameters,
       optional($.parents), optional($.body),
@@ -257,8 +265,10 @@ module.exports = grammar({
 
     _simple: $ => choice(
       $.identifier, $.this, $.placeholder, $.number, $.character, $.string, $.boolean,
-      $.unit, $.group, $.tuple, $._block,
+      $.quantity, $.unit, $.group, $.tuple, $._block,
     ),
+    // With a unit of the program.
+    quantity: $ => prec.dynamic(-1, seq($.number, field('unit', $.identifier))),
     this: _ => 'this',
     boolean: _ => choice('true', 'false'),
     placeholder: _ => '_',

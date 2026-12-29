@@ -21,6 +21,7 @@ object Api:
     case Trait extends Kind("trait")
     case Object extends Kind("object")
     case Alias extends Kind("type")
+    case Unit extends Kind("unit")
 
   /** `isUnordered` stands for a collection of the library without the methods that need positions. `members` belong to its values and `statics` to the name of the type. `parents` are the names of its traits. */
   final case class Kinded(name: String, kind: Kind, signature: String, comment: String, place: String, parents: List[String], cases: List[Member], members: List[Member], statics: List[Member], isUnordered: Boolean = false):
@@ -180,6 +181,7 @@ object Api:
         case it: Definition.Enum if isOpen(it.modifiers, it.name)   => made(Kind.Enum, it.name, Nil, it.parents, it.members)
         case it: Definition.Object if isOpen(it.modifiers, it.name) => made(Kind.Object, it.name, Nil, it.parents, it.members)
         case it: Definition.Alias if isOpen(it.modifiers, it.name)  => List(Kinded(outer + it.name, Kind.Alias, cut(it.span.start, it.span.end), commentOf(it), placeOf(it), Nil, Nil, Nil, Nil))
+        case it: Definition.Unit if isOpen(it.modifiers, it.name)   => List(Kinded(outer + it.name, Kind.Unit, cut(it.span.start, it.span.end), commentOf(it), placeOf(it), Nil, Nil, Nil, Nil))
         case _                                                      => Nil
     }
 

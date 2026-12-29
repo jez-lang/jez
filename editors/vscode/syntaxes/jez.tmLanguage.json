@@ -98,6 +98,14 @@
             "1": { "name": "storage.type.jez" },
             "2": { "name": "entity.name.type.jez" }
           }
+        },
+        {
+          "match": "^\\s*(?:(private)\\s+)?(unit)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)(?=\\s*=)",
+          "captures": {
+            "1": { "name": "storage.modifier.jez" },
+            "2": { "name": "storage.type.jez" },
+            "3": { "name": "constant.numeric.jez" }
+          }
         }
       ]
     },

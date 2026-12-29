@@ -91,6 +91,9 @@ private[jez] object Notes:
     /** The first one that is the same as the name of the definition. */
     case Same
 
+    /** The whole span, as in `2mile`, where the name is a part of the number. */
+    case Whole
+
     /** The one with so many names before it, if it is the same as the name of the definition. */
     case At(index: Int)
 

@@ -190,10 +190,21 @@ final class JezLexer extends LexerBase {
     }
     String word = text.subSequence(start, end).toString();
     if (KEYWORDS.contains(word) && at(start - 1) != '.') return KEYWORD;
+    if (word.equals("unit") && startsUnit()) return KEYWORD;
     if (word.equals("in") && Character.isWhitespace(at(start - 1)) && Character.isWhitespace(at(end))) return KEYWORD;
     if (followsFn()) return FUNCTION;
     if (Character.isUpperCase(word.charAt(0))) return TYPE;
     return at(end) == '(' ? CALL : NAME;
+  }
+
+  /** Whether a definition such as `unit mile = 1609.344m` starts here. */
+  private boolean startsUnit() {
+    int name = end;
+    while (at(name) == ' ') name++;
+    if (name == end || !isNameStart(at(name))) return false;
+    int next = nameEnd(name);
+    while (at(next) == ' ') next++;
+    return at(next) == '=' && at(next + 1) != '=';
   }
 
   /** Whether this is the name of a new function. */

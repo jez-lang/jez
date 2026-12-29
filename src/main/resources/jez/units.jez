@@ -13,7 +13,10 @@ record Quantity[U, N](_value: N) extends Ordered[Quantity[U, N]] {
   fn compare(other: Quantity[U, N]): Int = if (_less(_value, other._value)) -1 else if (_less(other._value, _value)) 1 else 0
 
   // With the basic unit, as in '20.0 m/s'.
-  fn _write(name: String): Unit = printil("$_value ${_unitName[U]()}")
+  fn _write(name: String): Unit = {
+    vl unit = _unitName[U]()
+    printil(if (unit.isEmpty) "$_value" else "$_value $unit")
+  }
 }
 
 // What 'speed.to(km/h)' gives: a number with the unit that it prints.

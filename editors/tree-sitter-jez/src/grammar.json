@@ -137,6 +137,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "unit_definition"
+        },
+        {
+          "type": "SYMBOL",
           "name": "record_definition"
         },
         {
@@ -989,6 +993,56 @@
           }
         }
       ]
+    },
+    "unit_definition": {
+      "type": "PREC_DYNAMIC",
+      "value": 1,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "_start"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          },
+          {
+            "type": "ALIAS",
+            "content": {
+              "type": "SYMBOL",
+              "name": "identifier"
+            },
+            "named": false,
+            "value": "unit"
+          },
+          {
+            "type": "FIELD",
+            "name": "name",
+            "content": {
+              "type": "SYMBOL",
+              "name": "identifier"
+            }
+          },
+          {
+            "type": "STRING",
+            "value": "="
+          },
+          {
+            "type": "FIELD",
+            "name": "size",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expression"
+            }
+          }
+        ]
+      }
     },
     "record_definition": {
       "type": "SEQ",
@@ -3620,6 +3674,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "quantity"
+        },
+        {
+          "type": "SYMBOL",
           "name": "unit"
         },
         {
@@ -3635,6 +3693,27 @@
           "name": "_block"
         }
       ]
+    },
+    "quantity": {
+      "type": "PREC_DYNAMIC",
+      "value": -1,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "SYMBOL",
+            "name": "number"
+          },
+          {
+            "type": "FIELD",
+            "name": "unit",
+            "content": {
+              "type": "SYMBOL",
+              "name": "identifier"
+            }
+          }
+        ]
+      }
     },
     "this": {
       "type": "STRING",
@@ -4558,6 +4637,14 @@
     [
       "_simple",
       "path_pattern"
+    ],
+    [
+      "_simple",
+      "unit_definition"
+    ],
+    [
+      "_simple",
+      "quantity"
     ]
   ],
   "precedences": [],

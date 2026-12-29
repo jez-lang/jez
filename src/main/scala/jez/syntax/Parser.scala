@@ -324,6 +324,11 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
           case "enum"      => enumDefinition(start, modifiers, annotations)
           case "object"    => objectDefinition(start, modifiers, annotations)
           case "extension" => extensionDefinition(start)
+      case Identifier("unit") if place == Place.File && annotations.isEmpty && startsUnit =>
+        advance()
+        val unitName = name("a name for the unit")
+        advance()
+        node(start)(Definition.Unit(modifiers, unitName, expr()))
       case Keyword("case") if peek(1) == Keyword("class") =>
         fail("jez has no 'case class'. Use 'record'", keyword)
       case _ if place == Place.InClass && modifiers.isEmpty =>
@@ -332,6 +337,9 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
       case _ =>
         rejectScalaWord()
         unexpected(s"a definition in ${place.name}")
+
+  /** Whether `unit mile = ...` starts here. Everywhere else, `unit` is a name like others. */
+  private def startsUnit: Boolean = peek(1).isInstanceOf[Identifier] && peek(2) == Symbol("=") && !tokens(index + 1).startsLine
 
   /** Catches Scala's `val x`, `var x` and `def x` with a message that names jez's word. */
   private def rejectScalaWord(): Unit = kind match
@@ -759,12 +767,9 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
       else Nil
     // A unit, as in `Quantity[km/h]`. It is one name, which only a `Quantity` knows.
     var unit = path.result()
-    if args.isEmpty && unit.length == 1 && Units.factor(unit.head).isDefined then
+    if args.isEmpty && unit.length == 1 then
       // A `*` can also mean several values, as in `keys: K*`.
-      def goesOn = (isSymbol("/") || isSymbol("*")) && (peek(1) match
-        case Identifier(name) => Units.factor(name).isDefined
-        case _                => isSymbol("/")
-      )
+      def goesOn = isSymbol("/") || isSymbol("*") && peek(1).isInstanceOf[Identifier] && !tokens(index + 1).startsLine
       while sameLine && goesOn do
         val Symbol(symbol) = kind: @unchecked
         advance()
@@ -1045,6 +1050,17 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
     case TokenKind.DecimalNumber(value, _) => value.signum == 0
     case _                                 => false
 
+  /** Whether nothing behind the current name could be an operand for it. */
+  private def endsBehind: Boolean =
+    val next = tokens((index + 1).min(tokens.length - 1))
+    next.startsLine || (next.kind match
+      case TokenKind.End   => true
+      case Symbol("-")     => tokens((index + 2).min(tokens.length - 1)).span.start > next.span.end
+      case Symbol(symbol)  => Set(")", ",", "}", "]", ";")(symbol) || infixOperators(symbol)
+      case Identifier("and") => isInBound
+      case _               => false
+    )
+
   private def number(): Expr =
     val start = here
     val negative = accept(Symbol("-"))
@@ -1055,11 +1071,12 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
       case Identifier(word) if sameLine && Units.isWord(word) =>
         advance()
         Some(node(start)(Expr.Measure(signed(value), word)))
-      case Identifier(unit) if sameLine && Units.isUnit(unit) && (tokens((index + 1).min(tokens.length - 1)) match
-            case Token(Symbol(")" | "," | "}" | "]" | ";") | TokenKind.End, _, _) => true
-            case Token(_, _, startsLine)                                          => startsLine
-          ) =>
+      case Identifier(unit) if sameLine && Units.isUnit(unit) && endsBehind =>
         fail(s"a short unit stands directly behind its number, as in '10$unit'", current.span)
+      // A unit of the program, such as `5 miles`. With something behind it, it would be a method.
+      case Identifier(unit) if sameLine && unit.length > 1 && !(isInBound && unit == "and") && endsBehind =>
+        advance()
+        Some(node(start)(Expr.Measure(signed(value), unit)))
       case _ => None
     val withUnit = token match
       case TokenKind.Measure(value, unit)            => Some(node(start)(Expr.Measure(signed(value), unit)))

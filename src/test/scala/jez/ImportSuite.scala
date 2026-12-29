@@ -58,6 +58,12 @@ class ImportSuite extends ProgramChecks:
       |}""".stripMargin
   )(order)("Order(1, 150.0) true", "closed", "5.0", "16", "12", "1")
 
+  private val roads = "roads/lib.jez" -> "import jez.units.*\nunit mile = 1609.344m\nprivate unit step = 2m\nunit march = 1000 step\n"
+  testFiles("units from other files", "import jez.units.*\nimport roads.{mile, march as walk}\nfn main(): Unit = { print(2 mile); print((1 walk).to(mile2/mile)); print(1 walk) }")(roads)(
+    "3218.688 m", "1.242742384474668 mile2/mile", "2000.0 m"
+  )
+  testErrors("a private unit", "import jez.units.*\nimport roads.*\nfn main(): Unit = print(2 step + 1 mile)")(roads)("test.jez:3:25: there is no unit 'step'")
+
   testFiles("a renamed type and function", "import a.{P as Q, f as g}\nfn main(): Unit = { vl q: Q = Q(g()); print(q); q match { case Q(n) => print(n) } }")(
     "a/x.jez" -> "record P(n: Int)\nfn f(): Int = 4"
   )("P(4)", "4")

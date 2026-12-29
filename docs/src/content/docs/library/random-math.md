@@ -40,7 +40,7 @@ fn main(): Unit = {
 | `lerp(start, end, part)` | `Double` and `Float` |
 | `erf`, `erfc`, `gamma`, `logGamma` | `Double` and `Float` |
 
-The result has the type of the arguments, so `sqrt` of a `Float` is a `Float`. Only `round` always gives a `Long`. A whole number that isn't written out needs `.toDouble` first: `sqrt(n.toDouble)`.
+The result has the type of the arguments, so `sqrt` of a `Float` is a `Float`. Only `round` always gives a `Long`. A whole number that isn't written out needs `.toDouble` first: `sqrt(n.toDouble)`. `sqrt` and `cbrt` also take [quantities](/jez/library/units/#functions-for-all-units), such as `9m2`.
 
 ### Rounding
 

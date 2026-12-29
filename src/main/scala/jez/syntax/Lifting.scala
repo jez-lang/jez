@@ -120,6 +120,7 @@ private final class Lifting:
         Definition.Function(modifiers, name, typeParams.map(typeParam(_, names)), params.map(_.map(param(_, names))), tpe(result, names), body.map(expr(_, names)), annotations)
       case Definition.Alias(modifiers, name, typeParams, meaning) =>
         Definition.Alias(modifiers, renamed(name, names), typeParams.map(typeParam(_, names)), tpe(meaning, names))
+      case one: Definition.Unit => one
       case Definition.Record(modifiers, name, typeParams, params, parents, members, annotations) =>
         val (rest, inner) = body(renamed(name, names), members)
         Definition.Record(modifiers, renamed(name, names), typeParams.map(typeParam(_, inner)), params.map(param(_, inner)), types(parents), rest.map(statement(_, inner)), annotations)
@@ -184,6 +185,7 @@ private final class Lifting:
 
   private def nameOf(one: Definition): String = one match
     case Definition.Alias(_, name, _, _)          => name
+    case Definition.Unit(_, name, _)              => name
     case Definition.Record(_, name, _, _, _, _, _) => name
     case Definition.Class(_, name, _, _, _, _, _)  => name
     case Definition.Trait(_, name, _, _, _)       => name

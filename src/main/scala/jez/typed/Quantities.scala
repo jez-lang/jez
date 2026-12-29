@@ -23,10 +23,10 @@ object Quantities:
 
   private[typed] def typeOf(definition: DataType, unit: Type, number: Type, errors: Errors, span: Span): Type = (unit.known, number.known) match
     case (Type.Unknown, _) | (_, Type.Unknown) => Type.Unknown
-    case (Type.Measured(Units.time), _) =>
+    case (Type.Measured(Units.time, others), _) if others.isEmpty =>
       errors.report("a length of time is a Duration of 'jez.time'", span)
       Type.Unknown
-    case (Type.Measured(Units.nothing), _) =>
+    case (Type.Measured(Units.nothing, others), _) if others.isEmpty =>
       errors.report("nothing is left of this unit, so the type is that of a number", span)
       Type.Unknown
     case (_, other) if !canHold(other) && !other.isInstanceOf[Type.Param] =>
@@ -44,6 +44,32 @@ private final class Quantities(bodies: Bodies, typer: Typer):
   private def definition: DataType = Library.standard.requirement(Quantities.path, "Quantity")
 
   private def quantity(powers: List[Int], number: Expr): Expr = quantityOf(Type.Measured(powers), number)
+
+  /** What a calculation makes. Time is a `Duration`, and without a unit only the number is left. */
+  private def resultOf(unit: Type, number: Expr, span: Span): Expr = unit.known match
+    case _ if bodies.isUnknown(number)                    => number
+    case Type.Unknown                                     => Expr.Invalid
+    case Type.Measured(Units.nothing, others) if others.isEmpty => number
+    case Type.Measured(Units.time, others) if others.isEmpty    =>
+      ofTime(if number.tpe.isExact then "_ofExactSeconds" else if number.tpe.known == Type.Int then "_ofWholeSeconds" else "_decimalSeconds", number, span)
+    case known => quantityOf(known, number)
+
+  /** The result of a function such as `fn product[U, V](a: Quantity[U], b: Quantity[V]): Quantity[U*V]`, whose unit is only known where it is called. */
+  def simplified(value: Expr, span: Span): Expr = value.tpe match
+    case Of(Type.Measured(Units.nothing | Units.time, others), _) if others.isEmpty =>
+      val Of(unit, _) = value.tpe: @unchecked
+      resultOf(unit, numberOf(value), span)
+    case _ => value
+
+  /** `sqrt(9m2)` and `cbrt(8m3)`. */
+  def root(function: Signature, degree: Int, value: Expr, span: Span): Expr =
+    val Of(unit, number) = value.tpe: @unchecked
+    if number != Type.Double then bodies.invalid(s"'${function.name}' needs a quantity with a Double, not ${value.tpe.show}. Convert it with '.toDouble'", span)
+    else
+      Type.root(unit, degree) match
+        case Some(root) =>
+          resultOf(root, Expr.Call(function, List(Type.Double), None, List(Argument(function.parameters.head, numberOf(value))), isExact = false)(span), span)
+        case None => bodies.invalid(s"there is no unit whose ${if degree == 2 then "square" else "third power"} is ${unit.show}", span)
   private def quantityOf(unit: Type, number: Expr): Expr =
     val made = definition.cases.head
     Expr.Create(made, List(unit, number.tpe.known), List(Argument(made.parameters.head, number)))
@@ -65,7 +91,9 @@ private final class Quantities(bodies: Bodies, typer: Typer):
 
   /** `200m`. The number is a `Double` if `hint` has no other one for it. */
   def written(value: BigDecimal, unit: String, hint: Option[Type], span: Span): Expr =
-    val scale = Units.read(unit).get
+    val scale = Units.read(unit, typer.factor).get
+    // Only units of angles have a size that is rounded.
+    def isRounded = List(scale.numerator, scale.denominator).exists(_.precision > 30)
     def exactly: Option[BigDecimal] =
       val (whole, rest) = (value * scale.numerator) /% scale.denominator
       if rest.signum == 0 then Some(whole)
@@ -79,7 +107,7 @@ private final class Quantities(bodies: Bodies, typer: Typer):
         case Some(seconds) => bodies.duration(seconds, span)
         case None          => bodies.invalid("a Duration has no parts of a nanosecond", span)
       else if number.isExact then exactly match
-        case Some(_) if unit.contains("deg") => bodies.invalid(s"'$unit' has no exact size, so it needs a Double", span)
+        case Some(_) if isRounded            => bodies.invalid(s"'$unit' has no exact size, so it needs a Double", span)
         case Some(found)                     => bodies.exactly(found.bigDecimal.toPlainString, span)
         case None                            => bodies.invalid(s"$value$unit has no end in ${Units.show(scale.powers)}, so it can't be a Decimal", span)
       else if number == Type.Int then exactly match
@@ -130,16 +158,8 @@ private final class Quantities(bodies: Bodies, typer: Typer):
     else
       (unitOf(left), unitOf(right), plain(left), plain(right)) match
         case (_, _, None, _) | (_, _, _, None) => mixed(symbol, left, right, span)
-        case (Type.Measured(a), Type.Measured(b), Some(first), Some(second)) =>
-          val powers = a.zip(b).map(if symbol == "*" then _ + _ else _ - _)
-          val result = bodies.calculated(symbol, first, second, span)
-          if bodies.isUnknown(result) || powers == Units.nothing then result
-          else if powers == Units.time then ofTime(if number.isExact then "_ofExactSeconds" else if number == Type.Int then "_ofWholeSeconds" else "_decimalSeconds", result, span)
-          else quantity(powers, result)
-        // A unit that isn't known here stays the same with a plain number.
-        case (unit, Type.Measured(Units.nothing), Some(first), Some(second))                  => quantityOf(unit, bodies.calculated(symbol, first, second, span))
-        case (Type.Measured(Units.nothing), unit, Some(first), Some(second)) if symbol == "*" => quantityOf(unit, bodies.calculated(symbol, first, second, span))
-        case _ => bodies.invalid(s"'$symbol' makes a new unit, so both units have to be known here", span)
+        case (a, b, Some(first), Some(second)) =>
+          resultOf(Type.product(a, b, if symbol == "*" then 1 else -1), bodies.calculated(symbol, first, second, span), span)
 
   private def ofTime(name: String, value: Expr, span: Span): Expr =
     val function = Library.standard.function(Bodies.time, name)
@@ -149,15 +169,26 @@ private final class Quantities(bodies: Bodies, typer: Typer):
 
   /** The unit in `speed.to(km/h)`, if the argument looks like one. */
   def unitIn(argument: jez.syntax.Expr): Option[String] = argument match
-    case jez.syntax.Expr.Name(name) => Option.when(Units.factor(name).isDefined)(name)
-    case jez.syntax.Expr.Infix(left, symbol @ ("/" | "*"), jez.syntax.Expr.Name(right)) if Units.factor(right).isDefined => unitIn(left).map(before => s"$before$symbol$right")
+    case jez.syntax.Expr.Name(name) => Option.when(isUnit(name))(name)
+    case jez.syntax.Expr.Infix(left, symbol @ ("/" | "*"), jez.syntax.Expr.Name(right)) if isUnit(right) => unitIn(left).map(before => s"$before$symbol$right")
     case _ => None
+
+  private def isUnit(name: String): Boolean = typer.factor(name).isDefined || typer.isOwnUnit(name)
+
+  /** Says which units of the program are in the argument of `to`. */
+  def note(argument: jez.syntax.Expr): Unit = argument match
+    case jez.syntax.Expr.Name(name)            => typer.noteUnits(name, argument.span.end)
+    case jez.syntax.Expr.Infix(left, _, right) => note(left); note(right)
+    case _                                     => ()
 
   def canConvert(value: Expr): Boolean = isMeasured(value) || isDuration(value)
 
   /** `speed.to(km/h)` or, without the unit in the result, `speed.in(km/h)`. */
   def convert(value: Expr, unit: String, keepsUnit: Boolean, span: Span): Expr =
-    val scale: Scale = Units.read(unit).get
+    // A unit of the program without a size already has an error.
+    Units.read(unit, typer.factor).fold(Expr.Invalid)(convertTo(value, unit, _, keepsUnit, span))
+
+  private def convertTo(value: Expr, unit: String, scale: Scale, keepsUnit: Boolean, span: Span): Expr =
     val (measured, number) = value.tpe match
       case Of(found, _) => (found, numberOf(value))
       case _            => (Type.Measured(Units.time), ofTime("_secondsOf", value, span))

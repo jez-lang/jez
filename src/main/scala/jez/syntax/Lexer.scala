@@ -179,30 +179,19 @@ private final class Lexer(source: String, base: Int, recovery: Option[Recovery])
     if !startsName(end) then result
     else
       name(): Unit
-      val unit = source.substring(end, offset)
       val value = result match
         case WholeNumber(value, false, false) => Some(BigDecimal(value))
         case DecimalNumber(value, None)       => Some(value)
         case _                                => None
-      value.filter(_ => Units.isUnit(unit)) match
+      value match
         case Some(value) =>
           // As in `km/h`. With spaces, the `/` divides.
           while (peek() == '/' || peek() == '*') && startsName(offset + 1) do
-            val symbol = peek()
             offset += 1
-            val next = offset
             name(): Unit
-            val part = source.substring(next, offset)
-            if Units.factor(part).isEmpty then
-              fail(s"there is no unit '$part'. Put spaces around the '$symbol' to calculate with what follows", place(next, offset))
-          val whole = source.substring(end, offset)
-          if whole != unit && Units.factor(unit).isEmpty then fail(s"'$unit' has no fixed length, so it can't be a part of a unit", place(end, end + unit.length))
-          Measure(value, whole)
-        case None =>
-          val advice = unit match
-            case "D" => ". A Double has a point, as in 2.0"
-            case _   => ""
-          fail(s"'${source.substring(start, offset)}' is not a number$advice", place(start, offset))
+          // Only the files around this one tell which units there are.
+          Measure(value, source.substring(end, offset))
+        case None => fail(s"'${source.substring(start, offset)}' is not a number", place(start, offset))
 
   private def hexNumber(): TokenKind =
     offset += 2

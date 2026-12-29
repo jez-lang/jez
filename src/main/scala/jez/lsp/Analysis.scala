@@ -102,6 +102,8 @@ final class Analysis(loaded: Loaded, marker: Option[Notes.Marker] = None):
         // An argument without a name has no name to show.
         case Position.At(index) => names.drop(index).nextOption().filter(one => name.contains(one.name))
         case Position.Same => names.find(one => name.contains(one.name))
+        case Position.Whole => None
+      if use.position == Position.Whole then add(Reference(use.span, key, use.what, use.tpe, isDefinition = false, isSame = true))
       for place <- place do add(Reference(place.span, key, use.what, use.tpe, isDefinition = false, isSame = name.contains(place.name)))
     found.values.toVector.sortBy(_.place.start)
 

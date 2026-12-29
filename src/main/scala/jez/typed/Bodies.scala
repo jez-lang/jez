@@ -166,6 +166,7 @@ private object Bodies:
     case _: Definition.Value        => "a value"
     case _: Definition.Function     => "a function inside a function"
     case _: Definition.Alias        => "a type alias"
+    case _: Definition.Unit         => "a unit"
     case _: Definition.Record       => "a record"
     case _: Definition.Class        => "a class"
     case _: Definition.Trait        => "a trait"
@@ -917,8 +918,20 @@ private final class Bodies(
   /** A number with a unit, such as `10s`, `1 day` or `200m`. The number is exact, so `0.1s` is too. */
   private def measure(measure: syntax.Expr.Measure, hint: Option[Type]): Expr =
     val syntax.Expr.Measure(value, unit) = measure
-    val isTime = syntax.Units.exact.contains(unit) || syntax.Units.calendar.contains(unit)
-    if isTime && !typer.usesTime then invalid(s"units of time such as '$unit' need 'import jez.time.*'", measure.span)
+    val isTime = isOfTime(unit)
+    typer.noteUnits(unit, measure.span.end)
+    val missing = if syntax.Units.calendar.contains(unit) then None else syntax.Units.parts(unit).map(_._2).find(typer.factor(_).isEmpty)
+    if missing.isDefined then
+      val name = missing.get
+      if !typer.isOwnUnit(name) then
+        val message =
+          if syntax.Units.calendar.contains(name) then s"'$name' has no fixed length, so it can't be a part of a unit"
+          else if unit.contains('/') || unit.contains('*') then s"there is no unit '$name'. With spaces around the symbol, '$name' is a value"
+          else if unit == "D" then "there is no unit 'D'. A Double has a point, as in 2.0"
+          else s"there is no unit '$name'"
+        typer.undefined(name, message, measure.span)
+      Expr.Invalid
+    else if isTime && !typer.usesTime then invalid(s"units of time such as '$unit' need 'import jez.time.*'", measure.span)
     else if !isTime && !typer.usesUnits then
       val advice = unit match
         case "l" => ". A Long has a large 'L'"
@@ -936,6 +949,9 @@ private final class Bodies(
           else ofTimePackage("Period", sizes.map(size => Expr.WholeNumber(size.toInt, Type.Int)))
         case None => quantities.written(value, unit, hint, measure.span)
 
+  private def isOfTime(unit: String): Boolean =
+    syntax.Units.calendar.contains(unit) || syntax.Units.read(unit, typer.factor).exists(_.powers == syntax.Units.time)
+
   private def ofTimePackage(name: String, numbers: List[Expr]): Expr =
     val made = Library.standard.requirement(Bodies.time, name).cases.head
     Expr.Create(made, Nil, made.parameters.zip(numbers).map(Argument(_, _)))
@@ -952,7 +968,7 @@ private final class Bodies(
 
   /** Whether an expression is a calculation made only of written numbers, with a unit in at least one of them. */
   private def isMeasured(expr: syntax.Expr): Boolean = expr match
-    case syntax.Expr.Measure(_, unit)           => !syntax.Units.calendar.contains(unit) && !syntax.Units.exact.contains(unit)
+    case syntax.Expr.Measure(_, unit)           => !isOfTime(unit)
     case syntax.Expr.Prefix("-", operand)       => isMeasured(operand)
     case syntax.Expr.Infix(left, symbol, right) =>
       arithmetic.contains(symbol) && (isMeasured(left) && (isMeasured(right) || isWritten(right)) || isWritten(left) && isMeasured(right))
@@ -1059,6 +1075,7 @@ private final class Bodies(
             else if Bodies.openFunctions(name) && !typer.isLibrary then Meaning.Function(Library.standard.function(name), None, isExact = false)
             else if name == "Bytes" then Meaning.NewBytes
             else if types.contains(name) || typer.isAlias(name) then Meaning.Value(invalid(s"'$name' is a type, not a value", expr.span))
+            else if typer.isOwnUnit(name) then Meaning.Value(invalid(s"'$name' is a unit, so it needs a number, as in '1 $name'", expr.span))
             else Meaning.Value(undefined(name, hint, expr.span))
           }
 
@@ -1524,7 +1541,9 @@ private final class Bodies(
           measured <- Option.when(isValue && (unit.isDefined || name == "to"))(infer(value, None, scope))
           if quantities.canConvert(measured)
         yield unit match
-          case Some(unit) => quantities.convert(measured, unit, keepsUnit = name == "to", call.span)
+          case Some(unit) =>
+            call.args.foreach(one => quantities.note(one.value))
+            quantities.convert(measured, unit, keepsUnit = name == "to", call.span)
           case None       => invalid("'to' needs a unit, as in 'speed.to(km/h)'", call.span)
       case syntax.Expr.Name(_) if typer.isLibrary => builtin(name, typeArgs, call, hint, scope)
       case syntax.Expr.Name("using") if call.args.length <= 2 && !typer.isLibrary && isFree("using", scope) => Some(usingMarked(call, scope))
@@ -1581,6 +1600,16 @@ private final class Bodies(
           case Some((method, value)) => Meaning.Function(method, Some(value), isExact = false)
           case None                  => Meaning.Value(invalid("a time limit for 'await' needs an import of 'jez.time'", call.span))
       case other => other
+    // `sqrt(9m2)`
+    val root = found match
+      case Meaning.Function(function, None, _) if typer.usesUnits && !typer.isLibrary && function.isLibrary && function.origin == "jez.math" =>
+        for
+          degree   <- Map("sqrt" -> 2, "cbrt" -> 3).get(function.name)
+          argument <- call.args match { case List(syntax.Argument(_, value, false)) => Some(value); case _ => None }
+          value = infer(argument, None, scope) if quantities.isMeasured(value)
+        yield quantities.root(function, degree, value, call.span)
+      case _ => None
+    if root.isDefined then return root.get
     found match
       case Meaning.Function(function, Some(receiver), _) if !typer.isLibrary && Routes.isServer(function) =>
         routeCall(function, receiver, call, scope).getOrElse(invoke(function, Some(receiver), isExact = false, typeArgs, Some(call.args), call.span, hint, scope))
@@ -2268,7 +2297,8 @@ private final class Bodies(
         typer.whenKnown(typer.shared.queries ++= SqlCode.queryIn(function, types, typedArgs, span))
       checkPattern(function, args.getOrElse(Nil))
     val call = Expr.Call(function, typeArgs, receiver, typedArgs, isExact)(span)
-    if !function.isLibrary || typer.isLibrary then call
+    if typer.isLibrary then call
+    else if !function.isLibrary then quantities.simplified(call, span)
     else if receiver.exists(steps.canStep) then steps.called(call)
     else lazily(merged(call))
 

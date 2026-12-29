@@ -160,6 +160,7 @@ private final class Formatter(source: String, tree: SourceFile):
       case one: Definition.Function => one.body.toList
       case one: Definition.Value    => List(one.value)
       case one: Definition.Alias    => List(one.tpe)
+      case one: Definition.Unit     => List(one.size)
       case one: Expr.Assign         => List(one.value)
       case one: Expr.Lambda         => List(one.body)
       case one: Expr.If             => one.thenBranch :: one.elseBranch.toList
@@ -261,14 +262,16 @@ private final class Formatter(source: String, tree: SourceFile):
 
   /** Whether a `/` or `*` is a part of a unit, as in `speed.to(km/h)` or `Quantity[km/h]`. */
   private def isInUnit(index: Int): Boolean =
-    def isUnit(at: Int) = at >= 0 && at < pieces.length && Units.factor(pieces(at).text).isDefined
+    def isUnit(at: Int) = at >= 0 && at < pieces.length && pieces(at).token.exists(_.kind.isInstanceOf[TokenKind.Identifier])
     def isPart(at: Int) = at > 0 && at + 1 < pieces.length && (pieces(at).symbol == "/" || pieces(at).symbol == "*") && isUnit(at - 1) && isUnit(at + 1)
     var (first, last) = (index, index)
     while isPart(first - 2) do first -= 2
     while isPart(last + 2) do last += 2
     def isTo = first > 3 && pieces(first - 2).symbol == "(" && Set("to", "in")(pieces(first - 3).text) && pieces(first - 4).symbol == "."
     def isType = first > 2 && pieces(first - 2).symbol == "[" && pieces(first - 3).text == "Quantity"
-    isPart(index) && (isTo || isType)
+    // `1.to(n / m)` is no unit.
+    def isKnown = (first - 1 to last + 1 by 2).exists(at => Units.factor(pieces(at).text).isDefined)
+    isPart(index) && (isTo && isKnown || isType)
 
   /** Whether there is a space between a piece and the one before it. */
   private def hasSpace(index: Int): Boolean =

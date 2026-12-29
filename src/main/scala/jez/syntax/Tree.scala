@@ -17,6 +17,7 @@ final case class SourceFile(statements: List[Statement])(using val span: Span) e
       case Definition.Trait(modifiers, name, _, _, _)                         => name -> modifiers
       case Definition.Enum(modifiers, name, _, _, _, _)                        => name -> modifiers
       case Definition.Alias(modifiers, name, _, _)                            => name -> modifiers
+      case Definition.Unit(modifiers, name, _)                                => name -> modifiers
       case Definition.Object(modifiers, name, _, _, _)                        => name -> modifiers
     }
     val values = for case Definition.Value(modifiers, _, target, _, _) <- statements; name <- target.names if name != "main" yield name -> modifiers
@@ -65,6 +66,9 @@ enum Definition extends Statement:
       annotations: List[Annotation] = Nil
   )(using val span: Span)
   case Alias(modifiers: Set[Modifier], name: String, typeParams: List[TypeParam], tpe: Type)(using val span: Span)
+
+  /** `unit mile = 1609.344m`. */
+  case Unit(modifiers: Set[Modifier], name: String, size: Expr)(using val span: Span)
   case Record(
       modifiers: Set[Modifier],
       name: String,

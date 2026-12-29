@@ -42,7 +42,7 @@ The compiler checks the dimension, and the running program knows nothing of it. 
 - `Quantity[m/s]` is the type, short for `Quantity[m/s, Double]`, and `Speed`, `Length`, `Mass`, `Area`, `Force`, `Energy`, `Power` and others are names for the usual ones. `Quantity[km/h]` is the same type as `Quantity[m/s]`.
 - `+`, `-` and comparisons need the same dimension. `*` and `/` make a new one, and `6m / 2m` is a `Double`.
 - `sqrt(9m2)` is `3m`. Other functions such as `sin` and `log` need a number.
-- Functions can work for any dimension: `fn half[U: Unit](x: Quantity[U]): Quantity[U] = x / 2`.
+- Functions can work for any dimension: `fn half[U](x: Quantity[U]): Quantity[U] = x / 2`.
 
 **Time stays exact.** `10s`, `90min` and `2h` are a `Duration` of `jez.time`, with whole nanoseconds. It counts as time in `*` and `/`, so `200m / 10s` works and `sleep(10s)` too. `1 day`, `2 weeks`, `1 month` and `1 year` are a `Period`, since a day can have 23 hours. `1 day + 2 hours` stays an error, but one after the other can be added to a date.
 
@@ -60,7 +60,7 @@ The compiler checks the dimension, and the running program knows nothing of it. 
 
 1. *(built)* Endings, `Duration` and `Period`: `10s`, `1 day`, and `6h / 2h`. Useful alone.
 2. *(built)* `Quantity` with its types, the units above, `to`, `in` and printing
-3. `unit` for own ones, functions for any dimension, and `sqrt`
+3. *(built)* `unit` for own ones, functions for any dimension, and `sqrt`
 4. Files (JSON, CSV), the editors and docs
 
 ## Answers

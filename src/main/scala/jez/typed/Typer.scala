@@ -155,6 +155,7 @@ object Typer:
   /** Files can refer to each other in a circle, so each step goes through all of them. */
   private def define(typers: List[Typer], shared: Shared, others: List[Typer] = Nil): Unit =
     typers.foreach(_.declareTypes())
+    typers.foreach(_.declareUnits())
     typers.foreach(_.declareValues())
     typers.foreach(_.findNames(others ++ typers))
     typers.foreach(_.fillInParents())
@@ -232,7 +233,7 @@ object Typer:
   /** A definition that a file can use, with its name in the file that has it. */
   private final case class Origin(typer: Typer, name: String):
     /** Whether the compiler knows what the definition stands for. */
-    def isKnown: Boolean = typer.ownTypes.contains(name) || typer.ownAliases.contains(name) || typer.ownFunctions.contains(name) || typer.ownValues.contains(name)
+    def isKnown: Boolean = typer.ownTypes.contains(name) || typer.ownAliases.contains(name) || typer.ownFunctions.contains(name) || typer.ownValues.contains(name) || typer.ownUnits.contains(name)
 
   private def opposite(place: Variance): Variance = place match
     case Variance.In    => Variance.Out
@@ -245,6 +246,13 @@ object Typer:
 
     /** Its type parameters, and the type that it stands for. */
     var meaning: Option[(List[TypeParam], Type)] = None
+
+  /** `unit name = ...` in the file of `typer`. */
+  final class OwnUnit(val typer: Typer, val source: Definition.Unit):
+    var isStarted = false
+
+    /** Empty while something is finding it out, and after an error. */
+    var scale: Option[syntax.Scale] = None
 
   private val basicTypes =
     (Type.wholes ++ List(Type.Half, Type.Float, Type.Double, Type.Bool, Type.Unit, Type.Char, Type.String)).map(t => t.name -> t).toMap + ("Bytes" -> Type.bytes)
@@ -293,6 +301,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
   private val sources = statements.flatMap(dataSource)
   private var ownTypes = Map.empty[String, DataType]
   private var ownAliases = Map.empty[String, Alias]
+  private var ownUnits = Map.empty[String, OwnUnit]
   private var ownFunctions = Map.empty[String, Signature]
   private var ownValues = Map.empty[String, FileValue]
   private var extensions = List.empty[ExtensionSource]
@@ -304,6 +313,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
   /** The types that the file can name. It can define others with the names of those in the library. */
   private var types = Map.empty[String, DataType]
   private var aliases = Map.empty[String, Alias]
+
+  /** The units of the program that this file can use. */
+  private var units = Map.empty[String, OwnUnit]
   private var functions = Map.empty[String, Signature]
   private var values = Map.empty[String, FileValue]
 
@@ -328,10 +340,20 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
         ownAliases += source.name -> Alias(this, source)
         for notes <- notes do notes.define(ownAliases(source.name), source.name, source.span)
 
+  private def declareUnits(): Unit =
+    for case source: Definition.Unit <- statements do
+      val name = source.name
+      if ownTypes.contains(name) || ownAliases.contains(name) || ownUnits.contains(name) then errors.report(s"'$name' is defined twice", source.span)
+      else if syntax.Units.isUnit(name) then errors.report(s"there is already a unit '$name'", source.span)
+      else if name.last.isDigit then errors.report("the name of a unit can't end with a digit, because that is a power, as in 'm2'", source.span)
+      else
+        ownUnits += name -> OwnUnit(this, source)
+        for notes <- notes do notes.define(ownUnits(name), name, source.span)
+
   /** Finds the values outside of functions. `fillInValues` looks at what the source says about them. */
   private def declareValues(): Unit =
     for case definition: Definition.Value <- statements; name <- definition.target.names do
-      if ownTypes.contains(name) || ownAliases.contains(name) || ownValues.contains(name) then errors.report(s"'$name' is defined twice", definition.span)
+      if ownTypes.contains(name) || ownAliases.contains(name) || ownUnits.contains(name) || ownValues.contains(name) then errors.report(s"'$name' is defined twice", definition.span)
       else
         ownValues += name -> FileValue(name, origin, isLibrary, definition.span)
         for notes <- notes do notes.define(ownValues(name), name, definition.span)
@@ -343,7 +365,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     * then the rest of its package, and the library last.
     */
   private def findNames(typers: List[Typer]): Unit =
-    val own = ownTypes.keySet ++ ownAliases.keySet ++ ownValues.keySet ++ fileFunctions.map(_.name)
+    val own = ownTypes.keySet ++ ownAliases.keySet ++ ownUnits.keySet ++ ownValues.keySet ++ fileFunctions.map(_.name)
     def originsIn(path: List[String]) =
       for typer <- typers.filter(_.file.path == path) ++ standard.toList.flatMap(_.filesIn(path).map(_.typer)); (name, isPrivate) <- typer.definitions if !isPrivate || path == file.path
       yield Origin(typer, name)
@@ -395,6 +417,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       ++ ownTypes
       -- ownAliases.keys
     aliases = (for case (name, List(found)) <- outside; alias <- found.typer.ownAliases.get(found.name) yield name -> alias) ++ ownAliases
+    units = (for case (name, List(found)) <- outside; unit <- found.typer.ownUnits.get(found.name) yield name -> unit) ++ ownUnits
 
   /** A function that only the compiler calls, from a package of the library that this file imports. */
   def importedFunction(name: String): Option[Signature] =
@@ -451,6 +474,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     case Type.Param(found)             => found eq param
     case Type.Data(_, args)            => args.exists(mentions(_, param))
     case Type.Function(params, result) => (result :: params).exists(mentions(_, param))
+    case Type.Measured(_, others)      => others.keys.exists(mentions(_, param))
     case _                             => false
 
   private def addTraits(source: Definition.Extension, extension: Extension): ExtensionSource =
@@ -574,11 +598,12 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     for source <- sources do fillIn(source)
 
   private def declareFunctions(): Unit =
-    ownFunctions = signatures(fileFunctions, Place.File, Map.empty, ownTypes.keySet ++ ownAliases.keySet ++ ownValues.keySet)
+    ownFunctions = signatures(fileFunctions, Place.File, Map.empty, ownTypes.keySet ++ ownAliases.keySet ++ ownUnits.keySet ++ ownValues.keySet)
+    for case source: Definition.Unit <- statements; unit <- ownUnits.get(source.name) do scaleOf(unit)
     fillInValues()
     for other <- statements do
       other match
-        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Definition.Value | _: Definition.Extension | _: Definition.Alias | _: Definition.Object | _: Import => ()
+        case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Definition.Value | _: Definition.Extension | _: Definition.Alias | _: Definition.Unit | _: Definition.Object | _: Import => ()
         case _ => errors.notYet(Bodies.describe(other), other.span)
 
   /** Methods of extensions follow the same order as other names, but several can have the same name. */
@@ -631,7 +656,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       for what <- data.findCase(name).orElse(data.companion.get(name)).orElse(data.values.get(name)).orElse(data.methods.get(name)) do notes.use(what, span, Notes.Position.Path)
 
   private def definitionOf(name: String): Option[AnyRef] =
-    ownTypes.get(name).orElse(ownAliases.get(name)).orElse(ownFunctions.get(name)).orElse(ownValues.get(name))
+    ownTypes.get(name).orElse(ownAliases.get(name)).orElse(ownUnits.get(name)).orElse(ownFunctions.get(name)).orElse(ownValues.get(name))
 
   private def fillInValues(): Unit =
     for case definition: Definition.Value <- statements do
@@ -1423,15 +1448,65 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       Type.Function(params.map(typeOf(_, typeNames)), typeOf(result, typeNames))
     case syntax.Type.Optional(value) => Type.option(typeOf(value, typeNames))
 
+  /** The size of a unit without `/` and `*`, which can be one of the program. */
+  def factor(name: String): Option[syntax.Scale] =
+    syntax.Units.withPower(name)(name => units.get(name).flatMap(scaleOf)).orElse(syntax.Units.factor(name))
+
+  def isOwnUnit(name: String): Boolean = units.contains(name) || name.lastOption.exists(_.isDigit) && units.contains(name.init)
+
+  /** Says that something uses the units of the program in `unit`, which ends at `end`. */
+  def noteUnits(unit: String, end: Int): Unit =
+    for notes <- notes do
+      var start = end - unit.length
+      for (_, name) <- syntax.Units.parts(unit) do
+        for own <- units.get(name).orElse(units.get(name.dropRight(1))) do notes.use(own, Span(start, start + own.source.name.length), Notes.Position.Whole)
+        start += name.length + 1
+
+  private def scaleOf(unit: OwnUnit): Option[syntax.Scale] =
+    if !unit.isStarted then
+      unit.isStarted = true
+      unit.scale = unit.typer.sizeOf(unit.source)
+    unit.scale
+
+  /** Calculates what is behind `unit name =`. */
+  private def sizeOf(source: Definition.Unit): Option[syntax.Scale] =
+    var isReported = false
+    def wrong(message: String, span: Span): Option[syntax.Scale] =
+      if !isReported then errors.report(message, span)
+      isReported = true
+      None
+    def size(expr: syntax.Expr): Option[syntax.Scale] = expr match
+      case syntax.Expr.WholeNumber(value, _, false)   => Some(syntax.Scale(BigDecimal(value), 1, syntax.Units.nothing))
+      case syntax.Expr.DecimalNumber(value, None)     => Some(syntax.Scale(value, 1, syntax.Units.nothing))
+      case syntax.Expr.Measure(value, unit) =>
+        noteUnits(unit, expr.span.end)
+        val parts = syntax.Units.parts(unit).map(_._2)
+        parts.find(factor(_).isEmpty) match
+          case Some(name) if syntax.Units.calendar.contains(name) => wrong(s"'$name' has no fixed length, so it can't be a part of a unit", expr.span)
+          case Some(name) if units.contains(name)                 => wrong(s"'${source.name}' depends on itself", expr.span)
+          case Some(name)                                         => wrong(s"there is no unit '$name'", expr.span)
+          case None => syntax.Units.read(unit, factor).map(_ * syntax.Scale(value, 1, syntax.Units.nothing))
+      case syntax.Expr.Infix(left, symbol @ ("*" | "/"), right) =>
+        for a <- size(left); b <- size(right); result <- if symbol == "*" then Some(a * b) else if b.numerator == 0 then wrong("division by zero", expr.span) else Some(a / b) yield result
+      case _ => wrong("the size of a unit is a written number with another unit, as in 'unit mile = 1609.344m'", expr.span)
+    size(source.size).filter(found => found.numerator > 0 || wrong("the size of a unit has to be greater than 0", source.size.span).isDefined)
+
   /** The first type argument of a `Quantity`. */
   private def measured(unit: syntax.Type, typeNames: TypeNames): Type = unit match
     case syntax.Type.Named(List(name), Nil) if typeNames.contains(name) => typeOf(unit, typeNames)
     case syntax.Type.Named(List(name), Nil) =>
-      syntax.Units.read(name) match
-        case Some(scale) => Type.Measured(scale.powers)
-        case None =>
+      if unit.span.end - unit.span.start == name.length then noteUnits(name, unit.span.end)
+      // The name of a type parameter can have a power too, as in `Quantity[U2]`.
+      def part(name: String): Option[Type] =
+        def power = name.lastOption.filter(digit => digit >= '2' && digit <= '9' && typeNames.contains(name.init))
+          .map(digit => Type.product(Type.Measured(syntax.Units.nothing), Type.Param(typeNames(name.init)), digit - '0'))
+        typeNames.get(name).map(Type.Param(_)).orElse(power).orElse(factor(name).map(found => Type.Measured(found.powers)))
+      val parts = syntax.Units.parts(name)
+      parts.find((_, name) => part(name).isEmpty) match
+        case Some((_, name)) =>
           errors.report(s"there is no unit '$name'", unit.span)
           Type.Unknown
+        case None => parts.foldLeft(Type.Measured(syntax.Units.nothing): Type) { case (before, (symbol, name)) => Type.product(before, part(name).get, if symbol == '/' then -1 else 1) }
     case _ =>
       errors.report("a Quantity needs a unit, as in 'Quantity[km/h]'", unit.span)
       Type.Unknown

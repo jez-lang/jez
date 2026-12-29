@@ -44,5 +44,5 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Traces and counters](/jez/library/telemetry/) | `jez.telemetry`: `Span`, `traceparent`, OTLP over HTTP, counters for Prometheus | Gauges, histograms and labels |
 | [SQL](/jez/library/sql/) | `jez.sql` and the packages `postgres`, `sqlite` and `mysql`: safe values in queries, queries from code on fields, rows as records, `COPY`, messages, transactions, results as streams, TLS, migrations, `jez sql check` | |
 | [Dates and time](/jez/library/time/) | `jez.time` | |
-| [Units](/jez/library/units/) | `jez.units`: `200m / 10s`, `speed.to(km/h)`, types such as `Speed` | Units of your own, quantities in files |
+| [Units](/jez/library/units/) | `jez.units`: `200m / 10s`, `speed.to(km/h)`, types such as `Speed`, `unit mile = 1609.344m` | Quantities in files |
 | [Random numbers and math](/jez/library/random-math/) | `jez.math`, `jez.math.precise`, `jez.math.vector`, `jez.random` | |

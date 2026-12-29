@@ -358,6 +358,20 @@ class LanguageServerSuite extends munit.FunSuite:
     assertEquals(renamed(after(plain, "vl oth"), "limit"), Left("'limit' already stands for something else here"))
   }
 
+  editor.test("rename of a unit") { editor =>
+    val text =
+      """import jez.units.*
+        |unit mile = 1609.344m
+        |unit mph = 1mile/h
+        |fn square(way: Quantity[mile]): Quantity[mile2] = way * way
+        |fn main(): Unit = print("${5 mile} ${square(2mile).to(km*mile)} ${60mph}")
+        |""".stripMargin
+    editor.open("one.jez", text)
+    for place <- List("unit mi", "Quantity[mi", "{5 mi") do
+      val found = editor.ask("rename", "one.jez", after(text, place), "newName" -> "way").map(editor.applied(_, Map("one.jez" -> text))("one.jez"))
+      assertEquals(found, Right(text.replace("mile", "way")), place)
+  }
+
   editor.test("rename of a field in paths") { editor =>
     val text =
       """record Place(city: String, name: String)

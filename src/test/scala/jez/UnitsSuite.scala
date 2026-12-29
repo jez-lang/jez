@@ -134,6 +134,97 @@ class UnitsSuite extends ProgramChecks:
     "test.jez:30:9: '+' needs the same kind of unit on both sides, but has Volume and Capacitance"
   )
 
+  testProgram("units of the program, functions for unknown units and roots", """import jez.math.*
+      |import jez.time.*
+      |import jez.units.*
+      |
+      |// The mile of roads.
+      |unit mile = 1609.344m
+      |unit miles = 1 mile
+      |unit mph = 1mile/h
+      |unit fortnight = 336h
+      |unit dozen = 12
+      |unit acre = 4046.8564224m2
+      |unit furlong = 1 mile / 8
+      |type Way = Quantity[mile]
+      |
+      |fn product[U, V](a: Quantity[U], b: Quantity[V]): Quantity[U*V] = a * b
+      |fn ratio[U, V](a: Quantity[U], b: Quantity[V]): Quantity[U/V] = a / b
+      |fn squared[U](x: Quantity[U]): Quantity[U2] = x * x
+      |fn norm[U](a: Quantity[U], b: Quantity[U]): Quantity[U] = sqrt(a * a + b * b)
+      |fn back[U, V](a: Quantity[U*V], b: Quantity[V]): Quantity[U] = a / b
+      |fn side[U](a: Quantity[U2]): Quantity[U] = sqrt(a)
+      |
+      |fn main(): Unit = {
+      |  vl unit = 3
+      |  vl way: Way = 5 miles
+      |  print("$way ${way.to(mile)} ${way.in(miles)} $unit")
+      |  print("${60mph} ${60mph.to(km/h)} ${100km/h.to(mile/h)} ${3mile2.to(km2)}")
+      |  print("${1 fortnight} ${5 dozen} ${1 acre} ${8 furlong}")
+      |  print("${sqrt(9m2)} ${cbrt(8l)} ${sqrt(16.0)} ${sqrt(4m2/s2)} ${sqrt(100s2 * 1m / 1m)}")
+      |  print("${product(2m, 3m)} ${product(2m/s, 3Hz)} ${ratio(6m, 2m)} ${ratio(6m, 2m/s)} ${squared(3m)}")
+      |  print("${norm(3m, 4m)} ${back(12m2, 3m)} ${side(9m2)} ${ratio(squared(3m), 2m)}")
+      |  vl exact: Quantity[m, Decimal] = 2 miles
+      |  print("$exact ${exact.to(mile)} ${1 mile - 1km} ${2 miles == 2 * 1 mile}")
+      |}""".stripMargin)(
+    "8046.72 m 5.0 mile 5.0 3",
+    "26.8224 m/s 96.56063999999999 km/h 62.1371192237334 mile/h 7.769964331008 km2",
+    "PT336H 60.0 4046.8564224 m2 1609.344 m",
+    "3.0 m 0.2 m 4.0 2.0 m/s PT10S",
+    "6.0 m2 6.0 m/s2 3.0 PT3S 9.0 m2",
+    "5.0 m 4.0 m 3.0 m 4.5 m",
+    "3218.688 m 2.000 mile 609.344 m true"
+  )
+
+  testMistakes("units of the program that are wrong", """import jez.math.*
+      |import jez.units.*
+      |
+      |unit a = 2b
+      |unit b = 3a
+      |unit m = 3cm
+      |unit foo2 = 3m
+      |unit neg = -1m
+      |unit str = "x"
+      |unit day2 = 2 days
+      |unit dup = 1m
+      |unit dup = 2m
+      |
+      |fn main(): Unit = {
+      |  print(5 parsecs)
+      |  print(sqrt(3m))
+      |  print(dup)
+      |  print(10m/count)
+      |  print(1m + 1 dup * 1m)
+      |  vl w: Quantity[s2, Int] = 4s2
+      |  print(sqrt(w))
+      |}
+      |fn f[U, V](a: Quantity[U], b: Quantity[V]): Quantity[U] = a * b
+      |fn g[U](a: Quantity[U]): Quantity[U] = sqrt(a)""".stripMargin)(
+    "test.jez:4:10: 'a' depends on itself",
+    "test.jez:5:10: 'b' depends on itself",
+    "test.jez:6:1: there is already a unit 'm'",
+    "test.jez:7:1: the name of a unit can't end with a digit, because that is a power, as in 'm2'",
+    "test.jez:8:12: the size of a unit has to be greater than 0",
+    "test.jez:9:12: the size of a unit is a written number with another unit, as in 'unit mile = 1609.344m'",
+    "test.jez:10:1: the name of a unit can't end with a digit, because that is a power, as in 'm2'",
+    "test.jez:12:1: 'dup' is defined twice",
+    "test.jez:15:9: there is no unit 'parsecs'",
+    "test.jez:16:9: there is no unit whose square is m",
+    "test.jez:17:9: 'dup' is a unit, so it needs a number, as in '1 dup'",
+    "test.jez:18:9: there is no unit 'count'. With spaces around the symbol, 'count' is a value",
+    "test.jez:19:9: '+' needs the same kind of unit on both sides, but has Length and Area",
+    "test.jez:21:9: 'sqrt' needs a quantity with a Double, not Quantity[s2, Int]. Convert it with '.toDouble'",
+    "test.jez:23:59: expected Quantity[U], found Quantity[U*V]",
+    "test.jez:24:40: there is no unit whose square is U"
+  )
+
+  testMistakes("endings that are no units", "fn main(): Unit = print(\"${5D} ${1x} ${1d/s} ${10s/x}\")")(
+    "test.jez:1:28: there is no unit 'D'. A Double has a point, as in 2.0",
+    "test.jez:1:34: there is no unit 'x'",
+    "test.jez:1:40: 'd' has no fixed length, so it can't be a part of a unit",
+    "test.jez:1:48: there is no unit 'x'. With spaces around the symbol, 'x' is a value"
+  )
+
   testMistakes("units without the import", "fn main(): Unit = print(\"${5l} ${200m}\")")(
     "test.jez:1:28: units such as 'l' need 'import jez.units.*'. A Long has a large 'L'",
     "test.jez:1:34: units such as 'm' need 'import jez.units.*'"

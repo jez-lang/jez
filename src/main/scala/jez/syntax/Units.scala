@@ -103,10 +103,13 @@ object Units:
   private val words: Set[String] = named.map(_._1).toSet ++ (exact.keySet ++ calendar.keySet).filter(name => name == "day" || name.length > 3)
 
   /** Reads one unit without `/` and `*`, such as `km` or `s2`. */
-  def factor(name: String): Option[Scale] =
-    single.get(name).orElse {
+  def factor(name: String): Option[Scale] = withPower(name)(single.get)
+
+  /** Looks for a name without the power behind it if `find` doesn't know the whole of it. */
+  def withPower(name: String)(find: String => Option[Scale]): Option[Scale] =
+    find(name).orElse {
       val power = name.lastOption.filter(digit => digit >= '2' && digit <= '9')
-      for digit <- power; found <- single.get(name.init) if !words(name.init) yield List.fill(digit - '0')(found).reduce(_ * _)
+      for digit <- power; found <- find(name.init) if !words(name.init) yield List.fill(digit - '0')(found).reduce(_ * _)
     }
 
   /** The parts of a unit such as `kg*m/s2`, each with the symbol in front of it. */
@@ -115,7 +118,7 @@ object Units:
     starts.map(start => (if start == 0 then '*' else unit(start - 1)) -> unit.drop(start).takeWhile(char => char != '/' && char != '*')).toList
 
   /** Reads a unit such as `km/h`. */
-  def read(unit: String): Option[Scale] =
+  def read(unit: String, factor: String => Option[Scale] = factor): Option[Scale] =
     parts(unit).foldLeft(Option(Scale(1, 1, nothing))) { case (result, (symbol, name)) =>
       for before <- result; next <- factor(name) yield if symbol == '/' then before / next else before * next
     }
@@ -127,9 +130,9 @@ object Units:
   def isWord(name: String): Boolean = words(name)
 
   /** The basic unit with these powers, as it is written behind a number. */
-  def show(powers: List[Int]): String =
-    derived.collectFirst { case (name, found) if found == powers => name }.getOrElse {
-      val all = basic.zip(powers)
+  def show(powers: List[Int], others: List[(String, Int)] = Nil): String =
+    derived.collectFirst { case (name, found) if found == powers && others.isEmpty => name }.getOrElse {
+      val all = others ++ basic.zip(powers)
       def written(chosen: List[(String, Int)]) = chosen.map((name, power) => if power.abs == 1 then name else s"$name${power.abs}")
       val above = written(all.filter(_._2 > 0))
       (if above.isEmpty then "1" else above.mkString("*")) + written(all.filter(_._2 < 0)).map(name => s"/$name").mkString
