@@ -1,0 +1,127 @@
+---
+title: Units
+description: Numbers with units, such as 200m and 20m/s, which the compiler checks.
+---
+
+With `jez.units`, a written number can have a unit. The compiler knows what each value measures, so a length and a mass can't be mixed up:
+
+```jez
+import jez.time.*
+import jez.units.*
+
+fn time(way: Length, speed: Speed): Duration = way / speed
+
+fn main(): Unit = {
+  vl speed = 200m / 10s
+  print(speed)
+  print(speed.to(km/h))
+  print(60km/h * 90min)
+  print(5kg * 10m/s2)
+  print(time(100km, 50km/h))
+}
+```
+
+```text title="Output"
+20.0 m/s
+72.0 km/h
+90000.0 m
+50.0 N
+PT2H
+```
+
+```jez
+import jez.time.*
+import jez.units.*
+
+fn main(): Unit = print(200m + 10s)
+```
+
+```text title="Compiler error"
+test.jez:4:25: '+' needs the same kind of unit on both sides, but has Length and Duration
+fn main(): Unit = print(200m + 10s)
+                        ^
+```
+
+`+`, `-` and comparisons need the same kind of unit, which can be written differently, as in `1km + 200m`. `*` and `/` make a new one. If no unit is left, as in `6m / 2m`, the result is a plain number. A program that runs has only the numbers, so units cost no time.
+
+## Writing units
+
+A short unit stands directly behind its number, and goes on with `/` and `*` without spaces: `9.81m/s2`. The digit is a power. With spaces, `200m / s` divides by a variable `s`. Whole names can have a space in front of them: `10 meters`, `3 kilometers`, `5 kilograms`, `2 liters`.
+
+Units have names of their own, so a program can still have variables such as `m`. For a number in a variable, multiply: `n * 1m`.
+
+| What | Units |
+| --- | --- |
+| Length | `m`, `km`, `dm`, `cm`, `mm`, `um`, `nm` |
+| Volume | `l`, `dl`, `cl`, `ml`, and `m3` or `cm3` |
+| Mass | `g`, `kg`, `mg`, `ug`, `ng`, `t` |
+| Time | those of [`jez.time`](/jez/library/time/#units-behind-a-number), but `d` only stands alone |
+| Mechanics | `N`, `J`, `W`, `Wh`, `Pa`, `hPa`, `bar`, `mbar`, `Hz` |
+| Electricity | `A`, `C`, `V`, `ohm`, `F` |
+| Data | `B`, `kB`, `MB`, `GB`, `TB`, `KiB`, `MiB`, `GiB`, `TiB`, and the same with `bit` |
+| Others | `K`, `mol`, `cd` |
+| Angles | `deg` and `rad`, which give a plain number for functions such as `sin` |
+
+Prefixes such as `kN`, `MW` or `mA` work where they are usual. Micro can also be `µ`, and ohm `Ω`. There is no °C, because 20 °C and 20 °C aren't 40 °C.
+
+A length of time stays a `Duration`. It counts as time in `*` and `/`, and `1 / 10s` is a frequency.
+
+## Types
+
+A type is written with any unit for it, so `Quantity[km/h]` and `Quantity[m/s]` are the same. These have names:
+
+`Length`, `Area`, `Volume`, `Mass`, `Density`, `Speed`, `Acceleration`, `Force`, `Energy`, `Power`, `Pressure`, `Frequency`, `Temperature`, `Amount`, `Luminosity`, `Current`, `Charge`, `Voltage`, `Resistance`, `Capacitance`, `DataSize`, `DataRate`
+
+A quantity holds a `Double`, which rounds as always. `Quantity[m, Decimal]` is exact, and `Quantity[m, Int]` only has whole numbers. Written quantities adapt to them:
+
+```jez
+import jez.units.*
+
+fn main(): Unit = {
+  print(0.1m + 0.2m)
+  vl exact: Quantity[m, Decimal] = 0.1m
+  print(exact + 0.2m)
+  vl whole: Quantity[m, Int] = 1km
+  print(whole / 3)
+  print(whole.toDouble / 3)
+}
+```
+
+```text title="Output"
+0.30000000000000004 m
+0.3 m
+333 m
+333.3333333333333 m
+```
+
+Different types of numbers don't mix. `toDouble` and `toDecimal` convert them. A written quantity that the type can't hold, such as `5mm` in whole meters, is an error.
+
+## Other units
+
+A quantity doesn't remember the unit that it was written in. It prints in the basic one, such as meters, kilograms or `m/s`.
+
+- `speed.to(km/h)` gives the number with that unit, for printing.
+- `speed.in(km/h)` gives only the number. It is a `Decimal` for an exact quantity, and a `Double` for the others.
+- `speed.value` is the number in the basic unit.
+
+Both also work with a `Duration`: `90min.in(h)` is `1.5`.
+
+Quantities can be sorted, added up with `sum`, and used as the keys of a map. A function can take any of them:
+
+```jez
+import jez.units.*
+
+fn half[U](x: Quantity[U]): Quantity[U] = x / 2
+
+fn main(): Unit = {
+  print(half(3m))
+  print(half(20kg))
+  print(List(3m, 50cm).sum)
+}
+```
+
+```text title="Output"
+1.5 m
+10.0 kg
+3.5 m
+```

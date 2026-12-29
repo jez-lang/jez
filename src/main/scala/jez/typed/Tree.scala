@@ -269,6 +269,9 @@ enum Operation:
   /** Whether `Rank` works for values of a type. This is known when a function is compiled. */
   case HasRank(tpe: Type)
 
+  /** The basic unit of what a `Quantity` measures, as a text. */
+  case UnitName(tpe: Type)
+
   /** Whether a type is `String`, which is known then too. */
   case IsText(tpe: Type)
 

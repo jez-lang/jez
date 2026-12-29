@@ -59,7 +59,7 @@ The compiler checks the dimension, and the running program knows nothing of it. 
 ## Stages
 
 1. *(built)* Endings, `Duration` and `Period`: `10s`, `1 day`, and `6h / 2h`. Useful alone.
-2. `Quantity` with its types, the units above, `to`, `in` and printing
+2. *(built)* `Quantity` with its types, the units above, `to`, `in` and printing
 3. `unit` for own ones, functions for any dimension, and `sqrt`
 4. Files (JSON, CSV), the editors and docs
 

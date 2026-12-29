@@ -71,6 +71,13 @@ sealed abstract class Type:
       case Type.Data(DataType.Option, List(value))                   => s"${inside(value)}+"
       case Type.Data(definition, args) if definition.isTuple         => args.map(_.shown(name)).mkString("(", ", ", ")")
       case Type.Data(definition, Nil)                                => name(definition)
+      // The keys of the generated code need all of it, so they use longer names.
+      case Quantities.Of(unit, number) if name(known.asInstanceOf[Type.Data].definition) == "Quantity" =>
+        unit match
+          case Type.Measured(powers) if number == Type.Double => jez.syntax.Units.nameOf(powers).getOrElse(s"Quantity[${unit.shown(name)}]")
+          case _ if number == Type.Double                    => s"Quantity[${unit.shown(name)}]"
+          case _                                             => s"Quantity[${unit.shown(name)}, ${number.shown(name)}]"
+      case Type.Measured(powers)                                     => jez.syntax.Units.show(powers)
       case Type.Data(definition, args)                               => s"${name(definition)}[${args.map(_.shown(name)).mkString(", ")}]"
       case Type.Param(param)                                         => param.name
       case Type.Function(List(input), result)                        => s"${inside(input)} => ${result.shown(name)}"
@@ -148,6 +155,9 @@ object Type:
   /** A record, an enum, a class, a trait, or one of the types in the companion of `DataType`. */
   final case class Data(definition: DataType, args: List[Type]) extends Type
   final case class Function(params: List[Type], result: Type) extends Type
+
+  /** What a `Quantity` measures, as the powers of the basic units in `Units`. There are no values of this type. */
+  final case class Measured(powers: List[Int]) extends Type
 
   /** A type parameter, inside the definition that has it. */
   final case class Param(param: TypeParam) extends Type

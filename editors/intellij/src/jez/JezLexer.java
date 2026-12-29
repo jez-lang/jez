@@ -147,7 +147,9 @@ final class JezLexer extends LexerBase {
   /** The units that can have a space in front of them. */
   private static final java.util.Set<String> UNITS = java.util.Set.of(
     "nanosecond", "nanoseconds", "microsecond", "microseconds", "millisecond", "milliseconds", "second", "seconds",
-    "minute", "minutes", "hour", "hours", "day", "days", "week", "weeks", "month", "months", "year", "years");
+    "minute", "minutes", "hour", "hours", "day", "days", "week", "weeks", "month", "months", "year", "years",
+    "meter", "meters", "kilometer", "kilometers", "centimeter", "centimeters", "millimeter", "millimeters",
+    "gram", "grams", "kilogram", "kilograms", "liter", "liters", "byte", "bytes", "degree", "degrees", "radian", "radians");
 
   private IElementType number() {
     if (at(start) == '0' && (at(end) == 'x' || at(end) == 'X')) {
@@ -163,6 +165,9 @@ final class JezLexer extends LexerBase {
     }
     int digitsEnd = end;
     end = nameEnd(end); // `L`, or a unit as in `10s`
+    // `20km/h`
+    boolean hasUnit = end > digitsEnd && at(digitsEnd) != 'L' && at(digitsEnd) != 'f';
+    while (hasUnit && !isProjectFile && (at(end) == '/' || at(end) == '*') && isNameStart(at(end + 1))) end = nameEnd(end + 1);
     if (end == digitsEnd && !isProjectFile) {
       // `1 day`
       int word = end;

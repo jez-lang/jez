@@ -51,7 +51,7 @@ jez is still being built. [What works today](https://jez-lang.github.io/jez/star
 - **Services:** `@service` and `inject` create the parts of a program and pass them to each other, all decided by the compiler
 - **Formats:** JSON, YAML, HOCON, CSV and binary data, and packages for Avro, Protocol Buffers, Arrow, Parquet and compression
 - **Files and processes:** folders, streams of large files, safe replacing, and other programs with time limits
-- **Time, math and random numbers:** `jez.time`, `jez.math` and `jez.random`
+- **Time, units, math and random numbers:** `jez.time`, `jez.units` with `200m / 10s`, `jez.math` and `jez.random`
 - **Tools:** projects, packages, tests, a formatter, and a language server for VS Code, Zed, IntelliJ IDEA and other editors
 
 ## Install

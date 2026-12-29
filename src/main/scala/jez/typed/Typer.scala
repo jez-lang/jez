@@ -281,6 +281,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
   /** Whether units of time such as `10s` can be used. */
   lazy val usesTime: Boolean = isLibrary || file.imports.exists(_.path.startsWith(Bodies.time))
 
+  /** Whether units such as `km/h` can be used. */
+  lazy val usesUnits: Boolean = isLibrary || file.imports.exists(_.path.startsWith(Quantities.path))
+
   /** Whether the file can have rows whose columns are only known while the program runs. */
   lazy val usesTables: Boolean = !isLibrary && file.imports.exists(_.path.startsWith(Datasets.tables))
 
@@ -1390,6 +1393,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
         case None =>
           errors.report(s"'$name' stands for itself", tpe.span)
           Type.Unknown
+    case syntax.Type.Named(List(name), unit :: number) if types.get(name).exists(Quantities.isQuantity) && number.length < 2 =>
+      Quantities.typeOf(types(name), measured(unit, typeNames), number.headOption.fold(Type.Double)(typeOf(_, typeNames)), errors, tpe.span)
     case syntax.Type.Named(List(name), args) if types.contains(name) =>
       val data = types(name)
       val typeArgs = args.map(typeOf(_, typeNames))
@@ -1417,6 +1422,19 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     case syntax.Type.Function(params, result) =>
       Type.Function(params.map(typeOf(_, typeNames)), typeOf(result, typeNames))
     case syntax.Type.Optional(value) => Type.option(typeOf(value, typeNames))
+
+  /** The first type argument of a `Quantity`. */
+  private def measured(unit: syntax.Type, typeNames: TypeNames): Type = unit match
+    case syntax.Type.Named(List(name), Nil) if typeNames.contains(name) => typeOf(unit, typeNames)
+    case syntax.Type.Named(List(name), Nil) =>
+      syntax.Units.read(name) match
+        case Some(scale) => Type.Measured(scale.powers)
+        case None =>
+          errors.report(s"there is no unit '$name'", unit.span)
+          Type.Unknown
+    case _ =>
+      errors.report("a Quantity needs a unit, as in 'Quantity[km/h]'", unit.span)
+      Type.Unknown
 
   /** What an alias stands for. Empty while something is finding that out. */
   private def meaningOf(alias: Alias): Option[(List[TypeParam], Type)] =

@@ -566,7 +566,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     case Type.Data(definition, args) if definition.isTransparent => coreType(definition.cases.head.fieldTypes(args).head)
     case data: Type.Data                  => core.Type.Data(layoutOf(data))
     case function: Type.Function          => core.Type.Data(layoutOf(function))
-    case _: Type.Param | _: Type.Open | _: Type.Same | Type.Unknown => throw IllegalArgumentException(s"the type $tpe is not known")
+    case _: Type.Param | _: Type.Open | _: Type.Same | _: Type.Measured | Type.Unknown => throw IllegalArgumentException(s"the type $tpe is not known")
 
   private def layoutOf(data: Type.Data): String =
     shown(List(data), data.definition.name)
@@ -2056,6 +2056,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case Operation.Hash => hash(actual(arg(0).tpe), expr(arg(0)))
       case Operation.LongHash => longHash(actual(arg(0).tpe), expr(arg(0)))
       case Operation.HasRank(tpe) => Core.BoolConst(hasRank(actual(tpe)))
+      case Operation.UnitName(tpe) =>
+        actual(tpe) match
+          case Type.Measured(powers) => Core.TextConst(jez.syntax.Units.show(powers))
+          case _                     => Core.TextConst("")
       case Operation.IsText(tpe) => Core.BoolConst(actual(tpe) == Type.String)
       case Operation.AsText      => expr(arg(0))
       // The order of a sum can also matter for a `Decimal`, if it has too many digits.
@@ -2067,14 +2071,16 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
         else Core.Call(Runtime.stop, List(Core.Local(placeParam), Core.TextConst(tooBig(actual(tpe)))))
       case Operation.Rank         => rank(actual(arg(0).tpe), expr(arg(0)))
       case Operation.WrappingAdd => Core.Binary(if actual(builtin.tpe).isWhole then BinaryOp.WrappingAdd else BinaryOp.DecimalAdd, expr(arg(0)), expr(arg(1)))
-      case Operation.Add  => adding(actual(builtin.tpe), expr(arg(0)), expr(arg(1)))
+      case Operation.Add =>
+        actual(builtin.tpe) match
+          case tpe @ Quantities.Of(_, number) =>
+            def inside(value: Core) = Core.Field(value, 0, 0)
+            once(expr(arg(0)))(left => once(expr(arg(1)))(right => Core.Make(layoutOf(dataOf(tpe)), 0, List(adding(number, inside(left), inside(right))))))
+          case tpe => adding(tpe, expr(arg(0)), expr(arg(1)))
       case Operation.Zero =>
         actual(builtin.tpe) match
-          case Type.Half   => Core.Convert(Core.Float32Const(0), core.Type.Float16)
-          case Type.Float  => Core.Float32Const(0)
-          case Type.Double => Core.Float64Const(0)
-          case tpe if tpe.isExact => callLibrary("_exactOf", Nil, Core.IntConst(0))
-          case tpe         => whole(0, tpe)
+          case tpe @ Quantities.Of(_, number) => Core.Make(layoutOf(dataOf(tpe)), 0, List(zero(number)))
+          case tpe                            => zero(tpe)
       case Operation.Stop   => Core.Call(Runtime.stop, List(Core.Local(placeParam), expr(arg(0))))
       case Operation.StopAt => Core.Call(Runtime.stopAtIndex, List(Core.Local(placeParam), expr(arg(0)), expr(arg(1))))
       case Operation.Fail =>
@@ -2179,6 +2185,13 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
         all(builtin.args, Nil)
 
   /** Adds numbers for a function of the library, and stops the program where that was called. */
+  private def zero(tpe: Type): Core = tpe match
+    case Type.Half         => Core.Convert(Core.Float32Const(0), core.Type.Float16)
+    case Type.Float        => Core.Float32Const(0)
+    case Type.Double       => Core.Float64Const(0)
+    case _ if tpe.isExact  => callLibrary("_exactOf", Nil, Core.IntConst(0))
+    case _                 => whole(0, tpe)
+
   private def adding(tpe: Type, left: Core, right: Core): Core =
     if tpe.isExact then callFunction(DataType.Exact.methods("+"), Nil, List(left, right))
     else if !tpe.isWhole then Core.Binary(BinaryOp.DecimalAdd, left, right)

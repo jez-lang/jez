@@ -1,0 +1,181 @@
+package jez.typed
+
+import jez.syntax.{Scale, Span, Units}
+
+/** Numbers with a unit. Their types tell what they measure, and the running program only has the numbers. */
+object Quantities:
+
+  /** The package with `Quantity`. */
+  val path: List[String] = List("jez", "units")
+
+  def isQuantity(definition: DataType): Boolean = definition.isLibrary && definition.name == "Quantity" && definition.origin == path.mkString(".")
+
+  /** The type of what a quantity measures, and that of its number. */
+  object Of:
+    def unapply(tpe: Type): Option[(Type, Type)] = tpe.known match
+      case Type.Data(definition, List(unit, number)) if isQuantity(definition) => Some((unit.known, number.known))
+      case _                                                                   => None
+
+  /** The type of the number in a quantity. Other types stay as they are. */
+  def numberIn(tpe: Type): Type = tpe match
+    case Of(_, number) => number
+    case _             => tpe.known
+
+  private[typed] def typeOf(definition: DataType, unit: Type, number: Type, errors: Errors, span: Span): Type = (unit.known, number.known) match
+    case (Type.Unknown, _) | (_, Type.Unknown) => Type.Unknown
+    case (Type.Measured(Units.time), _) =>
+      errors.report("a length of time is a Duration of 'jez.time'", span)
+      Type.Unknown
+    case (Type.Measured(Units.nothing), _) =>
+      errors.report("nothing is left of this unit, so the type is that of a number", span)
+      Type.Unknown
+    case (_, other) if !canHold(other) && !other.isInstanceOf[Type.Param] =>
+      errors.report(s"a Quantity has a Double, an Int or a Decimal, not ${other.show}", span)
+      Type.Unknown
+    case (measured, _) => Type.Data(definition, List(measured, number))
+
+  /** Whether quantities can have numbers of this type. */
+  def canHold(tpe: Type): Boolean = tpe.known == Type.Double || tpe.known == Type.Int || tpe.isExact
+
+/** What the expressions of a file need for quantities. */
+private final class Quantities(bodies: Bodies, typer: Typer):
+  import Quantities.Of
+
+  private def definition: DataType = Library.standard.requirement(Quantities.path, "Quantity")
+
+  private def quantity(powers: List[Int], number: Expr): Expr = quantityOf(Type.Measured(powers), number)
+  private def quantityOf(unit: Type, number: Expr): Expr =
+    val made = definition.cases.head
+    Expr.Create(made, List(unit, number.tpe.known), List(Argument(made.parameters.head, number)))
+
+  private def numberOf(value: Expr): Expr = Expr.Field(value, definition.cases.head, 0, Quantities.numberIn(value.tpe))
+
+  def isMeasured(value: Expr): Boolean = Of.unapply(value.tpe).isDefined
+
+  private def isDuration(value: Expr): Boolean = bodies.timeOf(value).contains("Duration")
+
+  /** Whether `*` or `/` with these values is about units. */
+  def canMultiply(symbol: String, left: Expr, right: Expr): Boolean =
+    val number = (value: Expr) => value.tpe.isNumeric || value.tpe.isExact
+    val fitting = (value: Expr) => isMeasured(value) || isDuration(value) || number(value)
+    def withTime = typer.usesUnits && (isDuration(left) && isDuration(right) && symbol == "*" || number(left) && isDuration(right) && symbol == "/")
+    (symbol == "*" || symbol == "/") && fitting(left) && fitting(right) && (isMeasured(left) || isMeasured(right) || withTime)
+
+  // Written ones
+
+  /** `200m`. The number is a `Double` if `hint` has no other one for it. */
+  def written(value: BigDecimal, unit: String, hint: Option[Type], span: Span): Expr =
+    val scale = Units.read(unit).get
+    def exactly: Option[BigDecimal] =
+      val (whole, rest) = (value * scale.numerator) /% scale.denominator
+      if rest.signum == 0 then Some(whole)
+      else scala.util.Try(BigDecimal((value * scale.numerator).bigDecimal.divide(scale.denominator.bigDecimal))).toOption
+    val number = hint.map(_.known) match
+      case Some(Of(_, number))                                              => number
+      case Some(plain) if plain.isExact || scale.powers == Units.nothing    => plain
+      case _                                                                => Type.Double
+    val typed =
+      if scale.powers == Units.time then exactly match
+        case Some(seconds) => bodies.duration(seconds, span)
+        case None          => bodies.invalid("a Duration has no parts of a nanosecond", span)
+      else if number.isExact then exactly match
+        case Some(_) if unit.contains("deg") => bodies.invalid(s"'$unit' has no exact size, so it needs a Double", span)
+        case Some(found)                     => bodies.exactly(found.bigDecimal.toPlainString, span)
+        case None                            => bodies.invalid(s"$value$unit has no end in ${Units.show(scale.powers)}, so it can't be a Decimal", span)
+      else if number == Type.Int then exactly match
+        case Some(found) if found.isValidInt => Expr.WholeNumber(found.toInt, Type.Int)
+        case Some(found) if !found.isWhole   => bodies.invalid(s"this is ${found.bigDecimal.stripTrailingZeros.toPlainString} ${Units.show(scale.powers)}, which is not a whole number", span)
+        case Some(_)                         => bodies.invalid(s"this doesn't fit in an Int of ${Units.show(scale.powers)}", span)
+        case None                            => bodies.invalid(s"this is not a whole number of ${Units.show(scale.powers)}", span)
+      else bodies.decimal(value * scale.numerator / scale.denominator, Type.Double, span)
+    if bodies.isUnknown(typed) || scale.powers == Units.time || scale.powers == Units.nothing then typed else quantity(scale.powers, typed)
+
+  // Calculating
+
+  /** `+` or `-` with a quantity on the left side or on both. */
+  def add(symbol: String, left: Expr, right: Expr, span: Span): Expr =
+    (left.tpe, right.tpe) match
+      case _ if bodies.isUnknown(left) || bodies.isUnknown(right)        => Expr.Invalid
+      case (Of(a, first), Of(b, second)) if a == b && first == second     => quantityOf(a, bodies.calculated(symbol, numberOf(left), numberOf(right), span))
+      case (Of(a, _), Of(b, _)) if a == b                        => mixed(symbol, left, right, span)
+      case _ => bodies.invalid(s"'$symbol' needs the same kind of unit on both sides, but has ${left.tpe.show} and ${right.tpe.show}", span)
+
+  def negate(value: Expr, span: Span): Expr =
+    val Of(unit, number) = value.tpe: @unchecked
+    val negated = if number.isExact then bodies.callMethod(numberOf(value), Bodies.negation, Nil, span) else Expr.Negate(numberOf(value))(span)
+    quantityOf(unit, negated)
+
+  private def mixed(symbol: String, left: Expr, right: Expr, span: Span): Expr =
+    val types = List(left, right).map(value => Quantities.numberIn(value.tpe))
+    val advice = if types.forall(tpe => tpe.isExact || tpe.holdsWhole) then ".toDecimal" else ".toDouble"
+    bodies.invalid(s"'$symbol' needs the same type of number on both sides, but has ${left.tpe.show} and ${right.tpe.show}. Convert one of them, for example with '$advice'", span)
+
+  def multiply(symbol: String, left: Expr, right: Expr, span: Span): Expr =
+    val numbers = List(left, right).collect { case value if isMeasured(value) => Quantities.numberIn(value.tpe) }.distinct
+    val number = numbers.headOption.getOrElse(Type.Double)
+    /** The value as a number of this type. */
+    def plain(value: Expr): Option[Expr] =
+      if isMeasured(value) then Some(numberOf(value))
+      else if isDuration(value) then
+        if number.isExact then Some(ofTime("_exactSeconds", value, span)) else Option.when(number == Type.Double)(ofTime("_secondsOf", value, span))
+      else if value.tpe.known == number then Some(value)
+      else if number.isExact then Option.when(value.tpe.holdsWhole)(bodies.toExact(value, span))
+      else if number == Type.Double then Option.when(value.tpe.isNumeric)(Expr.Convert(value, Type.Double)(span))
+      else None
+    def unitOf(value: Expr): Type = value.tpe match
+      case Of(unit, _) => unit
+      case _           => Type.Measured(if isDuration(value) then Units.time else Units.nothing)
+    if bodies.isUnknown(left) || bodies.isUnknown(right) then Expr.Invalid
+    else if numbers.length > 1 then mixed(symbol, left, right, span)
+    else
+      (unitOf(left), unitOf(right), plain(left), plain(right)) match
+        case (_, _, None, _) | (_, _, _, None) => mixed(symbol, left, right, span)
+        case (Type.Measured(a), Type.Measured(b), Some(first), Some(second)) =>
+          val powers = a.zip(b).map(if symbol == "*" then _ + _ else _ - _)
+          val result = bodies.calculated(symbol, first, second, span)
+          if bodies.isUnknown(result) || powers == Units.nothing then result
+          else if powers == Units.time then ofTime(if number.isExact then "_ofExactSeconds" else if number == Type.Int then "_ofWholeSeconds" else "_decimalSeconds", result, span)
+          else quantity(powers, result)
+        // A unit that isn't known here stays the same with a plain number.
+        case (unit, Type.Measured(Units.nothing), Some(first), Some(second))                  => quantityOf(unit, bodies.calculated(symbol, first, second, span))
+        case (Type.Measured(Units.nothing), unit, Some(first), Some(second)) if symbol == "*" => quantityOf(unit, bodies.calculated(symbol, first, second, span))
+        case _ => bodies.invalid(s"'$symbol' makes a new unit, so both units have to be known here", span)
+
+  private def ofTime(name: String, value: Expr, span: Span): Expr =
+    val function = Library.standard.function(Bodies.time, name)
+    Expr.Call(function, Nil, None, List(Argument(function.parameters.head, value)), isExact = false)(span)
+
+  // Converting
+
+  /** The unit in `speed.to(km/h)`, if the argument looks like one. */
+  def unitIn(argument: jez.syntax.Expr): Option[String] = argument match
+    case jez.syntax.Expr.Name(name) => Option.when(Units.factor(name).isDefined)(name)
+    case jez.syntax.Expr.Infix(left, symbol @ ("/" | "*"), jez.syntax.Expr.Name(right)) if Units.factor(right).isDefined => unitIn(left).map(before => s"$before$symbol$right")
+    case _ => None
+
+  def canConvert(value: Expr): Boolean = isMeasured(value) || isDuration(value)
+
+  /** `speed.to(km/h)` or, without the unit in the result, `speed.in(km/h)`. */
+  def convert(value: Expr, unit: String, keepsUnit: Boolean, span: Span): Expr =
+    val scale: Scale = Units.read(unit).get
+    val (measured, number) = value.tpe match
+      case Of(found, _) => (found, numberOf(value))
+      case _            => (Type.Measured(Units.time), ofTime("_secondsOf", value, span))
+    if measured != Type.Measured(scale.powers) then bodies.invalid(s"'$unit' doesn't measure what a ${value.tpe.show} does", span)
+    else
+      // Whole numbers have no rounding of their own, so 20m/s are exactly 72km/h.
+      val digits = List(scale.numerator, scale.denominator).map(_.bigDecimal.stripTrailingZeros.scale).max.max(0)
+      val shift = BigDecimal(BigInt(10).pow(digits))
+      val factors = List("*" -> scale.denominator, "/" -> scale.numerator).map((symbol, size) => symbol -> size * shift).toMap
+      val (times, by) = (factors("*").toBigInt, factors("/").toBigInt)
+      val shared = times.gcd(by)
+      val isExact = number.tpe.isExact
+      def constant(size: BigInt) = if isExact then bodies.exactly(size.toString, span) else Expr.DecimalNumber(size.toDouble, Type.Double)
+      val start = if isExact || number.tpe.known == Type.Double then number else Expr.Convert(number, Type.Double)(span)
+      val result = List("*" -> times / shared, "/" -> by / shared).filter(_._2 != 1).foldLeft(start) { case (before, (symbol, size)) =>
+        bodies.calculated(symbol, before, constant(size), span)
+      }
+      if !keepsUnit then result
+      else
+        val made = Library.standard.requirement(Quantities.path, "Converted").cases.head
+        Expr.Create(made, List(result.tpe.known), made.parameters.zip(List(result, Expr.Text(unit))).map(Argument(_, _)))

@@ -186,17 +186,22 @@ private final class Lexer(source: String, base: Int, recovery: Option[Recovery])
         case _                                => None
       value.filter(_ => Units.isUnit(unit)) match
         case Some(value) =>
-          // This is how units such as `km/h` are written, so it can't mean something else.
-          if (peek() == '/' || peek() == '*') && startsName(offset + 1) then
+          // As in `km/h`. With spaces, the `/` divides.
+          while (peek() == '/' || peek() == '*') && startsName(offset + 1) do
             val symbol = peek()
-            fail(s"there are no units with '$symbol'. Put spaces around the '$symbol' to calculate with what follows", place(offset, offset + 1))
-          Measure(value, unit)
+            offset += 1
+            val next = offset
+            name(): Unit
+            val part = source.substring(next, offset)
+            if Units.factor(part).isEmpty then
+              fail(s"there is no unit '$part'. Put spaces around the '$symbol' to calculate with what follows", place(next, offset))
+          val whole = source.substring(end, offset)
+          if whole != unit && Units.factor(unit).isEmpty then fail(s"'$unit' has no fixed length, so it can't be a part of a unit", place(end, end + unit.length))
+          Measure(value, whole)
         case None =>
           val advice = unit match
-            case "l"       => ". Write a large 'L' to make it a Long"
-            case "F"       => ". Write a small 'f' to make it a Float"
-            case "D"       => ". A Double has a point, as in 2.0"
-            case _         => ""
+            case "D" => ". A Double has a point, as in 2.0"
+            case _   => ""
           fail(s"'${source.substring(start, offset)}' is not a number$advice", place(start, offset))
 
   private def hexNumber(): TokenKind =

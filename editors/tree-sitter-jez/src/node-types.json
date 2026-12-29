@@ -2790,6 +2790,10 @@
           "named": true
         },
         {
+          "type": "measured_unit",
+          "named": true
+        },
+        {
           "type": "optional_type",
           "named": true
         },
@@ -4113,6 +4117,21 @@
       "types": [
         {
           "type": "cases",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "measured_unit",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
           "named": true
         }
       ]

@@ -120,6 +120,7 @@ good
 | `1.5`, `1e9` | `Double` |
 | `1.5f` | `Float` |
 | `10s`, `1.5h`, `1 day` | a [length of time](/jez/library/time/#units-behind-a-number), with `import jez.time.*` |
+| `200m`, `20km/h` | a number with a [unit](/jez/library/units/), with `import jez.units.*` |
 
 Written numbers adapt to the type that is needed, and so does a calculation made only of written numbers. A variable needs a conversion:
 
@@ -323,7 +324,7 @@ A function of your own with one of these names counts first.
 
 ### Between
 
-`x between a and b` tests a number against two bounds, which are included. A `-` behind a bound leaves it out. A `+` in front says that it is included, which is the same as no mark.
+`x between a and b` tests a number against two bounds, which are included. A `-` behind a bound leaves it out. A `+` in front says that it is included, which is the same as no mark. Values of a type that extends `Ordered`, such as a `Duration`, work too.
 
 ```jez
 vl low = 20

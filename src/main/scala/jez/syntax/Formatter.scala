@@ -259,6 +259,17 @@ private final class Formatter(source: String, tree: SourceFile):
 
   private val closesImport: Set[Int] = pieces.indices.filter(isImport).flatMap(index => pieces.indices.drop(index).find(pieces(_).symbol == "}")).toSet
 
+  /** Whether a `/` or `*` is a part of a unit, as in `speed.to(km/h)` or `Quantity[km/h]`. */
+  private def isInUnit(index: Int): Boolean =
+    def isUnit(at: Int) = at >= 0 && at < pieces.length && Units.factor(pieces(at).text).isDefined
+    def isPart(at: Int) = at > 0 && at + 1 < pieces.length && (pieces(at).symbol == "/" || pieces(at).symbol == "*") && isUnit(at - 1) && isUnit(at + 1)
+    var (first, last) = (index, index)
+    while isPart(first - 2) do first -= 2
+    while isPart(last + 2) do last += 2
+    def isTo = first > 3 && pieces(first - 2).symbol == "(" && Set("to", "in")(pieces(first - 3).text) && pieces(first - 4).symbol == "."
+    def isType = first > 2 && pieces(first - 2).symbol == "[" && pieces(first - 3).text == "Quantity"
+    isPart(index) && (isTo || isType)
+
   /** Whether there is a space between a piece and the one before it. */
   private def hasSpace(index: Int): Boolean =
     val (left, right) = (pieces(index - 1), pieces(index))
@@ -269,6 +280,7 @@ private final class Formatter(source: String, tree: SourceFile):
     else if inSlice(index) || inSlice(index - 1) then false
     else if isImport(index - 1) || closesImport(index) then false
     else if left.symbol == "{" && right.symbol == "}" then false
+    else if isInUnit(index) || isInUnit(index - 1) then false
     else if between(index) || between(index - 1) then true
     else if before(index - 1) then false
     else if before(index) then true

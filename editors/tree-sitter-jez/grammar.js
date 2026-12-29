@@ -171,7 +171,9 @@ module.exports = grammar({
     _plain_type: $ => choice($._named_type, $.tuple_type, $._grouped_type, $.optional_type),
     _named_type: $ => choice($.type_name, $.generic_type),
     type_name: $ => prec.right(seq($.identifier, repeat(seq('.', $.identifier)))),
-    generic_type: $ => seq($.type_name, '[', comma($._type), ']'),
+    generic_type: $ => seq($.type_name, '[', comma(choice($._type, $.measured_unit)), ']'),
+    // As in `Quantity[km/h]`. A unit without `/` and `*` looks like the name of a type.
+    measured_unit: $ => seq($.identifier, repeat1(seq(choice('/', '*'), $.identifier))),
     tuple_type: $ => seq('(', $._type, ',', comma($._type), ')'),
     _grouped_type: $ => seq('(', $._type, optional(','), ')'),
     optional_type: $ => seq($._plain_type, '+'),
@@ -293,8 +295,8 @@ module.exports = grammar({
     // Names and values
 
     identifier: _ => token(choice(/[\p{L}_][\p{L}\p{Nd}_]*/, /`[\p{L}\p{Nd}_\- ]+`/)),
-    // With a unit, as in `10s` and `1 day`. Only words can have a space in front of them.
-    number: _ => /0[xX][0-9A-Fa-f_]+L?|[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?(L|f|ns|us|\u00b5s|\u03bcs|ms|s|min|h|d|[ \t]*((nano|micro|milli)?seconds?|minutes?|hours?|days?|weeks?|months?|years?))?/,
+    // With a unit, as in `10s`, `20km/h` and `1 day`. Only words can have a space in front of them.
+    number: _ => /0[xX][0-9A-Fa-f_]+L?|[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?(L|f|[a-eg-zA-KM-Z\u00b5\u03bc\u03a9][\p{L}0-9]*([/*]\p{L}[\p{L}0-9]*)*|[ \t]+((nano|micro|milli)?seconds?|minutes?|hours?|days?|weeks?|months?|years?|(kilo|centi|milli)?meters?|(kilo)?grams?|liters?|bytes?|degrees?|radians?))?/,
     character: _ => /'(\\u+[0-9A-Fa-f]{4}|\\.|[^'\\\n])'/,
 
     string: $ => choice(

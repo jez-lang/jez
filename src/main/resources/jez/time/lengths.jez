@@ -226,6 +226,16 @@ private fn _decimalSeconds(count: Double): Duration = {
   _duration(whole.toLong, _llvm_round((count - whole) * 1000000000.0).toLong)
 }
 
+// Calculating with other units, as in '200m / 10s'.
+fn _secondsOf(length: Duration): Double = length._decimal
+fn _exactSeconds(length: Duration): Decimal = length._seconds.toDecimal + length._nanos.toDecimal / 1000000000.toDecimal
+fn _ofWholeSeconds(count: Int): Duration = Duration(count.toLong, 0)
+fn _ofExactSeconds(count: Decimal): Duration = {
+  if (count.abs > _longest.toDecimal) _tooLong()
+  vl whole = count.round(0).toLong
+  _duration(whole, ((count - whole.toDecimal) * 1000000000.toDecimal).round(0).toLong)
+}
+
 // A number in front of a length, as in '2 * 10s'.
 fn _timesDuration(count: Int, length: Duration): Duration = length * count
 fn _timesPart(count: Double, length: Duration): Duration = length * count

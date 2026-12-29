@@ -320,6 +320,9 @@ class QueryGroups[K, T] {
 // Dates, times, lengths of time and time zones. The [guide](/jez/library/time/) has examples, and lists the letters for
 // patterns.
 
+// === jez.units
+// Numbers with units, such as `200m` and `20m/s`. The [guide](/jez/library/units/) has examples, and lists the units.
+
 // === jez.yaml
 // Reads YAML, and changes it without losing its comments. The [guide](/jez/library/yaml/) has examples.
 

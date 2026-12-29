@@ -191,6 +191,7 @@ private final class Bodies(
 
   private val inference = Inference(errors)
   private val datasets = Datasets(this, typer, errors, inference)
+  private val quantities = Quantities(this, typer)
   private val queries = SqlQueries(this, datasets, errors)
 
   /** What an expression refers to when it names a definition or a member. */
@@ -471,7 +472,7 @@ private final class Bodies(
 
   private def dropped(expr: Expr): Expr = Expr.Block(List(Statement.Run(expr)), Expr.UnitValue)
 
-  private def isUnknown(expr: Expr): Boolean = expr.tpe.known == Type.Unknown
+  private[typed] def isUnknown(expr: Expr): Boolean = expr.tpe.known == Type.Unknown
 
   /** Types an expression by what it says itself. `hint` is the type that the
     * surroundings need. Written numbers adapt to it, and it can tell what type
@@ -498,7 +499,7 @@ private final class Bodies(
   private def inferJoined(expr: syntax.Expr, hint: Option[Type], scope: Scope): Expr = expr match
     case number: syntax.Expr.WholeNumber   => wholeNumber(number, hint)
     case number: syntax.Expr.DecimalNumber => decimalNumber(number, hint)
-    case measure: syntax.Expr.Measure     => this.measure(measure)
+    case measure: syntax.Expr.Measure     => this.measure(measure, hint)
     case syntax.Expr.Bool(value)           => Expr.Bool(value)
     case syntax.Expr.UnitValue()           => Expr.UnitValue
     case syntax.Expr.This() =>
@@ -838,7 +839,7 @@ private final class Bodies(
   // Exact numbers
 
   /** A `Decimal` that the program writes as a text. */
-  private def exactly(text: String, span: Span): Expr = ExactNumbers.read(text) match
+  private[typed] def exactly(text: String, span: Span): Expr = ExactNumbers.read(text) match
     case Left(problem) => invalid(problem, span)
     case Right((size, scale)) =>
       val made = DataType.Exact.cases.head
@@ -846,7 +847,7 @@ private final class Bodies(
       Expr.Create(made, Nil, made.parameters.zip(values).map(Argument(_, _)))
 
   /** Turns a whole number into a `Decimal`. Other types stay as they are. */
-  private def toExact(value: Expr, span: Span): Expr =
+  private[typed] def toExact(value: Expr, span: Span): Expr =
     if value.tpe.holdsWhole then
       val isLarge = value.tpe.known == Type.ULong
       val function = Library.standard.function(if isLarge then "_exactOfUnsigned" else "_exactOf")
@@ -902,7 +903,7 @@ private final class Bodies(
       case None                          => hint.map(_.known).filter(tpe => tpe == Type.Float || tpe == Type.Half).getOrElse(Type.Double)
     decimal(number.value, tpe, number.span)
 
-  private def decimal(value: BigDecimal, tpe: Type, span: Span): Expr =
+  private[typed] def decimal(value: BigDecimal, tpe: Type, span: Span): Expr =
     val rounded = tpe match
       case Type.Half  => Bodies.asHalf(value)
       case Type.Float => value.toFloat.toDouble
@@ -913,13 +914,17 @@ private final class Bodies(
 
   // Units
 
-  /** `10s` or `1 day`. The number is exact, so `0.1s` is too. */
-  private def measure(measure: syntax.Expr.Measure): Expr =
+  /** A number with a unit, such as `10s`, `1 day` or `200m`. The number is exact, so `0.1s` is too. */
+  private def measure(measure: syntax.Expr.Measure, hint: Option[Type]): Expr =
     val syntax.Expr.Measure(value, unit) = measure
-    def created(name: String, numbers: List[Expr]) =
-      val made = Library.standard.requirement(Bodies.time, name).cases.head
-      Expr.Create(made, Nil, made.parameters.zip(numbers).map(Argument(_, _)))
-    if !typer.usesTime then invalid(s"units of time such as '$unit' need 'import jez.time.*'", measure.span)
+    val isTime = syntax.Units.exact.contains(unit) || syntax.Units.calendar.contains(unit)
+    if isTime && !typer.usesTime then invalid(s"units of time such as '$unit' need 'import jez.time.*'", measure.span)
+    else if !isTime && !typer.usesUnits then
+      val advice = unit match
+        case "l" => ". A Long has a large 'L'"
+        case "F" => ". A Float has a small 'f'"
+        case _   => ""
+      invalid(s"units such as '$unit' need 'import jez.units.*'$advice", measure.span)
     else
       syntax.Units.calendar.get(unit) match
         case Some((months, days)) =>
@@ -928,18 +933,38 @@ private final class Bodies(
             val advice = if months == 0 then ". A day can have 23 or 25 hours. An exact length is written in hours, as in '36h'" else ""
             invalid(s"a Period needs a whole number$advice", measure.span)
           else if !sizes.forall(_.isValidInt) then invalid("this is too long for a Period", measure.span)
-          else created("Period", sizes.map(size => Expr.WholeNumber(size.toInt, Type.Int)))
-        case None =>
-          val nanos = value * syntax.Units.exact(unit) * 1000000000
-          if !nanos.isWhole then invalid("a Duration has no parts of a nanosecond", measure.span)
-          else
-            val (seconds, rest) = nanos.toBigInt /% BigInt(1000000000)
-            val (whole, part) = if rest.signum < 0 then (seconds - 1, rest + 1000000000) else (seconds, rest)
-            if whole.abs > BigInt("10000000000000") then invalid("this is too long for a Duration", measure.span)
-            else created("Duration", List(Expr.WholeNumber(whole.toLong, Type.Long), Expr.WholeNumber(part.toLong, Type.Int)))
+          else ofTimePackage("Period", sizes.map(size => Expr.WholeNumber(size.toInt, Type.Int)))
+        case None => quantities.written(value, unit, hint, measure.span)
+
+  private def ofTimePackage(name: String, numbers: List[Expr]): Expr =
+    val made = Library.standard.requirement(Bodies.time, name).cases.head
+    Expr.Create(made, Nil, made.parameters.zip(numbers).map(Argument(_, _)))
+
+  /** A `Duration` that the program writes. */
+  private[typed] def duration(length: BigDecimal, span: Span): Expr =
+    val nanos = length * 1000000000
+    if !nanos.isWhole then invalid("a Duration has no parts of a nanosecond", span)
+    else
+      val (seconds, rest) = nanos.toBigInt /% BigInt(1000000000)
+      val (whole, part) = if rest.signum < 0 then (seconds - 1, rest + 1000000000) else (seconds, rest)
+      if whole.abs > BigInt("10000000000000") then invalid("this is too long for a Duration", span)
+      else ofTimePackage("Duration", List(Expr.WholeNumber(whole.toLong, Type.Long), Expr.WholeNumber(part.toLong, Type.Int)))
+
+  /** Whether an expression is a calculation made only of written numbers, with a unit in at least one of them. */
+  private def isMeasured(expr: syntax.Expr): Boolean = expr match
+    case syntax.Expr.Measure(_, unit)           => !syntax.Units.calendar.contains(unit) && !syntax.Units.exact.contains(unit)
+    case syntax.Expr.Prefix("-", operand)       => isMeasured(operand)
+    case syntax.Expr.Infix(left, symbol, right) =>
+      arithmetic.contains(symbol) && (isMeasured(left) && (isMeasured(right) || isWritten(right)) || isWritten(left) && isMeasured(right))
+    case _ => false
+
+  /** What `left` should have as its number. Written quantities adapt to the other side, as written numbers do. */
+  private def quantityHint(left: syntax.Expr, right: syntax.Expr, hint: Option[Type], scope: Scope): Option[Type] =
+    if !isMeasured(left) then None
+    else Some(infer(right, None, scope).tpe).filter(tpe => !isMeasured(right) && Quantities.numberIn(tpe) != tpe.known).orElse(hint)
 
   /** `Duration` or `Period`, if it is one. */
-  private def timeOf(value: Expr): Option[String] = value.tpe.known match
+  private[typed] def timeOf(value: Expr): Option[String] = value.tpe.known match
     case Type.Data(definition, _) if definition.isLibrary && definition.origin == Bodies.time.mkString(".") => Some(definition.name).filter(Set("Duration", "Period"))
     case _                                                                                                 => None
 
@@ -954,6 +979,7 @@ private final class Bodies(
     val value = widened(infer(right, None, scope))
     (value.tpe.known, timeOf(length)) match
       case _ if isUnknown(value)                                                           => Expr.Invalid
+      case _ if quantities.canMultiply(symbol, length, value)                              => quantities.multiply(symbol, length, value, span)
       case (Type.Int, _) if methodOf(length.tpe, symbol).isDefined                         => callMethod(length, symbol, List(value), span)
       case (Type.Double, Some("Duration"))                                                 => callMethod(length, if symbol == "*" then "_part" else "_divided", List(value), span)
       case _ if symbol == "/" && timeOf(length).contains("Duration") && timeOf(value).contains("Duration") => callMethod(length, "ratio", List(value), span)
@@ -1225,7 +1251,7 @@ private final class Bodies(
     tpe.known != Type.Unknown && (name == "toString" || isSpecial || isBuiltIn(name, tpe) || inData)
 
   /** Calls a method of the library with typed arguments. */
-  private def callMethod(receiver: Expr, name: String, args: List[Expr], span: Span): Expr =
+  private[typed] def callMethod(receiver: Expr, name: String, args: List[Expr], span: Span): Expr =
     val method = Members.method(Members.dataOf(receiver.tpe).get, name).get.signature
     Expr.Call(method, Members.ownerArguments(receiver.tpe, method), Some(receiver), method.parameters.zip(args).map(Argument(_, _)), isExact = false)(span)
 
@@ -1448,7 +1474,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro" | "_sqlFields" | "_sqlTable" | "_sqlValues" | "_readRow" | "_writeRow") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_unitName" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro" | "_sqlFields" | "_sqlTable" | "_sqlValues" | "_readRow" | "_writeRow") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1486,6 +1512,20 @@ private final class Bodies(
         call.args match
           case List(syntax.Argument(None, window, false)) => Some(datasets.over(function, args, window, call.span, scope))
           case _                                          => Some(invalid("'over' takes one window", call.span))
+      case syntax.Expr.Select(value, "to" | "in") if typeArgs.isEmpty && (typer.usesUnits || typer.usesTime) =>
+        val unit = call.args match
+          case List(syntax.Argument(None, argument, false)) => quantities.unitIn(argument)
+          case _                                            => None
+        val isValue = value match
+          case syntax.Expr.Name(name) => !isTypeName(name, scope)
+          case _: syntax.Expr.Super   => false
+          case _                      => true
+        for
+          measured <- Option.when(isValue && (unit.isDefined || name == "to"))(infer(value, None, scope))
+          if quantities.canConvert(measured)
+        yield unit match
+          case Some(unit) => quantities.convert(measured, unit, keepsUnit = name == "to", call.span)
+          case None       => invalid("'to' needs a unit, as in 'speed.to(km/h)'", call.span)
       case syntax.Expr.Name(_) if typer.isLibrary => builtin(name, typeArgs, call, hint, scope)
       case syntax.Expr.Name("using") if call.args.length <= 2 && !typer.isLibrary && isFree("using", scope) => Some(usingMarked(call, scope))
       case syntax.Expr.Name("inject") if isFree("inject", scope) => Some(injection(typeArgs, call, scope))
@@ -1862,6 +1902,7 @@ private final class Bodies(
       case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
       case "_longHash" => Some(made(Operation.LongHash, Type.Long, value(0)))
       case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Bool))
+      case "_unitName" => Some(made(Operation.UnitName(typeArgs.get.head), Type.String))
       case "_isText"  => Some(made(Operation.IsText(typeArgs.get.head), Type.Bool))
       case "_asText"  => Some(made(Operation.AsText, Type.String, value(0)))
       case "_isDecimal" => Some(made(Operation.IsDecimal(typeArgs.get.head), Type.Bool))
@@ -2376,7 +2417,7 @@ private final class Bodies(
           case "sorted" | DataType.MtPriorityQueue.name | "min" | "max" | "minOption" | "maxOption" | "toSortedSet" if !isOrdered(tpe) =>
             wrong(s"${tpe.show} doesn't extend Ordered[${tpe.show}]")
           case "sum" if tpe.onlyStores => wrong(s"${tpe.show} only stores numbers. Use 'map(_.to${tpe.calculated.show})' first")
-          case "sum" if !tpe.isNumber && !tpe.isExact => wrong(s"${tpe.show} is not a number")
+          case "sum" if !Quantities.numberIn(tpe).isNumber && !Quantities.numberIn(tpe).isExact => wrong(s"${tpe.show} is not a number")
           case "toMap" | "toSortedMap" if !Members.dataOf(tpe).exists(_.definition eq DataType.tuple(2)) => wrong(s"${tpe.show} is not a pair")
           case "distinct"                                                                => typer.checkKey(tpe, span)
           case "contains" | "indexOf" if Members.holdsFunction(tpe)                      => errors.report("functions can't be compared", span)
@@ -2613,6 +2654,7 @@ private final class Bodies(
       else if operator == "-" && operand.tpe.isNumber && !operand.tpe.isUnsigned then Expr.Negate(operand)(prefix.span)
       else if operator == "~" && operand.tpe.isWhole then
         Expr.Arithmetic(ArithmeticOp.Xor, operand, Expr.WholeNumber(-1, operand.tpe.known))(prefix.span)
+      else if operator == "-" && quantities.isMeasured(operand) then quantities.negate(operand, prefix.span)
       else if operator == "-" then this.operator(operator, operand, None, prefix.span, scope)
       else wrongOperand(operator, operand.tpe, prefix.span)
 
@@ -2646,6 +2688,14 @@ private final class Bodies(
       if op.isShift then arithmeticOn(op, infix, widened(infer(left, hint, scope)), widened(infer(right, None, scope)))
       else
         operands(symbol, left, right, hint, scope, widens = true) match
+          case Left(data) if quantities.isMeasured(data) && Set("+", "-", "*", "/")(symbol) =>
+            val value = widened(infer(right, Some(data.tpe), scope))
+            if symbol == "+" || symbol == "-" then quantities.add(symbol, data, value, infix.span)
+            else if isUnknown(value) || quantities.canMultiply(symbol, data, value) then quantities.multiply(symbol, data, value, infix.span)
+            else wrongOperand(symbol, value.tpe, infix.span)
+          case Right((leftValue, rightValue)) if quantities.canMultiply(symbol, leftValue, rightValue) => quantities.multiply(symbol, leftValue, rightValue, infix.span)
+          case Right((leftValue, rightValue)) if quantities.isMeasured(rightValue) && (symbol == "+" || symbol == "-") && leftValue.tpe.isNumeric =>
+            quantities.add(symbol, leftValue, rightValue, infix.span)
           case Left(data) if data.tpe.isExact => onExact(symbol, data, infer(right, Some(Type.exact), scope), infix.span)
           case Right((leftValue, rightValue)) if leftValue.tpe.isExact || rightValue.tpe.isExact => onExact(symbol, leftValue, rightValue, infix.span)
           case Left(data) if timeOf(data).isDefined && (symbol == "*" || symbol == "/") => ofTime(symbol, data, right, infix.span, scope)
@@ -2957,7 +3007,7 @@ private final class Bodies(
     val tpe = parts.head.tpe
     if parts.exists(isUnknown) then Expr.Invalid
     else
-      parts.find(part => !part.tpe.isNumeric && !part.tpe.isExact).map(wrong => wrongOperand("between", wrong.tpe, between.span))
+      parts.find(part => !part.tpe.isNumeric && !part.tpe.isExact && !extendsOrdered(part.tpe)).map(wrong => wrongOperand("between", wrong.tpe, between.span))
         .orElse(parts.find(_.tpe.known != tpe.known).map(other => differentOperands("between", tpe, other.tpe, between.span)))
         .getOrElse {
           val (setups, reads) = parts.map(named).unzip
@@ -3339,14 +3389,14 @@ private final class Bodies(
     def both(values: List[Expr]) = Right((widened(values.head, widens), widened(values.last, widens)))
     if isWritten(left) then both(together(List(left -> scope, right -> scope), hint, widens))
     else
-      val leftValue = widened(infer(left, hint.filter(_.isNumber), scope), widens)
+      val leftValue = widened(infer(left, quantityHint(left, right, hint, scope).orElse(hint.filter(_.isNumber)), scope), widens)
       if Members.dataOf(leftValue.tpe).isDefined || !isBuiltIn(symbol, leftValue.tpe) && hasExtension(leftValue.tpe, symbol) then Left(leftValue)
       else Right((leftValue, widened(infer(right, Some(leftValue.tpe), scope), widens)))
 
   private def equalOperands(left: syntax.Expr, right: syntax.Expr, scope: Scope): List[Expr] =
     if isWritten(left) then together(List(left -> scope, right -> scope), None)
     else
-      val leftValue = infer(left, None, scope)
+      val leftValue = infer(left, quantityHint(left, right, None, scope), scope)
       List(leftValue, infer(right, Some(leftValue.tpe), scope))
 
   private def arithmeticOn(op: ArithmeticOp, infix: syntax.Expr.Infix, left: Expr, right: Expr): Expr =

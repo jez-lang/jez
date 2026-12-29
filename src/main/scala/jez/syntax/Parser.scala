@@ -757,7 +757,19 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
         if result.isEmpty then fail("expected a type between the brackets", Span(start, previousEnd))
         result
       else Nil
-    node(start)(Type.Named(path.result(), args))
+    // A unit, as in `Quantity[km/h]`. It is one name, which only a `Quantity` knows.
+    var unit = path.result()
+    if args.isEmpty && unit.length == 1 && Units.factor(unit.head).isDefined then
+      // A `*` can also mean several values, as in `keys: K*`.
+      def goesOn = (isSymbol("/") || isSymbol("*")) && (peek(1) match
+        case Identifier(name) => Units.factor(name).isDefined
+        case _                => isSymbol("/")
+      )
+      while sameLine && goesOn do
+        val Symbol(symbol) = kind: @unchecked
+        advance()
+        unit = List(s"${unit.head}$symbol${name("a unit")}")
+    node(start)(Type.Named(unit, args))
 
   // Expressions
 

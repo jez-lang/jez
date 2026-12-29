@@ -1,0 +1,91 @@
+// The package 'jez.units': numbers with a unit, such as '200m' and '20m/s'.
+//
+// 'U' is what a quantity measures, as powers of the basic units. Only the compiler knows it, and it also does what the
+// operators do. A running program has nothing but the number.
+
+// A number with a unit, such as '20m/s'. '+', '-' and comparisons need the same kind of unit on both sides, and '*' and
+// '/' make a new one. It holds a 'Double' unless its type says something else, as in 'Quantity[m, Decimal]'.
+record Quantity[U, N](_value: N) extends Ordered[Quantity[U, N]] {
+  // The number in the basic unit, such as kilograms or meters per second.
+  fn value: N = _value
+
+  // The smaller one comes first.
+  fn compare(other: Quantity[U, N]): Int = if (_less(_value, other._value)) -1 else if (_less(other._value, _value)) 1 else 0
+
+  // With the basic unit, as in '20.0 m/s'.
+  fn _write(name: String): Unit = printil("$_value ${_unitName[U]()}")
+}
+
+// What 'speed.to(km/h)' gives: a number with the unit that it prints.
+record Converted[N](value: N, unit: String) {
+  // The number and the unit, as in '72.0 km/h'.
+  fn _write(name: String): Unit = printil("$value $unit")
+}
+
+extension [U](x: Quantity[U, Double]) {
+  // The quantity without its sign.
+  fn abs: Quantity[U, Double] = if (x._value <= 0.0) Quantity(0.0 - x._value) else x
+  // The same with an exact number, which is the one that the 'Double' prints.
+  fn toDecimal: Quantity[U, Decimal] = Quantity(x._value.toDecimal)
+}
+
+extension [U](x: Quantity[U, Int]) {
+  // The quantity without its sign.
+  fn abs: Quantity[U, Int] = if (x._value < 0) Quantity(-x._value) else x
+  // The same with a 'Double'.
+  fn toDouble: Quantity[U, Double] = Quantity(x._value.toDouble)
+  // The same with a 'Decimal'.
+  fn toDecimal: Quantity[U, Decimal] = Quantity(x._value.toDecimal)
+}
+
+extension [U](x: Quantity[U, Decimal]) {
+  // The quantity without its sign.
+  fn abs: Quantity[U, Decimal] = Quantity(x._value.abs)
+  // The same with a 'Double', which is rounded.
+  fn toDouble: Quantity[U, Double] = Quantity(x._value.toDouble)
+}
+
+// A length, such as '1m'.
+type Length = Quantity[m]
+// An area, such as '1m2'.
+type Area = Quantity[m2]
+// A volume, such as '1m3'.
+type Volume = Quantity[m3]
+// A mass, such as '1kg'.
+type Mass = Quantity[kg]
+// A density, such as '1kg/m3'.
+type Density = Quantity[kg/m3]
+// A speed, such as '20m/s'.
+type Speed = Quantity[m/s]
+// An acceleration, such as '1m/s2'.
+type Acceleration = Quantity[m/s2]
+// A force, such as '1N'.
+type Force = Quantity[N]
+// An energy, such as '1J'.
+type Energy = Quantity[J]
+// A power, such as '1W'.
+type Power = Quantity[W]
+// A pressure, such as '1Pa'.
+type Pressure = Quantity[Pa]
+// A frequency, such as '1Hz'.
+type Frequency = Quantity[Hz]
+// A temperature above absolute zero, in kelvins, such as '1K'.
+type Temperature = Quantity[K]
+// An amount of particles, such as '1mol'.
+type Amount = Quantity[mol]
+// A luminous intensity, such as '1cd'.
+type Luminosity = Quantity[cd]
+// An electric current, such as '1A'.
+type Current = Quantity[A]
+// An electric charge, such as '1C'.
+type Charge = Quantity[C]
+// A voltage, such as '1V'.
+type Voltage = Quantity[V]
+// An electric resistance, such as '1ohm'.
+type Resistance = Quantity[ohm]
+// A capacitance, such as '1F'.
+type Capacitance = Quantity[F]
+// A size of data, such as '1B'.
+type DataSize = Quantity[B]
+// How much data there is in each second, such as '1B/s'.
+type DataRate = Quantity[B/s]
