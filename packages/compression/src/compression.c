@@ -1,6 +1,24 @@
 #include "jez.h"
 #include <dlfcn.h>
-#include <zlib.h>
+
+// The part of zlib's interface that this package uses. It never changes there, so the headers of zlib aren't needed.
+typedef struct {
+  const unsigned char *next_in;
+  unsigned avail_in;
+  unsigned long total_in;
+  unsigned char *next_out;
+  unsigned avail_out;
+  unsigned long total_out;
+  const char *msg;
+  void *state, *(*zalloc)(void *, unsigned, unsigned);
+  void (*zfree)(void *, void *);
+  void *opaque;
+  int data_type;
+  unsigned long adler, reserved;
+} z_stream;
+typedef z_stream *z_streamp;
+enum { Z_DEFAULT_STRATEGY = 0, Z_STREAM_END = 1, Z_FINISH = 4, Z_DEFLATED = 8 };
+#define ZLIB_VERSION "1" // It compares only the first digit.
 
 static void *libs[6];
 static pthread_once_t once = PTHREAD_ONCE_INIT;

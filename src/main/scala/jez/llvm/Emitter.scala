@@ -629,11 +629,12 @@ private final class Places:
   /** The mark for the end of a loop. */
   def of(place: Place): String =
     val function = files.getOrElseUpdate(place.file, {
-      val (file, unit, function) = (next(), next(), next())
+      val (file, unit, function, tpe) = (next(), next(), next(), next())
       val name = place.file.flatMap(c => if c == '"' || c == '\\' || c < ' ' then f"\\${c.toInt}%02X" else c.toString)
       lines += s"!$file = !DIFile(filename: \"$name\", directory: \"\")"
       lines += s"!$unit = distinct !DICompileUnit(language: DW_LANG_C, file: !$file, isOptimized: true, runtimeVersion: 0, emissionKind: NoDebug)"
-      lines += s"!$function = distinct !DISubprogram(name: \"jez\", scope: !$file, file: !$file, line: 1, unit: !$unit, spFlags: DISPFlagDefinition)"
+      lines += s"!$function = distinct !DISubprogram(name: \"jez\", scope: !$file, file: !$file, line: 1, type: !$tpe, unit: !$unit, spFlags: DISPFlagDefinition)"
+      lines += s"!$tpe = !DISubroutineType(types: !{null})"
       units += unit
       function
     })

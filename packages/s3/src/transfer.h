@@ -1,9 +1,54 @@
 // Shared transport source distributed with both standalone packages.
 // The worker owns copies of the request. No Jez allocation crosses a thread.
 #include "jez.h"
-#include <curl/curl.h>
 #include <dlfcn.h>
 #include <strings.h>
+
+// The part of libcurl's interface that this package uses. It never changes there, so the headers of libcurl aren't needed.
+typedef void CURL;
+typedef int CURLcode;
+typedef int64_t curl_off_t;
+struct curl_slist;
+enum { CURLE_OK = 0, CURLE_OUT_OF_MEMORY = 27 };
+enum { CURL_HTTP_VERSION_2_0 = 3, CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE = 5 };
+#define CURL_GLOBAL_DEFAULT 3L
+#define CURLSSLOPT_NATIVE_CA 16L
+enum { CURLINFO_RESPONSE_CODE = 0x200002, CURLINFO_HTTP_VERSION = 0x20002e };
+enum {
+  CURLOPT_WRITEDATA = 10001,
+  CURLOPT_URL = 10002,
+  CURLOPT_READDATA = 10009,
+  CURLOPT_ERRORBUFFER = 10010,
+  CURLOPT_WRITEFUNCTION = 20011,
+  CURLOPT_READFUNCTION = 20012,
+  CURLOPT_POSTFIELDS = 10015,
+  CURLOPT_HTTPHEADER = 10023,
+  CURLOPT_HEADERDATA = 10029,
+  CURLOPT_CUSTOMREQUEST = 10036,
+  CURLOPT_NOPROGRESS = 43,
+  CURLOPT_UPLOAD = 46,
+  CURLOPT_XFERINFODATA = 10057,
+  CURLOPT_HEADERFUNCTION = 20079,
+  CURLOPT_HTTP_VERSION = 84,
+  CURLOPT_NOSIGNAL = 99,
+  CURLOPT_INFILESIZE_LARGE = 30115,
+  CURLOPT_POSTFIELDSIZE_LARGE = 30120,
+  CURLOPT_TIMEOUT_MS = 155,
+  CURLOPT_USERNAME = 10173,
+  CURLOPT_PASSWORD = 10174,
+  CURLOPT_SSL_OPTIONS = 216,
+  CURLOPT_XFERINFOFUNCTION = 20219,
+  CURLOPT_AWS_SIGV4 = 10305
+};
+CURLcode curl_global_init(long flags);
+CURL *curl_easy_init(void);
+CURLcode curl_easy_setopt(CURL *curl, int option, ...);
+CURLcode curl_easy_getinfo(CURL *curl, int info, ...);
+CURLcode curl_easy_perform(CURL *curl);
+const char *curl_easy_strerror(CURLcode code);
+void curl_easy_cleanup(CURL *curl);
+struct curl_slist *curl_slist_append(struct curl_slist *list, const char *text);
+void curl_slist_free_all(struct curl_slist *list);
 
 #define CURL_API(X) X(global_init) X(easy_init) X(easy_setopt) X(easy_getinfo) X(easy_perform) \
  X(easy_strerror) X(easy_cleanup) X(slist_append) X(slist_free_all)
@@ -188,6 +233,10 @@ static CURLcode setup(CURL *curl, Job *job) {
   SET(WRITEFUNCTION, receive);
   SET(WRITEDATA, job);
   SET(ERRORBUFFER, job->detail);
+#ifdef _WIN32
+  // Also the certificates that Windows trusts. Some builds of libcurl can't, and have their own.
+  api_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
 finish:
   return code;
 }

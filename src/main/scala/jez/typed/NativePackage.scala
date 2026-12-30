@@ -30,7 +30,7 @@ object NativePackage:
   /** Reads the files in a folder. An editor can have newer texts of them. */
   def in(name: String, folder: Path, read: Path => String, isOwn: Boolean = false): NativePackage =
     val (code, others) = files(folder).partition(isCode)
-    val sources = others.map(file => file.toAbsolutePath.normalize.toString -> read(file))
+    val sources = others.map(file => jez.Platform.written(file.toAbsolutePath.normalize) -> read(file))
     val inC = code.map { file =>
       CodeFile(folder.relativize(file).iterator.asScala.mkString("/"), file.toAbsolutePath.normalize, Files.size(file), Files.getLastModifiedTime(file))
     }

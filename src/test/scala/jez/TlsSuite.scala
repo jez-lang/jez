@@ -78,16 +78,16 @@ class TlsSuite extends WorkerChecks, Certificates:
                    |server.renew(${certificate("foreign")})
                    |show(c.get("/hello"))
                    |print(Client("https://localhost:$$port", trust = Some(trust)).get("/hello").isOk)
-                   |print(Client("https://localhost:$$port", trust = Some(Trust.read("$folder/foreign.pem")?)).get("/hello").isOk)""".stripMargin
+                   |print(Client("https://localhost:$$port", trust = Some(Trust.read("${Platform.written(folder)}/foreign.pem")?)).get("/hello").isOk)""".stripMargin
     check(program(withServer("good")(body)), "200 hi", "200 hi", "false", "true")
   }
 
   test("wrong files for certificates") {
-    val body = s"""|fn say[T](r: Result[T, NetError]): Unit = print(r.mapErr(e => e.message.split("$folder/").join("")).map(x => 1))
-                   |say(Certificate.read("$folder/good.pem", "$folder/old.key"))
-                   |say(Certificate.read("$folder/no.pem", "$folder/old.key"))
-                   |say(Certificate.read("$folder/good.key", "$folder/good.key"))
-                   |say(Trust.read("$folder/good.key"))""".stripMargin
+    val body = s"""|fn say[T](r: Result[T, NetError]): Unit = print(r.mapErr(e => e.message.split("${Platform.written(folder)}/").join("")).map(x => 1))
+                   |say(Certificate.read("${Platform.written(folder)}/good.pem", "${Platform.written(folder)}/old.key"))
+                   |say(Certificate.read("${Platform.written(folder)}/no.pem", "${Platform.written(folder)}/old.key"))
+                   |say(Certificate.read("${Platform.written(folder)}/good.key", "${Platform.written(folder)}/good.key"))
+                   |say(Trust.read("${Platform.written(folder)}/good.key"))""".stripMargin
     for mode <- BuildMode.values; outcome <- runWith(program(body), mode, List(1)) do
       assertEquals((outcome.status, outcome.errors), (0, ""))
       val lines = outcome.output.linesIterator.toList
@@ -140,7 +140,8 @@ class TlsSuite extends WorkerChecks, Certificates:
         assertEquals((outcome.status, outcome.errors), (0, ""))
         val lines = outcome.output.linesIterator.toList
         assertEquals(lines.take(4), List("200 all of it", "200 all of it", "the connection ended without a word", "302 "))
-        assert(lines(4).startsWith("can't connect to localhost: OpenSSL says "), lines(4))
+        // Windows forgets what has arrived when the other side then breaks the connection off.
+        assert(lines(4).startsWith(s"can't connect to localhost: ${if Platform.isWindows then "" else "OpenSSL says "}"), lines(4))
         assert(lines(5).startsWith("can't connect to localhost: "), lines(5))
         assertEquals(lines.drop(6), List("Err(TimedOut)"))
       }

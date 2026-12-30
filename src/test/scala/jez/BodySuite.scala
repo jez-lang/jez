@@ -45,7 +45,7 @@ class BodySuite extends WorkerChecks, Certificates:
         |print(c.send(Request("POST", "/twice", Headers(), "ab".toBytes)).map(r => r.text))
         |show(c.send(Request("POST", "/whole", Headers(), long(700).toBytes)))
         |show(c.send(Request.ofStream("POST", "/whole", large)).map(r => Response(r.status)))
-        |print(c.stream(Request.ofStream("POST", "/echo", large.take(900)))?.stream.foldLeft(0, (n, b) => n + b.size))
+        |print(c.stream(Request.ofStream("POST", "/echo", large.take(${if Platform.isWindows then 90 else 900})))?.stream.foldLeft(0, (n, b) => n + b.size))
         |vl orders = Stream(Order(1, "a"), Order(2, "b"))
         |print(c.stream(Request.ofJsonStream("POST", "/orders", orders))?.jsonStream[Order]().toVector())
         |show(c.send(Request.ofJsonStream("POST", "/sum", orders)))
@@ -70,6 +70,7 @@ class BodySuite extends WorkerChecks, Certificates:
     s"record Order(id: Int, name: String)\n$routes"
   ).replace("import jez.net.*\n", "import jez.net.*\nimport jez.stream.*\n")
 
+  // The client first sends everything, so the system has to keep the answer until then. Windows only keeps some 100 KB.
   private val expected = List(
     "200 3000000",
     "200 500000",
@@ -79,7 +80,7 @@ class BodySuite extends WorkerChecks, Certificates:
     "Ok(Ok(true Err(a body that comes in parts can only be read once)))",
     "200 700 Ok(700)",
     "413 ",
-    "Ok(900000)",
+    s"Ok(${if Platform.isWindows then 90000 else 900000})",
     "Ok(Vector(Order(2, a), Order(4, b)))",
     "200 3",
     "400 ",

@@ -225,7 +225,7 @@ class DatasetSuite extends ProgramChecks:
 
   test("CSV files") {
     val folder = Files.createTempDirectory("jez-csv")
-    def file(name: String, text: String): Path = Files.writeString(folder.resolve(name), text)
+    def file(name: String, text: String): String = Platform.written(Files.writeString(folder.resolve(name), text))
     val good = file("good.csv", "\ufeffage,extra,name,city\r\n21,x,\"Ann, \"\"A\"\"\nB\",\r\n\r\n22,y,Bóbr,Oslo")
     val bad = file("bad.csv", "a;1\nb;x\nc\n;4\nd;\ne;\"5\"\n\"f;6")
     try
@@ -236,7 +236,7 @@ class DatasetSuite extends ProgramChecks:
         fn load(): Result[Int, Error] = Ok(Dataset.readCsv[Person]("$good")?.filter(age > 21).size)
         fn show[T](result: Result[Dataset[T], Error]): Unit = result match {
           case Ok(rows)   => print(rows)
-          case Err(error) => print(error.message.replace("$folder/", ""))
+          case Err(error) => print(error.message.replace("${Platform.written(folder)}/", ""))
         }
         fn main(): Unit = {
           print(load().getOrElse(0))
@@ -247,7 +247,7 @@ class DatasetSuite extends ProgramChecks:
           show(Dataset.readCsv[Maybe]("$bad", delimiter = ";", header = false, nullValue = "x", ignoreInvalidRows = true))
           show(Dataset.readCsv[Pair]("$bad"))
           show(Dataset.readCsv[Pair]("$bad", delimiter = ""))
-          show(Dataset.readCsv[Pair]("$folder/none.csv"))
+          show(Dataset.readCsv[Pair]("${Platform.written(folder)}/none.csv"))
         }
       """
       val expected = List(
@@ -263,5 +263,5 @@ class DatasetSuite extends ProgramChecks:
       )
       for mode <- lower.BuildMode.values do assertEquals(run(source, mode), Outcome(0, lines(expected), ""), mode)
     finally
-      for path <- List(good, bad, folder) do Files.delete(path)
+      for path <- List(Path.of(good), Path.of(bad), folder) do Files.delete(path)
   }

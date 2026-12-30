@@ -21,13 +21,13 @@ trait DatabaseCommands extends munit.FunSuite:
     val project = Project.read(folder).fold(fail(_), identity)
     val modules = Dependencies(project, GitCache(folder.resolve("cache"), true), "", false).modules().fold(fail(_), identity)
     val status = Console.withOut(out)(Console.withErr(out)(command(project, modules)))
-    (status, out.toString("UTF-8").trim.replace(folder.toString + "/", "").replace(folder.toRealPath().toString + "/", ""))
+    (status, out.toString("UTF-8").replace("\r\n", "\n").trim.replace(Platform.written(folder) + "/", "").replace(Platform.written(folder.toRealPath()) + "/", ""))
 
   /** Migrations and checks with a database that isn't PostgreSQL. */
   protected def checkCommands(folder: Path, address: String, key: String, mistakes: List[String])(using munit.Location): Unit =
     assume(sys.env.get("DATABASE_URL").isEmpty, "DATABASE_URL would win over the project")
     // With several drivers in a project, the address says which one it is.
-    val dependencies = NativePackages.names.map(name => s"$name { folder = \"${NativePackages.folder(name).getParent.toAbsolutePath}\" }").mkString("\n")
+    val dependencies = NativePackages.names.map(name => s"$name { folder = \"${Platform.written(NativePackages.folder(name).getParent.toAbsolutePath)}\" }").mkString("\n")
     write(folder, "project.jp", s"name = shop\nsql { database = \"$address\" }\ndependencies { $dependencies }\n")
     val source =
       """import jez.sql.*
@@ -66,7 +66,7 @@ trait DatabaseCommands extends munit.FunSuite:
   /** A number says which migration it is, whatever the rest of its name. The database must have no migrations yet. */
   protected def checkRenames(folder: Path, address: String)(using munit.Location): Unit =
     assume(sys.env.get("DATABASE_URL").isEmpty, "DATABASE_URL would win over the project")
-    val dependencies = NativePackages.names.map(name => s"$name { folder = \"${NativePackages.folder(name).getParent.toAbsolutePath}\" }").mkString("\n")
+    val dependencies = NativePackages.names.map(name => s"$name { folder = \"${Platform.written(NativePackages.folder(name).getParent.toAbsolutePath)}\" }").mkString("\n")
     def projectOf(name: String, migrations: String): Path =
       write(folder, s"$name/project.jp", s"name = shop\nsql { database = \"$address\", migrations = \"$migrations\" }\ndependencies { $dependencies }\n")
       folder.resolve(name)

@@ -105,7 +105,7 @@ class YamlSuite extends WorkerChecks:
       s"Yaml.validate[Server](${text("a: b: c")}).mapErr(_.size)" -> "Err(1)",
       "Yaml.validate[Int](\"\").mapErr(_.map(_.message))" -> "Err(Vector(expected a whole number, found null (line 1, column 1)))",
       s"Yaml.validate[Server](${text("host: a")})" -> "Ok(Server(a, 80, Vector()))",
-      s"Yaml.load[Server](\"$file\")" -> "Ok(Server(a, 1, Vector()))",
+      s"Yaml.load[Server](\"${Platform.written(file)}\")" -> "Ok(Server(a, 1, Vector()))",
       "Yaml.load[Server](\"no such file\").mapErr(_.message)" -> "Err(can't read 'no such file': No such file or directory)")
   }
 

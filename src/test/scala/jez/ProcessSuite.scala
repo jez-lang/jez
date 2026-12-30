@@ -5,6 +5,9 @@ import jez.lower.BuildMode
 /** `jez.process`, with programs that every system has. */
 class ProcessSuite extends WorkerChecks:
 
+  /** A file that every system has. */
+  private val noProgram = if Platform.isWindows then "C:/Windows/win.ini" else "/etc/hosts"
+
   private def check(name: String, body: String)(output: String*)(using munit.Location): Unit = test(name) {
     val source = s"""|import jez.io.*
                      |import jez.process.*
@@ -35,22 +38,24 @@ class ProcessSuite extends WorkerChecks:
        |print(sh("printf 'a\\377b'").run()?.output)
        |print(Command("pwd").run(folder = "/usr")?.output.trim)
        |print(sh("echo $JEZ_A $JEZ_B").run(variables = Map("JEZ_A" -> "1=2", "JEZ_B" -> "x y"))?.output.trim)""".stripMargin.replace("$JEZ", "\\$JEZ").replace("$$\"", "\\$\\$\"").replace("\"$\" + \"HOME\"", "\"\\$HOME\"")
+      // A program of Git has its own names for folders, and Windows knows no signals.
+      .replace("\"/usr\"", if Platform.isWindows then "\"C:/Windows\"" else "\"/usr\"").linesIterator.filterNot(Platform.isWindows && _.contains("kill -9")).mkString("\n")
   )(
-    "a b $HOME żółw *", "true", "true", "true", "0", "Err('sh -c echo out; echo bad >&2; exit 3' ended with 3: bad)", "3 out bad",
-    "Err('sh -c kill -9 $$' ended with 137)", "a\uFFFDb", "/usr", "1=2 x y"
+    (List("a b $HOME żółw *", "true", "true", "true", "0", "Err('sh -c echo out; echo bad >&2; exit 3' ended with 3: bad)", "3 out bad") ++
+      Option.when(!Platform.isWindows)("Err('sh -c kill -9 $$' ended with 137)") ++ List("a\uFFFDb", if Platform.isWindows then "/c/Windows" else "/usr", "1=2 x y"))*
   )
 
   check(
     "programs that can't start",
     """|print(Command("no-such-program").run().mapErr(e => e.message))
        |print(Command("").run().isErr)
-       |print(Command("/etc/hosts").run().mapErr(e => e.message))
+       |print(Command("NO-PROGRAM").run().mapErr(e => e.message))
        |print(Command("ls").run(folder = "/no/such").mapErr(e => e.message))
        |print(Command("ls", "a\u0000b").run().mapErr(e => e.message))
        |print(Command("ls").run(variables = Map("a=b" -> "c")).mapErr(e => e.message))
-       |print(Command("no-such-program").lines().toVector().mapErr(e => e.message))""".stripMargin
+       |print(Command("no-such-program").lines().toVector().mapErr(e => e.message))""".stripMargin.replace("NO-PROGRAM", noProgram)
   )(
-    "Err(can't run 'no-such-program': No such file or directory)", "true", "Err(can't run '/etc/hosts': Permission denied)", "Err(can't run 'ls': the folder doesn't exist)",
+    "Err(can't run 'no-such-program': No such file or directory)", "true", s"Err(can't run '$noProgram': Permission denied)", "Err(can't run 'ls': the folder doesn't exist)",
     "Err(can't run 'ls': a text for it has a character 0 inside)", "Err(can't run 'ls': a variable can't have the name 'a=b')", "Err(can't run 'no-such-program': No such file or directory)"
   )
 
@@ -122,6 +127,34 @@ class ProcessSuite extends WorkerChecks:
            |}""".stripMargin
       assertEquals(runWith(source, BuildMode.Release, List(4), options = List(s"-fsanitize=$name")), List(Outcome(0, "320\ntrue\nOk(5)\n", "")))
     }
+
+  test("a server that is asked to end finishes its work first") {
+    val source = """|import jez.http.*
+                    |import jez.process.*
+                    |import jez.stream.*
+                    |import jez.time.*
+                    |fn serve(): Result[Unit, Error] = {
+                    |  vl server = Server(port = 0)
+                    |  server.get("/slow") { () => { sleep(500.milliseconds); "done" } }
+                    |  print(server.open()?.port)
+                    |  server.run(Some(20.seconds))?
+                    |  print("clean")
+                    |  Ok(())
+                    |}
+                    |fn main(args: Array[String]): Result[Unit, Error] = if (args.size > 0) serve() else {
+                    |  vl server = Command("./program", "serve").start()?
+                    |  vl lines = server.output.lines()
+                    |  vl port = lines.take(1).toVector()?[0]
+                    |  vl slow = Future { Client().get("http://127.0.0.1:$port/slow").map(r => r.text).mapErr(e => e.message) }
+                    |  sleep(200.milliseconds)
+                    |  server.stop()
+                    |  print(slow.await())
+                    |  print(server.output.lines().toVector()?)
+                    |  print(server.await())
+                    |  Ok(())
+                    |}""".stripMargin
+    for mode <- BuildMode.values; outcome <- runWith(source, mode, List(1, 4)) do assertEquals(outcome, Outcome(0, "Ok(Ok(done))\nVector(clean)\n0\n", ""), s"$mode")
+  }
 
   test("no process outlives the program") {
     val marker = s"0.7${System.nanoTime() % 1000000}"

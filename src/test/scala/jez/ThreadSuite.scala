@@ -14,6 +14,7 @@ class ThreadSuite extends munit.FunSuite:
 
   /** Returns the output, the errors and the status. */
   private def runCopies(source: String, threads: Threads, mode: BuildMode, options: List[String] = Nil): (String, String, Int) =
+    assume(!Platform.isWindows || !options.exists(_.startsWith("-fsanitize")), "MinGW has no sanitizers")
     val folder = Files.createTempDirectory("jez-threads")
     val copies = folder.resolve("copies.c")
     val (executable, output, errors) = (folder.resolve("program"), folder.resolve("output"), folder.resolve("errors"))
@@ -142,13 +143,22 @@ class ThreadSuite extends munit.FunSuite:
         measure,
         // Linux counts what the process had before it became this program, for 'getrusage', but not for 'VmHWM'.
         """#include <stdio.h>
+          |#ifdef _WIN32
+          |#include <windows.h>
+          |#include <psapi.h>
+          |#else
           |#include <sys/resource.h>
+          |#endif
           |__attribute__((destructor)) static void show_most_memory(void) {
           |  long kilobytes = 0;
           |#ifdef __APPLE__
           |  struct rusage usage;
           |  getrusage(RUSAGE_SELF, &usage);
           |  kilobytes = usage.ru_maxrss / 1024;
+          |#elif defined _WIN32
+          |  PROCESS_MEMORY_COUNTERS usage;
+          |  GetProcessMemoryInfo(GetCurrentProcess(), &usage, sizeof usage);
+          |  kilobytes = (long)(usage.PeakWorkingSetSize / 1024);
           |#else
           |  char line[256];
           |  FILE *status = fopen("/proc/self/status", "r");

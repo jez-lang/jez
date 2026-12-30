@@ -1,5 +1,5 @@
 name = compression
-version = 0.1.0
+version = 0.1.1
 description = "Zstandard, LZ4, Brotli, gzip and Snappy compression"
 license = MPL-2.0
 native = 2

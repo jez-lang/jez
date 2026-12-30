@@ -2,6 +2,7 @@
 import re
 import sys
 
+sys.stdout.reconfigure(encoding="utf-8")
 lines = [re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line.rstrip()) for line in open(sys.argv[1], encoding="utf-8", errors="replace")]
 wrong = re.compile(r"error[: ]|==> X|\bwarning:|undefined symbol|failed|\[error\]", re.I)
 kept, until = [], -1

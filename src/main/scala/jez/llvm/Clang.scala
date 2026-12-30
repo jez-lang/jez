@@ -43,7 +43,7 @@ final class Clang(wanted: String = "clang", cache: Option[ObjectCache] = ObjectC
         "-fno-math-errno", // so that a square root is only an instruction
         "-ffunction-sections", // each function on its own, so that the linker can leave it out
         "-fdata-sections"
-      )
+      ) ++ Option.when(jez.Platform.isWindows)(s"-I${NativeCode.ofSystem}")
       val (included, parts) = sources.partition(_._1.contains("/"))
       compile(folder, shared.filter(_.startsWith("-")), parts + (Clang.runtimeName -> Clang.runtime), included).flatMap { objects =>
         val linking = List(
@@ -139,16 +139,13 @@ object Clang:
   private lazy val runtime: Array[Byte] =
     val headers = List("jez.h", "jez-json.h", "jez-sql.h").map(name => String(read(s"native/$name"), UTF_8).replaceAll("#include \"jez[a-z-]*\\.h\"\n", "").getBytes(UTF_8))
     val ofSystem = if jez.Platform.isWindows then List("windows.c") else Nil
-    (headers ++ (ofSystem ++ List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c", "tls.c", "net.c", "process.c", "http/messages.c", "http/two.c", "http/sockets.c", "sql/rows.c", "sql/others.c").filterNot(notOnWindows)).map(read)).toArray.flatten
-
-  /** What needs the network or other processes, which jez can't use on Windows yet. */
-  private val notOnWindows: Set[String] = if jez.Platform.isWindows then Set("tls.c", "net.c", "process.c") else Set.empty
+    (headers ++ (ofSystem ++ List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c", "tls.c", "net.c", "process/child.c", if jez.Platform.isWindows then "process/windows.c" else "process/unix.c", "process.c", "http/messages.c", "http/two.c", "http/sockets.c", "sql/rows.c", "sql/others.c")).map(read)).toArray.flatten
 
   /** C's math library, and on older systems with Linux also how a program loads others while it runs. */
   private val libraries: List[String] =
     if jez.Platform.isMac then List("-lm")
     // Programs for Windows have all of them inside, so that they run without the files of clang.
-    else if jez.Platform.isWindows then List("-static", "-lm", "-lpthread", "-lbcrypt", "-lshell32", "-Wl,--stack,8388608", "-Wl,--strip-debug") // as much stack as on the other systems, and nothing about the code of MinGW
+    else if jez.Platform.isWindows then List("-static", "-lm", "-lpthread", "-lbcrypt", "-lshell32", "-lwinmm", "-lws2_32", "-lcrypt32", "-lntdll", "-Wl,--stack,8388608", "-Wl,--strip-debug") // as much stack as on the other systems, and nothing about the code of MinGW
     else List("-lm", "-ldl")
 
   /** Tells the linker to leave out the functions in C that a program doesn't use. */

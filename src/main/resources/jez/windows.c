@@ -4,15 +4,29 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #define NOGDI
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <mstcpip.h>
+#include <mswsock.h>
 #include <windows.h>
+#include <winternl.h>
 #include <bcrypt.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <io.h>
+#include <locale.h>
 #include <malloc.h>
 #include <shellapi.h>
 #include <sys/stat.h>
+#include <timeapi.h>
 #undef near
+#ifndef SIO_BASE_HANDLE
+#define SIO_BASE_HANDLE 0x48000022
+#endif
+#ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
+#define PROC_THREAD_ATTRIBUTE_JOB_LIST 0x0002000D
+#endif
+typedef uint16_t in_port_t;
 #undef far
 
 // Texts
@@ -26,6 +40,58 @@ static wchar_t *to_wide(const char *text) {
   MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, wide, size);
   return wide;
 }
+
+// Libraries that a program loads while it runs
+
+// Next to the program and in the folders of `PATH`, but not where the program was started. A path can also name one.
+static void *load_library(const char *name) {
+  SetDllDirectoryW(L"");
+  wchar_t *wide = to_wide(name);
+  if (wide == NULL) return NULL;
+  bool is_path = false;
+  for (wchar_t *at = wide; *at != 0; at++) {
+    if (*at == L'/') *at = L'\\';
+    is_path = is_path || *at == L'\\';
+  }
+  HMODULE library = LoadLibraryExW(wide, NULL, is_path ? LOAD_WITH_ALTERED_SEARCH_PATH : 0);
+  free(wide);
+  return library;
+}
+
+// Native packages get these as `dlopen`, `dlsym` and `dlclose`. They ask for a library as Linux names it, such as
+// `libcurl.so.4`, and on Windows each project has its own way to name the same one. Git brings some of them.
+void *jez_library_open(const char *name) {
+  const char *end = strstr(name, ".so");
+  if (end == NULL || strpbrk(name, "/\\") != NULL || (end[3] != 0 && end[3] != '.')) return load_library(name);
+  const char *start = strncmp(name, "lib", 3) == 0 ? name + 3 : name;
+  int size = (int)(end - start);
+  if (size > 60) return NULL;
+  static const char *const folders[] = {"", "C:\\Program Files\\Git\\mingw64\\bin\\"};
+  static const char *const forms[] = {"lib%.*s.dll", "%.*s.dll", "lib%.*s-x64.dll", "%.*slib1.dll"}; // the last is for `zlib1.dll`
+  char path[160];
+  for (size_t folder = 0; folder < sizeof folders / sizeof *folders; folder++) {
+    size_t used = strlen(folders[folder]);
+    memcpy(path, folders[folder], used + 1);
+    void *library = NULL;
+    // The one with the wanted version comes first. Other programs bring their own `libcurl.dll`, which can do less.
+    if (end[3] == '.') {
+      snprintf(path + used, sizeof path - used, "lib%.*s-%d.dll", size, start, atoi(end + 4));
+      library = load_library(path);
+    }
+    for (size_t form = 0; library == NULL && form < sizeof forms / sizeof *forms; form++) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+      snprintf(path + used, sizeof path - used, forms[form], size, start);
+#pragma clang diagnostic pop
+      library = load_library(path);
+    }
+    if (library != NULL) return library;
+  }
+  return NULL;
+}
+
+void *jez_library_find(void *library, const char *name) { return (void *)GetProcAddress((HMODULE)library, name); }
+int jez_library_close(void *library) { return FreeLibrary((HMODULE)library) ? 0 : -1; }
 
 // Names on Windows can have halves of characters, which no UTF-8 has. Such a name becomes a text that isn't UTF-8 either.
 static char *from_wide(const wchar_t *wide) {
@@ -102,6 +168,9 @@ static void restore_console(void) { SetConsoleOutputCP(console_before); }
 // Bytes go to files and to the console as they are. Otherwise, C would put '\r' before each '\n'.
 __attribute__((constructor(102))) static void prepare_output(void) {
   for (int file = 0; file < 3; file++) _setmode(file, _O_BINARY);
+  // Native packages open files with the functions of C. They get the same bytes, and names in UTF-8.
+  _set_fmode(_O_BINARY);
+  setlocale(LC_CTYPE, ".UTF-8");
   if (!_isatty(1) && !_isatty(2)) return;
   console_before = GetConsoleOutputCP();
   if (console_before == 0 || console_before == CP_UTF8) return;
@@ -153,7 +222,17 @@ static int win_getentropy(void *bytes, size_t size) {
   return BCryptGenRandom(NULL, bytes, (ULONG)size, BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0 ? 0 : -1;
 }
 
-static int win_strerror_r(int error, char *text, size_t size) { return strerror_s(text, size, error); }
+// C on Windows has no words for the errors of the network.
+static int win_strerror_r(int error, char *text, size_t size) {
+  static const struct { int error; const char *text; } others[] = {
+      {ECONNREFUSED, "Connection refused"}, {ECONNRESET, "Connection reset by peer"}, {ECONNABORTED, "Software caused connection abort"},
+      {ETIMEDOUT, "Connection timed out"}, {EADDRINUSE, "Address already in use"}, {EADDRNOTAVAIL, "Can't assign requested address"},
+      {EHOSTUNREACH, "No route to host"}, {ENETUNREACH, "Network is unreachable"}, {ENETDOWN, "Network is down"}, {ENOTCONN, "Socket is not connected"},
+      {EAFNOSUPPORT, "Address family not supported"}, {ENOBUFS, "No buffer space available"}, {ELOOP, "Too many levels of symbolic links"}};
+  for (size_t i = 0; i < sizeof others / sizeof *others; i++)
+    if (others[i].error == error) return snprintf(text, size, "%s", others[i].text) < 0;
+  return strerror_s(text, size, error);
+}
 
 static struct tm *win_gmtime_r(const time_t *time, struct tm *to) { return gmtime_s(to, time) == 0 ? to : NULL; }
 
@@ -179,7 +258,7 @@ static int console_byte(HANDLE console) {
   return (unsigned char)bytes[at++];
 }
 
-static ssize_t win_getline(char **line, size_t *capacity, FILE *file) {
+__attribute__((unused)) static ssize_t win_getline(char **line, size_t *capacity, FILE *file) {
   HANDLE console = (HANDLE)_get_osfhandle(_fileno(file));
   DWORD mode;
   bool is_console = GetConsoleMode(console, &mode) != 0;
@@ -297,6 +376,12 @@ static int win_open(const char *path, int flags, ...) {
   return result;
 }
 
+// For native packages
+int jez_open_shared(const char *path, int flags, int mode) {
+  (void)mode;
+  return win_open(path, flags);
+}
+
 static FILE *win_fopen(const char *path, const char *mode) {
   int flags = mode[0] == 'r' ? _O_RDONLY : _O_WRONLY | _O_CREAT | (mode[0] == 'a' ? _O_APPEND : _O_TRUNC);
   int file = win_open(path, flags);
@@ -313,7 +398,17 @@ static ssize_t win_pread(int file, void *to, size_t size, int64_t at) {
   return (ssize_t)count;
 }
 
-static ssize_t win_read(int file, void *to, size_t size) { return _read(file, to, size > 1 << 30 ? 1 << 30 : (unsigned)size); }
+static ssize_t win_read(int file, void *to, size_t size) {
+  DWORD mode;
+  HANDLE console = (HANDLE)_get_osfhandle(file);
+  if (!GetConsoleMode(console, &mode)) return _read(file, to, size > 1 << 30 ? 1 << 30 : (unsigned)size);
+  size_t count = 0;
+  for (int next = 0; count < size && next != '\n';) {
+    if ((next = console_byte(console)) == EOF) break;
+    ((char *)to)[count++] = (char)next;
+  }
+  return (ssize_t)count;
+}
 static ssize_t win_write(int file, const void *from, size_t size) { return _write(file, from, size > 1 << 30 ? 1 << 30 : (unsigned)size); }
 
 // Files get their permissions from their folder. Only whether one can be written belongs to itself.
@@ -583,8 +678,202 @@ static void globfree(glob_t *all) {
   free(all->gl_pathv);
 }
 
-// Closes a connection, of which there are none yet. A type can have room for one in any program.
-void jez_net_drop(int64_t id) { (void)id; }
+// Threads. The locks of Windows need no memory of their own, and are faster than those that MinGW has.
+
+__attribute__((unused)) static long processor_count(void) { return (long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS); }
+
+#undef PTHREAD_MUTEX_INITIALIZER
+#undef PTHREAD_COND_INITIALIZER
+#define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
+#define PTHREAD_COND_INITIALIZER CONDITION_VARIABLE_INIT
+#define pthread_mutex_t SRWLOCK
+#define pthread_cond_t CONDITION_VARIABLE
+#define pthread_mutex_init(lock, unused) (InitializeSRWLock(lock), 0)
+#define pthread_mutex_destroy(lock) ((void)(lock))
+#define pthread_mutex_lock(lock) AcquireSRWLockExclusive(lock)
+#define pthread_mutex_unlock(lock) ReleaseSRWLockExclusive(lock)
+#define pthread_cond_init(changed, unused) ((void)(unused), InitializeConditionVariable(changed))
+#define pthread_cond_destroy(changed) ((void)(changed))
+#define pthread_cond_signal(changed) WakeConditionVariable(changed)
+#define pthread_cond_broadcast(changed) WakeAllConditionVariable(changed)
+#define pthread_cond_wait(changed, lock) SleepConditionVariableSRW(changed, lock, INFINITE, 0)
+
+// Sockets. They are no files here, so they have functions of their own. Their numbers fit into an `int`, as Windows promises for handles.
+
+static int net_failed(void) {
+  switch (WSAGetLastError()) {
+    case WSAEWOULDBLOCK: errno = EAGAIN; break;
+    case WSAEINPROGRESS: case WSAEALREADY: errno = EINPROGRESS; break;
+    case WSAECONNREFUSED: errno = ECONNREFUSED; break;
+    case WSAECONNRESET: case WSAENETRESET: case WSAECONNABORTED: errno = ECONNRESET; break;
+    case WSAESHUTDOWN: errno = EPIPE; break;
+    case WSAENOTCONN: errno = ENOTCONN; break;
+    case WSAETIMEDOUT: errno = ETIMEDOUT; break;
+    case WSAEADDRINUSE: errno = EADDRINUSE; break;
+    case WSAEADDRNOTAVAIL: errno = EADDRNOTAVAIL; break;
+    case WSAEHOSTUNREACH: case WSAEHOSTDOWN: errno = EHOSTUNREACH; break;
+    case WSAENETUNREACH: errno = ENETUNREACH; break;
+    case WSAENETDOWN: errno = ENETDOWN; break;
+    case WSAEAFNOSUPPORT: errno = EAFNOSUPPORT; break;
+    case WSAEACCES: errno = EACCES; break;
+    case WSAEMFILE: errno = EMFILE; break;
+    case WSAENOBUFS: errno = ENOBUFS; break;
+    case WSAEINVAL: errno = EINVAL; break;
+    default: errno = EIO;
+  }
+  return -1;
+}
+
+static void start_net(void) {
+  static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+  BOOL is_waiting;
+  if (!InitOnceBeginInitialize(&once, 0, &is_waiting, NULL) || !is_waiting) return;
+  WSADATA about;
+  WSAStartup(MAKEWORD(2, 2), &about);
+  InitOnceComplete(&once, 0, NULL);
+}
+
+// For a program without a worker: waits until one socket is ready. `connect` that has failed counts too.
+static int poll_one(int file, bool writes, int milliseconds) {
+  fd_set ready, failed;
+  FD_ZERO(&ready);
+  FD_ZERO(&failed);
+  FD_SET((SOCKET)file, &ready);
+  FD_SET((SOCKET)file, &failed);
+  struct timeval time = {milliseconds / 1000, milliseconds % 1000 * 1000};
+  int count = select(0, writes ? NULL : &ready, writes ? &ready : NULL, &failed, &time);
+  return count < 0 ? net_failed() : count;
+}
+
+// Returns a socket that never waits and that other programs don't get, or -1.
+static int new_net_file(int family) {
+  start_net();
+  SOCKET file = WSASocketW(family, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+  if (file == INVALID_SOCKET) return net_failed();
+  u_long yes = 1;
+  ioctlsocket(file, FIONBIO, &yes);
+  return (int)file;
+}
+
+static int win_connect(int file, const struct sockaddr *address, int size) {
+  bool is_here = address->sa_family == AF_INET ? (ntohl(((const struct sockaddr_in *)address)->sin_addr.s_addr) >> 24) == 127
+                                               : IN6_IS_ADDR_LOOPBACK(&((const struct sockaddr_in6 *)address)->sin6_addr);
+  if (is_here) {
+    // Otherwise, Windows tries for 2 seconds although it knows that nobody listens.
+    TCP_INITIAL_RTO_PARAMETERS once = {TCP_INITIAL_RTO_UNSPECIFIED_RTT, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS};
+    DWORD unused;
+    WSAIoctl((SOCKET)file, SIO_TCP_INITIAL_RTO, &once, sizeof once, NULL, 0, &unused, NULL, NULL);
+  }
+  if (connect((SOCKET)file, address, size) == 0) return 0;
+  net_failed();
+  if (errno == EAGAIN) errno = EINPROGRESS;
+  return -1;
+}
+
+static int win_bind(int file, const struct sockaddr *address, int size) { return bind((SOCKET)file, address, size) == 0 ? 0 : net_failed(); }
+static int win_listen(int file, int count) { return listen((SOCKET)file, count) == 0 ? 0 : net_failed(); }
+static int win_shutdown(int file, int way) { return shutdown((SOCKET)file, way) == 0 ? 0 : net_failed(); }
+static ssize_t win_recv(int file, void *to, size_t size, int flags) {
+  int count = recv((SOCKET)file, to, size > 1 << 30 ? 1 << 30 : (int)size, flags);
+  return count < 0 ? net_failed() : count;
+}
+static ssize_t win_send(int file, const void *from, size_t size, int flags) {
+  // While there is any room, Windows takes everything at once, however much it is. With small parts, a slow reader still slows this side down.
+  int count = send((SOCKET)file, from, size > 1 << 16 ? 1 << 16 : (int)size, flags);
+  return count < 0 ? net_failed() : count;
+}
+static int win_accept(int file, struct sockaddr *there, int *size) {
+  SOCKET found = accept((SOCKET)file, there, size);
+  if (found == INVALID_SOCKET) return net_failed();
+  u_long yes = 1;
+  ioctlsocket(found, FIONBIO, &yes);
+  SetHandleInformation((HANDLE)found, HANDLE_FLAG_INHERIT, 0);
+  return (int)found;
+}
+static int win_getsockopt(int file, int level, int name, void *to, int *size) {
+  int *value = to;
+  if (getsockopt((SOCKET)file, level, name, to, size) != 0) return net_failed();
+  if (name == SO_ERROR && *value != 0) {
+    WSASetLastError(*value);
+    net_failed();
+    *value = errno;
+  }
+  return 0;
+}
+static int win_setsockopt(int file, int level, int name, const void *from, int size) { return setsockopt((SOCKET)file, level, name, from, size) == 0 ? 0 : net_failed(); }
+
+// Two sockets that are connected with each other. Both can wait at first.
+static int new_pair(int files[2]) {
+  start_net();
+  struct sockaddr_in here = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}, there, own_address;
+  int size = sizeof here;
+  SOCKET one = INVALID_SOCKET, other = INVALID_SOCKET;
+  SOCKET listener = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+  BOOL yes = TRUE;
+  if (listener == INVALID_SOCKET) return net_failed();
+  setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (char *)&yes, sizeof yes);
+  bool is_right = bind(listener, (struct sockaddr *)&here, size) == 0 && getsockname(listener, (struct sockaddr *)&here, &size) == 0 && listen(listener, 8) == 0;
+  if (is_right) {
+    one = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    is_right = one != INVALID_SOCKET && connect(one, (struct sockaddr *)&here, sizeof here) == 0;
+    size = sizeof own_address;
+    is_right = is_right && getsockname(one, (struct sockaddr *)&own_address, &size) == 0;
+  }
+  while (is_right) {
+    size = sizeof there;
+    other = accept(listener, (struct sockaddr *)&there, &size);
+    is_right = other != INVALID_SOCKET;
+    // Another program can have found the port in the meantime.
+    if (is_right && there.sin_port == own_address.sin_port && there.sin_addr.s_addr == own_address.sin_addr.s_addr) break;
+    if (is_right) closesocket(other);
+  }
+  if (!is_right) {
+    net_failed();
+    if (one != INVALID_SOCKET) closesocket(one);
+  } else {
+    SetHandleInformation((HANDLE)other, HANDLE_FLAG_INHERIT, 0);
+    setsockopt(one, IPPROTO_TCP, TCP_NODELAY, (char *)&yes, sizeof yes);
+    setsockopt(other, IPPROTO_TCP, TCP_NODELAY, (char *)&yes, sizeof yes);
+    files[0] = (int)one;
+    files[1] = (int)other;
+  }
+  int error = errno;
+  closesocket(listener);
+  errno = error;
+  return is_right ? 0 : -1;
+}
+
+// What the driver for sockets understands. `poll` of Windows can't wait together with other things, but this can.
+typedef struct {
+  LARGE_INTEGER time;
+  ULONG count, is_exclusive;
+  HANDLE file;
+  ULONG events;
+  LONG status;
+} AfdPoll;
+
+enum {
+  AFD_POLL_CODE = 0x00012024,
+  AFD_READS = 0x0001 | 0x0008 | 0x0010 | 0x0020 | 0x0080 | 0x0100,  // data, both kinds of end, a closed socket, `accept` and a failed `connect`
+  AFD_WRITES = 0x0004 | 0x0010 | 0x0020 | 0x0100
+};
+
+__attribute__((unused)) static HANDLE open_afd(HANDLE port) {
+  static wchar_t name[] = L"\\Device\\Afd\\jez";
+  UNICODE_STRING text = {sizeof name - sizeof *name, sizeof name, name};
+  OBJECT_ATTRIBUTES about = {.Length = sizeof about, .ObjectName = &text};
+  IO_STATUS_BLOCK status;
+  HANDLE afd;
+  start_net();
+  NTSTATUS result = NtCreateFile(&afd, SYNCHRONIZE, &about, &status, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, NULL, 0);
+  if (result != 0) {
+    SetLastError(RtlNtStatusToDosError(result));
+    return NULL;
+  }
+  if (CreateIoCompletionPort(afd, port, 1, 0) != NULL) return afd;
+  CloseHandle(afd);
+  return NULL;
+}
 
 // The names that the other files use
 
@@ -604,6 +893,17 @@ void jez_net_drop(int64_t id) { (void)id; }
 #define write win_write
 #define fchmod win_fchmod
 #define rename win_rename
+#define connect win_connect
+#define bind win_bind
+#define listen win_listen
+#define shutdown win_shutdown
+#define recv win_recv
+#define send win_send
+#define getsockopt win_getsockopt
+#define setsockopt win_setsockopt
+#define getsockname(file, address, size) getsockname((SOCKET)(file), address, size)
+#define close_net(file) closesocket((SOCKET)(file))
+#define SHUT_WR SD_SEND
 #define unlink win_unlink
 #define rmdir win_rmdir
 #define mkdir win_mkdir
@@ -619,6 +919,7 @@ void jez_net_drop(int64_t id) { (void)id; }
 #define flockfile _lock_file
 #define funlockfile _unlock_file
 #define O_CLOEXEC _O_NOINHERIT
+#define O_NONBLOCK 0
 #define SIZE JEZ_SIZE  // a type of Windows
 #define CLOCK_BOOTTIME CLOCK_MONOTONIC  // which also counts while the computer sleeps
 

@@ -34,10 +34,11 @@ static int32_t wait_alone(int64_t seconds, int32_t nanoseconds) {
 
 #include <errno.h>
 #include <fcntl.h>
-#include <sys/mman.h>
 #ifdef __APPLE__
 #include <sys/event.h>
-#else
+#include <sys/mman.h>
+#elif !defined _WIN32  // where 'windows.c' has all of this
+#include <sys/mman.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/epoll.h>
@@ -102,7 +103,11 @@ struct Worker {
   bool is_called;             // there is new work somewhere
   bool has_poll;
   _Atomic bool is_in_poll;  // Only the thread itself sets it back, without the lock.
-  int poll, bell;           // `bell` ends the wait in an `epoll`
+#ifdef _WIN32
+  HANDLE poll, afd;  // `afd` watches sockets, and says so in `poll`
+#else
+  int poll, bell;  // `bell` ends the wait in an `epoll`
+#endif
   bool has_files;           // for the poll, with `poll_lock`
 
   // Only for the thread itself.
@@ -197,6 +202,62 @@ __asm__(".text\n.globl " SYMBOL("jez_switch") "\n.p2align 2\n" SYMBOL("jez_switc
         "  ldp d14, d15, [sp, #144]\n"
         "  add sp, sp, #160\n"
         "  ret\n");
+#elif defined __x86_64__ && defined _WIN32
+// Windows has more registers that a function has to keep, and wants 32 bytes of room above each return address. It
+// also has to know the stack, which it makes larger by itself: from where the memory begins, and where all of it lies.
+#define SAVED_BYTES 296
+#define SAVED_RETURN 31
+#define SAVED_WHOLE 20
+#define SAVED_BEGIN 21
+#define SAVED_END 22
+__asm__(".text\n.globl jez_switch\n.p2align 4\njez_switch:\n"
+        "  pushq %rbp\n"
+        "  pushq %rbx\n"
+        "  pushq %rdi\n"
+        "  pushq %rsi\n"
+        "  pushq %r12\n"
+        "  pushq %r13\n"
+        "  pushq %r14\n"
+        "  pushq %r15\n"
+        "  pushq %gs:0x8\n"
+        "  pushq %gs:0x10\n"
+        "  pushq %gs:0x1478\n"
+        "  subq $160, %rsp\n"
+        "  movups %xmm6, (%rsp)\n"
+        "  movups %xmm7, 16(%rsp)\n"
+        "  movups %xmm8, 32(%rsp)\n"
+        "  movups %xmm9, 48(%rsp)\n"
+        "  movups %xmm10, 64(%rsp)\n"
+        "  movups %xmm11, 80(%rsp)\n"
+        "  movups %xmm12, 96(%rsp)\n"
+        "  movups %xmm13, 112(%rsp)\n"
+        "  movups %xmm14, 128(%rsp)\n"
+        "  movups %xmm15, 144(%rsp)\n"
+        "  movq %rsp, (%rcx)\n"
+        "  movq %rdx, %rsp\n"
+        "  movups (%rsp), %xmm6\n"
+        "  movups 16(%rsp), %xmm7\n"
+        "  movups 32(%rsp), %xmm8\n"
+        "  movups 48(%rsp), %xmm9\n"
+        "  movups 64(%rsp), %xmm10\n"
+        "  movups 80(%rsp), %xmm11\n"
+        "  movups 96(%rsp), %xmm12\n"
+        "  movups 112(%rsp), %xmm13\n"
+        "  movups 128(%rsp), %xmm14\n"
+        "  movups 144(%rsp), %xmm15\n"
+        "  addq $160, %rsp\n"
+        "  popq %gs:0x1478\n"
+        "  popq %gs:0x10\n"
+        "  popq %gs:0x8\n"
+        "  popq %r15\n"
+        "  popq %r14\n"
+        "  popq %r13\n"
+        "  popq %r12\n"
+        "  popq %rsi\n"
+        "  popq %rdi\n"
+        "  popq %rbx\n"
+        "  popq %rbp\n"
+        "  retq\n");
 #elif defined __x86_64__
 // One more than the seven, so that the stack is aligned as after a call.
 #define SAVED_BYTES 64
@@ -244,6 +305,23 @@ static void run_fiber(void) {
   abort();
 }
 
+#ifdef _WIN32
+// The upper end has memory. Below it is a page that tells Windows to add more when the program gets there.
+static char *new_stack(void) {
+  enum { AT_FIRST = 1 << 14, PAGE = 1 << 12 };
+  char *stack = VirtualAlloc(NULL, STACK_BYTES, MEM_RESERVE, PAGE_READWRITE);
+  DWORD before;
+  if (stack == NULL || VirtualAlloc(stack + STACK_BYTES - AT_FIRST - PAGE, AT_FIRST + PAGE, MEM_COMMIT, PAGE_READWRITE) == NULL ||
+      !VirtualProtect(stack + STACK_BYTES - AT_FIRST - PAGE, PAGE, PAGE_READWRITE | PAGE_GUARD, &before))
+    jez_stop("too many Futures wait at the same time", 38);
+  Fiber *fiber = (Fiber *)(stack + STACK_BYTES - (sizeof(Fiber) + 15) / 16 * 16);
+  fiber->position = (char *)fiber - SAVED_BYTES;
+  ((void **)fiber->position)[SAVED_BEGIN] = stack + STACK_BYTES - AT_FIRST;
+  return stack;
+}
+
+static void free_stack(char *stack) { VirtualFree(stack, 0, MEM_RELEASE); }
+#else
 static void protect_end(char *stack) {
   size_t page = (size_t)sysconf(_SC_PAGESIZE);
 #ifdef __linux__
@@ -253,6 +331,16 @@ static void protect_end(char *stack) {
   if (mprotect(stack, page, PROT_NONE) != 0) jez_stop("too many Futures wait at the same time", 38);
 }
 
+static char *new_stack(void) {
+  char *stack = mmap(NULL, STACK_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+  if (stack == MAP_FAILED) jez_stop("too many Futures wait at the same time", 38);
+  protect_end(stack);
+  return stack;
+}
+
+static void free_stack(char *stack) { munmap(stack, STACK_BYTES); }
+#endif
+
 static Fiber *new_fiber(Worker *worker, Task work) {
   Fiber *fiber = worker->unused;
   char *stack;
@@ -261,13 +349,20 @@ static Fiber *new_fiber(Worker *worker, Task work) {
     worker->unused_count--;
     stack = fiber->stack;
   } else {
-    stack = mmap(NULL, STACK_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-    if (stack == MAP_FAILED) jez_stop("too many Futures wait at the same time", 38);
-    protect_end(stack);
+    stack = new_stack();
     fiber = (Fiber *)(stack + STACK_BYTES - (sizeof(Fiber) + 15) / 16 * 16);
   }
   void **saved = (void **)((char *)fiber - SAVED_BYTES);
+#ifdef _WIN32
+  // A stack that was used before can have more memory by now.
+  void *begin = ((void **)fiber->position)[SAVED_BEGIN];
+#endif
   memset(saved, 0, SAVED_BYTES);
+#ifdef _WIN32
+  saved[SAVED_WHOLE] = stack;
+  saved[SAVED_BEGIN] = begin;
+  saved[SAVED_END] = stack + STACK_BYTES;
+#endif
   saved[SAVED_RETURN] = (void *)run_fiber;
   *fiber = (Fiber){.position = saved, .worker = worker, .stack = stack, .older = worker->newest, .task = work.task, .state = work.state, .deadline = work.deadline, .place = -1};
   if (worker->newest != NULL) worker->newest->newer = fiber;
@@ -286,7 +381,7 @@ static void reuse_stack(Worker *worker, Fiber *fiber) {
   __tsan_destroy_fiber(fiber->race_fiber);
 #endif
   if (worker->unused_count == 64) {
-    munmap(fiber->stack, STACK_BYTES);
+    free_stack(fiber->stack);
     return;
   }
   fiber->next = worker->unused;
@@ -325,6 +420,8 @@ static void wait_until(Worker *worker, int64_t time) {
 #ifdef __APPLE__
   struct timespec rest = {left / 1000000000, left % 1000000000};
   pthread_cond_timedwait_relative_np(&worker->changed, &worker->lock, &rest);
+#elif defined _WIN32
+  SleepConditionVariableSRW(&worker->changed, &worker->lock, (DWORD)((left + 999999) / 1000000), 0);
 #else
   int64_t end = clock_steady() + left;
   struct timespec until = {end / 1000000000, end % 1000000000};
@@ -332,12 +429,29 @@ static void wait_until(Worker *worker, int64_t time) {
 #endif
 }
 
-static void socket_event(void *socket, bool can_read, bool can_write);  // in 'net.c'
+// In 'net.c'. A `watch` is one request to say when a socket is ready.
+#ifdef _WIN32
+static void watch_event(void *watch);
+#else
+static void socket_event(void *socket, bool can_read, bool can_write);
+#endif
 
 static pthread_mutex_t poll_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // Returns false if the system has no more files.
 static bool open_poll(Worker *worker) {
+#ifdef _WIN32
+  HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+  worker->afd = port == NULL ? NULL : open_afd(port);
+  if (worker->afd == NULL) {
+    win_failed();
+    if (port != NULL) CloseHandle(port);
+    return false;
+  }
+  worker->poll = port;
+  worker->has_files = true;
+  return true;
+#else
 #ifdef __APPLE__
   int poll = kqueue(), bell = -1;
   if (poll < 0) return false;
@@ -363,6 +477,18 @@ static bool open_poll(Worker *worker) {
   worker->bell = bell;
   worker->has_files = true;
   return true;
+#endif
+}
+
+static void close_poll(Worker *worker) {
+  if (!worker->has_files) return;
+#ifdef _WIN32
+  CloseHandle(worker->afd);
+  CloseHandle(worker->poll);
+#else
+  close(worker->poll);
+  if (worker->bell >= 0) close(worker->bell);
+#endif
 }
 
 // Gives a poll to the worker that this runs on. The first call opens the files for
@@ -398,6 +524,8 @@ static void ring(Worker *worker) {
   struct kevent call;
   EV_SET(&call, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
   kevent(worker->poll, &call, 1, NULL, 0, NULL);
+#elif defined _WIN32
+  PostQueuedCompletionStatus(worker->poll, 0, 0, NULL);
 #else
   uint64_t one = 1;
   if (write(worker->bell, &one, sizeof one) < 0) return;  // It rings already.
@@ -417,6 +545,14 @@ static void look_at_poll(Worker *worker, int64_t left) {
   worker->is_in_poll = false;
   for (int i = 0; i < count; i++)
     if (events[i].filter != EVFILT_USER) socket_event(events[i].udata, events[i].filter == EVFILT_READ, events[i].filter == EVFILT_WRITE);
+#elif defined _WIN32
+  OVERLAPPED_ENTRY events[MOST];
+  ULONG count = 0;
+  if (left > 86400000000000) left = 86400000000000;
+  BOOL is_right = GetQueuedCompletionStatusEx(worker->poll, events, MOST, &count, left < 0 ? INFINITE : (DWORD)((left + 999999) / 1000000), FALSE);
+  worker->is_in_poll = false;
+  for (ULONG i = 0; is_right && i < count; i++)
+    if (events[i].lpOverlapped != NULL) watch_event(events[i].lpOverlapped);
 #else
   struct epoll_event events[MOST];
   if (left > 0 && left < 10000000) {
@@ -946,26 +1082,33 @@ static void *work(void *data) {
   while (worker->unused != NULL) {
     Fiber *fiber = worker->unused;
     worker->unused = fiber->next;
-    munmap(fiber->stack, STACK_BYTES);
+    free_stack(fiber->stack);
   }
   jez_leave_thread();
   return NULL;
 }
 
+#ifndef _WIN32
+static long processor_count(void) { return sysconf(_SC_NPROCESSORS_ONLN); }
+#endif
+
 // `JEZ_WORKERS` is for tests.
 static int count_workers(void) {
   const char *chosen = getenv("JEZ_WORKERS");
-  long cores = chosen != NULL ? atol(chosen) : sysconf(_SC_NPROCESSORS_ONLN);
+  long cores = chosen != NULL ? atol(chosen) : processor_count();
   return cores < 1 ? 1 : cores > 1024 ? 1024 : (int)cores;
 }
 
 static void start_workers(void) {
+#ifdef _WIN32
+  timeBeginPeriod(1);  // Otherwise, each wait can take 15 milliseconds too long.
+#endif
   pool.count = 1 + count_workers();
   pool.workers = calloc((size_t)pool.count, sizeof(Worker));
   if (pool.workers == NULL) out_of_memory();
   pthread_condattr_t attributes;
   pthread_condattr_init(&attributes);
-#ifndef __APPLE__
+#if !defined __APPLE__ && !defined _WIN32
   pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
 #endif
   for (int i = 0; i < pool.count; i++) {
@@ -1048,9 +1191,7 @@ static void end_workers(void) {
     free(pool.workers[i].tasks);
   }
   for (int i = 0; i < pool.count; i++) {
-    if (!pool.workers[i].has_files) continue;
-    close(pool.workers[i].poll);
-    if (pool.workers[i].bell >= 0) close(pool.workers[i].bell);
+    close_poll(&pool.workers[i]);
   }
   free(pool.workers[0].tasks);
   free(pool.workers);

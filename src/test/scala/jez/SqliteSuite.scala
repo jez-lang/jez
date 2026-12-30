@@ -315,16 +315,17 @@ class SqliteSuite extends WorkerChecks, DatabaseCommands:
   project.test("a migration that has failed, without its file") { folder =>
     write(folder, "m/001_first.sql", "create table a (n integer);")
     write(folder, "m/002_second.sql", "-- no transaction\ninsert into missing values (1);")
-    val body = s"""vl db = Sqlite.open("$folder/one.db")?
-                  |print(db.migrate("$folder/m").isErr)
-                  |File("$folder/m/002_second.sql").moveTo("$folder/002_second.sql")?
-                  |print(shown(db.migrate("$folder/m")))
-                  |File("$folder/002_second.sql").moveTo("$folder/m/002_second.sql")?
-                  |print(shown(db.migrate("$folder/m")).split("/m/").last)
+    val at = Platform.written(folder)
+    val body = s"""vl db = Sqlite.open("$at/one.db")?
+                  |print(db.migrate("$at/m").isErr)
+                  |File("$at/m/002_second.sql").moveTo("$at/002_second.sql")?
+                  |print(shown(db.migrate("$at/m")))
+                  |File("$at/002_second.sql").moveTo("$at/m/002_second.sql")?
+                  |print(shown(db.migrate("$at/m")).split("/m/").last)
                   |db.run("delete from jez_migrations where checksum like 'pending:%'")?
-                  |File("$folder/m/002_second.sql").write("insert into a values (1);")?
-                  |print(shown(db.migrate("$folder/m")))
-                  |print(shown(db.migrate("$folder/m")))""".stripMargin
+                  |File("$at/m/002_second.sql").write("insert into a values (1);")?
+                  |print(shown(db.migrate("$at/m")))
+                  |print(shown(db.migrate("$at/m")))""".stripMargin
     val unfinished = "check the unfinished migration '002_second.sql' before continuing"
     val out = run(program(body, "import jez.io.*"), BuildMode.Development)
     assertEquals(out.copy(output = out.output.replaceAll("(?m)^.*: check", "check")), Outcome(0, lines(List("true", unfinished, unfinished, "Vector(002_second.sql)", "Vector()")), ""))

@@ -162,7 +162,7 @@ class ByteSuite extends ProgramChecks:
       |  print(Dataset.readCsv[All]("FILE").map(_.toList) == Ok(rows.toList))
       |  print(rows.agg(max(_.e), min(_.a), max(_.a)))
       |  print(rows.sorted(_.a).toList.map(_.a))
-      |}""".stripMargin.replace("FILE", file.toString)
+      |}""".stripMargin.replace("FILE", Platform.written(file))
     val expected = List(
       """{"all":{"a":255,"b":-128,"c":65535,"d":-32768,"e":4294967295,"f":4294967295},"m":{"4294967295":200},"l":[65535,null]}""",
       "true", "true", "true", "true",
@@ -196,7 +196,7 @@ class ByteSuite extends ProgramChecks:
     val wrong = List("256,0,0", "-1,0,0", "1,65536,0", "1,-5,0", "1,1,4294967296", "1,1,-9", "1,1,99999999999999999999")
     try
       val source = """record Row(a: Byte, b: UShort, c: UInt)
-        |fn main(): Unit = print(Dataset.readCsv[Row]("FILE", ignoreInvalidRows = true).map(_.toList))""".stripMargin.replace("FILE", file.toString)
+        |fn main(): Unit = print(Dataset.readCsv[Row]("FILE", ignoreInvalidRows = true).map(_.toList))""".stripMargin.replace("FILE", Platform.written(file))
       Files.writeString(file, ("a,b,c" :: "255,65535,4294967295" :: wrong ::: List("0,-0,+7")).mkString("\n"))
       assertEquals(run(source, BuildMode.Release), Outcome(0, "Ok(List(Row(255, 65535, 4294967295), Row(0, 0, 7)))\n", ""))
     finally Files.deleteIfExists(file): Unit

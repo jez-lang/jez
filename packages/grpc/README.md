@@ -24,7 +24,7 @@ fn main(): Result[Unit, Error] = {
 }
 ```
 
-The package needs libcurl with HTTP/2 support. Install `libcurl4-openssl-dev` on Ubuntu. Set `JEZ_LIBCURL` to a shared library path to override discovery. HTTPS negotiates HTTP/2. Plain HTTP requires prior knowledge.
+The package needs libcurl with HTTP/2 support. macOS and most kinds of Linux have it. On Windows, use the one from curl.se or MSYS2, because the one of Git may lack HTTP/2. Set `JEZ_LIBCURL` to a shared library path to override discovery. HTTPS negotiates HTTP/2. Plain HTTP requires prior knowledge.
 
 The client accepts metadata, a `timeout` and a response byte limit including frames. `unary` takes serializer and parser functions, such as those of a Protobuf Codec. Register the server adapter with `Server.post`. Use `GrpcService.respond` and `client.call` for multiple replies. Both materialize the message vector. This version supports one request per call, uncompressed messages and buffered server streams. Each call uses a separate transfer worker and connection. The transport reports grpc-status through GrpcError.
 

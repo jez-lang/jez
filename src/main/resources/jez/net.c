@@ -9,6 +9,7 @@
 // as a number. When the object is freed, the socket is closed. 'tls.c' comes before
 // this file, and has the results below 0.
 
+#ifndef _WIN32  // where 'windows.c' has all of this
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -20,10 +21,12 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#define close_net close
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #else
 int accept4(int file, struct sockaddr *address, socklen_t *size, int flags);
+#endif
 #endif
 
 typedef union {
@@ -35,6 +38,7 @@ typedef union {
 enum { READING = 0, WRITING = 1 };
 
 typedef struct Lookup Lookup;
+typedef struct Watch Watch;
 typedef struct Child Child;  // in 'process.c'
 
 typedef struct Socket {
@@ -48,6 +52,7 @@ typedef struct Socket {
   SSL_CTX *context;  // instead of a file, for TLS on others
   Child *child;      // a process, which ends with the socket
   bool is_pipe;
+  bool is_file;  // on Windows, where a socket is none
   _Atomic(Tls *) tls;  // set once at most, while the file is open
   Address here, there;
   _Atomic int duty;  // for a server that ends, see `IS_BUSY`
@@ -57,7 +62,12 @@ typedef struct Socket {
 #ifdef JEZ_THREADS
   pthread_mutex_t lock;  // for the rest
   Waiting *waiting[2];
+#ifdef _WIN32
+  Watch *watch;  // what the system has to answer, in the poll of `home`
+  Worker *home;
+#else
   Worker *homes[2];  // whose polls tell about it
+#endif
 #endif
 } Socket;
 
@@ -92,6 +102,9 @@ enum { READ_BYTES = 1 << 16 };
 
 static void set_events_before(uint32_t events) { own->net_events = events; }
 
+#ifdef _WIN32
+static void raise_files(void) {}  // There is no such limit.
+#else
 // Systems often allow only 256 or 1,024 files at first, and many more if a program asks.
 static void raise_files(void) {
   struct rlimit files;
@@ -107,6 +120,7 @@ static void raise_files(void) {
   files.rlim_cur = most;
   setrlimit(RLIMIT_NOFILE, &files);
 }
+#endif
 
 static Socket *new_socket(int file) {
   pthread_mutex_lock(&sockets.lock);
@@ -129,13 +143,17 @@ static Socket *new_socket(int file) {
   socket->lookup = NULL;
   socket->context = NULL;
   socket->child = NULL;
-  socket->is_pipe = false;
+  socket->is_pipe = socket->is_file = false;
   socket->tls = NULL;
   socket->duty = 0;
   socket->here = socket->there = (Address){0};
 #ifdef JEZ_THREADS
   pthread_mutex_lock(&socket->lock);
+#ifdef _WIN32
+  socket->watch = NULL;
+#else
   socket->homes[READING] = socket->homes[WRITING] = NULL;
+#endif
   pthread_mutex_unlock(&socket->lock);
 #endif
   socket->uses = 0;
@@ -158,7 +176,8 @@ static void clean_up(Socket *socket, int64_t uses) {
     if (file >= 0) {
       Tls *tls = atomic_exchange(&socket->tls, NULL);
       if (tls != NULL) free_tls(tls);
-      close(file);
+      if (socket->is_file) close(file);
+      else close_net(file);
     }
   }
   if (uses != (CLOSED | DROPPED)) return;
@@ -197,7 +216,69 @@ static void tell_socket(Socket *socket, int way) {
 #endif
 }
 
-#ifdef JEZ_THREADS
+#if defined JEZ_THREADS && defined _WIN32
+// One request to the system. It ends as soon as the socket is ready, and has to stay in memory until then, also when
+// nobody waits for it any more or the socket is closed. A socket only has one for both ways, because Windows tells
+// the first of several about what another one waits for.
+struct Watch {
+  IO_STATUS_BLOCK status;
+  AfdPoll about;
+  Socket *socket;
+  bool ways[2];
+};
+
+// Makes the poll of this worker tell when the socket is ready for this way, and for those that it already has to tell
+// about. Returns 0 or an error. Needs the lock.
+static int watch_socket(Socket *socket, int way, Worker *worker) {
+  Watch *old = socket->watch;
+  if (old != NULL && old->ways[way] && socket->home == worker) return 0;
+  Watch *watch = calloc(1, sizeof *watch);
+  if (watch == NULL) out_of_memory();
+  watch->socket = socket;
+  watch->ways[way] = true;
+  if (old != NULL) {
+    watch->ways[1 - way] = old->ways[1 - way];
+    // An OVERLAPPED begins like the status. If it was ready already, so is the new one.
+    CancelIoEx(socket->home->afd, (OVERLAPPED *)&old->status);
+  }
+  // Other programs can put a layer around sockets, which the driver doesn't know.
+  SOCKET base = (SOCKET)socket->file;
+  DWORD size;
+  if (WSAIoctl((SOCKET)socket->file, SIO_BASE_HANDLE, NULL, 0, &base, sizeof base, &size, NULL, NULL) != 0) base = (SOCKET)socket->file;
+  ULONG events = (watch->ways[READING] ? AFD_READS : 0) | (watch->ways[WRITING] ? AFD_WRITES : 0);
+  watch->about = (AfdPoll){.time.QuadPart = INT64_MAX, .count = 1, .file = (HANDLE)base, .events = events};
+  socket->watch = watch;
+  socket->home = worker;
+  NTSTATUS result = NtDeviceIoControlFile(worker->afd, NULL, NULL, watch, &watch->status, AFD_POLL_CODE, &watch->about, sizeof watch->about, &watch->about, sizeof watch->about);
+  if (result >= 0) return 0;
+  socket->watch = NULL;
+  free(watch);
+  SetLastError(RtlNtStatusToDosError(result));
+  win_failed();
+  return errno;
+}
+
+static void watch_event(void *data) {
+  Watch *watch = data;
+  Socket *socket = watch->socket;
+  pthread_mutex_lock(&socket->lock);
+  bool is_ready[2] = {false, false};
+  if (socket->watch == watch) {
+    socket->watch = NULL;
+    static const ULONG wanted[2] = {AFD_READS, AFD_WRITES};
+    // Without an event, something went wrong, and whoever waits finds out what.
+    ULONG events = watch->status.Status >= 0 && watch->about.count > 0 ? watch->about.events : AFD_READS | AFD_WRITES;
+    for (int way = 0; way < 2; way++) is_ready[way] = watch->ways[way] && (events & wanted[way]) != 0;
+    // Who waits for the other way uses the socket, so it is still open.
+    for (int way = 0; way < 2; way++)
+      if (watch->ways[way] && !is_ready[way] && socket->waiting[way] != NULL && watch_socket(socket, way, own->worker) != 0) is_ready[way] = true;
+  }
+  pthread_mutex_unlock(&socket->lock);
+  for (int way = 0; way < 2; way++)
+    if (is_ready[way]) tell_socket(socket, way);
+  free(watch);
+}
+#elif defined JEZ_THREADS
 static void socket_event(void *socket, bool can_read, bool can_write) {
   if (can_read) tell_socket(socket, READING);
   if (can_write) tell_socket(socket, WRITING);
@@ -231,21 +312,32 @@ static int move_home(Socket *socket, int way, Worker *worker) {
   socket->homes[way] = worker;
   return 0;
 }
+#endif
 
+#ifdef JEZ_THREADS
 static int32_t wait_in_fiber(Worker *worker, Socket *socket, int way, uint32_t before, int64_t end) {
   Fiber *fiber = worker->current;
   if (socket->lookup == NULL && !make_poll(worker)) return system_error(errno);
   Waiting waiting = {fiber, NULL, false};
   int32_t result = 1;
   pthread_mutex_lock(&socket->lock);
+#ifndef _WIN32
   if (socket->lookup == NULL && socket->homes[way] != worker) {
     int error = move_home(socket, way, worker);
     if (error != 0) result = system_error(error);
   }
+#endif
   while (result == 1 && socket->events[way] == before && !is_cancelled(fiber)) {
     if (socket->uses & CLOSED) result = IS_CLOSED;
     else if (clock_steady() >= end) result = 0;
     else {
+#ifdef _WIN32
+      int error = socket->lookup == NULL ? watch_socket(socket, way, worker) : 0;
+      if (error != 0) {
+        result = system_error(error);
+        break;
+      }
+#endif
       if (!waiting.is_listed) add_last(&socket->waiting[way], &waiting);
       begin_wait(fiber, false);
       pthread_mutex_unlock(&socket->lock);
@@ -265,16 +357,23 @@ static int32_t wait_in_fiber(Worker *worker, Socket *socket, int way, uint32_t b
 }
 #endif
 
+#ifndef _WIN32
+static int poll_one(int file, bool writes, int milliseconds) {
+  struct pollfd one = {.fd = file, .events = writes ? POLLOUT : POLLIN};
+  return poll(&one, 1, milliseconds);
+}
+#endif
+
 // Without other threads, nothing else can end the wait.
 static int32_t wait_in_thread(Socket *socket, int way, int64_t end) {
-  struct pollfd one = {.fd = socket->file, .events = way == READING ? POLLIN : POLLOUT};
   for (;;) {
     int64_t left = end - jez_clock_steady();
     if (left < 0) left = 0;
-    int count = poll(&one, 1, left > 86400000000000 ? 86400000 : (int)((left + 999999) / 1000000));
+    int count = poll_one(socket->file, way == WRITING, left > 86400000000000 ? 86400000 : (int)((left + 999999) / 1000000));
     if (count > 0) return 1;
     if (count < 0 && errno != EINTR) return system_error(errno);
-    if (count == 0 && left <= 86400000000000) return 0;
+    // Windows can wait a little less than it was asked to.
+    if (count == 0 && jez_clock_steady() >= end) return 0;
   }
 }
 
@@ -306,9 +405,15 @@ int32_t jez_net_wait(int64_t id, bool writes, int64_t seconds, int32_t nanosecon
 static void look_up(void *data) {
   Lookup *lookup = data;
   struct addrinfo wanted = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_NUMERICSERV | (lookup->listens ? AI_PASSIVE : 0)};
+#ifdef _WIN32
+  start_net();
+#endif
   int error = getaddrinfo(lookup->name, lookup->port, &wanted, &lookup->found);
+#ifdef EAI_SYSTEM
   if (error == EAI_SYSTEM) lookup->error = system_error(errno);
-  else if (error != 0) lookup->error = NAME_ERROR - (error < 0 ? -error : error);
+  else
+#endif
+      if (error != 0) lookup->error = NAME_ERROR - (error < 0 ? -error : error);
   lookup->is_done = true;
   Socket *socket = lookup->socket;
   tell_socket(socket, READING);
@@ -363,10 +468,23 @@ static int new_file(int family) {
   if (!sockets.has_raised) raise_files();
   sockets.has_raised = true;
   pthread_mutex_unlock(&sockets.lock);
-#ifdef __APPLE__
+#ifdef _WIN32
+  return new_net_file(family);
+#elif defined __APPLE__
   return socket(family, SOCK_STREAM, 0);
 #else
   return socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+#endif
+}
+
+// From now on, no call waits for it, and other programs don't get it.
+static void make_quick(int file) {
+#ifdef _WIN32
+  u_long yes = 1;
+  ioctlsocket((SOCKET)file, FIONBIO, &yes);
+#else
+  fcntl(file, F_SETFL, O_NONBLOCK);
+  fcntl(file, F_SETFD, FD_CLOEXEC);
 #endif
 }
 
@@ -383,7 +501,7 @@ static bool prepare(int file, bool is_connection) {
 
 static int64_t fail_with_file(int file) {
   int error = errno;
-  close(file);
+  close_net(file);
   return system_error(error);
 }
 
@@ -402,8 +520,13 @@ int64_t jez_net_open(int64_t id, int32_t index, bool listens) {
   if (!prepare(file, !listens)) return fail_with_file(file);
   if (listens) {
     int one = 1, none = 0;
+#ifdef _WIN32
+    // The other option would let two programs listen at the same port.
+    setsockopt(file, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &one, sizeof one);
+#else
     // A server that starts again doesn't have to wait until old connections are forgotten.
     setsockopt(file, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#endif
     if (address->ai_family == AF_INET6) setsockopt(file, IPPROTO_IPV6, IPV6_V6ONLY, &none, sizeof none);
     if (bind(file, address->ai_addr, address->ai_addrlen) != 0 || listen(file, 4096) != 0) return fail_with_file(file);
   } else if (connect(file, address->ai_addr, address->ai_addrlen) != 0 && errno != EINPROGRESS && errno != EINTR) return fail_with_file(file);
@@ -418,9 +541,8 @@ int32_t jez_net_connected(int64_t id) {
   Socket *socket = use_socket(id);
   if (socket == NULL) return IS_CLOSED;
   set_events_before(socket->events[WRITING]);
-  struct pollfd one = {.fd = socket->file, .events = POLLOUT};
   int32_t result = NOT_YET;
-  if (poll(&one, 1, 0) > 0) {
+  if (poll_one(socket->file, true, 0) > 0) {
     int error = 0;
     socklen_t size = sizeof error;
     if (getsockopt(socket->file, SOL_SOCKET, SO_ERROR, &error, &size) != 0) error = errno;
@@ -452,11 +574,19 @@ int64_t jez_net_accept(int64_t id) {
     socklen_t size = sizeof there;
 #ifdef __APPLE__
     file = accept(listener->file, &there.any, &size);
+#elif defined _WIN32
+    file = win_accept(listener->file, &there.any, &size);
 #else
     file = accept4(listener->file, &there.any, &size, SOCK_NONBLOCK | SOCK_CLOEXEC);
 #endif
     // Whoever wanted to connect can be gone again. Linux also reports old errors of the network here.
-  } while (file < 0 && (errno == EINTR || errno == ECONNABORTED || errno == EPROTO || errno == ENETDOWN || errno == EHOSTUNREACH || errno == ENETUNREACH || errno == EHOSTDOWN || errno == ENOPROTOOPT));
+  } while (file < 0 && (errno == EINTR || errno == ECONNABORTED || errno == EPROTO || errno == ENETDOWN || errno == EHOSTUNREACH || errno == ENETUNREACH || 
+#ifdef _WIN32
+                        errno == ECONNRESET ||
+#else
+                        errno == EHOSTDOWN ||
+#endif
+                        errno == ENOPROTOOPT));
   int64_t result;
   if (file < 0) result = is_too_early(errno) ? NOT_YET : system_error(errno);
   else if (!prepare(file, true)) result = fail_with_file(file);
@@ -476,6 +606,11 @@ bool jez_net_is_full(int32_t error) {
   return found == EMFILE || found == ENFILE || found == ENOBUFS || found == ENOMEM;
 }
 
+#ifdef _WIN32
+// Those of other programs are sockets too, see 'process/windows.c'.
+static ssize_t receive(const Socket *socket, char *bytes, size_t size) { return recv(socket->file, bytes, size, 0); }
+static ssize_t write_pipe(int file, const char *bytes, size_t size) { return send(file, bytes, size, 0); }
+#else
 static ssize_t receive(const Socket *socket, char *bytes, size_t size) { return socket->is_pipe ? read(socket->file, bytes, size) : recv(socket->file, bytes, size, 0); }
 
 // If nobody reads a pipe any more, this gives an error instead of the signal that would end the program.
@@ -503,6 +638,7 @@ static ssize_t write_pipe(int file, const char *bytes, size_t size) {
   return count;
 #endif
 }
+#endif
 
 static char *own_bytes(void) {
   char *bytes = own->net_bytes;
@@ -752,6 +888,31 @@ enum { SIGNAL_SOCKETS = 16 };
 static _Atomic int signal_files[SIGNAL_SOCKETS];  // one more than the number of the file, or 0
 static _Atomic int signal_count;
 
+#ifdef _WIN32
+static int64_t net_ends_seen;
+
+// Windows calls this in a thread of its own.
+static BOOL WINAPI on_signal(DWORD kind) {
+  // The second time, the program ends at once.
+  if (InterlockedIncrement64(&net_ends_seen) > 1 && kind <= CTRL_BREAK_EVENT) return FALSE;
+  for (int i = 0; i < SIGNAL_SOCKETS; i++)
+    if (signal_files[i] > 0) send(signal_files[i] - 1, "", 1, 0);
+  // When the window closes, the program ends as soon as this returns, but at the latest after some seconds.
+  if (kind > CTRL_BREAK_EVENT) Sleep(INFINITE);
+  return TRUE;
+}
+
+static void watch_signals(void) {
+  net_ends_seen = 0;
+  // Who has started the program can have turned Ctrl+C off for it.
+  SetConsoleCtrlHandler(NULL, FALSE);
+  SetConsoleCtrlHandler(on_signal, TRUE);
+}
+
+static void forget_signals(void) { SetConsoleCtrlHandler(on_signal, FALSE); }
+#else
+static int new_pair(int files[2]) { return socketpair(AF_UNIX, SOCK_STREAM, 0, files); }
+
 static void on_signal(int number) {
   int error = errno;
   for (int i = 0; i < SIGNAL_SOCKETS; i++)
@@ -761,10 +922,22 @@ static void on_signal(int number) {
   errno = error;
 }
 
+static void watch_signals(void) {
+  struct sigaction action = {.sa_handler = on_signal, .sa_flags = SA_RESTART};
+  sigaction(SIGTERM, &action, NULL);
+  sigaction(SIGINT, &action, NULL);
+}
+
+static void forget_signals(void) {
+  signal(SIGTERM, SIG_DFL);
+  signal(SIGINT, SIG_DFL);
+}
+#endif
+
 // Returns a socket that can be read as soon as the system or Ctrl-C asks for the end, or an error.
 int64_t jez_net_signals(void) {
   int files[2];
-  if (socketpair(AF_UNIX, SOCK_STREAM, 0, files) != 0) return system_error(errno);
+  if (new_pair(files) != 0) return system_error(errno);
   int place = 0, none = 0;
   while (place < SIGNAL_SOCKETS && !atomic_compare_exchange_strong(&signal_files[place], &none, files[1] + 1)) {
     place++;
@@ -772,19 +945,14 @@ int64_t jez_net_signals(void) {
   }
   if (place == SIGNAL_SOCKETS || !prepare(files[0], false) || !prepare(files[1], false)) {
     if (place < SIGNAL_SOCKETS) signal_files[place] = 0;
-    close(files[0]);
-    close(files[1]);
+    close_net(files[0]);
+    close_net(files[1]);
     return system_error(EMFILE);
   }
   // `prepare` relies on `accept4` for this on Linux.
-  for (int i = 0; i < 2; i++) {
-    fcntl(files[i], F_SETFL, O_NONBLOCK);
-    fcntl(files[i], F_SETFD, FD_CLOEXEC);
-  }
+  for (int i = 0; i < 2; i++) make_quick(files[i]);
   atomic_fetch_add(&signal_count, 1);
-  struct sigaction action = {.sa_handler = on_signal, .sa_flags = SA_RESTART};
-  sigaction(SIGTERM, &action, NULL);
-  sigaction(SIGINT, &action, NULL);
+  watch_signals();
   Socket *socket = new_socket(files[0]);
   socket->there.any.sa_family = AF_UNIX;
   socket->here.v4.sin_port = (in_port_t)place;
@@ -793,12 +961,9 @@ int64_t jez_net_signals(void) {
 
 void jez_net_signals_end(int64_t id) {
   int place = ((Socket *)(intptr_t)id)->here.v4.sin_port;
-  if (atomic_fetch_sub(&signal_count, 1) == 1) {
-    signal(SIGTERM, SIG_DFL);
-    signal(SIGINT, SIG_DFL);
-  }
+  if (atomic_fetch_sub(&signal_count, 1) == 1) forget_signals();
   int file = atomic_exchange(&signal_files[place], 0) - 1;
-  if (file >= 0) close(file);
+  if (file >= 0) close_net(file);
 }
 
 // Files
@@ -813,12 +978,18 @@ int64_t jez_net_file(const Text *name) {
   free(path);
   if (file < 0) return system_error(error);
   struct stat about;
-  if (fstat(file, &about) != 0) return fail_with_file(file);
+  if (fstat(file, &about) != 0) {
+    error = errno;
+    close(file);
+    return system_error(error);
+  }
   if (!S_ISREG(about.st_mode)) {
     close(file);
     return system_error(S_ISDIR(about.st_mode) ? EISDIR : ENOENT);
   }
-  return (int64_t)(intptr_t)new_socket(file);
+  Socket *socket = new_socket(file);
+  socket->is_file = true;
+  return (int64_t)(intptr_t)socket;
 }
 
 bool jez_net_is_folder(int64_t error) { return error == system_error(EISDIR); }
@@ -896,7 +1067,11 @@ Text *jez_net_reason(int32_t error) {
   if (is_name_error(error)) {
     int found = NAME_ERROR - error;
     if (found == (EAI_NONAME < 0 ? -EAI_NONAME : EAI_NONAME)) return text_of("there is no such host", 21);
+#ifdef _WIN32
+    const char *reason = found == WSATRY_AGAIN ? "the servers for names don't answer" : "the name can't be looked up";
+#else
     const char *reason = gai_strerror(EAI_NONAME < 0 ? -found : found);
+#endif
     return text_of(reason, (int64_t)strlen(reason));
   }
   if (error == IS_CLOSED) return text_of("it is closed", 12);

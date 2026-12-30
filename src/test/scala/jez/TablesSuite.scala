@@ -32,8 +32,8 @@ class TablesSuite extends WorkerChecks:
   private def check(name: String, source: String)(output: String)(using munit.Location): Unit = test(name) {
     val folder = Files.createTempDirectory("jez-tables")
     for (file, text) <- files do Files.writeString(folder.resolve(file), text)
-    for mode <- BuildMode.values; outcome <- runWith(source.replace("FOLDER", folder.toString), mode, List(1, 4)) do
-      assertEquals(outcome.copy(output = outcome.output.replace(s"$folder/", "")), Outcome(0, output + "\n", ""), s"$mode")
+    for mode <- BuildMode.values; outcome <- runWith(source.replace("FOLDER", Platform.written(folder)), mode, List(1, 4)) do
+      assertEquals(outcome.copy(output = outcome.output.replace(s"${Platform.written(folder)}/", "")), Outcome(0, output + "\n", ""), s"$mode")
   }
 
   check(

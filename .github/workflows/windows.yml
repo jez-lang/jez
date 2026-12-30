@@ -1,6 +1,6 @@
 name: Windows
 
-# jez on Windows is being built, see plans/windows.md. This runs for the branch where that happens.
+# This runs for the branch where jez for Windows is made, see plans/windows.md.
 on:
   push:
     branches: [windows]
@@ -46,7 +46,19 @@ jobs:
           - name: language
             suites: jez.SemanticsSuite jez.NumberSuite jez.ExactNumberSuite jez.CollectionSuite jez.PassSuite
           - name: files
-            suites: jez.FileSuite jez.CsvSuite jez.JsonSuite jez.TimeSuite jez.RandomSuite
+            suites: jez.FileSuite jez.CsvSuite jez.JsonSuite jez.TimeSuite jez.RandomSuite jez.InputSuite
+          - name: threads
+            suites: jez.FutureSuite jez.ThreadSuite jez.ScopeSuite jez.DatasetSuite jez.DatasetWorkersSuite jez.UsingSuite jez.LimitSuite
+          - name: network
+            suites: jez.NetSuite jez.HttpSuite jez.BodySuite jez.SocketSuite jez.SocketRulesSuite jez.TlsSuite jez.TwoSuite
+          - name: servers
+            suites: jez.ProcessSuite jez.ServerSuite jez.WebSuite jez.ServicesSuite jez.ControllerSuite
+          - name: packages
+            suites: jez.NativePackageSuite jez.SqliteSuite jez.AvroSuite
+          - name: formats
+            suites: jez.StreamSuite jez.LoggingSuite jez.YamlSuite jez.HoconSuite jez.TablesSuite jez.UnitsSuite jez.MathSuite jez.DecimalSuite jez.JsonRecordSuite jez.JsonPathSuite jez.JsonExpertSuite jez.BinarySuite jez.ByteSuite
+          - name: collections
+            suites: jez.Mt* jez.ObjectSuite jez.ReuseSuite jez.BorrowSuite jez.DatasetKeysSuite jez.GraphSuite jez.SketchSuite jez.SortedSuite jez.OrderedMapSuite jez.TestSuite jez.FunctionSuite jez.ResultSuite jez.ReportSuite
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v6
@@ -68,5 +80,60 @@ jobs:
           type problems.log
           exit /b %status%
       - run: sbt "testOnly ${{ matrix.suites }}" 2>&1 | tee problems.log
+      - if: failure()
+        run: python tools/annotate.py problems.log
+
+  # Packages that load a library of somebody else
+  libraries:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: sh tools/windows-clang.sh 2>&1 | tee -a problems.log
+      - run: sbt archive 2>&1 | tee -a problems.log
+      - run: |
+          set -o pipefail
+          (
+            set -e
+            place="$(cygpath -u "$RUNNER_TEMP")/jez"
+            mkdir -p "$place"
+            ls -l target/*.tar.gz
+            for archive in target/jez-*.tar.gz; do tar -xzf "$archive" -C "$place" --strip-components=1; done
+            cygpath -w "$place/bin" >> "$GITHUB_PATH"
+            prefix=mingw-w64-ucrt-x86_64
+            /c/msys64/usr/bin/pacman -Sy --noconfirm --needed --noprogressbar $prefix-curl $prefix-zlib $prefix-zstd $prefix-brotli $prefix-snappy $prefix-lz4
+          ) 2>&1 | tee problems.log
+      - run: |
+          for codec in arrow parquet; do
+            cargo build --release --locked --manifest-path "packages/$codec/native/Cargo.toml"
+          done 2>&1 | tail -20 | tee -a problems.log
+          echo "JEZ_ARROW_LIB=$(cygpath -m "$PWD")/target/codecs/release/jez_arrow.dll" >> "$GITHUB_ENV"
+          echo "JEZ_PARQUET_LIB=$(cygpath -m "$PWD")/target/codecs/release/jez_parquet.dll" >> "$GITHUB_ENV"
+        env:
+          CARGO_TARGET_DIR: target/codecs
+      - run: |
+          curl -fsSL https://github.com/duckdb/duckdb/releases/download/v1.4.3/libduckdb-windows-amd64.zip -o duckdb.zip
+          echo "4b26f7febc5e300c642d1a45d2fbc3ab51fd3c80e5f82023c90a3260a4949e13  duckdb.zip" | sha256sum -c -
+          /c/Windows/System32/tar.exe -xf duckdb.zip duckdb.dll
+          echo "JEZ_DUCKDB_LIB=$(cygpath -m "$PWD")/duckdb.dll" >> "$GITHUB_ENV"
+      - run: |
+          set -o pipefail
+          export PATH="$PATH:/c/msys64/ucrt64/bin"
+          (
+            status=0
+            for one in "/c/Program Files/Git/mingw64/bin/curl" /c/msys64/ucrt64/bin/curl; do echo "::notice title=curl::$one $("$one" --version | tr '\r\n' '  ')"; done
+            for folder in packages/{compression,protobuf,grpc,s3,arrow,parquet,duckdb} tools/package-tests; do
+              echo "== $folder"
+              case "$folder" in *grpc | tools/*) export JEZ_LIBCURL=C:/msys64/ucrt64/bin/libcurl-4.dll ;; *) unset JEZ_LIBCURL ;; esac
+              (cd "$folder" && jez.cmd check && jez.cmd test) || { echo "failed: $folder"; status=1; }
+            done
+            exit $status
+          ) 2>&1 | tee problems.log
       - if: failure()
         run: python tools/annotate.py problems.log

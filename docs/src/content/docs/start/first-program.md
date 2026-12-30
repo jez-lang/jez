@@ -48,11 +48,11 @@ The first program takes some seconds longer to compile, because jez keeps the co
 
 ### Windows
 
-jez for Windows is a preview. It needs Windows 10 (from version 1803 on) or 11 with an x86-64 processor. What works is the language and its collections, files, texts, numbers, JSON, CSV and the other formats, time and random numbers. The compiler says so if a program needs something that is still missing:
+jez for Windows is a preview. It needs Windows 10 (from version 1803 on) or 11 with an x86-64 processor. The language and its library work there, with some differences:
 
-- several threads, so `Future`, `within` and what else starts work next to the program. A `Dataset` and `parallel` work, but on one thread
-- the network, so HTTP and databases
-- other processes
+- https needs OpenSSL 3, which Windows doesn't have. jez takes `libssl-3-x64.dll` and `libcrypto-3-x64.dll` from the folder of the program, from the `PATH`, or from [Git for Windows](https://gitforwindows.org). It trusts the certificates that Windows trusts.
+- Programs that `jez.process` starts are those of Windows. There is no `sh`, `ls` or `cat` unless something has installed them.
+- The packages with libraries of others, such as `kafka`, `duckdb` and `compression`, don't work yet.
 
 1. Install Java 17 or newer, for example with `winget install EclipseAdoptium.Temurin.21.JRE`.
 2. Download `llvm-mingw-…-ucrt-x86_64.zip` from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases). This is `clang` with what it needs to make programs for Windows. Visual Studio isn't needed, and its `clang` doesn't work with jez. Unpack it, and put its folder `bin` on your `PATH`.

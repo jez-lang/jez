@@ -134,7 +134,7 @@ class AvroSuite extends WorkerChecks:
   }
 
   test("files of the Java library") {
-    val folder = Path.of("src/test/resources/avro").toAbsolutePath
+    val folder = Platform.written(Path.of("src/test/resources/avro").toAbsolutePath)
     val names = List("null", "deflate", "snappy", "zstandard")
     lines(row, names.map(name => s"Dataset.readAvro[Row](\"$folder/$name.avro\").map(_.toVector == (0 until 40).map(row).toVector)" -> "Ok(true)")*)
   }

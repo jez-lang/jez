@@ -55,6 +55,7 @@ class HttpSuite extends WorkerChecks:
 
   /** Starts the server, and gives `use` a way to send bytes to it. It has to end without errors. */
   private def withServer(mode: BuildMode, options: List[String] = Nil)(use: ((String, Boolean) => String) => Unit): Unit =
+    assume(!Platform.isWindows || options.isEmpty, "MinGW has no sanitizers")
     inFolder { folder =>
       val executable = folder.resolve("program")
       Compiler(checkMemory = mode == BuildMode.Development, options = options)

@@ -14,7 +14,7 @@ class NativePackageSuite extends munit.FunSuite:
 
   private val place = FunFixture[Path](
     setup = _ => Files.createTempDirectory("jez-native").toRealPath(),
-    teardown = folder => Using.resource(Files.walk(folder))(_.iterator.asScala.toList).reverse.foreach(Files.delete(_))
+    teardown = folder => Using.resource(Files.walk(folder))(_.iterator.asScala.toList).reverse.foreach(Platform.delete)
   )
 
   private def write(folder: Path, name: String, text: String): Unit =
@@ -29,7 +29,10 @@ class NativePackageSuite extends munit.FunSuite:
     val main = folder.resolve("shop/src/main.jez")
     val executable = folder.resolve("program")
     Compiler(checkMemory = true, verifies = true).compile("main.jez", Files.readString(main), BuildMode.Development, executable, modules.files(withTests = false)).map { _ =>
-      String(ProcessBuilder(executable.toString).redirectErrorStream(true).start().getInputStream.readAllBytes(), UTF_8).trim
+      val process = ProcessBuilder(executable.toString).redirectErrorStream(true).start()
+      val output = String(process.getInputStream.readAllBytes(), UTF_8).trim
+      process.waitFor()
+      output
     }
   }.merge
 
@@ -61,6 +64,7 @@ class NativePackageSuite extends munit.FunSuite:
     tally(folder)
     shop(folder, "import count.*\n\nfn main(): Unit = print(tally(1, 2).sum)\n")
     val inC = folder.resolve("tally/src/tally.c")
+    assume(!Platform.isWindows, "Java can't take the right to read away there")
     Files.setPosixFilePermissions(inC, java.util.Set.of())
     assume(!Files.isReadable(inC), "root can read everything")
     val main = folder.resolve("shop/src/main.jez")

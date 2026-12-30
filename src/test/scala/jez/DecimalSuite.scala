@@ -41,5 +41,5 @@ class DecimalSuite extends ProgramChecks:
   testProgram(
     "a Float in a CSV file is rounded once",
     s"""record Row(x: Float)
-       |fn main(): Unit = print(Dataset.readCsv[Row]("$file").map(_.toVector))""".stripMargin
+       |fn main(): Unit = print(Dataset.readCsv[Row]("${Platform.written(file)}").map(_.toVector))""".stripMargin
   )("Ok(Vector(Row(1.0000001), Row(0.1)))")

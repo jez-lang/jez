@@ -23,7 +23,11 @@ static void perform(Job *job) {
   job->status = -1;
   CURLcode code = setup(curl, job);
   if (code) goto finish;
-  SET(HTTP_VERSION, (long)CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+  code = api_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+  if (code) {
+    strcpy(job->error, "this libcurl has no HTTP/2, name another one in JEZ_LIBCURL");
+    goto finish;
+  }
   SET(POSTFIELDSIZE_LARGE, (curl_off_t)job->sent);
   SET(POSTFIELDS, job->request);
   SET(HEADERFUNCTION, trailer);

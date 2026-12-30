@@ -205,8 +205,8 @@ class TwoSuite extends WorkerChecks, Certificates:
         socket.getOutputStream.write(frame(4, 0, 0, bytes(0, 4, 0, 0, 0, 100)))
         assertEquals(read(in, ends), List("data 1 lo end"))
       }
-      // A clean end lets requests finish, and takes no new ones.
-      Using.resource(Socket("localhost", port)) { socket =>
+      // A clean end lets requests finish, and takes no new ones. Java can't ask for one on Windows.
+      if !Platform.isWindows then Using.resource(Socket("localhost", port)) { socket =>
         socket.setSoTimeout(5000)
         val in = DataInputStream(socket.getInputStream)
         socket.getOutputStream.write(start ++ settings ++ frame(1, 5, 1, get("/slow?ms=1000")) ++ frame(6, 0, 0, zeros))
@@ -216,9 +216,9 @@ class TwoSuite extends WorkerChecks, Certificates:
         socket.getOutputStream.write(frame(1, 5, 3, home))
         assertEquals(read(in, _.startsWith("end")), List("end 1 0"))
         assertEquals(read(in, _ => false), List("head 1 200", "data 1 done end"))
+        assert(process.waitFor(10, TimeUnit.SECONDS))
+        assertEquals(process.exitValue, 0)
       }
-      assert(process.waitFor(10, TimeUnit.SECONDS))
-      assertEquals(process.exitValue, 0)
     }
   }
 

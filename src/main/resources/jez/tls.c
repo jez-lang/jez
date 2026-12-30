@@ -5,8 +5,10 @@
 // the system doesn't take at the moment stays in `out`, so that all calls of
 // OpenSSL that write succeed at once, and nothing has to be repeated.
 
+#ifndef _WIN32
 #include <dlfcn.h>
 #include <sys/socket.h>
+#endif
 
 // Results below 0, also for 'net.c'. Errors of the system follow after `SYSTEM_ERROR`,
 // those of `getaddrinfo` after `NAME_ERROR`, those of certificates after
@@ -45,6 +47,7 @@ typedef struct evp_md_st EVP_MD;
   F(int, SSL_CTX_use_PrivateKey_file, SSL_CTX *, const char *, int) \
   F(int, SSL_CTX_set_default_verify_paths, SSL_CTX *) \
   F(int, SSL_CTX_load_verify_locations, SSL_CTX *, const char *, const char *) \
+  F(void *, SSL_CTX_get_cert_store, const SSL_CTX *) \
   F(SSL *, SSL_new, SSL_CTX *) \
   F(void, SSL_free, SSL *) \
   F(long, SSL_ctrl, SSL *, int, long, void *) \
@@ -75,6 +78,9 @@ typedef struct evp_md_st EVP_MD;
   F(const char *, X509_verify_cert_error_string, long) \
   F(int, X509_VERIFY_PARAM_set1_ip_asc, X509_VERIFY_PARAM *, const char *) \
   F(void *, OPENSSL_sk_value, const void *, int) \
+  F(X509 *, d2i_X509, X509 **, const unsigned char **, long) \
+  F(void, X509_free, X509 *) \
+  F(int, X509_STORE_add_cert, void *, X509 *) \
   F(int, X509_get_signature_nid, const X509 *) \
   F(int, X509_digest, const X509 *, const EVP_MD *, unsigned char *, unsigned *) \
   F(int, OBJ_find_sigid_algs, int, int *, int *) \
@@ -238,6 +244,33 @@ static int no_password(char *to, int size, int writes, void *data) {
   return -1;
 }
 
+#ifdef _WIN32
+#include <wincrypt.h>
+#define dlopen(name, flags) load_library(name)
+#define dlsym(library, name) jez_library_find(library, name)
+
+// OpenSSL doesn't know where Windows keeps the certificates that it trusts.
+static bool trust_system(SSL_CTX *context) {
+  // This only finds those that the variables of OpenSSL name.
+  ssl.SSL_CTX_set_default_verify_paths(context);
+  HCERTSTORE all = CertOpenSystemStoreW(0, L"ROOT");
+  if (all == NULL) return false;
+  void *store = ssl.SSL_CTX_get_cert_store(context);
+  for (const CERT_CONTEXT *one = NULL; (one = CertEnumCertificatesInStore(all, one)) != NULL;) {
+    const unsigned char *bytes = one->pbCertEncoded;
+    X509 *read = ssl.d2i_X509(NULL, &bytes, (long)one->cbCertEncoded);
+    if (read == NULL) continue;
+    ssl.X509_STORE_add_cert(store, read);
+    ssl.X509_free(read);
+  }
+  CertCloseStore(all, 0);
+  ssl.ERR_clear_error();
+  return true;
+}
+#else
+static bool trust_system(SSL_CTX *context) { return ssl.SSL_CTX_set_default_verify_paths(context) == 1; }
+#endif
+
 static bool load_from(const char *crypto_name, const char *ssl_name) {
   void *crypto = dlopen(crypto_name, RTLD_NOW | RTLD_LOCAL);
   if (crypto == NULL) return false;
@@ -266,6 +299,12 @@ static bool load_openssl(void) {
       {"/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib"},
       {"/usr/local/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib"},
       {"/opt/local/libexec/openssl3/lib/libcrypto.3.dylib", "/opt/local/libexec/openssl3/lib/libssl.3.dylib"}};
+#elif defined _WIN32
+  // The usual folder of the installer, and Git, which most who program have
+  static const char *const names[][2] = {
+      {"libcrypto-3-x64.dll", "libssl-3-x64.dll"},
+      {"C:\\Program Files\\OpenSSL-Win64\\bin\\libcrypto-3-x64.dll", "C:\\Program Files\\OpenSSL-Win64\\bin\\libssl-3-x64.dll"},
+      {"C:\\Program Files\\Git\\mingw64\\bin\\libcrypto-3-x64.dll", "C:\\Program Files\\Git\\mingw64\\bin\\libssl-3-x64.dll"}};
 #else
   static const char *const names[][2] = {{"libcrypto.so.3", "libssl.so.3"}};
 #endif
@@ -331,7 +370,7 @@ static int32_t make_context(const char *file, const char *key, SSL_CTX **result)
   if (key != NULL) ssl.SSL_CTX_set_alpn_select_cb(context, choose_protocol, NULL);
   bool is_right;
   if (key != NULL) is_right = ssl.SSL_CTX_use_certificate_chain_file(context, file) == 1 && ssl.SSL_CTX_use_PrivateKey_file(context, key, PEM) == 1;
-  else is_right = ssl.SSL_CTX_set_default_verify_paths(context) == 1 && (file == NULL || ssl.SSL_CTX_load_verify_locations(context, file, NULL) == 1);
+  else is_right = trust_system(context) && (file == NULL || ssl.SSL_CTX_load_verify_locations(context, file, NULL) == 1);
   if (is_right) {
     *result = context;
     return 0;
@@ -481,6 +520,8 @@ static Text *tls_reason(int32_t error) {
   if (error == NO_OPENSSL) {
 #ifdef __APPLE__
     reason = "this needs OpenSSL 3, which 'brew install openssl@3' installs";
+#elif defined _WIN32
+    reason = "this needs OpenSSL 3. Put 'libssl-3-x64.dll' and 'libcrypto-3-x64.dll' next to the program, or install Git for Windows, which has them";
 #else
     reason = "this needs OpenSSL 3, but there is no 'libssl.so.3'";
 #endif

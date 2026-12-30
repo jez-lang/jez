@@ -870,6 +870,14 @@ static void do_forget(void *data) {
   PathWork *work = data;
   // The work can have replaced one by the other.
   if (unlink(work->name) != 0) delete_folder(AT_FDCWD, work->name);
+#ifdef _WIN32
+  // A scanner for viruses can still read a new file. Until it is done, the file stays, and so does its folder.
+  struct stat about;
+  for (int i = 0; i < 20 && lstat(work->name, &about) == 0; i++) {
+    Sleep(20);
+    if (unlink(work->name) != 0) delete_folder(AT_FDCWD, work->name);
+  }
+#endif
 }
 
 void jez_path_forget(const Text *path) {

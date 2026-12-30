@@ -118,6 +118,8 @@ Read both `output` and `errors` if the program writes much, because it waits whe
 
 A program ends with the work that has started it. It is killed if the `Future` that runs it is cancelled, if nothing uses its `Process` any more, and when your program stops. Programs that it has started itself can go on.
 
+On Windows, `stop` sends Ctrl+Break, which only programs with a console understand; others end at once. Names can leave out `.exe`. The arguments of a batch file (`.bat` or `.cmd`) can't have characters such as `"`, `%` or `&`, because the shell that reads it would run them.
+
 Waiting for a program takes no processor core, so many can run at once in [`Future`s](/jez/library/concurrency/).
 
 ## All functions

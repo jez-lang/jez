@@ -25,7 +25,7 @@ fn main(): Result[Unit, Error] = {
 | `Compression.Snappy`, `Compression.Lz4` | Speed, if the size matters less |
 
 - **`maxBytes` protects the memory.** A few bytes can stand for gigabytes, so `decompress` stops at 64 MiB, or at the limit that you give. It is an error if there is more.
-- **The libraries** of the formats have to be installed: `brew install zstd brotli snappy lz4` on macOS, and `libzstd1 zlib1g libbrotli1 libsnappy1v5 liblz4-1` with the headers of zlib on Ubuntu. A program only loads those that it uses.
+- **The libraries** of the formats have to be installed: `brew install zstd brotli snappy lz4` on macOS, and `libzstd1 zlib1g libbrotli1 libsnappy1v5 liblz4-1` on Ubuntu. On Windows, their files such as `zstd.dll` have to be next to the program or in a folder of `PATH`. A program only loads those that it uses.
 - **LZ4 and Snappy** are single blocks, not the files of their command line tools. LZ4 can't always tell broken data from a limit that is too small.
 - **HTTP** needs none of this. [Servers](/jez/library/http/#steps-around-requests) and [clients](/jez/library/http-client/) know gzip already.
 

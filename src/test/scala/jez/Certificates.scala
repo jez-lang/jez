@@ -65,8 +65,8 @@ trait Certificates extends WorkerChecks:
     context.init(keys.getKeyManagers, trust.getTrustManagers, null)
     context
 
-  protected def certificate(name: String): String = s"""Certificate.read("$folder/$name.pem", "$folder/$name.key")?"""
-  protected def trust: String = s"""Trust.read("$folder/ca.pem")?"""
+  protected def certificate(name: String): String = s"""Certificate.read("${Platform.written(folder)}/$name.pem", "${Platform.written(folder)}/$name.key")?"""
+  protected def trust: String = s"""Trust.read("${Platform.written(folder)}/ca.pem")?"""
 
   protected def program(body: String, more: String = ""): String =
     s"""|import jez.http.*

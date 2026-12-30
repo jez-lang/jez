@@ -138,7 +138,7 @@ class HoconSuite extends WorkerChecks:
   }
 
   test("files") {
-    val files = folder(
+    val made = folder(
       "app.conf" -> "include \"defaults\"\nname = shop\nhttp { include \"more/http\", port = 9000 }\ninclude \"none\"\nhome = ${HOME_OF_SHOP}\n",
       "defaults.conf" -> "http { host = localhost, port = 80 }\nname = none\n",
       "defaults.json" -> "{\"name\": \"json\", \"json\": true}",
@@ -148,6 +148,7 @@ class HoconSuite extends WorkerChecks:
       "required.conf" -> "include required(\"none\")\n",
       "wrong.conf" -> "include \"bad\"\n",
       "bad.conf" -> "a = 1\nb = \n")
+    val files = Platform.written(made)
     def load(name: String) = s"Hocon.load[Json](\"$files/$name\", variables = Map(\"HOME_OF_SHOP\" -> \"/home\"))"
     lines("",
       s"${load("app.conf")}?" -> """{"name":"shop","json":true,"http":{"host":"localhost","port":9000,"path":"/x","url":"/x/y","tags":["a","b"]},"home":"/home"}""",

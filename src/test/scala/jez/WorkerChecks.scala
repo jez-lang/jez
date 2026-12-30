@@ -14,8 +14,15 @@ trait WorkerChecks extends ProgramChecks:
     val folder = Files.createTempDirectory("jez-futures")
     try use(folder)
     finally
+      clear(folder)
+
+  /** Deletes a folder with files. Windows only can when a program that has been killed is really gone. */
+  protected def clear(folder: Path): Unit =
+    def tryIt() =
       Files.list(folder).forEach(Files.delete(_))
       Files.delete(folder)
+    if !Platform.isWindows then tryIt()
+    else if !(1 to 50).exists(_ => Try(tryIt()).isSuccess || { Thread.sleep(100); false }) then tryIt()
 
   private def endOf(file: Path): String = String(Files.readAllBytes(file).takeRight(2000), java.nio.charset.StandardCharsets.UTF_8)
 
@@ -43,7 +50,6 @@ trait WorkerChecks extends ProgramChecks:
       val executable = folder.resolve("program")
       Compiler(checkMemory = mode == BuildMode.Development, options = options, verifies = true)
         .compile("test.jez", source, mode, executable, NativePackages.all).left.foreach { problems =>
-          assume(!problems.endsWith("jez can't do that on Windows yet"), problems)
           fail("\n" + problems)
         }
       val inputFile = Files.writeString(folder.resolve("input"), input)

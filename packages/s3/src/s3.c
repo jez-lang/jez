@@ -3,6 +3,11 @@
 #include "transfer.h"
 #include <fcntl.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#define open(path, flags) jez_open_shared(path, flags, 0) // so that a download that was given up can be deleted
+#endif
+
+static size_t take(char *to, size_t size, size_t count, void *file) { return fread(to, size, count, file); }
 
 static void perform(Job *job) {
   CURL *curl = api_easy_init();
@@ -26,6 +31,7 @@ static void perform(Job *job) {
         goto finish;
       }
       SET(UPLOAD, 1L);
+      SET(READFUNCTION, take); // a file of this program, which libcurl itself can't read on Windows
       SET(READDATA, upload);
       SET(INFILESIZE_LARGE, (curl_off_t)info.st_size);
       HEADER("x-amz-content-sha256: UNSIGNED-PAYLOAD");

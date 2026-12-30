@@ -41,7 +41,22 @@ object MathCode:
     val vectorFiles =
       if vector.isEmpty then Nil
       else ("source/vector.c" -> Clang.read("vector.c")) :: vector.map(name => s"vector-$name.c" -> text(s"#define FUNCTION $name\n#include \"source/vector.c\"\n"))
-    ((exact ++ behind).distinct.flatMap(files) ++ vectorFiles).toMap
+    val all = (exact ++ behind).distinct.flatMap(files) ++ vectorFiles
+    (if all.nonEmpty && jez.Platform.isWindows then ("roundeven.c" -> text(roundeven)) :: all else all).toMap
+
+  /** What CORE-MATH needs and the C library of MinGW doesn't have. From 2^52 on, a `double` has no fraction, so adding
+    * that rounds, and to an even number when two are equally close.
+    */
+  private val roundeven =
+    """double roundeven(double x) {
+      |  double size = __builtin_fabs(x);
+      |  return size < 0x1p52 ? __builtin_copysign(size + 0x1p52 - 0x1p52, x) : x;
+      |}
+      |float roundevenf(float x) {
+      |  float size = __builtin_fabsf(x);
+      |  return size < 0x1p23f ? __builtin_copysignf(size + 0x1p23f - 0x1p23f, x) : x;
+      |}
+      |""".stripMargin
 
   private def files(function: Exact): List[(String, Array[Byte])] =
     val name = function.full

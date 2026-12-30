@@ -48,7 +48,7 @@ The API has everything about [`protobuf`](/jez/api/protobuf/).
 
 ## gRPC
 
-`jez add grpc` adds the package. It uses libcurl with HTTP/2, which macOS has, and Ubuntu with `libcurl4-openssl-dev`. The variable `JEZ_LIBCURL` can name another one.
+`jez add grpc` adds the package. It uses libcurl with HTTP/2, which macOS and most kinds of Linux have. The variable `JEZ_LIBCURL` can name another one. Windows needs that: the libcurl of Git may lack HTTP/2, and the one from [curl.se](https://curl.se/windows/) or MSYS2 has it.
 
 A method is a route of a [server](/jez/library/http/). Three functions say how to read the message, what to do, and how to write the answer. This one answers with the bytes in reverse:
 

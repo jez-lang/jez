@@ -186,8 +186,8 @@ class WebSuite extends WorkerChecks:
           |
           |fn main(): Result[Unit, Error] = {
           |  vl server = Server(port = 0)
-          |  server.files("/", "$folder/www")
-          |  server.files("/s/", "$folder/www/", 1.hours)
+          |  server.files("/", "${Platform.written(folder)}/www")
+          |  server.files("/s/", "${Platform.written(folder)}/www/", 1.hours)
           |  fn show(name: String, r: Response): Unit =
           |    print("$$name: $${r.status} $${r.headers.removed("ETag").removed("Last-Modified").removed("X-Content-Type-Options").removed("Accept-Ranges").removed("Date")} $${r.body.size}")
           |  for (p : Vector("/", "/sub?a", "/sub/", "/.env", "/.git/x", "/.well-known/x.txt", "/%2e%2e/secret.txt", "/..%2fsecret.txt", "/s/", "/s", "/big.txt/", "//sub", "/none", "/sub//index.html", "/a%00b", "/%2Fetc/hosts")) show(p, server.answer(Request("GET", p)))
@@ -424,6 +424,7 @@ class WebSuite extends WorkerChecks:
   }
 
   test("a signal ends the server cleanly") {
+    assume(!Platform.isWindows, "Java can't ask a program to end there. 'ProcessSuite' does")
     val port = Using.resource(ServerSocket(0))(_.getLocalPort)
     val source =
       s"""|import jez.http.*
