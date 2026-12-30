@@ -293,7 +293,7 @@ class UnitsSuite extends ProgramChecks:
     """2 m""",
     """0.005 m""",
     """100.0 m""",
-    """error: this is not a Quantity[m, Decimal]: 1e30 km (line 1, column 1)""",
+    """1000000000000000000000000000000000 m""",
     """1.10 m""",
     """Map(1000.0 m -> 2)""",
     """{"1.0 m":2}""",
@@ -401,6 +401,31 @@ class UnitsSuite extends ProgramChecks:
       |  print(count(1, 2))
       |}""".stripMargin
   )("3", "2")
+
+  testProgram(
+    "numbers in files at the limits of their types",
+    """import jez.json.*
+      |import jez.units.*
+      |record Whole(@unit("km") a: Quantity[m, Int])
+      |record Exact(@unit("km") a: Quantity[m, Decimal])
+      |record Near(@unit("km") a: Length)
+      |fn shown[T](r: Result[T, Error]): String = r match { case Ok(x) => "$x"; case Err(e) => "Err" }
+      |fn main(): Unit = {
+      |  for (n : List("0.001", "1.1", "-0.3", "2147483.647", "2147483.648", "1000000.0004", "-1000000.0004", "1000000.0005", "1.0000001")) print("$n ${shown(Json.read[Whole]("{\"a\":$n}"))}")
+      |  for (n : List("99999999999999999999999999999999999", "-99999999999999999999999999999999999", "999999999999999999999999999999999999")) print(shown(Json.read[Exact]("{\"a\":$n}")))
+      |  for (whole : List[Quantity[m, Decimal]](10000000000000000000000000m, -10000000000000000000000000m, 1mm)) print(Json.read[Exact](Exact(whole).toJson()).map(_.a == whole))
+      |  for (n : List("1e305", "1e306", "-1e306")) print(shown(Json.read[Near]("{\"a\":$n}")))
+      |  for (t : List("1e308 km", "-1e308 km", "1e308 mm", "1e308 m")) print(shown(Json.read[Length]("\"$t\"")))
+      |  print(shown(Json.read[Speed]("\"1e306 km/h\"")))
+      |  for (t : List("1 km/h", "72 km/h", "99999999999999999999999999999999999999 km/h")) print(shown(Json.read[Quantity[m/s, Decimal]]("\"$t\"")))
+      |}""".stripMargin
+  )(
+    "0.001 Whole(1 m)", "1.1 Whole(1100 m)", "-0.3 Whole(-300 m)", "2147483.647 Whole(2147483647 m)", "2147483.648 Err",
+    "1000000.0004 Err", "-1000000.0004 Err", "1000000.0005 Err", "1.0000001 Err",
+    "Exact(99999999999999999999999999999999999000 m)", "Exact(-99999999999999999999999999999999999000 m)", "Err", "Ok(true)", "Ok(true)", "Ok(true)",
+    "Near(1.0E308 m)", "Err", "Err", "Err", "Err", "1.0E305 m", "1.0E308 m", "2.777777777777778E305 m/s",
+    "0.27777777777777777777777777777777777778 m/s", "20 m/s", "27777777777777777777777777777777777778 m/s"
+  )
 
   test("the names of quantities stand for the same units in the library and the compiler") {
     val library = Files.readString(java.nio.file.Path.of("src/main/resources/jez/units.jez"))

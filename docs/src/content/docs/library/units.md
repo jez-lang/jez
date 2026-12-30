@@ -211,4 +211,6 @@ Err(this is not a Length: 5 kg (line 1, column 1))
 
 A number without a unit is an error, because nothing says what it means. If a file has such numbers, `@unit("km/h")` before the field gives their unit. The field can be a quantity, a `Duration` or an optional one of these, and the compiler checks that the unit fits. Only here, files can also use [your own units](#your-own-units), as in `@unit("mile")`.
 
+An exact quantity is rounded to the 38 digits of a `Decimal` where its unit needs more, just like a division: `"1 km/h"` becomes 0.27777777777777777777777777777777777778 m/s. A number that is too large is an error, and so is one that isn't whole for a `Quantity[m, Int]`.
+
 A [database](/jez/library/sql/) has no units, so a column can't be a quantity. Store a number instead, such as `way.in(m)`.

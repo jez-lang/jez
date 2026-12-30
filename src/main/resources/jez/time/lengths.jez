@@ -79,13 +79,26 @@ record Duration(_seconds: Long, _nanos: Int) extends Ordered[Duration],
     if (isNegative == (count < 0)) result else -result
   }
 
-  // The length times or by a number with a fraction, up to the next nanosecond.
-  fn _part(count: Double): Duration = _decimalSeconds(_decimal * count)
-  fn _divided(count: Double): Duration = _decimalSeconds(_decimal / count)
+  // The length times or by a number with a fraction, rounded to the next nanosecond. The number counts as what it
+  // prints, so '0.1' is exactly a tenth.
+  fn _part(count: Double): Duration = {
+    vl about = _decimal * count
+    if (!(about >= -10000000000001.0 && about <= 10000000000001.0)) _tooLong()
+    // A 'Decimal' has no room for the digits of such a small number, but the result only has a few nanoseconds.
+    if (count > -0.00000000000000000001 && count < 0.00000000000000000001) _decimalSeconds(about)
+    else if (_isTiny(about)) Duration(0L, 0)
+    else _ofExactSeconds(_exactSeconds(this) * count.toDecimal)
+  }
+  fn _divided(count: Double): Duration = {
+    vl about = _decimal / count
+    if (!(about >= -10000000000001.0 && about <= 10000000000001.0)) _tooLong()
+    if (_isTiny(about)) Duration(0L, 0) else _ofExactSeconds(_exactSeconds(this) / count.toDecimal)
+  }
 
   // How many times the other one fits into this. 'a / b' is the same.
   fn ratio(other: Duration): Double = _decimal / other._decimal
-  fn _decimal: Double = _seconds.toDouble + _nanos.toDouble / 1000000000.0
+  // Both parts have the same sign, so no digits get lost.
+  fn _decimal: Double = _wholeSeconds.toDouble + _rest.toDouble / 1000000000.0
 
   // Whether it is no time at all.
   fn isZero: Bool = _seconds == 0L && _nanos == 0
@@ -151,28 +164,28 @@ record Duration(_seconds: Long, _nanos: Int) extends Ordered[Duration],
       mt nanos = 0
       mt last = 0
       mt inTime = false
+      mt isTooLong = false
       while (from.isRight && !from.isDone) {
         if (!inTime && from.take('T')) {
           inTime = true
           if (from.isDone) from.isRight = false
         } else {
           vl isMinus = from.sign()
-          vl number = from.number(1, 13)
+          vl number = from.number(1, 14)
           vl part = if (from.isNext('.')) from.fraction() else -1
           vl unit = if (!inTime && from.take('D')) 1 else if (inTime && from.take('H')) 2 else if (inTime && from.take('M')) 3 else if (inTime && from.take('S')) 4 else 0
           if (unit <= last || part >= 0 && unit != 4) from.isRight = false
           else {
             last = unit
             vl each = if (unit == 1) 86400L else if (unit == 2) 3600L else if (unit == 3) 60L else 1L
-            // Too many seconds are found below, but not if they are too many for a Long.
-            if (number > _longest / each) seconds = _longest * 4L
+            if (number > _longest / each) isTooLong = true
             else seconds += if (isMinus) 0L - number * each else number * each
             if (part >= 0) nanos = if (isMinus) 0 - part else part
           }
         }
       }
       if (!from.isRight || last == 0) _wrong("'$text' is not a duration like PT1H30M")
-      else if (seconds > _longest || seconds < 0L - _longest) _wrong("'$text' is too long for a Duration")
+      else if (isTooLong || !_canHold(seconds + _floorDiv(nanos.toLong, 1000000000L), _floorMod(nanos.toLong, 1000000000L))) _wrong("'$text' is too long for a Duration")
       else {
         vl result = _duration(seconds, nanos.toLong)
         Ok(if (isNegative) -result else result)
@@ -181,8 +194,13 @@ record Duration(_seconds: Long, _nanos: Int) extends Ordered[Duration],
   }
 }
 
-// Longer than from the first year to the last one.
+// Longer than from the first year to the last one. A 'Duration' can have exactly this many seconds, in both directions.
 private vl _longest = 10000000000000L
+
+private fn _canHold(seconds: Long, nanos: Long): Bool = seconds >= 0L - _longest && (seconds < _longest || seconds == _longest && nanos == 0L)
+
+// Less than half a nanosecond, which a 'Decimal' might have no digits for.
+private fn _isTiny(seconds: Double): Bool = seconds > -0.0000000004 && seconds < 0.0000000004
 
 // 'seconds' and 'parts' of a second are what the largest Long consists of. The smallest one is a part further from 0.
 private fn _fitsLong(whole: Long, rest: Long, seconds: Long, parts: Long): Bool =
@@ -193,8 +211,9 @@ private fn _tooLong(): Unit = _stop("this is too long for a Duration")
 
 fn _duration(seconds: Long, nanos: Long): Duration = {
   vl whole = seconds + _floorDiv(nanos, 1000000000L)
-  if (whole > _longest || whole < 0L - _longest) _tooLong()
-  Duration(whole, _floorMod(nanos, 1000000000L).toInt)
+  vl rest = _floorMod(nanos, 1000000000L)
+  if (!_canHold(whole, rest)) _tooLong()
+  Duration(whole, rest.toInt)
 }
 
 // Without zeros at the end.
@@ -221,13 +240,13 @@ private fn _parts(count: Long, perSecond: Long): Duration =
   _duration(_floorDiv(count, perSecond), _floorMod(count, perSecond) * (1000000000L / perSecond))
 
 private fn _decimalSeconds(count: Double): Duration = {
-  if (!(count > -10000000000000.0 && count < 10000000000000.0)) _tooLong()
+  if (!(count >= -10000000000000.0 && count <= 10000000000000.0)) _tooLong()
   vl whole = _llvm_floor(count)
   _duration(whole.toLong, _llvm_round((count - whole) * 1000000000.0).toLong)
 }
 
 // The length for a number of seconds in a file, if a 'Duration' can hold it.
-fn _lengthOf(count: Double): Duration+ = if (count > -10000000000000.0 && count < 10000000000000.0) Some(_decimalSeconds(count)) else None
+fn _lengthOf(count: Double): Duration+ = if (count >= -10000000000000.0 && count <= 10000000000000.0) Some(_decimalSeconds(count)) else None
 
 // Calculating with other units, as in '200m / 10s'.
 fn _secondsOf(length: Duration): Double = length._decimal

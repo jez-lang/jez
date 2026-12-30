@@ -21,6 +21,10 @@ class TablesSuite extends WorkerChecks:
     "big.csv" -> "n,z\n12345678901234567890,1e3\n1,2\n",
     "part-1.csv" -> "a\n1\n",
     "part-2.csv" -> "a\n2.5\n",
+    "ids.jsonl" -> "{\"x\":1,\"id\":9007199254740993}\n{\"x\":\"2\",\"id\":0.5}\n{\"id\":-9007199254740993}\n{\"id\":9223372036854775807}\n",
+    "di.jsonl" -> "{\"id\":0.5}\n{\"id\":9007199254740993}\n",
+    "forms.jsonl" -> "{\"n\":1,\"t\":\"007\",\"b\":true}\n{\"n\":\"2\",\"t\":7,\"b\":\"false\"}\n{\"n\":3,\"t\":\"x\",\"b\":false,\"more\":4}\n{\"n\":\"4\",\"t\":true,\"b\":true,\"more\":\"5\"}\n",
+    "wrong.jsonl" -> "{\"n\":1,\"t\":\"a\",\"b\":true}\n{\"n\":\"2\",\"t\":\"b\",\"b\":true}\n{\"n\":\"3\",\"t\":4,\"b\":5}\n",
     "other-1.csv" -> "a\n1\n",
     "other-2.csv" -> "b\n1\n"
   )
@@ -152,6 +156,77 @@ class TablesSuite extends WorkerChecks:
       |3
       |Ok(Vector(1.0, 2.5))
       |Err(other-2.csv has other columns than the files before it: b)""".stripMargin)
+
+  check(
+    "numbers that a Double can't hold, and columns whose values have several forms",
+    """import jez.tables.*
+      |import jez.json.*
+      |import jez.io.*
+      |record Form(n: Int, t: String, b: Bool, more: Int+)
+      |fn main(): Result[Unit, Error] = {
+      |  vl ids = Dataset.readJsonl[Row]("FOLDER/ids.jsonl")?
+      |  print("${ids.columns} ${ids.column("id")} ${ids.column("id")[0].as[Long]}")
+      |  print(ids.select("id").filter(r => r["id"] == 9007199254740993L).size)
+      |  print(Dataset.readJsonl[Row]("FOLDER/di.jsonl")?.column("id"))
+      |  ids.writeJsonl("FOLDER/copy.jsonl")?
+      |  print(File("FOLDER/copy.jsonl").read()? == File("FOLDER/ids.jsonl").read()?)
+      |  print(Dataset.readJsonl[Row]("FOLDER/forms.jsonl")?.to[Form]?)
+      |  print(Dataset.readJsonl[Row]("FOLDER/wrong.jsonl")?.to[Form].mapErr(_.message))
+      |  Ok(())
+      |}""".stripMargin
+  )("""Vector(x: Json+, id: Json) Vector(9007199254740993, 0.5, -9007199254740993, 9223372036854775807) Some(9007199254740993)
+      |1
+      |Vector(0.5, 9007199254740993)
+      |true
+      |Dataset(Form(1, 007, true, None), Form(2, 7, false, None), Form(3, x, false, Some(4)), Form(4, true, true, Some(5)))
+      |Err(row 3: b: expected true or false, found 5)""".stripMargin)
+
+  check(
+    "the order of cells, and cells as keys",
+    """import jez.tables.*
+      |record Pair(cell: Cell, n: Int)
+      |fn main(): Unit = {
+      |  vl (a, b, c) = (Cell.Whole(9007199254740992L), Cell.Number(9007199254740992.0), Cell.Whole(9007199254740993L))
+      |  print((a.compare(b), b.compare(c), a.compare(c), c.compare(b), a == b, b == c, a == c))
+      |  vl most = 9223372036854775807L
+      |  vl (large, small) = (Cell.Number(9223372036854775808.0), Cell.Number(-9223372036854775808.0))
+      |  print((Cell.Whole(most) == large, Cell.Whole(most) < large, Cell.Whole(-1L - most) == small, Cell.Number(1.0 / 0.0) > Cell.Whole(most), Cell.Number(5e-324) > Cell.Whole(0L)))
+      |  vl nan = Cell.Number(0.0 / 0.0)
+      |  print((nan == nan, nan == Cell.Whole(1L), nan < 5, nan > 5, nan >= nan, nan != 5))
+      |  print((Cell.Missing == Cell.Missing, Cell.Missing != Cell.Missing, Cell.Missing != Cell.Whole(1L), Cell.Missing < Cell.Whole(1L)))
+      |  print(List(Cell.Text("a"), nan, c, b, Cell.Number(1.5), Cell.Whole(1L), Cell.Number(-1.0 / 0.0), Cell.Missing).sorted)
+      |  print(Set(Cell.Whole(1L), Cell.Number(1.0), Cell.Text("1"), Cell.Number(-0.0), Cell.Whole(0L), nan, nan, b, a, c).size)
+      |  print(Set(Pair(Cell.Whole(1L), 1), Pair(Cell.Number(1.0), 1), Pair(Cell.Number(1.5), 1)).size)
+      |  print(Pair(Cell.Whole(1L), 1) == Pair(Cell.Number(1.0), 1))
+      |  print("${Map(Cell.Whole(1L) -> "a").updated(Cell.Number(1.0), "b")} ${Vector(a, b, c).distinct}")
+      |  print(List((Cell.Whole(2L), 1), (Cell.Number(2.0), 2), (Cell.Whole(3L), 3)).toDataset.groupBy(_[0]).agg(sum(_[1])).collect().sorted)
+      |}""".stripMargin
+  )("""(0, -1, -1, 1, true, false, false)
+      |(false, true, true, true, true)
+      |(true, false, false, false, false, true)
+      |(true, false, true, false)
+      |List(, -Infinity, 1, 1.5, 9.007199254740992E15, 9007199254740993, NaN, a)
+      |6
+      |2
+      |true
+      |Map(1 -> b) Vector(9007199254740992, 9007199254740993)
+      |Dataset(3, 3)""".stripMargin)
+
+  check(
+    "other comparisons are the same with this package",
+    """import jez.tables.*
+      |enum Kind[T] { case Empty; case Full(value: T) }
+      |fn main(): Unit = {
+      |  vl a: Int+ = Some(3)
+      |  print((None == a, a == None, None != a, Kind.Empty == Kind.Full(1), List[Int]() == List(1), (1 == 1) == (2 < 3)))
+      |}""".stripMargin
+  )("(false, false, true, false, false, true)")
+
+  test("nested comparisons take no longer with this package") {
+    val count = 60
+    val source = s"fn main(): Unit = print(${"(" * count}true${" == true)" * count})"
+    for start <- List("", "import jez.tables.*\n") do assertEquals(Compiler().check("test.jez", start + source, NativePackages.all, Nil), Right(()))
+  }
 
   testMistakes(
     "what a row can't do",

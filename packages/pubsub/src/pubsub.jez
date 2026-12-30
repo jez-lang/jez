@@ -23,11 +23,15 @@ class PubSub(vl project: String, vl token: () => String = () => "", vl endpoint:
     if (value.isEmpty) Headers() else Headers("Authorization" -> "Bearer $value")
   }
 
+  // Any status outside of 200 to 299 is an error, also a redirect, because nothing has happened then.
+  fn _done(response: Response): Result[Response, Error] =
+    if (response.isSuccess) Ok(response) else Err(HttpError(response.status, "Pub/Sub answered with the status ${response.status}", Some(response)))
+
   // Publishes a batch and returns its message IDs in the same order.
   fn publish(topic: String, messages: Vector[Message]): Result[Vector[String], Error] = {
     if (messages.isEmpty || messages.size > 1000) Err(HttpError(400, "expected 1 to 1000 messages"))
     else {
-      vl result = _client.post("$_path/topics/${Url.encode(topic)}:publish", _Publish(messages), _headers()).json[_Published]()?
+      vl result = _done(_client.post("$_path/topics/${Url.encode(topic)}:publish", _Publish(messages), _headers())?)?.json[_Published]()?
       if (result.messageIds.size != messages.size) Err(HttpError(502, "unexpected message ID count"))
       else Ok(result.messageIds)
     }
@@ -36,12 +40,12 @@ class PubSub(vl project: String, vl token: () => String = () => "", vl endpoint:
   // Pulls up to maxMessages deliveries. The result can be empty.
   fn pull(subscription: String, maxMessages: Int = 100): Result[Vector[Received], Error] = {
     if (maxMessages < 1) Err(HttpError(400, "maxMessages must be positive"))
-    else Ok(_client.post("$_path/subscriptions/${Url.encode(subscription)}:pull", _Pull(maxMessages), _headers()).json[_Pulled]()?.receivedMessages)
+    else Ok(_done(_client.post("$_path/subscriptions/${Url.encode(subscription)}:pull", _Pull(maxMessages), _headers())?)?.json[_Pulled]()?.receivedMessages)
   }
 
   // Acknowledges the processed deliveries by their acknowledgement IDs.
   fn acknowledge(subscription: String, ids: Vector[String]): Result[Unit, Error] = {
-    if (ids.nonEmpty) _client.post("$_path/subscriptions/${Url.encode(subscription)}:acknowledge", _Ack(ids), _headers())?
+    if (ids.nonEmpty) _done(_client.post("$_path/subscriptions/${Url.encode(subscription)}:acknowledge", _Ack(ids), _headers())?)?
     Ok(())
   }
 
@@ -49,7 +53,7 @@ class PubSub(vl project: String, vl token: () => String = () => "", vl endpoint:
   fn modifyAckDeadline(subscription: String, ids: Vector[String], seconds: Int): Result[Unit, Error] = {
     if (seconds < 0 || seconds > 600) Err(HttpError(400, "expected 0 to 600 seconds"))
     else {
-      if (ids.nonEmpty) _client.post("$_path/subscriptions/${Url.encode(subscription)}:modifyAckDeadline", _Deadline(ids, seconds), _headers())?
+      if (ids.nonEmpty) _done(_client.post("$_path/subscriptions/${Url.encode(subscription)}:modifyAckDeadline", _Deadline(ids, seconds), _headers())?)?
       Ok(())
     }
   }

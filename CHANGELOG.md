@@ -2,6 +2,20 @@
 
 [tools/RELEASE.md](tools/RELEASE.md) tells how to publish a version. The editors have [their](editors/vscode/CHANGELOG.md) [own](editors/zed/CHANGELOG.md) [lists](editors/intellij/CHANGELOG.md).
 
+## Not released yet
+
+Programs from before may need changes for the first one:
+
+- Versions follow Semantic Versioning strictly: `01.2.0`, `1.0.0-rc..1` and `1.0.0-rc.01` are errors. If a package has the tags `v1.2.0` and `1.2.0`, the first one counts.
+- `jez.tables`: whole numbers beyond 2^53 stay exact next to decimal ones, and in comparisons. `1` and `1.0` are the same key. `NaN` is after all other numbers in order, and not equal to them. `to[T]` converts only the rows that need it in another way.
+- Quantities in files: a `Quantity[m, Int]` rejects each number that isn't whole, and numbers that are too large are errors instead of `Infinity`.
+- `Duration`: factors and ratios are exact for negative and very long ones, and the longest one can be read again.
+- `db.migrate` always reports an unfinished migration, also if no file is new.
+- The editors no longer rename `km` along with a unit `k` of your own.
+- Nested comparisons are checked quickly with `import jez.tables.*`.
+- `project.lock` is replaced as a whole.
+- The package `pubsub` and `Otlp` take only a status of success as one, and no redirect.
+
 ## 0.5.0
 
 Programs from before may need changes for the first one:

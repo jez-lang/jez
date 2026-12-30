@@ -44,6 +44,8 @@ class ProjectSuite extends munit.FunSuite:
       ("nme = a", 1, "1: a project has no 'nme'. It can have 'name', 'version', 'description', 'license', 'main', 'folders', 'dependencies', 'sql' and 'native'"),
       ("version = 1.0.0", 1, "1: a project needs a name, as in 'name = shop'"),
       ("name = Shop", 1, "8: a name has small letters, digits, '-' and '_', and starts with a letter"),
+      ("name = shop\nversion = 01.2.3", 2, "11: a version has three numbers, as in 1.2.0"),
+      ("name = shop\nversion = 1.0.0-rc..1", 2, "11: a version has three numbers, as in 1.2.0"),
       ("name = shop\nversion = 1", 2, "11: a version has three numbers, as in 1.2.0"),
       ("name = shop\nmain = main.jez", 2, "8: 'main' has to be in the folder 'src'"),
       ("name = shop\nmain = src/main.txt", 2, "8: the name of a source file ends in .jez"),

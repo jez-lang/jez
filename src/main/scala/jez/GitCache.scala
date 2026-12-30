@@ -21,7 +21,8 @@ final class GitCache(folder: Path, isOffline: Boolean):
       else
         git(url, "ls-remote", "--tags", "--refs", "--", url).left.map(why => s"could not read $url:\n$why")
           .map(_.linesIterator.map(_.split("refs/tags/", 2).last).toList)
-    tags.map(_.flatMap(tag => Version.parse(tag.stripPrefix("v")).map(_ -> tag)).toMap)
+    // Of `1.2.0` and `v1.2.0`, the second one counts, wherever Git lists it.
+    tags.map(_.sortBy(_.startsWith("v")).flatMap(tag => Version.parse(tag.stripPrefix("v")).map(_ -> tag)).toMap)
 
   /** The commit of a tag, and a folder with its files. */
   def copy(url: String, tag: String): Either[String, (String, Path)] =

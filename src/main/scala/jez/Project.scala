@@ -56,7 +56,7 @@ object Project:
     val name = all.get("name").map(textOf).getOrElse(fail("a project needs a name, as in 'name = shop'", all.span.copy(end = all.span.start)))
     if !isName(name.text) then fail("a name has small letters, digits, '-' and '_', and starts with a letter", name.span)
     val version = all.get("version").map(textOf)
-    for version <- version if !version.text.matches("\\d{1,9}\\.\\d{1,9}\\.\\d{1,9}(-[0-9A-Za-z.-]+)?") do fail("a version has three numbers, as in 1.2.0", version.span)
+    for version <- version if Version.parse(version.text).isEmpty do fail("a version has three numbers, as in 1.2.0", version.span)
     val folders = all.get("folders").map {
       case fields: Fields => fields
       case other          => fail("'folders' needs '{ source = src, test = test }'", other.span)

@@ -1,7 +1,8 @@
 package jez
 
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path}
+import java.nio.file.StandardCopyOption.{ATOMIC_MOVE, REPLACE_EXISTING}
+import java.nio.file.{AtomicMoveNotSupportedException, Files, Path}
 
 import scala.collection.mutable
 
@@ -94,9 +95,20 @@ final class Dependencies(project: Project, cache: GitCache, index: String, isLoc
       val text = show(needed)
       if text != written then
         if isLocked then throw Problem(s"$lockName doesn't fit ${Project.fileName}, and '--locked' doesn't change it")
-        if needed.isEmpty then Files.deleteIfExists(lockFile): Unit else Files.writeString(lockFile, text): Unit
+        if needed.isEmpty then Files.deleteIfExists(lockFile): Unit else writeWhole(lockFile, text)
       Right(modules)
     catch case problem: Problem => Left(problem.message)
+
+  /** Others see the old file or the new one, but never a part of it. */
+  private def writeWhole(file: Path, text: String): Unit =
+    // Not a temporary file of the system, which only its owner could read.
+    val target = if Files.exists(file) then file.toRealPath() else file
+    val made = target.resolveSibling(s".${file.getFileName}.${java.util.UUID.randomUUID()}.tmp")
+    try
+      Files.writeString(made, text)
+      try Files.move(made, target, ATOMIC_MOVE): Unit
+      catch case _: AtomicMoveNotSupportedException => Files.move(made, target, REPLACE_EXISTING): Unit
+    finally Files.deleteIfExists(made): Unit
 
   private val chosen = mutable.Map.empty[(Key, Set[Requirement]), (Locked, Project)]
   private val versions = mutable.Map.empty[String, Map[Version, String]]

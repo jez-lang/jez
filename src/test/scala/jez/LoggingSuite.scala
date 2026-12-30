@@ -137,7 +137,8 @@ class LoggingSuite extends WorkerChecks:
       |    vl text = request.text.getOrElse("")
       |    kept.use(all => all.add(text))
       |    vl answer = if (text.contains("rejected")) "{\"partialSuccess\":{\"rejectedSpans\":\"1\",\"errorMessage\":\"no room\"}}" else "{\"partialSuccess\":{}}"
-      |    if (request.headers.get("key") == Some("k")) Response(200, body = answer.toBytes) else Response(403)
+      |    if (text.contains("moved")) Response(307, body = answer.toBytes)
+      |    else if (request.headers.get("key") == Some("k")) Response(200, body = answer.toBytes) else Response(403)
       |  }
       |  vl address = server.open()?
       |  vl running = Future { server.run() }
@@ -145,6 +146,7 @@ class LoggingSuite extends WorkerChecks:
       |  vl span = Span.start("one")
       |  print(otlp.send(Vector(span.child("two").fail("late", "n" -> "1"), span.finish())))
       |  print(otlp.send(Vector(Span.start("rejected").finish())).mapErr(e => e.message))
+      |  print(otlp.send(Vector(Span.start("moved").finish())).mapErr(e => e.message))
       |  print(otlp.send(Vector(Span.start("a", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00").finish())))
       |  print(otlp.send(Vector[FinishedSpan]()))
       |  print(Otlp("shop", "http://$address").send(Vector(span.finish())).isErr)
@@ -162,10 +164,11 @@ class LoggingSuite extends WorkerChecks:
   )(
     "Ok(())",
     "Err(the collector has rejected 1 spans: no room)",
+    "Err(the collector answered with the status 307)",
     "Ok(())",
     "Ok(())",
     "true",
-    "3",
+    "4",
     """{"attributes":[{"key":"service.name","value":{"stringValue":"shop"}}]}""",
     """"two" [{"key":"n","value":{"stringValue":"1"}}] {"code":2,"message":"late"}""",
     """"one" "" {"code":0,"message":""} true"""

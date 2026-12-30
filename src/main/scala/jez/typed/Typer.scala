@@ -1459,7 +1459,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     for notes <- notes do
       var start = end - unit.length
       for (_, name) <- syntax.Units.parts(unit) do
-        for own <- units.get(name).orElse(units.get(name.dropRight(1))) do notes.use(own, Span(start, start + own.source.name.length), Notes.Position.Whole)
+        // As in `factor`, only a digit can stand behind the name.
+        for own <- units.get(name).orElse(Option.when(isOwnUnit(name))(units(name.init))) do notes.use(own, Span(start, start + own.source.name.length), Notes.Position.Whole)
         start += name.length + 1
 
   private def scaleOf(unit: OwnUnit): Option[syntax.Scale] =

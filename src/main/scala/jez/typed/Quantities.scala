@@ -95,7 +95,7 @@ private[jez] object UnitInFile:
         case Of(unit, number) =>
           def made(value: Expr) = some(quantity(unit, value))
           if isBasic(scale) then made(found)
-          else if number == Type.Double then made(scaled(found, scale, isBack = true))
+          else if number == Type.Double then ifPresent(inUnits("_finiteOf", scaled(found, scale, isBack = true)), number)(made)(failed(none(tpe)))
           else
             val result = if number == Type.Int then inUnits("_wholeOf", scaled(found, scale, isBack = true)) else inUnits("_exactOfFile", found :: textsOf(scale)*)
             ifPresent(result, number)(made)(failed(none(tpe)))

@@ -312,4 +312,22 @@ class SqliteSuite extends WorkerChecks, DatabaseCommands:
     )("there are several queries. Use 'runScript' for them", "there are several queries. Use 'runScript' for them", "0", ";")
   }
 
+  project.test("a migration that has failed, without its file") { folder =>
+    write(folder, "m/001_first.sql", "create table a (n integer);")
+    write(folder, "m/002_second.sql", "-- no transaction\ninsert into missing values (1);")
+    val body = s"""vl db = Sqlite.open("$folder/one.db")?
+                  |print(db.migrate("$folder/m").isErr)
+                  |File("$folder/m/002_second.sql").moveTo("$folder/002_second.sql")?
+                  |print(shown(db.migrate("$folder/m")))
+                  |File("$folder/002_second.sql").moveTo("$folder/m/002_second.sql")?
+                  |print(shown(db.migrate("$folder/m")).split("/m/").last)
+                  |db.run("delete from jez_migrations where checksum like 'pending:%'")?
+                  |File("$folder/m/002_second.sql").write("insert into a values (1);")?
+                  |print(shown(db.migrate("$folder/m")))
+                  |print(shown(db.migrate("$folder/m")))""".stripMargin
+    val unfinished = "check the unfinished migration '002_second.sql' before continuing"
+    val out = run(program(body, "import jez.io.*"), BuildMode.Development)
+    assertEquals(out.copy(output = out.output.replaceAll("(?m)^.*: check", "check")), Outcome(0, lines(List("true", unfinished, unfinished, "Vector(002_second.sql)", "Vector()")), ""))
+  }
+
   project.test("migrations that get another name")(checkRenames(_, "sqlite:shop.db"))

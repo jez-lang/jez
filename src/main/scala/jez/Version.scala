@@ -8,7 +8,10 @@ final case class Version(major: Int, minor: Int, patch: Int, before: String = ""
   override def toString: String = s"$major.$minor.$patch" + (if before.isEmpty then "" else s"-$before")
 
 object Version:
-  private val written = """(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z.-]+))?""".r
+  // As in Semantic Versioning, a number has no zeros in front of it. So no two texts mean the same version.
+  private val number = "0|[1-9][0-9]{0,8}"
+  private val part = "0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*"
+  private val written = s"""($number)\\.($number)\\.($number)(?:-((?:$part)(?:\\.(?:$part))*))?""".r
 
   def parse(text: String): Option[Version] = text match
     case written(major, minor, patch, before) => Some(Version(major.toInt, minor.toInt, patch.toInt, Option(before).getOrElse("")))
@@ -42,7 +45,7 @@ final case class Requirement(least: Version, isExact: Boolean, text: String):
     else version.line == line && version.before.isEmpty && Ordering[Version].gteq(version, least)
 
 object Requirement:
-  private val short = """(\d{1,9})(?:\.(\d{1,9}))?""".r
+  private val short = """(0|[1-9][0-9]{0,8})(?:\.(0|[1-9][0-9]{0,8}))?""".r
 
   def parse(text: String): Option[Requirement] = text match
     case _ if text.startsWith("=")           => Version.parse(text.drop(1).trim).map(Requirement(_, isExact = true, text))

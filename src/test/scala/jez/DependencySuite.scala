@@ -22,6 +22,10 @@ class DependencySuite extends munit.FunSuite:
     assertEquals(fitting("1.2.1"), "1.2.5 1.9.0")
     assertEquals(fitting("=1.3.0-rc.1"), "1.3.0-rc.1")
     assertEquals(List("0", "=1.2", "1.2.0-rc.1", "^1.2", "").flatMap(Requirement.parse), Nil)
+    // Each version has one spelling.
+    assertEquals(List("01.2.3", "1.02.3", "1.2.03", "1.0.0-", "1.0.0-rc..1", "1.0.0-.rc", "1.0.0-rc.", "1.0.0-rc.01", "1.0.0-01").flatMap(Version.parse), Nil)
+    for text <- List("0.0.0", "1.0.0-0", "1.0.0-rc.0", "1.0.0-0a.-", "1.0.0-01a", "10.20.30-x-y.7") do assertEquals(Version.parse(text).map(_.toString), Some(text))
+    assertEquals(List("01", "1.02", "=01.2.3").flatMap(Requirement.parse), Nil)
   }
 
   private final class Place(val folder: Path):
@@ -111,6 +115,36 @@ class DependencySuite extends munit.FunSuite:
     assertEquals(place.run(), "1")
     place.project("dependencies.tools.folder = ../tools", "import tools.save\nfn main(): Unit = {\n  save()\n  print(1)\n}\n")
     assert(place.run().startsWith("main.jez:3:3: nothing looks at this Result"))
+  }
+
+  place.test("two tags of one version, and how the lock file is written") { place =>
+    place.publish("money", "1.0.0", "fn which(): String = \"with v\"\n")
+    place.write("money/src/money.jez", "fn which(): String = \"without v\"\n")
+    place.commit("money")
+    place.git("money", "tag", "1.0.0")
+    place.git("money", "tag", "1.01.0")
+    place.project(s"dependencies.money { git = \"${place.url("money")}\", version = \"1.0\" }", "import money.which\nfn main(): Unit = print(which())\n")
+    assertEquals(place.run(), "with v")
+    assertEquals(place.locked, "money 1.0.0")
+    val lock = place.shop.resolve("project.lock")
+    // Others can read it, as any other file of the project, and nothing else stays.
+    assertEquals(Files.getPosixFilePermissions(lock), Files.getPosixFilePermissions(place.shop.resolve("project.jp")))
+    def names = Using.resource(Files.list(place.shop))(_.iterator.asScala.map(_.getFileName.toString).toList.sorted)
+    assertEquals(names, List("project.jp", "project.lock", "src"))
+    // What is right already isn't written again.
+    val old = java.nio.file.attribute.FileTime.fromMillis(1000000000000L)
+    Files.setLastModifiedTime(lock, old)
+    assertEquals(place.run(), "with v")
+    assertEquals(Files.getLastModifiedTime(lock), old)
+    // A link stays one.
+    val text = Files.readString(lock)
+    Files.move(lock, place.folder.resolve("kept.lock"))
+    Files.createSymbolicLink(lock, place.folder.resolve("kept.lock"))
+    Files.writeString(lock, "")
+    assertEquals(place.run(), "with v")
+    assert(Files.isSymbolicLink(lock))
+    assertEquals(place.read("kept.lock"), text)
+    assertEquals(names, List("project.jp", "project.lock", "src"))
   }
 
   place.test("Git, with several lines of versions and a lock file") { place =>

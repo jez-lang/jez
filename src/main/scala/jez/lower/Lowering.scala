@@ -2803,6 +2803,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       }
     }
 
+  /** Whether a type of the library with its own `==` also has hashes that fit it, as `Decimal` does. */
+  private def hasOwnHash(data: Type.Data): Boolean = data.definition.isLibrary && Members.equality(data).isDefined && Members.method(data, "_hash").isDefined
+
   /** Equal values have the same hash. */
   private def hash(tpe: Type, value: Core): Core =
     def constant(value: Int): Core = Core.Int32Const(value)
@@ -2822,7 +2825,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case Type.Double | Type.Half | Type.Float => hash(Type.Long, rank(tpe, value))
       case data @ Type.Data(definition, _) =>
         if definition.isChangeable then throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because its content can change")
-        else if definition.isCollection || (definition eq DataType.Exact) then callMethod(data, "_hash", value)
+        else if definition.isCollection || hasOwnHash(data) then callMethod(data, "_hash", value)
         else if Members.equality(data).isDefined then
           throw Unsupported(s"${tpe.show} can't be the key of a map or an element of a set, because it has its own '=='")
         else if definition.isClass then at(value)(place => mixed(Core.AddressOf(place)))
@@ -2865,7 +2868,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case data @ Type.Data(definition, _) =>
         if definition.isChangeable then unsupported("their content can change")
         else if definition.isUnordered then callMethod(data, "_longHashInAnyOrder", value)
-        else if definition.isCollection || (definition eq DataType.Exact) then callMethod(data, "_longHash", value)
+        else if definition.isCollection || hasOwnHash(data) then callMethod(data, "_longHash", value)
         else if Members.equality(data).isDefined then unsupported("it has its own '=='")
         else if definition.isClass then unsupported("they are objects")
         else

@@ -375,6 +375,21 @@ class LanguageServerSuite extends munit.FunSuite:
       assertEquals(found, Right(text.replace("mile", "way")), place)
   }
 
+  editor.test("a unit whose name starts others") { editor =>
+    val text =
+      """import jez.units.*
+        |unit k = 2m
+        |record Trip(@unit("km") long: Length, @unit("k") short: Length)
+        |fn area(way: Quantity[k]): Quantity[k2] = way * way
+        |fn main(): Unit = print("${1km} ${2k} ${3k2} ${4kg} ${area(2k).to(km*k)} ${5m2}")
+        |""".stripMargin
+    editor.open("one.jez", text)
+    val renamed = text.replace("unit k", "unit way").replace("\"k\"", "\"way\"").replace("[k]", "[way]").replace("[k2]", "[way2]").replace("2k}", "2way}").replace("3k2}", "3way2}").replace("2k)", "2way)").replace("km*k)", "km*way)")
+    for place <- List("unit ", "${2", "${3") do
+      val found = editor.ask("rename", "one.jez", after(text, place), "newName" -> "way").map(editor.applied(_, Map("one.jez" -> text))("one.jez"))
+      assertEquals(found, Right(renamed), place)
+  }
+
   editor.test("rename of a field in paths") { editor =>
     val text =
       """record Place(city: String, name: String)

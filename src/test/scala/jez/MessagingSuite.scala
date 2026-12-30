@@ -68,6 +68,35 @@ class MessagingSuite extends WorkerChecks:
   /** The package has no C, so its file can be a part of the program. */
   private def redisProgram(main: String): String = Files.readString(Path.of("packages/redis/src/redis.jez")) + "\n" + main
 
+  test("pubsub: only a status of success is one") {
+    val asked = java.util.concurrent.atomic.AtomicInteger()
+    val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
+    // The path starts with the status, and says whether there is a body.
+    server.createContext("/", exchange =>
+      asked.incrementAndGet()
+      exchange.getRequestBody.readAllBytes()
+      val List(status, body) = exchange.getRequestURI.getPath.split('/').toList.slice(1, 3): @unchecked
+      val answer = if body != "json" then "" else if exchange.getRequestURI.getPath.endsWith("publish") then "{\"messageIds\":[\"7\"]}" else "{}"
+      exchange.getResponseHeaders.add("Location", "/200/json/moved")
+      exchange.sendResponseHeaders(status.toInt, if answer.isEmpty then -1 else answer.length)
+      if answer.nonEmpty then exchange.getResponseBody.write(answer.getBytes(UTF_8))
+      exchange.close()
+    )
+    server.start()
+    try
+      val source = Files.readString(Path.of("packages/pubsub/src/pubsub.jez")) +
+        s"""
+           |fn main(): Unit = for (path : List("200/json", "204/none", "302/json", "303/none", "307/json", "308/none", "404/json", "503/none")) {
+           |  vl it = PubSub("p", endpoint = "http://127.0.0.1:${server.getAddress.getPort}/$$path")
+           |  vl done = List(it.publish("t", Vector(Message())).isOk, it.pull("s").isOk, it.acknowledge("s", Vector("a")).isOk, it.modifyAckDeadline("s", Vector("a"), 5).isOk)
+           |  print("$$path $${done.join(" ")}")
+           |}""".stripMargin
+      val expected = List("200/json true true true true", "204/none false false true true") ++ List("302/json", "303/none", "307/json", "308/none", "404/json", "503/none").map(_ + " false false false false")
+      assertEquals(run(source, BuildMode.Development), Outcome(0, lines(expected), ""))
+      assertEquals(asked.get, 32)
+    finally server.stop(0)
+  }
+
   test("redis: values, pipelines and errors") {
     val port = redis
     val source = redisProgram(

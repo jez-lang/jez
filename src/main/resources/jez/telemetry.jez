@@ -87,7 +87,10 @@ class Otlp(vl service: String, vl address: String = "http://127.0.0.1:4318", vl 
     else {
       vl resource = _OtlpResource(_otlpAttributes(_justOne(("service.name", service))))
       vl body = _OtlpRequest(_justOne(_OtlpService(resource, _justOne(_OtlpSpans(_OtlpScope("jez.telemetry"), sampled.map(done => _otlpSpan(done)))))))
-      _client.post("/v1/traces", body)?.json[_OtlpAnswer]()?.partialSuccess match {
+      vl answer = _client.post("/v1/traces", body)?
+      // Nobody has taken the spans after a redirect either.
+      if (!answer.isSuccess) Err(HttpError(answer.status, "the collector answered with the status ${answer.status}", Some(answer)))
+      else answer.json[_OtlpAnswer]()?.partialSuccess match {
         case Some(part) if part.rejectedSpans != "0" => Err(TelemetryError("the collector has rejected ${part.rejectedSpans} spans: ${part.errorMessage}"))
         case _                                       => Ok(())
       }

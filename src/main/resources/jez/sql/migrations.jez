@@ -40,15 +40,15 @@ private fn _migrationsIn(folder: String): Result[Vector[_Migration], Error] = {
 private fn _isNew(tx: Database, file: _Migration, checksum: String): Result[Bool, Error] = {
   tx.run(Sql.raw(_migrationsTable(tx._driver._dialect)))?
   vl name = file.name
-  tx.first[String]("select checksum from jez_migrations where name = $name")? match {
-    case Some(old) if old.startsWith("pending:") => _unfinished(name)
-    case Some(old)                               => if (old == checksum) Ok(false) else _wrongMigration("'$name' has changed since it ran. Undo that, and put the change into a new file")
+  // An interrupted command counts even if its file has since disappeared, and also if nothing is new.
+  vl known = tx.all[(String, String)]("select name, checksum from jez_migrations where name = $name or checksum like 'pending:%'")?
+  for ((other, old) : known) if (old.startsWith("pending:")) _unfinished(other)?
+  known.find(pair => pair[0] == name).map(pair => pair[1]) match {
+    case Some(old) => if (old == checksum) Ok(false) else _wrongMigration("'$name' has changed since it ran. Undo that, and put the change into a new file")
     case None =>
-      // Look for an interrupted command even if its file has since disappeared.
-      vl previous = tx.all[(String, Bool)]("select name, checksum like 'pending:%' from jez_migrations")?
-      for ((other, pending) : previous) if (pending) _unfinished(other)?
+      vl previous = tx.all[String]("select name from jez_migrations")?
       // Renaming a file, even just changing its zero padding, must never replay it.
-      for ((other, _) : previous) {
+      for (other : previous) {
         vl number = other.split("_")[0].toLong.getOrElse(-1L)
         if (number == file.number) _wrongMigration[Unit]("'$name' has the same number as '$other', which has already run. Restore the original name")?
         if (number > file.number) _wrongMigration[Unit]("'$name' is new, but '$other' with a higher number has already run. Give the new file a higher one")?

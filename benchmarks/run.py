@@ -62,6 +62,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 
+# What a build or a run depends on comes from here, not from the shell that starts this.
+VARIABLES = ("JEZ_WITHOUT", "JEZ_THREADS", "JEZ_CACHE", "JEZ_VERIFY")
+CLEAN = {name: value for name, value in os.environ.items() if name not in VARIABLES}
+
+
 def output(*command, **options):
     return subprocess.run(command, capture_output=True, text=True, check=True, **options).stdout
 
@@ -80,6 +85,7 @@ def surroundings():
         "processor": processor or platform.machine(),
         "cores": os.cpu_count(),
         "workers": os.environ.get("JEZ_WORKERS", "one for each core"),
+        "left out": {name: os.environ[name] for name in VARIABLES if name in os.environ},
         "load": round(os.getloadavg()[0], 1),
         "system": platform.platform(),
         "clang": first("clang", "--version"),
@@ -95,8 +101,8 @@ class Compiler:
         output("sbt", "-batch", f"install {folder}", cwd=ROOT)
         self.command = os.path.join(folder, "bin", "jez")
 
-    def build(self, source, folder, *options, without=""):
-        environment = {**os.environ, "JEZ_WITHOUT": without} if without else None
+    def build(self, source, folder, *options, without="", cache=None):
+        environment = {**CLEAN, **({"JEZ_WITHOUT": without} if without else {}), **({"JEZ_CACHE": cache} if cache else {})}
         subprocess.run([self.command, "build", *options, source], cwd=folder, env=environment, check=True)
         return os.path.join(folder, os.path.basename(source).removesuffix(".jez"))
 
@@ -104,7 +110,7 @@ class Compiler:
 def measure(command):
     before = os.times()
     start = time.perf_counter()
-    lines = output(*command).splitlines()
+    lines = output(*command, env=CLEAN).splitlines()
     wall = (time.perf_counter() - start) * 1000
     after = os.times()
     rounds = next([int(word) / 1e6 for word in line.split()[1:]] for line in lines if line.startswith("times "))
@@ -176,20 +182,27 @@ def kernels(compiler, folder):
 
 
 def builds(compiler, folder):
-    """The first build of a kind also compiles the runtime, which the compiler then keeps."""
+    """A cold build also compiles the runtime, which the compiler then keeps for the others."""
     print(f"{'':24}{'development':>14}{'release':>12}{'size':>12}")
     samples = {}
     for name in ["numbers", "trees", "graphs", "datasets"]:
         source = os.path.join(HERE, f"{name}.jez")
-        times = {}
-        for options in [(), ("--release",)]:
-            for _ in range(REPEATS):
-                start = time.perf_counter()
-                program = compiler.build(source, folder, *options)
-                times.setdefault(options, []).append((time.perf_counter() - start) * 1000)
-        size = os.path.getsize(program)
-        samples[name] = {"development": times[()], "release": times[("--release",)], "bytes": size}
-        print(f"{name:24}{statistics.median(times[()]):>11.0f} ms{statistics.median(times[('--release',)]):>9.0f} ms{size / 1024:>9.0f} KB")
+        for kind in ["cold", "warm"] if name == "numbers" else ["warm"]:
+            with tempfile.TemporaryDirectory() as kept:
+                times = {(): [], ("--release",): []}
+                if kind == "warm":
+                    for options in times:
+                        compiler.build(source, folder, *options, cache=kept)
+                for turn in range(REPEATS):
+                    for options in list(times) if turn % 2 == 0 else reversed(list(times)):
+                        with tempfile.TemporaryDirectory() as empty:
+                            start = time.perf_counter()
+                            program = compiler.build(source, folder, *options, cache=kept if kind == "warm" else empty)
+                            times[options].append((time.perf_counter() - start) * 1000)
+                        if options:
+                            size = os.path.getsize(program)
+            samples[f"{name}, {kind}"] = {"development": times[()], "release": times[("--release",)], "bytes": size}
+            print(f"{name + ', ' + kind:24}{statistics.median(times[()]):>11.0f} ms{statistics.median(times[('--release',)]):>9.0f} ms{size / 1024:>9.0f} KB")
     return samples
 
 

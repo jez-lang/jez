@@ -68,6 +68,51 @@ class TimeSuite extends ProgramChecks:
     "9223372036854775807 -9223372036854775808 -9223372036854775808 9223372036854775807"
   )
 
+  testBody(
+    "ratios and factors keep all nanoseconds",
+    """print("${-1.nanoseconds.ratio(1.nanoseconds)} ${1.nanoseconds / -1.nanoseconds} ${-999999999.nanoseconds / 1.nanoseconds} ${-1.5.seconds / 0.5.seconds}")
+      |vl d = 1000000000.seconds + 1.nanoseconds
+      |print("${d * 1.0 == d} ${d / 1.0 == d} ${d * -1.0 == -d} ${d / -1.0 == -d} ${d * 2.0 == d * 2} ${d / d} ${d * 0.1}")
+      |print("${1.seconds * 1e-300} ${1.seconds / 1e300} ${1.nanoseconds * 1e21} ${1.seconds / 3.0} ${10.seconds * 0.1} ${Duration.zero * 1e300}")
+      |vl most = 10000000000000L.seconds
+      |print("${most * 1.0 == most} ${-(-most) == most} ${most - 1.nanoseconds + 1.nanoseconds == most} ${most * 4.9234567890123456e-23} ${most * 1e-22}")"""
+  )(
+    "-1.0 -1.0 -9.99999999E8 -3.0",
+    "true true true true true 1.0 PT27777H46M40S",
+    "PT0S PT0S PT277777777H46M40S PT0.333333333S PT1S PT0S",
+    "true true true PT0S PT0.000000001S"
+  )
+
+  testBody(
+    "the longest length",
+    """for (text : Vector("PT10000000000000S", "-PT10000000000000S", "PT2777777777H46M40S", "PT9999999999999.999999999S", "PT10000000000000.000000001S", "PT-10000000000000.000000001S", "PT-2777777777H-46M-40.1S", "P999999999999DT-9999999999999S"))
+      |  show(Duration.parse(text))"""
+  )(
+    "PT2777777777H46M40S", "-PT2777777777H46M40S", "PT2777777777H46M40S", "PT2777777777H46M39.999999999S",
+    "Err: 'PT10000000000000.000000001S' is too long for a Duration", "Err: 'PT-10000000000000.000000001S' is too long for a Duration",
+    "Err: 'PT-2777777777H-46M-40.1S' is too long for a Duration", "Err: 'P999999999999DT-9999999999999S' is too long for a Duration"
+  )
+
+  test("a length that is too long stops the program") {
+    for text <- List("most + 1.nanoseconds", "-most - 1.nanoseconds", "most * 1.1", "1.seconds / 0.0", "1.seconds * (0.0 / 0.0)") do
+      val found = run(program(s"vl most = 10000000000000L.seconds\nprint($text)"), BuildMode.Development)
+      assertEquals((found.status, found.output), (1, ""), text)
+      assert(found.errors.contains("this is too long for a Duration"), found.errors)
+  }
+
+  testProgram(
+    "a length with @unit at the limits",
+    """import jez.json.*
+      |import jez.time.*
+      |import jez.units.*
+      |record Span(@unit("s") length: Duration)
+      |fn main(): Unit = {
+      |  vl most = 10000000000000L.seconds
+      |  for (one : List(most, -most, most - 1.seconds, 1.5.seconds)) print(Json.read[Span](Span(one).toJson()).map(_.length == one))
+      |  for (n : List("10000000000000.002", "-1.1e13")) print(Json.read[Span]("{\"length\":$n}").isErr)
+      |}""".stripMargin
+  )("Ok(true)", "Ok(true)", "Ok(true)", "Ok(true)", "true", "true")
+
   test("lengths that don't fit in a Long") {
     for
       (text, unit) <- List(

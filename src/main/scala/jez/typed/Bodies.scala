@@ -2739,12 +2739,12 @@ private final class Bodies(
           case Right((leftValue, rightValue)) => arithmeticOn(op, infix, leftValue, rightValue)
     else if symbol == "in" then isIn(left, right, infix.span, isInfix = true, scope)((left, inner) => infixMethod(syntax.Expr.Infix(left, symbol, right)(using infix.span), inner))
     else if comparisons.contains(symbol) && hasQuantifier(List(left, right), scope) then quantified(List(left, right), List(symbol), infix.span, scope)
-    else if comparisons.contains(symbol) && typer.usesTables && isWithCell(left, right, scope) then withCell(left, symbol, right, infix.span, scope)
     else if comparisons.contains(symbol) then
       val op = comparisons(symbol)
       if op == CompareOp.Equal || op == CompareOp.NotEqual then
         val List(leftValue, rightValue) = equalOperands(left, right, scope): @unchecked
         if isUnknown(leftValue) || isUnknown(rightValue) then Expr.Invalid
+        else if isCell(leftValue.tpe) || isCell(rightValue.tpe) then withCell(leftValue, left.span, symbol, rightValue, right.span, infix.span)
         else if leftValue.tpe.isExact || rightValue.tpe.isExact then onExact(symbol, leftValue, rightValue, infix.span)
         else if leftValue.tpe.known == Type.Unit then wrongOperand(symbol, Type.Unit, infix.span)
         else if Members.holdsFunction(leftValue.tpe) then invalid("functions can't be compared", infix.span)
@@ -2754,6 +2754,8 @@ private final class Bodies(
             .getOrElse(differentOperands(symbol, leftValue.tpe, rightValue.tpe, infix.span))
       else
         operands(symbol, left, right, None, scope) match
+          case Left(data) if isCell(data.tpe) => withCell(data, left.span, symbol, infer(right, Some(data.tpe), scope), right.span, infix.span)
+          case Right((leftValue, rightValue)) if isCell(rightValue.tpe) => withCell(leftValue, left.span, symbol, rightValue, right.span, infix.span)
           case Left(data) if data.tpe.isExact => onExact(symbol, data, infer(right, Some(Type.exact), scope), infix.span)
           case Right((leftValue, rightValue)) if leftValue.tpe.isExact || rightValue.tpe.isExact => onExact(symbol, leftValue, rightValue, infix.span)
           case Left(data) if methodOf(data.tpe, symbol).isEmpty && extendsOrdered(data.tpe) => Expr.Compare(op, data, check(right, data.tpe, scope))
@@ -3025,15 +3027,12 @@ private final class Bodies(
 
   private def between(between: syntax.Expr.Between, scope: Scope): Expr =
     val syntax.Expr.Between(value, low, high) = between
-    if typer.usesTables then
-      val cell = infer(value, None, scope)
-      if isCell(cell.tpe) then
-        val (setup, name, inner) = bound(cell, scope)
-        val read = syntax.Expr.Name(name)(using value.span)
-        val isAbove = withCell(read, if low.isIncluded then ">=" else ">", low.value, between.span, inner)
-        val isBelow = withCell(read, if high.isIncluded then "<=" else "<", high.value, between.span, inner)
-        return if isUnknown(isAbove) || isUnknown(isBelow) then Expr.Invalid else after(setup, Expr.Both(isAbove, isBelow))
     val found = together(List(value, low.value, high.value).map(_ -> scope), None)
+    if isCell(found.head.tpe) then
+      val (setup, read) = if isPlain(found.head) then (Nil, found.head) else named(found.head)
+      val isAbove = withCell(read, value.span, if low.isIncluded then ">=" else ">", found(1), low.value.span, between.span)
+      val isBelow = withCell(read, value.span, if high.isIncluded then "<=" else "<", found(2), high.value.span, between.span)
+      return if isUnknown(isAbove) || isUnknown(isBelow) then Expr.Invalid else after(setup, Expr.Both(isAbove, isBelow))
     val parts = if found.exists(_.tpe.isExact) then found.map(toExact(_, between.span)) else found
     val tpe = parts.head.tpe
     if parts.exists(isUnknown) then Expr.Invalid
@@ -3094,12 +3093,8 @@ private final class Bodies(
 
   private def isCell(tpe: Type): Boolean = Datasets.isOfTables(tpe, "Cell")
 
-  /** Whether one side of a comparison is a value of a `Row`, which can be compared with other types. */
-  private def isWithCell(left: syntax.Expr, right: syntax.Expr, scope: Scope): Boolean =
-    val first = infer(left, None, scope)
-    isCell(first.tpe) || !isUnknown(first) && isCell(infer(right, Some(first.tpe), scope).tpe)
-
-  private def withCell(left: syntax.Expr, symbol: String, right: syntax.Expr, span: Span, scope: Scope): Expr =
+  /** A comparison in which one side is a value of a `Row`, and the other one can have another type. */
+  private def withCell(left: Expr, leftSpan: Span, symbol: String, right: Expr, rightSpan: Span, span: Span): Expr =
     def cell(value: Expr, span: Span): Expr =
       def made(name: String, value: Expr) =
         val function = Library.standard.function(Datasets.tables, name)
@@ -3115,7 +3110,7 @@ private final class Bodies(
         case Type.Bool                             => made("_truthCell", value)
         case Type.String                           => made("_textCell", value)
         case other => invalid(s"a cell can be compared with a number, a String or a Bool, not with ${other.show}. Convert the cell with '.as[${other.show}]'", span)
-    val (first, second) = (cell(infer(left, None, scope), left.span), cell(infer(right, None, scope), right.span))
+    val (first, second) = (cell(left, leftSpan), cell(right, rightSpan))
     if isUnknown(first) || isUnknown(second) then Expr.Invalid
     else if symbol == "==" || symbol == "!=" then
       val function = Library.standard.function(Datasets.tables, "_sameCells")

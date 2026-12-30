@@ -51,22 +51,36 @@ extension [U](x: Quantity[U, Decimal]) {
 // Files
 
 // The number that a field with '@unit' has in a file. 'times' and 'by' are whole numbers.
-fn _scaled(value: Double, times: Double, by: Double): Double = value * times / by
+fn _scaled(value: Double, times: Double, by: Double): Double = {
+  vl result = value * times / by
+  // The product can be too large where the result isn't.
+  if (_isFinite(result)) result else value / by * times
+}
+fn _isFinite(value: Double): Bool = value - value == 0.0
 fn _scaledExact(value: Decimal, times: String, by: String): Decimal = {
   vl more = if (times == "1") value else value * _exactFrom(times)
   if (by == "1") more else more / _exactFrom(by)
 }
 // The way back, which is 'None' for what the type can't hold.
+fn _finiteOf(value: Double): Double+ = if (_isFinite(value)) Some(value) else None
 fn _wholeOf(value: Double): Int+ = {
   vl near = _llvm_round(value)
-  vl room = 0.000000001 * (if (near < 0.0) 0.0 - near else near)
+  // Only what the number in the file and the calculation can have been rounded by.
+  vl room = 0.000000000000001 * (if (near < 0.0) 0.0 - near else near)
   if (value - near <= room && near - value <= room && near >= -2147483648.0 && near <= 2147483647.0) Some(near.toInt) else None
 }
 private fn _llvm_round[T](x: T): T = _native("local", "ends")
-fn _exactOfFile(value: Decimal, times: String, by: String): Decimal+ = {
-  vl size = value.toDouble * times.toDouble.getOrElse(0.0)
-  if (size > 1000000000000000000000000.0 || size < -1000000000000000000000000.0) None else Some(_scaledExact(value, times, by))
-}
+fn _exactOfFile(value: Decimal, times: String, by: String): Decimal+ = _scaledIfFits(value, _exactFrom(times), _exactFrom(by))
+
+// As 'value * times / by', which is rounded to 38 digits like every division, or 'None' if it needs more in front of the point.
+private fn _scaledIfFits(value: Decimal, times: Decimal, by: Decimal): Decimal+ =
+  if (_decimal_multiply(value._high, value._low, value._scale, times._high, times._low, times._scale)) _dividedIfFits(_exactResult(), by)
+  else _dividedIfFits(value, by) match {
+    case Some(part) if _decimal_multiply(part._high, part._low, part._scale, times._high, times._low, times._scale) => Some(_exactResult())
+    case _                                                                                                          => None
+  }
+private fn _dividedIfFits(value: Decimal, by: Decimal): Decimal+ =
+  if (_decimal_divide(value._high, value._low, value._scale, by._high, by._low, by._scale)) Some(_exactResult()) else None
 
 record _QuantityError(message: String) extends Error
 
@@ -157,8 +171,11 @@ private fn _numberEnd(text: String): Int = {
 fn _parseDouble[U](text: String): Result[Quantity[U, Double], Error] = {
   vl from = _written[U](text)?
   from.number.toDouble match {
-    case Some(value) => Ok(Quantity(value * from.times / from.by))
-    case None        => Err(_QuantityError("'$text' is not a number with a unit"))
+    case Some(value) => _finiteOf(_scaled(value, from.times, from.by)) match {
+      case Some(result) => Ok(Quantity(result))
+      case None         => Err(_QuantityError("'$text' is too large"))
+    }
+    case None => Err(_QuantityError("'$text' is not a number with a unit"))
   }
 }
 
@@ -166,8 +183,12 @@ fn _parseDecimal[U](text: String): Result[Quantity[U, Decimal], Error] = {
   vl from = _written[U](text)?
   vl value = Decimal.parse(from.number)?
   if (from.times == from.by) Ok(Quantity(value))
-  else if (from.times > 1000000000000000.0 || from.by > 1000000000000000.0 || value.abs.toDouble > 1000000000000000000.0) Err(_QuantityError("'$text' is too large or too small"))
-  else Ok(Quantity(value * from.times.toLong.toDecimal / from.by.toLong.toDecimal))
+  // A 'Double' holds the size of a unit exactly up to here.
+  else if (from.times > 1000000000000000.0 || from.by > 1000000000000000.0) Err(_QuantityError("'$text' is too large or too small"))
+  else _scaledIfFits(value, from.times.toLong.toDecimal, from.by.toLong.toDecimal) match {
+    case Some(result) => Ok(Quantity(result))
+    case None         => Err(_QuantityError("'$text' is too large"))
+  }
 }
 
 fn _parseInt[U](text: String): Result[Quantity[U, Int], Error] = {
