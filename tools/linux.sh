@@ -1,7 +1,7 @@
 #!/bin/sh
 # Makes the packages for Debian, Ubuntu and Fedora from the archive of a release:
 #
-#   tools/linux.sh target/jez-0.5.0.tar.gz target
+#   tools/linux.sh target/jez-0.6.0.tar.gz target
 #
 # It needs `dpkg-deb` and `rpmbuild`. Both packages are for all processors, because jez only consists of jars and C code.
 set -eu
@@ -10,7 +10,7 @@ mkdir -p "$2"
 results=$(cd "$2" && pwd)
 version=$(basename "$archive" .tar.gz)
 version=${version#jez-}
-case $version in *[!0-9.]* | '') echo "'$archive' isn't an archive such as jez-0.5.0.tar.gz" >&2; exit 1 ;; esac
+case $version in *[!0-9.]* | '') echo "'$archive' isn't an archive such as jez-0.6.0.tar.gz" >&2; exit 1 ;; esac
 
 summary="Compiler and tools of the jez programming language"
 page=https://jez-lang.github.io/jez/

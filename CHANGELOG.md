@@ -2,7 +2,7 @@
 
 [tools/RELEASE.md](tools/RELEASE.md) tells how to publish a version. The editors have [their](editors/vscode/CHANGELOG.md) [own](editors/zed/CHANGELOG.md) [lists](editors/intellij/CHANGELOG.md).
 
-## Not released yet
+## 0.6.0
 
 Programs from before may need changes for the first one:
 
@@ -16,7 +16,7 @@ Programs from before may need changes for the first one:
 - Packages for Debian, Ubuntu and Fedora, which also install Java and `clang`
 - jez finds `clang-15` and newer ones by their names if `clang` is older, as on Debian 12 and Ubuntu 22.04, and says so if there is none.
 - `project.lock` is replaced as a whole.
-- The package `pubsub` and `Otlp` take only a status of success as one, and no redirect.
+- The package `pubsub`, from version 0.1.1 on, and `Otlp` take only a status of success as one, and no redirect.
 
 ## 0.5.0
 

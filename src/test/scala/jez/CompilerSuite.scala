@@ -2,10 +2,13 @@ package jez
 
 import java.nio.file.{Files, Path}
 
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+
 import jez.core.*
 import jez.core.BinaryOp.*
 import jez.core.Expr.*
-import jez.llvm.Clang
+import jez.llvm.{Clang, ObjectCache}
 
 /** Compiles trees to native executables and runs them. The exit status carries
   * the result, so expected values must be between 0 and 255.
@@ -110,8 +113,8 @@ class CompilerSuite extends munit.FunSuite:
   executable.test("a clang that is too old") { path =>
     val folder = Files.createTempDirectory("jez-clang")
     /** A command that calls itself this version, and otherwise does the same as the real one. */
-    def clang(name: String, version: String): String =
-      val file = Files.writeString(folder.resolve(name), s"#!/bin/sh\nif [ \"$$1\" = --version ]; then echo '$version'; else exec clang \"$$@\"; fi\n")
+    def clang(name: String, version: String, real: String = "clang"): String =
+      val file = Files.writeString(folder.resolve(name), s"#!/bin/sh\nif [ \"$$1\" = --version ]; then echo '$version'; else exec $real \"$$@\"; fi\n")
       assert(file.toFile.setExecutable(true))
       file.toString
     try
@@ -119,14 +122,17 @@ class CompilerSuite extends munit.FunSuite:
       val older = clang("older", "Ubuntu clang version 9.0.1-12")
       val right = clang("right", "Ubuntu clang version 15.0.7")
       val program = Program(List(start(IntConst(7))), "start")
-      def build(wanted: String, others: String*) = Compiler(Clang(wanted, None, Some(others.toList))).compile(program, path)
+      // All use the same one in the end, so only the first compiles the C files.
+      val cache = ObjectCache(folder.resolve("cache"))
+      def build(wanted: String, others: String*) = Compiler(Clang(wanted, Some(cache), Some(others.toList))).compile(program, path)
       assertEquals(build(old, folder.resolve("none").toString, older), Left("jez needs clang 15 or newer, but this is Debian clang version 14.0.6. Install a newer one, such as clang-15"))
-      for wanted <- List(old, folder.resolve("none").toString, right, clang("apple", "Apple clang version 14.0.3 (clang-1403.0.22.14.1)")) do
+      for wanted <- List(old, folder.resolve("none").toString, right) do
         assertEquals(build(wanted, older, right), Right(()), wanted)
         assertEquals(ProcessBuilder(path.toString).start().waitFor(), 7)
-    finally
-      Files.list(folder).forEach(Files.delete(_))
-      Files.delete(folder)
+      // Apple has numbers of its own, so this one gets as far as compiling.
+      val apple = build(clang("apple", "Apple clang version 14.0.3 (clang-1403.0.22.14.1)", real = "false"), right)
+      assert(apple.left.exists(_.contains("apple failed with status 1")), apple)
+    finally Using.resource(Files.walk(folder))(_.iterator.asScala.toList).reverse.foreach(Files.delete(_))
   }
 
   executable.test("a missing clang is reported") { path =>

@@ -56,7 +56,7 @@ jez is still being built. [What works today](https://jez-lang.github.io/jez/star
 
 ## Install
 
-The [releases](https://github.com/jez-lang/jez/releases) after 0.5.0 have packages. On Debian and Ubuntu, download `jez_…_all.deb` and run `sudo apt install ./jez_…_all.deb`. On Fedora, it is `jez-….noarch.rpm` and `sudo dnf install`. Both also install Java and `clang`.
+The [releases](https://github.com/jez-lang/jez/releases) have packages from 0.6.0 on. On Debian and Ubuntu, download `jez_…_all.deb` and run `sudo apt install ./jez_…_all.deb`. On Fedora, it is `jez-….noarch.rpm` and `sudo dnf install`. Both also install Java and `clang`.
 
 Everywhere else, download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases), unpack it, and put its folder `bin` on your `PATH`. It needs Java 17 or newer and `clang` 15 or newer, on macOS or Linux. The releases also have the extensions for VS Code and IntelliJ IDEA.
 

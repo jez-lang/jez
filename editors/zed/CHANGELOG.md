@@ -1,5 +1,9 @@
 # Changes
 
+## 0.6.0
+
+- With jez 0.6: renaming a unit of your own, such as `k`, no longer changes `km`
+
 ## 0.5.0
 
 - Colors for units: `10s`, `200m`, `5 miles`, `Quantity[km/h]` and `unit mile = 1609.344m`
