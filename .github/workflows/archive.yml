@@ -3,10 +3,10 @@ name: Archive
 # Makes what others can download, and installs it on clean systems. release.yml uses this too.
 on:
   pull_request:
-    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
+    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, tools/bundle*, tools/install.sh, tools/jez.iss, tools/scoop.json, tools/windows*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
   push:
-    branches: [main]
-    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
+    branches: [main, windows] # the second one is for trying something
+    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, tools/bundle*, tools/install.sh, tools/jez.iss, tools/scoop.json, tools/windows*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
   workflow_call:
   workflow_dispatch:
 
@@ -66,3 +66,74 @@ jobs:
         run: |
           tail -n 25 test.log | head -c 3000 | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }' | sed 's/^/::error title=Failed installation::/'
           echo
+
+  # Packages for one system each, with a small Java inside. The one for Windows also has clang.
+  bundle:
+    needs: build
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macos-arm64, runner: macos-15 }
+          - { system: macos-x64, runner: macos-15-intel }
+          - { system: linux-x64, runner: ubuntu-22.04 }
+          - { system: linux-arm64, runner: ubuntu-22.04-arm }
+          - { system: windows-x64, runner: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    env:
+      SYSTEM: ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: actions/download-artifact@v8
+        with:
+          name: compiler
+          path: files
+      - if: runner.os == 'Windows'
+        run: sh tools/windows-clang.sh 2>&1 | tee -a problems.log
+      - run: |
+          set -o pipefail
+          version=$(cd files && ls jez-*.tar.gz | sed 's/^jez-//; s/\.tar\.gz$//')
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          tools/bundle.sh "files/jez-$version.tar.gz" bundles "${LLVM_MINGW:-}" 2>&1 | tee problems.log
+          ls -l bundles
+      - run: |
+          set -o pipefail
+          JEZ_SOURCES=$PWD tools/bundle-test.sh "$PWD/$(ls bundles/*.tar.gz bundles/*.zip 2> /dev/null)" "$VERSION" 2>&1 | tee problems.log
+      # Installs it, updates it and uses it
+      - if: runner.os != 'Windows'
+        run: |
+          set -o pipefail
+          (cd bundles && shasum -a 256 *.tar.gz > SHA256SUMS)
+          (
+            set -e
+            export HOME="$RUNNER_TEMP/a home" JEZ_VERSION="$VERSION" JEZ_FROM="file://$PWD/bundles"
+            mkdir "$HOME"
+            for i in 1 2; do sh tools/install.sh; done
+            [ "$("$HOME/.local/bin/jez" version)" = "jez $VERSION" ]
+            tools/bundle-test.sh "$HOME/.local/share/jez" "$VERSION"
+            [ "$(ls "$HOME/.local/share")" = jez ]
+          ) 2>&1 | tee problems.log
+          rm bundles/SHA256SUMS
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/windows-setup-test.ps1 $env:VERSION *>&1 | Tee-Object problems.log
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/windows-scoop-test.ps1 $env:VERSION *>&1 | Tee-Object problems.log
+      - if: failure()
+        run: python3 tools/annotate.py problems.log || python tools/annotate.py problems.log
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compiler-${{ matrix.system }}
+          path: bundles/*
+          if-no-files-found: error
+          compression-level: 0

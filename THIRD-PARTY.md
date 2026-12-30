@@ -15,3 +15,10 @@ The time zones in `src/main/resources/jez/time/zones.bin` come from the [IANA ti
 The Kafka package includes the [librdkafka 2.6.1 public header](packages/kafka/src/rdkafka/rdkafka.h) under the two-clause BSD license in that file. Programs using Kafka load the separately installed librdkafka shared library.
 
 The DuckDB package includes the [DuckDB 1.4.3 C header](packages/duckdb/src/duckdb.h) under the [MIT license](packages/duckdb/LICENSE-duckdb). DuckDB, libcurl and the compression libraries are loaded from the system. The Arrow and Parquet codecs are built separately from Rust crates, including Apache Arrow and Parquet under Apache-2.0. Their [Arrow](packages/arrow/native/Cargo.lock) and [Parquet](packages/parquet/native/Cargo.lock) lockfiles identify the transitive dependencies. Include the relevant notices when distributing those shared libraries.
+
+The packages of jez for one system have programs of others next to the compiler. Nothing of these gets into the programs that jez makes, except the parts of MinGW-w64 and compiler-rt that every program for Windows needs.
+
+| Program | Folder | License |
+| --- | --- | --- |
+| A part of [Eclipse Temurin](https://adoptium.net), which is Java | `java` | GPL 2 with the Classpath Exception, in `java/legal` |
+| A part of [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), with clang, LLVM and MinGW-w64, only for Windows | `clang` | Apache 2 with the LLVM exceptions and others, in `clang/LICENSE.TXT` |

@@ -9,7 +9,7 @@ The parser, the types and the optimizer hardly depend on the system. The work is
 | Question | Proposal |
 | --- | --- |
 | Which tools compile? | `clang` with MinGW-w64, target `x86_64-w64-windows-gnu`. It has `pthread`, `dirent` and most other functions that the runtime uses. The `clang` of Visual Studio has none of them, and the runtime would need two versions of much more code. |
-| Where does `clang` come from? | [llvm-mingw](https://github.com/mstorsjo/llvm-mingw): one folder with the compiler, the linker and the libraries. The compiler looks for it on the `PATH`, and says how to get it if it is missing. |
+| Where does `clang` come from? | [llvm-mingw](https://github.com/mstorsjo/llvm-mingw): one folder with the compiler, the linker and the libraries. The packages for Windows have the parts of it that jez uses. Without them, the compiler looks for it on the `PATH`, and says how to get it if it is missing. |
 | Which processors? | x86-64 first. ARM once everything else works, because its rules for calls and its `jez_switch` are separate work. |
 | Which versions? | Windows 10 from version 1803, and Windows 11 |
 | Paths | `/` and `\` both work in what a program gets. jez prints and gives back `/`, so that programs and tests are the same everywhere. |
@@ -34,4 +34,5 @@ ARM comes after stage 8.
 - **The console.** What somebody types comes from `ReadConsoleW`. No test covers that, so it needs a look by hand.
 - **An open file.** `MoveFileExW` can't replace a file that another program has open, which works on Linux. `FILE_RENAME_FLAG_POSIX_SEMANTICS` could do it.
 - **`kafka`.** It compiles, and says when librdkafka is missing. Nothing has tested it on Windows with the library and a broker.
-- **jez itself in `winget`.** It only takes installers and programs that end in `.exe`, and jez is a script that starts Java. The archive with a small Java inside from [installing.md](installing.md) could bring a `jez.exe`.
+- **jez itself in `winget`.** The installer is what it needs. Somebody with a GitHub account opens a pull request at [winget-pkgs](https://github.com/microsoft/winget-pkgs), also for each new version.
+- **A signature.** Without one, Windows warns about the installer. A certificate belongs to a person or a company, and costs money each year.

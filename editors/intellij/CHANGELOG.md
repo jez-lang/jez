@@ -2,7 +2,7 @@
 
 ## Next
 
-- On Windows, the plugin finds `jez.cmd`
+- On Windows, the plugin finds `jez.exe` and `jez.cmd`
 
 ## 0.7.0
 

@@ -2,7 +2,7 @@
 
 ## Next
 
-- On Windows, the extension finds `jez.cmd`
+- On Windows, the extension finds `jez.exe` and `jez.cmd`
 
 ## 0.7.0
 

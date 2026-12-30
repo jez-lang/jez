@@ -1,6 +1,6 @@
 # Installing jez with package managers
 
-One archive works on all systems, because it only has jars and C code: `jez-….tar.gz` needs Java 17 and `clang`. So each package only puts the same files into place and names these two.
+One archive works on all systems, because it only has jars and C code: `jez-….tar.gz` needs Java 17 and `clang`. The packages of package managers put the same files into place and name these two. Those for one system each have a small Java inside, and the ones for Windows also `clang`.
 
 ## Order
 
@@ -8,9 +8,9 @@ One archive works on all systems, because it only has jars and C code: `jez-….
 | --- | --- | --- | --- |
 | 1 | macOS, and Linux with Homebrew | `brew install jez-lang/tap/jez`. **Built.** Each release updates the formula. | Nobody |
 | 2 | Debian, Ubuntu, Fedora | `jez_….deb` and `jez-….rpm` as files of each release, for `apt install ./jez.deb`. Both are for all processors. CI installs them in a container and runs a program. **Built,** for the next release. | Nobody |
-| 3 | All | `curl … \| sh` for people without a package manager. It unpacks a release into `~/.local`, checks `SHA256SUMS`, and names what is missing. | Nobody |
+| 3 | All | `curl … \| sh` for people without a package manager. It unpacks a release into `~/.local`, checks `SHA256SUMS`, and names what is missing. **Built,** for the next release: `tools/install.sh`. | Nobody |
 | 4 | CI of others | `uses: jez-lang/setup-jez@v1` for GitHub Actions, and an image for Docker | You: a repository |
-| 5 | Without Java | An archive for each system with a small Java inside, made with `jlink`. Then only `clang` is missing. Homebrew and the `.deb` could use it too. | Nobody |
+| 5 | Without Java | An archive for each system with a small Java inside, made with `jlink`. Then only `clang` is missing, and on Windows nothing. **Built,** for the next release: `tools/bundle.sh`, with an installer for Windows. Homebrew and the `.deb` could use it too. | Nobody |
 | 6 | Arch, Nix | A `PKGBUILD` in the AUR, and `flake.nix` in this repository for `nix run github:jez-lang/jez` | You: an account at the AUR |
 | 7 | `apt update` and `dnf update` | A repository of our own on GitHub Pages, so that updates arrive by themselves | You: a key to sign with |
 

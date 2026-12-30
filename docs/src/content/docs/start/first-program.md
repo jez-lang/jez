@@ -5,9 +5,10 @@ description: Install the compiler, then compile and run a jez program.
 
 ## What you need
 
-- macOS or Linux, or Windows for a [preview](#windows)
-- Java 17 or newer
-- `clang` 15 or newer on your `PATH`. On macOS, `xcode-select --install` installs it. On Linux, jez also finds one with its number in the name, such as `clang-15`, if `clang` is older.
+- macOS, Linux with glibc, or Windows 10 or 11 for a [preview](#windows)
+- On macOS and Linux, `clang` 15 or newer. On macOS, `xcode-select --install` installs it. On Linux, it comes from the package manager, and jez also finds one with its number in the name, such as `clang-15`, if `clang` is older.
+
+The installers below bring all the rest.
 
 ## Install it
 
@@ -33,40 +34,31 @@ To update jez, do the same with a newer release. `sudo apt remove jez` or `sudo 
 
 ### All other systems with macOS or Linux
 
-Download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases) and unpack it, for example into your home folder. Then put its folder `bin` on your `PATH`, or link to the command from a folder that is there already:
-
 ```sh
-tar -xzf jez-0.7.0.tar.gz -C ~
-mkdir -p ~/.local/bin
-ln -sf ~/jez-0.7.0/bin/jez ~/.local/bin/jez
-jez version
+curl -fsSL https://github.com/jez-lang/jez/releases/latest/download/install.sh | sh
 ```
 
-To update jez, do the same with a newer release.
+This installs jez with a small Java of its own into `~/.local/share/jez`, and needs no administrator. The command is `~/.local/bin/jez`. The same line updates jez later. To remove it, delete both.
+
+The script downloads `jez-….tar.gz` for your system from the [releases](https://github.com/jez-lang/jez/releases), such as `jez-0.8.0-linux-x64.tar.gz`. You can also unpack that one yourself, and put its folder `bin` on your `PATH`. The archive without a system in its name works everywhere, but needs Java 17 or newer.
 
 The first program takes some seconds longer to compile, because jez keeps the compiled C code that programs share. It is in `~/Library/Caches/jez` on macOS and in `~/.cache/jez` on Linux. The variable `JEZ_CACHE` chooses another folder. You can delete it at any time.
 
 ### Windows
 
-jez for Windows is a preview. It needs Windows 10 (from version 1803 on) or 11 with an x86-64 processor. [Scoop](https://scoop.sh) installs it together with Java and `clang`, in PowerShell:
+jez for Windows is a preview. It needs Windows 10 (from version 1803 on) or 11 with an x86-64 processor, and nothing else: Java and `clang` are inside.
+
+Download `jez-…-windows-x64-setup.exe` from the [releases](https://github.com/jez-lang/jez/releases) and start it. It needs no administrator. Then `jez version` works in a new terminal. A newer installer updates jez, and the settings of Windows remove it. Windows can warn about the installer, because it isn't signed. **More info** and **Run anyway** start it.
+
+[Scoop](https://scoop.sh) installs the same, in PowerShell:
 
 ```powershell
-scoop bucket add java
 scoop install https://github.com/jez-lang/jez/releases/latest/download/jez.json
 ```
 
-Then `jez version` works in a new terminal. `scoop update jez` updates it, and `scoop uninstall jez` removes it.
+`scoop update jez` updates it, and `scoop uninstall jez` removes it.
 
-Without Scoop, install Java and `clang` with `winget`, and jez by hand:
-
-```powershell
-winget install EclipseAdoptium.Temurin.21.JRE
-winget install MartinStorsjo.LLVM-MinGW.UCRT
-```
-
-Then download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases), unpack it with `tar -xzf`, and put its folder `bin` on your `PATH`.
-
-This `clang` is [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), which has what it needs to make programs for Windows. Visual Studio isn't needed, and its `clang` doesn't work with jez.
+If you use the archive for all systems instead, it needs Java and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) on your `PATH`. The `clang` of Visual Studio doesn't work with jez.
 
 `jez build` makes an `.exe` that runs on its own. Paths can have `/` or `\`, and jez prints `/`. The compiled C code is in `%LOCALAPPDATA%\jez`. The language and its library are the same as on other systems, with some differences:
 

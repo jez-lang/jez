@@ -17,11 +17,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # clang with MinGW-w64, for programs that need nothing but Windows
-  LLVM_MINGW: llvm-mingw-20261215-ucrt-x86_64
-  LLVM_MINGW_SHA256: 3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797
-
 defaults:
   run:
     shell: bash
@@ -146,41 +141,5 @@ jobs:
             done
             exit $status
           ) 2>&1 | tee problems.log
-      - if: failure()
-        run: python tools/annotate.py problems.log
-
-  # Installs the last release as the documentation says. The file for Scoop is the one of this commit.
-  scoop:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-      - shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          Invoke-RestMethod https://get.scoop.sh -OutFile install.ps1
-          ./install.ps1 -RunAsAdmin
-          $env:PATH = "$HOME\scoop\shims;$env:PATH"
-          $env:JAVA_HOME = $null
-          $release = Invoke-RestMethod https://api.github.com/repos/jez-lang/jez/releases/latest -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
-          $version = $release.tag_name.Substring(1)
-          curl.exe -fsSLO "https://github.com/jez-lang/jez/releases/download/v$version/SHA256SUMS"
-          $sha256 = ((Select-String -Path SHA256SUMS -SimpleMatch "jez-$version.tar.gz").Line -split " ")[0]
-          (Get-Content tools/scoop.json -Raw).Replace("@version@", $version).Replace("@sha256@", $sha256) | Set-Content "$env:RUNNER_TEMP\jez.json"
-          & {
-            scoop bucket add java
-            scoop install "$env:RUNNER_TEMP\jez.json"
-          } *>&1 | Tee-Object problems.log
-        env:
-          GH_TOKEN: ${{ github.token }}
-      # A new terminal has what Scoop wrote into the variables of the user.
-      - shell: pwsh
-        run: |
-          $env:PATH = [Environment]::GetEnvironmentVariable("PATH", "User") + ";C:\Windows\System32"
-          $env:JAVA_HOME = [Environment]::GetEnvironmentVariable("JAVA_HOME", "User")
-          cd $env:RUNNER_TEMP
-          'fn main(): Unit = print("Hello, ${1 + 1}")' | Set-Content hello.jez
-          & { Get-Command jez, java, clang | Format-List Source; jez version; jez run hello.jez } *>&1 | Tee-Object "$env:GITHUB_WORKSPACE\problems.log"
-          if (-not (Select-String -Quiet -SimpleMatch "Hello, 2" "$env:GITHUB_WORKSPACE\problems.log")) { exit 1 }
       - if: failure()
         run: python tools/annotate.py problems.log

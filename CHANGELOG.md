@@ -4,7 +4,8 @@
 
 ## Next
 
-- `scoop install https://github.com/jez-lang/jez/releases/latest/download/jez.json` installs jez on Windows, with Java and `clang`.
+- An installer for Windows, `jez-…-windows-x64-setup.exe`, with all that jez needs: also Java and `clang`. `scoop install https://github.com/jez-lang/jez/releases/latest/download/jez.json` installs the same. The command is a real program now, `jez.exe`.
+- `curl -fsSL https://github.com/jez-lang/jez/releases/latest/download/install.sh | sh` installs jez on macOS and Linux without Java. The archives for one system each, such as `jez-…-linux-arm64.tar.gz`, have a small Java inside, with which jez also starts faster.
 - Faster programs, measured on an Apple M4 Pro: maps and other collections with hash tables by up to 28%, sorted collections with texts as keys by 25% to 50%, `IntervalIndex` by 50%, and building long texts and going through their characters by up to 70%. Programs that go through many linked objects again and again can be twice as fast, because freed memory is put in order earlier.
 
 ## 0.7.0

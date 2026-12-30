@@ -16,8 +16,10 @@ else
   mkdir -p "$archive" 2> /dev/null
 fi
 
+# Some packages of jez have a small Java inside.
 java=java
-if [ -n "$JAVA_HOME" ] && [ -x "$JAVA_HOME/bin/java" ]; then java="$JAVA_HOME/bin/java"; fi
+if [ -x "$library/../java/bin/java" ]; then java="$library/../java/bin/java"
+elif [ -n "$JAVA_HOME" ] && [ -x "$JAVA_HOME/bin/java" ]; then java="$JAVA_HOME/bin/java"; fi
 if ! command -v "$java" > /dev/null; then
   echo "jez needs Java 17 or newer" >&2
   exit 1

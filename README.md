@@ -64,6 +64,8 @@ brew install jez-lang/tap/jez
 
 The [releases](https://github.com/jez-lang/jez/releases) have packages from 0.6.0 on. On Debian and Ubuntu, download `jez_…_all.deb` and run `sudo apt install ./jez_…_all.deb`. On Fedora, it is `jez-….noarch.rpm` and `sudo dnf install`. Both also install Java and `clang`.
 
+From 0.8.0 on, `curl -fsSL https://github.com/jez-lang/jez/releases/latest/download/install.sh | sh` works on any macOS or Linux without Java, and Windows has an installer with everything inside.
+
 Everywhere else, download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases), unpack it, and put its folder `bin` on your `PATH`. It needs Java 17 or newer and `clang` 15 or newer, on macOS or Linux. For Windows, there is a [preview](https://jez-lang.github.io/jez/start/first-program/#windows). The releases also have the extensions for VS Code and IntelliJ IDEA.
 
 ## Build

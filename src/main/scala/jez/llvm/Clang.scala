@@ -13,7 +13,7 @@ import scala.util.Using
   * together with the C files of jez. Their compiled form comes from `cache` if it's there.
   * If `wanted` is missing or too old, the first one of `others` that works takes its place.
   */
-final class Clang(wanted: String = "clang", cache: Option[ObjectCache] = ObjectCache.default, others: Option[List[String]] = None):
+final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = ObjectCache.default, others: Option[List[String]] = None):
 
   /** The command, and what it says about its version and system. */
   private lazy val (command: String, version: Option[String]) =
@@ -107,6 +107,16 @@ final class Clang(wanted: String = "clang", cache: Option[ObjectCache] = ObjectC
     if status == 0 then Right(()) else Left(s"$command failed with status $status:\n${String(Files.readAllBytes(output), UTF_8)}")
 
 object Clang:
+  /** The clang that came with jez, or else the one on the path. */
+  private lazy val usual: String =
+    val beside =
+      for
+        source <- Option(getClass.getProtectionDomain.getCodeSource)
+        library <- Option(Path.of(source.getLocation.toURI).getParent)
+        home <- Option(library.getParent)
+      yield home.resolve("clang").resolve("bin").resolve(s"clang${jez.Platform.programEnd}")
+    beside.filter(Files.isRegularFile(_)).fold("clang")(_.toString)
+
   private val runtimeName = "runtime.c"
   private val recordName = "loops.yaml"
 

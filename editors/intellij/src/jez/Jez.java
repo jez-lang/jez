@@ -24,8 +24,8 @@ final class Jez {
 
   private static final Pattern MAIN = Pattern.compile("(?m)^\\s*main\\s*[=:]");
 
-  /** On Windows, it is a script. */
-  private static final String NAME = SystemInfo.isWindows ? "jez.cmd" : "jez";
+  /** The archive for all systems has a script for Windows, and the installer a program. */
+  private static final List<String> NAMES = SystemInfo.isWindows ? List.of("jez.exe", "jez.cmd") : List.of("jez");
 
   private Jez() {}
 
@@ -42,11 +42,13 @@ final class Jez {
       if (Files.isExecutable(Path.of(chosen))) return chosen;
       throw new ExecutionException("There is no jez command at '" + chosen + "'. Change its path in Settings | Languages & Frameworks | jez.");
     }
-    var found = PathEnvironmentVariableUtil.findFirst(NAME);
-    if (found != null) return found.toString();
-    // `sbt install` puts it here, which isn't on the path of every shell.
-    var installed = Path.of(System.getProperty("user.home"), ".local", "bin", NAME);
-    if (Files.isExecutable(installed)) return installed.toString();
+    for (var name : NAMES) {
+      var found = PathEnvironmentVariableUtil.findFirst(name);
+      if (found != null) return found.toString();
+      // `sbt install` and `install.sh` put it here, which isn't on the path of every shell.
+      var installed = Path.of(System.getProperty("user.home"), ".local", "bin", name);
+      if (Files.isExecutable(installed)) return installed.toString();
+    }
     throw new ExecutionException("The jez command isn't on the PATH. Install it, or write its path into Settings | Languages & Frameworks | jez.");
   }
 

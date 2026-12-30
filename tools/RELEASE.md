@@ -14,7 +14,7 @@ git tag v0.7.0 && git push origin v0.7.0
 
 A published version can't change. If something is wrong with it, publish another one.
 
-The release has the archive for all systems, `jez.json` for Scoop on Windows, and packages for Debian, Ubuntu and Fedora that `tools/linux.sh` makes from it. `.github/workflows/archive.yml` installs them on clean systems first. If one of them fails, there is no release.
+The release has the archive for all systems, and packages for Debian, Ubuntu and Fedora that `tools/linux.sh` makes from it. `tools/bundle.sh` makes the packages with Java inside, one for each system, and the installer for Windows, which `tools/jez.iss` describes. `jez.json` is for Scoop, and `install.sh` for macOS and Linux. `.github/workflows/archive.yml` installs them on clean systems first. If one of them fails, there is no release.
 
 ## The stores
 
