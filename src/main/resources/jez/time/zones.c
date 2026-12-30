@@ -14,6 +14,10 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 // As in 'runtime.c'.
 typedef struct {
@@ -28,6 +32,8 @@ Text *jez_text_cut(const Text *text, int32_t start, int32_t end);
 
 #ifdef __APPLE__
 __asm__(".const_data\n.globl _jez_zones\n_jez_zones:\n.incbin \"source/zones.bin\"\n.globl _jez_zones_end\n_jez_zones_end:\n.byte 0\n.text\n");
+#elif defined _WIN32
+__asm__(".section .rdata,\"dr\"\n.globl jez_zones\njez_zones:\n.incbin \"source/zones.bin\"\n.globl jez_zones_end\njez_zones_end:\n.byte 0\n.text\n");
 #else
 __asm__(".section .rodata\n.globl jez_zones\njez_zones:\n.incbin \"source/zones.bin\"\n.globl jez_zones_end\njez_zones_end:\n.byte 0\n.text\n");
 #endif
@@ -343,6 +349,24 @@ static Text *text_of(const char *bytes) {
   return text;
 }
 
+#ifdef _WIN32
+// Windows has names of its own, such as 'W. Europe Standard Time'. A library that comes with it knows the usual ones.
+static const char *windows_zone(char *name, int32_t size) {
+  typedef int32_t (*Find)(const wchar_t *id, int32_t length, const char *region, wchar_t *result, int32_t capacity, int *status);
+  DYNAMIC_TIME_ZONE_INFORMATION zone;
+  if (GetDynamicTimeZoneInformation(&zone) == TIME_ZONE_ID_INVALID) return "";
+  HMODULE library = LoadLibraryExW(L"icu.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  Find find = library == NULL ? NULL : (Find)(void *)GetProcAddress(library, "ucal_getTimeZoneIDForWindowsID");
+  wchar_t found[128];
+  int status = 0;
+  int32_t length = find == NULL ? 0 : find(zone.TimeZoneKeyName, -1, NULL, found, 128, &status);
+  if (status > 0 || length <= 0 || length >= 128 || length >= size) return "";
+  for (int32_t i = 0; i < length; i++) name[i] = (char)found[i];
+  name[length] = 0;
+  return name;
+}
+#endif
+
 // The name of the zone that the system is set to, or an empty text.
 Text *jez_zone_system(void) {
   char path[1024];
@@ -352,6 +376,9 @@ Text *jez_zone_system(void) {
     const char *folder = strstr(name, "zoneinfo/");
     return text_of(folder == NULL ? name : folder + 9);
   }
+#ifdef _WIN32
+  return text_of(windows_zone(path, sizeof path));
+#else
   char *real = realpath("/etc/localtime", NULL);
   if (real != NULL) {
     const char *folder = strstr(real, "zoneinfo/");
@@ -371,6 +398,7 @@ Text *jez_zone_system(void) {
     }
   }
   return text_of("");
+#endif
 }
 
 // Spans

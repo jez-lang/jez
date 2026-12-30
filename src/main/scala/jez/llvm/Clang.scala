@@ -132,13 +132,17 @@ object Clang:
   /** The part of every program that is written in C, as one file. The headers are the ones that native packages include. */
   private lazy val runtime: Array[Byte] =
     val headers = List("jez.h", "jez-json.h", "jez-sql.h").map(name => String(read(s"native/$name"), UTF_8).replaceAll("#include \"jez[a-z-]*\\.h\"\n", "").getBytes(UTF_8))
-    (headers ++ List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c", "tls.c", "net.c", "process.c", "http/messages.c", "http/two.c", "http/sockets.c", "sql/rows.c", "sql/others.c").map(read)).toArray.flatten
+    val ofSystem = if jez.Platform.isWindows then List("windows.c") else Nil
+    (headers ++ (ofSystem ++ List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c", "tls.c", "net.c", "process.c", "http/messages.c", "http/two.c", "http/sockets.c", "sql/rows.c", "sql/others.c").filterNot(notOnWindows)).map(read)).toArray.flatten
+
+  /** What needs the network or other processes, which jez can't use on Windows yet. */
+  private val notOnWindows: Set[String] = if jez.Platform.isWindows then Set("tls.c", "net.c", "process.c") else Set.empty
 
   /** C's math library, and on older systems with Linux also how a program loads others while it runs. */
   private val libraries: List[String] =
     if jez.Platform.isMac then List("-lm")
     // Programs for Windows have all of them inside, so that they run without the files of clang.
-    else if jez.Platform.isWindows then List("-static", "-lm", "-lbcrypt", "-lws2_32")
+    else if jez.Platform.isWindows then List("-static", "-lm", "-lbcrypt", "-lshell32", "-Wl,--stack,8388608") // as much stack as on the other systems
     else List("-lm", "-ldl")
 
   /** Tells the linker to leave out the functions in C that a program doesn't use. */

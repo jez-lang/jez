@@ -14,13 +14,35 @@ env:
   LLVM_MINGW: llvm-mingw-20261215-ucrt-x86_64
   LLVM_MINGW_SHA256: 3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  compiler:
+  runtime:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: sh tools/windows-clang.sh 2>&1 | tee -a problems.log
+      - run: python tools/windows-runtime.py "$RUNNER_TEMP/runtime" 2>&1 | tee -a problems.log
+      - if: failure()
+        run: python tools/annotate.py problems.log
+
+  programs:
     runs-on: windows-latest
     timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: compiler
+            suites: jez.syntax.* jez.typed.* jez.lsp.* jez.ProjectSuite jez.DependencySuite
+          - name: language
+            suites: jez.SemanticsSuite jez.NumberSuite jez.ExactNumberSuite jez.CollectionSuite jez.PassSuite
+          - name: files
+            suites: jez.FileSuite jez.CsvSuite jez.JsonSuite jez.TimeSuite jez.RandomSuite
+    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5
@@ -29,28 +51,16 @@ jobs:
           java-version: 21
           cache: sbt
       - uses: sbt/setup-sbt@v1
-      - run: |
-          curl -fsSL "https://github.com/mstorsjo/llvm-mingw/releases/download/$(echo "$LLVM_MINGW" | cut -d - -f 3)/$LLVM_MINGW.zip" -o "$RUNNER_TEMP/clang.zip"
-          echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/clang.zip" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/clang.zip" -d "$RUNNER_TEMP"
-          cygpath -w "$RUNNER_TEMP/$LLVM_MINGW/bin" >> "$GITHUB_PATH"
-      - run: clang --version
-      - run: sbt Test/compile archive
+      - run: sh tools/windows-clang.sh 2>&1 | tee -a problems.log
+      - run: sbt Test/compile archive 2>&1 | tee -a problems.log
       # The command, as somebody uses it who has unpacked the archive
-      - shell: cmd
+      - if: matrix.name == 'compiler'
+        shell: cmd
         run: |
-          tar -xzf target\jez-0.6.0.tar.gz -C "%RUNNER_TEMP%" || exit /b 1
-          cd /d "%RUNNER_TEMP%"
-          call jez-0.6.0\bin\jez.cmd version || exit /b 1
-          call jez-0.6.0\bin\jez.cmd new shop || exit /b 1
-          cd shop
-          call ..\jez-0.6.0\bin\jez.cmd check || exit /b 1
-          call ..\jez-0.6.0\bin\jez.cmd format --check || exit /b 1
-      # The suites that run no programs
-      - run: |
-          set -o pipefail
-          sbt "testOnly jez.syntax.* jez.typed.* jez.core.* jez.lsp.* jez.ProjectSuite jez.DependencySuite" 2>&1 | tee test.log
+          call tools\windows-test.cmd > problems.log 2>&1
+          set "status=%ERRORLEVEL%"
+          type problems.log
+          exit /b %status%
+      - run: sbt "testOnly ${{ matrix.suites }}" 2>&1 | tee problems.log
       - if: failure()
-        run: |
-          sed 's/\x1b\[[0-9;]*m//g' test.log | grep -A 12 '==> X' | head -c 3500 | awk '{ gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0 }' | sed 's/^/::error title=Failed tests::/'
-          echo
+        run: python tools/annotate.py problems.log

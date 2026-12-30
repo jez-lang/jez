@@ -4,6 +4,9 @@ static int32_t argument_count = 0;
 static char **argument_values = NULL;
 
 void jez_start(int32_t count, char **values) {
+#ifdef _WIN32
+  values = win_arguments(&count);
+#endif
   argument_count = count;
   argument_values = values;
 }

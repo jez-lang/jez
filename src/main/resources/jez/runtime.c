@@ -403,7 +403,11 @@ void *jez_refill(int64_t size_class) {
     size_t used = 0;
     if (mine->chunk_left == 0) {
       mine->chunk_left = CHUNK_SIZE;
+#ifdef _WIN32
+      mine->chunk = _aligned_malloc(CHUNK_SIZE, CHUNK_SIZE);
+#else
       mine->chunk = aligned_alloc(CHUNK_SIZE, CHUNK_SIZE);
+#endif
       if (mine->chunk == NULL) out_of_memory();
       used = CHUNK_SIZE / BLOCK_SIZE * sizeof(Block);
       memset(mine->chunk, 0, used);
@@ -691,6 +695,8 @@ int32_t jez_text_shared(const Text *a, const Text *b, int32_t limit) {
 static int64_t large_room(Text *text) {
 #ifdef __APPLE__
   return (int64_t)malloc_size(text);
+#elif defined _WIN32
+  return (int64_t)_msize(text);
 #else
   return (int64_t)malloc_usable_size(text);
 #endif

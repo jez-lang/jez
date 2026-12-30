@@ -1,11 +1,13 @@
 // Reads and writes files.
 
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#ifndef _WIN32  // where 'windows.c' has all of this
+#include <dirent.h>
 #include <glob.h>
 #include <pwd.h>
 #include <sys/stat.h>
+#endif
 
 char *copy_of(const Text *text) {
   char *copy = malloc((size_t)text->length + 1);
@@ -307,6 +309,27 @@ static const void *this_writer(void) {
 
 // Deletes a folder with everything in it. `parent` is an open folder, or AT_FDCWD. Links are only deleted
 // themselves, also if something puts them there in the meantime. Returns 0, or the first error.
+#ifdef _WIN32
+#define AT_FDCWD -1
+static int delete_folder(int parent, const char *name) {
+  struct stat about;
+  if (lstat(name, &about) != 0) return errno;
+  if (!S_ISDIR(about.st_mode)) return ENOTDIR;
+  DIR *folder = opendir(name);
+  if (folder == NULL) return errno;
+  int first = 0;
+  for (struct dirent *one; first == 0 && (one = readdir(folder)) != NULL;) {
+    if (strcmp(one->d_name, ".") == 0 || strcmp(one->d_name, "..") == 0) continue;
+    char *path = joined_path(name, one->d_name);
+    int error = one->d_type == DT_DIR ? delete_folder(parent, path) : unlink(path) != 0 ? errno : 0;
+    if (error != 0 && error != ENOENT) first = error;
+    free(path);
+  }
+  closedir(folder);
+  if (first == 0 && rmdir(name) != 0) first = errno;
+  return first;
+}
+#else
 static int delete_folder(int parent, const char *name) {
   int file = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (file < 0) return errno;
@@ -337,6 +360,7 @@ static int delete_folder(int parent, const char *name) {
   if (first == 0 && unlinkat(parent, name, AT_REMOVEDIR) != 0) first = errno;
   return first;
 }
+#endif
 
 static void delete_draft(const Draft *draft) {
   if (draft->is_folder) delete_folder(AT_FDCWD, draft->path);
@@ -495,6 +519,10 @@ static void do_match(void *data) {
     if (found == NULL) out_of_memory();
     found[count++] = path;
   } else {
+#ifdef _WIN32
+    glob_t all;
+    if (win_glob(path, &all) == 0) {
+#else
     // Only '*' has a meaning.
     char *pattern = malloc(length * 2 + 1), *to = pattern;
     if (pattern == NULL) out_of_memory();
@@ -504,7 +532,10 @@ static void do_match(void *data) {
     }
     *to = 0;
     glob_t all;
-    if (glob(pattern, 0, NULL, &all) == 0) {
+    int status = glob(pattern, 0, NULL, &all);
+    free(pattern);
+    if (status == 0) {
+#endif
       found = malloc((all.gl_pathc + 1) * sizeof *found);
       if (found == NULL) out_of_memory();
       for (; count < all.gl_pathc; count++) {
@@ -514,7 +545,6 @@ static void do_match(void *data) {
       }
     }
     globfree(&all);
-    free(pattern);
     free(path);
   }
   matching->state[0] = (int64_t)(intptr_t)found;
@@ -558,10 +588,14 @@ Text *jez_path_known(bool is_home, Array *found) {
   char *text = NULL;
   errno = ENOENT;
   if (is_home) {
+#ifdef _WIN32
+    const char *home = getenv("USERPROFILE");
+#else
     const char *home = getenv("HOME");
     struct passwd user, *known = NULL;
     char space[4096];
     if ((home == NULL || *home == 0) && getpwuid_r(getuid(), &user, space, sizeof space, &known) == 0 && known != NULL) home = known->pw_dir;
+#endif
     if (home != NULL && *home != 0) text = strdup(home);
   } else text = getcwd(NULL, 0);
   int error = text == NULL ? errno : is_utf8((const unsigned char *)text, (int32_t)strlen(text)) ? 0 : EILSEQ;
@@ -696,11 +730,13 @@ static void do_read_folder(void *data) {
     if (strcmp(one->d_name, ".") == 0 || strcmp(one->d_name, "..") == 0) continue;
     size_t length = strlen(one->d_name);
     char kind = one->d_type == DT_REG ? IS_FILE : one->d_type == DT_DIR ? IS_FOLDER : one->d_type == DT_LNK ? IS_LINK : IS_OTHER;
+#ifndef _WIN32
     if (one->d_type == DT_UNKNOWN) {
       struct stat about;
       if (fstatat(dirfd(folder), one->d_name, &about, AT_SYMLINK_NOFOLLOW) != 0) continue;
       kind = kind_of(about.st_mode);
     }
+#endif
     if (work->count == room) {
       room = room == 0 ? 16 : room * 2;
       work->names = realloc(work->names, room * sizeof *work->names);
@@ -756,7 +792,11 @@ void jez_folder_end(Array *found) {
 
 // Creates a file or a folder that only this user can read. It is deleted like a draft.
 Text *jez_path_temporary(bool is_folder, Array *state) {
+#ifdef _WIN32
+  const char *place = getenv("TEMP");
+#else
   const char *place = getenv("TMPDIR");
+#endif
   if (place == NULL || *place == 0 || !is_utf8((const unsigned char *)place, (int32_t)strlen(place))) place = "/tmp";
   size_t length = strlen(place);
   char *name = malloc(length + 16);

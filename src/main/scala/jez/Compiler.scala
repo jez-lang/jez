@@ -70,6 +70,9 @@ final class Compiler(
 
   /** Compiles the internal tree. */
   def compile(program: Program, executable: Path): Either[String, Unit] =
+    if Platform.isWindows then Compiler.missingOnWindows(program).toLeft(()).flatMap(_ => compileHere(program, executable)) else compileHere(program, executable)
+
+  private def compileHere(program: Program, executable: Path): Either[String, Unit] =
     Checker.check(program) match
       case Nil =>
         // Only a program with a `Future` or a `Dataset` has to pay for several threads.
@@ -90,6 +93,15 @@ final class Compiler(
       case problems => Left(problems.mkString("\n"))
 
 object Compiler:
+  /** Says what a program needs that jez can't do on Windows yet. */
+  private def missingOnWindows(program: Program): Option[String] =
+    def uses(start: String) = program.externals.exists(_.name.startsWith(start))
+    val what =
+      if uses("jez_net_") then Some("the network")
+      else if uses("jez_process_") then Some("other processes")
+      else Option.when(program.taskRunner.isDefined)("several threads, as for a 'Future' or a 'Dataset'")
+    what.map(what => s"this program needs $what, and jez can't do that on Windows yet")
+
   /** A change of the internal tree, and what has to hold after it. */
   final case class Step(name: String, change: Program => Program, check: Program => List[String] = Checker.check)
 
