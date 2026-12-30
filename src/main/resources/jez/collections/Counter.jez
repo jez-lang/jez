@@ -143,12 +143,11 @@ private fn _setCount[T](table: _Table[T, Int], value: T, count: Long): Unit =
 
 private fn _addTo[T](table: _Table[T, Int], @_lent value: T, times: Int): Unit = {
   vl hash = _hash(value)
-  vl slot = table._slotOf(value, hash)
-  if (slot < 0) {
+  vl index = table._indexOf(value, hash)
+  if (index < 0) {
     if (times != 0) table._appendNew(value, hash, times)
   }
   else {
-    vl index = _entryAt(table._groups, slot)
     vl count = _add(_get(table._values, index), times)
     if (count == 0) table._remove(value) else _set(table._values, index, count)
   }

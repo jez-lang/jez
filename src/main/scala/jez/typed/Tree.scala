@@ -306,8 +306,11 @@ enum Operation:
   case Fail
   case ToChar
 
-  /** Which of 16 bytes in an array of `Long`, from an index on, have a value. The first byte gives the lowest bit. */
+  /** Which of 16 bytes in an array of `Long`, from an index on, have a value, with one bit for each of them. */
   case Matches
+
+  /** The first byte whose bit a result of `Matches` has, which isn't 0. */
+  case FirstMatch
 
   /** The number of zeros below the lowest 1 in a number that isn't 0. */
   case Zeros

@@ -5,6 +5,7 @@
 ## Next
 
 - `scoop install https://github.com/jez-lang/jez/releases/latest/download/jez.json` installs jez on Windows, with Java and `clang`.
+- Faster programs, measured on an Apple M4 Pro: maps and other collections with hash tables by up to 28%, sorted collections with texts as keys by 25% to 50%, `IntervalIndex` by 50%, and building long texts and going through their characters by up to 70%. Programs that go through many linked objects again and again can be twice as fast, because freed memory is put in order earlier.
 
 ## 0.7.0
 

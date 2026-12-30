@@ -1920,7 +1920,8 @@ private final class Bodies(
       case "_pairColumns" =>
         val all = args.indices.map(value)
         Some(made(Operation.PairColumns, Type.Data(DataType.Columns, List(Type.tuple(List(rowOf(all(0)), rowOf(all(2)))))), all*))
-      case "_matches" => Some(made(Operation.Matches, Type.Int, value(0), checked(1, Type.Int), checked(2, Type.Int)))
+      case "_matches" => Some(made(Operation.Matches, Type.Long, value(0), checked(1, Type.Int), checked(2, Type.Int)))
+      case "_firstMatch" => Some(made(Operation.FirstMatch, Type.Int, checked(0, Type.Long)))
       case "_zeros"  => Some(made(Operation.Zeros, Type.Int, checked(0, Type.Int)))
       case "_isOnly" => Some(made(Operation.IsOnly, Type.Bool, value(0)))
       case "_isSafe" => Some(made(Operation.IsSafe, Type.Bool, value(0)))

@@ -224,6 +224,10 @@ object Checker:
         expect(index, Type.Int32, locals, "index")
         expect(byte, Type.Int32, locals, "byte")
         for element <- elementAt(place, locals) if element != Type.Int64 do problems += s"the bytes of $element can't be compared"
+        Some(Type.Int64)
+
+      case Expr.FirstMatch(value) =>
+        expect(value, Type.Int64, locals, "operand")
         Some(Type.Int32)
 
       case Expr.TrailingZeros(value) =>

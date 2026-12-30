@@ -255,10 +255,14 @@ enum Expr:
   case AddressOf(place: Expr)
 
   /** Which of the 16 bytes that start with the element at `index` equal the lowest
-    * byte of `byte`, for an array of `Int64`. The first byte decides the lowest bit
-    * of the result.
+    * byte of `byte`, for an array of `Int64`. The result is an `Int64` with one bit
+    * for each of them, in their order. `FirstMatch` knows where these bits are,
+    * which depends on the processor.
     */
   case MatchingBytes(place: Expr, index: Expr, byte: Expr)
+
+  /** The number of the first byte in a result of `MatchingBytes`, which must not be 0. */
+  case FirstMatch(value: Expr)
 
   /** The number of zeros below the lowest 1 in an `Int32`, which must not be 0. */
   case TrailingZeros(value: Expr)
@@ -377,6 +381,7 @@ enum Expr:
     case IsOnly(place)                        => IsOnly(change(place))
     case AddressOf(place)                     => AddressOf(change(place))
     case MatchingBytes(place, index, byte)    => MatchingBytes(change(place), change(index), change(byte))
+    case FirstMatch(value)                    => FirstMatch(change(value))
     case TrailingZeros(value)                 => TrailingZeros(change(value))
     case WeakTo(place)                        => WeakTo(change(place))
     case Exists(place)                        => Exists(change(place))

@@ -189,3 +189,33 @@ class SortedSuite extends ProgramChecks:
         case _         => expected(x => (x % 50, s"$x"))
       for mode <- BuildMode.values do assertEquals(run(source, mode), Outcome(0, lines(outcome), ""), mode)
     }
+
+  testProgram(
+    "texts with the same start as keys",
+    """fn key(i: Int): String = i % 5 match {
+      |  case 0 => "k$i"
+      |  case 1 => "same start $i"
+      |  case 2 => "same sta"
+      |  case 3 => "é$i"
+      |  case _ => if (i % 2 == 0) "" else "same start and more ${i % 100}"
+      |}
+      |
+      |fn main(): Unit = {
+      |  mt x = 7
+      |  mt tree = SortedMap[String, Int]()
+      |  mt old = tree
+      |  vl plain = MtMap[String, Int]()
+      |  mt oldPlain = Map[String, Int]()
+      |  for (i : 0 until 60000) {
+      |    x = (x * 1309 + 13849) % 65536
+      |    vl k = key(x)
+      |    if (i / 10000 % 2 == 1 && i % 5 != 0) { tree = tree.removed(k); plain.remove(k) }
+      |    else { tree = tree.updated(k, i); plain[k] = i }
+      |    if (i == 15000) { old = tree; oldPlain = plain.toMap }
+      |    if (tree.get(k) != plain.get(k)) print("differs at $i")
+      |  }
+      |  print(tree.toList == plain.toList.sorted(_[0]))
+      |  print(old.toList == oldPlain.toList.sorted(_[0]))
+      |  print(tree.keys.toList.forall(k => tree.contains(k)))
+      |}""".stripMargin
+  )("true", "true", "true")

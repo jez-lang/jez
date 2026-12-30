@@ -350,11 +350,28 @@ void jez_set_aside(int64_t size_class) {
   give_back(before, size_class);
 }
 
-// The compiler's code calls this after it has freed many objects at once. It doesn't
+// Whether a list goes back and forth through the memory. The start of the list is
+// enough to know, and is still in the cache.
+static bool is_scattered(void **list) {
+  int far = 0;
+  for (int i = 0; i < 64; i++) {
+    void **next = list == NULL ? NULL : *list;
+    if (next == NULL) return false;
+    uintptr_t distance = next > list ? (uintptr_t)next - (uintptr_t)list : (uintptr_t)list - (uintptr_t)next;
+    if (distance > 128) far++;
+    list = next;
+  }
+  return far >= 4;
+}
+
+// The compiler's code calls this each time it has freed 4096 objects at once. It doesn't
 // count the others one by one, because that would make programs up to 20% slower.
-void jez_set_all_aside(void) {
+// Lists in a good order stay, because their objects are still in the cache. Returns its
+// argument, so that the caller needn't keep it.
+void *jez_sort_freed(void *rest) {
   for (int64_t size_class = 1; size_class <= 16; size_class++)
-    if (own->free_lists[size_class] != NULL) jez_set_aside(size_class);
+    if (is_scattered(own->free_lists[size_class])) jez_set_aside(size_class);
+  return rest;
 }
 
 #ifdef JEZ_THREADS
@@ -551,9 +568,13 @@ bool jez_drop_shared(void *data);  // in the compiler's code. Returns whether it
 
 static int64_t text_size(int64_t length) { return (int64_t)sizeof(Text) + length; }
 
+// The memory that a text of some size has at least. Large ones get a bit more than they
+// need, so that adding to one doesn't have to ask the system each time how much it has.
+static int64_t text_room(int64_t size) { return is_small(size) ? (size + 15) / 16 * 16 : (size + 63) / 64 * 64; }
+
 Text *new_text(int64_t length, int64_t characters) {
   if (length > INT32_MAX) jez_stop("a string can't have more than 2147483647 bytes", 46);
-  Text *text = new_sized(text_size(length));
+  Text *text = new_sized(text_room(text_size(length)));
   text->references = ONE_REFERENCE;
   text->number = 0;
   text->length = (int32_t)length;
@@ -743,8 +764,7 @@ static inline Text *add_bytes(Text *a, const char *bytes, int32_t more, int32_t 
   int64_t before = text_size(a->length);
   int64_t after = text_size(length);
   bool is_only = is_only_reference(a);
-  int64_t room = !is_only ? 0 : is_small(before) ? (before + 15) / 16 * 16 : large_room(a);
-  if (after <= room) {
+  if (is_only && (after <= text_room(before) || (!is_small(before) && after <= large_room(a)))) {
     copy_bytes(a->bytes + a->length, bytes, (size_t)more);
     a->length = (int32_t)length;
     a->characters += characters;
@@ -752,7 +772,7 @@ static inline Text *add_bytes(Text *a, const char *bytes, int32_t more, int32_t 
   }
   Text *joined;
   if (is_only && !is_small(after) && length < INT32_MAX / 2) {
-    joined = jez_allocate(after + after / 2);
+    joined = jez_allocate(text_room(after + after / 2));
     *joined = (Text){ONE_REFERENCE, 0, (int32_t)length, a->characters + characters};
   } else {
     joined = new_text(length, (int64_t)a->characters + characters);

@@ -143,6 +143,7 @@ object Emitter:
       yield s"declare $to @llvm.$op.sat.$to.$name($from)"
     val runtime = List(
       "declare i32 @llvm.cttz.i32(i32, i1)",
+      "declare i64 @llvm.cttz.i64(i64, i1)",
       "declare void @jez_write_text(ptr, i64)",
       "declare void @jez_write_bool(i1 zeroext)",
       "declare void @jez_write_int64(i64)",
@@ -163,10 +164,13 @@ object Emitter:
       "declare void @jez_grow_dead() cold",
       "declare void @jez_return(ptr, i64)",
       "declare void @jez_set_aside(i64) cold",
-      "declare void @jez_set_all_aside() cold",
+      "declare ptr @jez_sort_freed(ptr returned) cold",
       "declare i32 @jez_run(ptr)"
     )
     (checked ++ toWhole ++ runtime).mkString("", "\n", "\n")
+
+  /** Whether the processor can halve the numbers in a vector, as ARM does. */
+  private[llvm] val hasNarrowing = sys.props("os.arch") == "aarch64"
 
   /** Objects of up to 256 bytes have a size class for every 16 bytes. `runtime.c` relies on this. */
   private[llvm] val largestClass = 16
@@ -944,10 +948,24 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
       line(s"%one$id = insertelement <16 x i8> poison, i8 %byte$id, i64 0")
       line(s"%all$id = shufflevector <16 x i8> %one$id, <16 x i8> poison, <16 x i32> zeroinitializer")
       line(s"%equal$id = icmp eq <16 x i8> %bytes$id, %all$id")
-      line(s"%bits$id = bitcast <16 x i1> %equal$id to i16")
-      register(Type.Int32, s"zext i16 %bits$id to i32")
+      if Emitter.hasNarrowing then
+        // ARM has no instruction for one bit of each byte. The shortest way gives four bits for each.
+        line(s"%wide$id = sext <16 x i1> %equal$id to <16 x i8>")
+        line(s"%pairs$id = bitcast <16 x i8> %wide$id to <8 x i16>")
+        line(s"%shifted$id = lshr <8 x i16> %pairs$id, <${List.fill(8)("i16 4").mkString(", ")}>")
+        line(s"%narrow$id = trunc <8 x i16> %shifted$id to <8 x i8>")
+        line(s"%bits$id = bitcast <8 x i8> %narrow$id to i64")
+        register(Type.Int64, s"and i64 %bits$id, ${0x1111111111111111L}")
+      else
+        line(s"%bits$id = bitcast <16 x i1> %equal$id to i16")
+        register(Type.Int64, s"zext i16 %bits$id to i64")
 
     case Expr.Bits(value)          => register(Type.Int64, s"bitcast ${expr(value, locals).typed} to i64")
+    case Expr.FirstMatch(value) =>
+      val zeros = register(Type.Int64, s"call i64 @llvm.cttz.i64(${expr(value, locals).typed}, i1 true)")
+      val first = if Emitter.hasNarrowing then register(Type.Int64, s"lshr exact ${zeros.typed}, 2") else zeros
+      register(Type.Int32, s"trunc ${first.typed} to i32")
+
     case Expr.TrailingZeros(value) => register(Type.Int32, s"call i32 @llvm.cttz.i32(${expr(value, locals).typed}, i1 true)")
 
     case Expr.Element(place, index) =>
@@ -1420,8 +1438,8 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
        |  %start_place = ${Emitter.ownField(threads, Emitter.deadStart)}
        |  br label %loop
        |loop:
-       |  %data = phi ptr [ %first, %entry ], [ %other, %pop ]
-       |  %freed = phi i32 [ 0, %entry ], [ %more, %pop ]
+       |  %data = phi ptr [ %first, %entry ], [ %other, %pop ], [ %rest, %aside ]
+       |  %freed = phi i32 [ 0, %entry ], [ %more, %pop ], [ 0, %aside ]
        |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
        |  %number = load i32, ptr %position
        |${if threads.isOne then "" else "  %references = load i32, ptr %data\n  %was_shared = icmp slt i32 %references, 0"}
@@ -1438,12 +1456,11 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
        |  %other = load ptr, ptr %place
        |  store ptr %place, ptr %top_place
        |  %more = add i32 %freed, 1
-       |  %is_many = icmp eq i32 %more, 32768
+       |  %is_many = icmp eq i32 %more, 4096
        |  br i1 %is_many, label %aside, label %loop, !prof !20
        |aside:
-       |  call void @jez_set_all_aside()
-       |  notail call void @jez_free(ptr %other)
-       |  ret void
+       |  %rest = call ptr @jez_sort_freed(ptr %other)
+       |  br label %loop
        |done:
        |  ret void
        |}

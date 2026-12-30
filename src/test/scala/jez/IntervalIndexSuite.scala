@@ -109,3 +109,26 @@ class IntervalIndexSuite extends ProgramChecks:
     }
     for mode <- BuildMode.values do assertEquals(run(source, mode), Outcome(0, lines(expected), ""), mode)
   }
+
+  testProgram(
+    "old versions stay as they were",
+    """import jez.collections.{Span, IntervalIndex}
+      |
+      |fn main(): Unit = {
+      |  mt x = 7
+      |  mt bookings = IntervalIndex[Int, Int]()
+      |  mt before = bookings
+      |  vl spans = MtMap[Int, Span[Int]]()
+      |  mt beforeSpans = Map[Int, Span[Int]]()
+      |  mt good = true
+      |  for (i : 0 until 20000) {
+      |    x = (x * 1309 + 13849) % 65536
+      |    bookings = bookings.updated(x % 500, Span(x, x + i % 900))
+      |    spans[x % 500] = Span(x, x + i % 900)
+      |    if (i % 3 == 0) { bookings = bookings.removed(i % 500); spans.remove(i % 500) }
+      |    if (i == 9000) { before = bookings; beforeSpans = spans.toMap }
+      |    if (i % 50 == 0) good = good && bookings.containing(x).map(_[0]).toList.sorted == spans.toList.filter(p => p[1].start <= x && x < p[1].end).map(_[0]).sorted
+      |  }
+      |  print(good && before.size == beforeSpans.size && before.toList.forall((k, s) => beforeSpans[k] == s))
+      |}""".stripMargin
+  )("true")

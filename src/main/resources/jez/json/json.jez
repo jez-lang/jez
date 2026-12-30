@@ -241,9 +241,9 @@ private fn _readObject(r: Array[Byte], seen: Array[String]): Json = {
       mt index = -1
       table match {
         case Some(lookup) =>
-          vl slot = lookup._slotOf(key, hash)
-          if (slot < 0) lookup._appendNew(key, hash, fields.size)
-          else index = _get(lookup._values, _entryAt(lookup._groups, slot))
+          vl found = lookup._indexOf(key, hash)
+          if (found < 0) lookup._appendNew(key, hash, fields.size)
+          else index = _get(lookup._values, found)
         case None =>
           if ((hashes & bits) == bits) {
             mt i = 0

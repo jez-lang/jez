@@ -18,11 +18,12 @@ class MtDisjointSet[T]() extends _Collection[T], _Keyed[T], _Changeable {
   fn groupCount: Int = _groupCount
 
   private fn _disjointIndex(value: T): Int = {
-    vl index = _table._find(value)
+    vl hash = _hash(value)
+    vl index = _table._indexOf(value, hash)
     if (index >= 0) index
     else {
       vl next = size
-      _table._put(value, ())
+      _table._appendNew(value, hash, ())
       _push(_parents, -1)
       _groupCount += 1
       next

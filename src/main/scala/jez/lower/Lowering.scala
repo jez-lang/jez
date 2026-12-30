@@ -2111,6 +2111,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case Operation.SchemaAvro(tpe, columns) => expr(Expr.Text(AvroSchemas.of(actual(tpe), columns.map((name, tpe) => name -> actual(tpe)))))
       case Operation.Matches =>
         once(expr(arg(0)))(array => once(expr(arg(1)))(index => once(expr(arg(2)))(Core.MatchingBytes(array, index, _))))
+      case Operation.FirstMatch => Core.FirstMatch(expr(arg(0)))
       case Operation.Zeros => Core.TrailingZeros(expr(arg(0)))
       case Operation.MakeColumns =>
         val found = columnTypes(columnsFor(dataOf(builtin.tpe).args.head)).map(tpe => coreType(tpe))
@@ -2238,11 +2239,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     once(Core.ByteLength(text)) { size =>
       val round = once(Core.ByteAt(text, position)) { byte =>
         // The first byte of a character tells how many it has.
-        val length =
-          Core.If(below(byte, 0x80), Core.Int32Const(1), Core.If(below(byte, 0xe0), Core.Int32Const(2), Core.If(below(byte, 0xf0), Core.Int32Const(3), Core.Int32Const(4))))
-        once(Core.If(below(byte, 0x80), byte, Core.Call(Runtime.characterFrom, List(text, position)))) { character =>
-          Core.Then(body(character), forward(length))
-        }
+        val length = Core.If(below(byte, 0xe0), Core.Int32Const(2), Core.If(below(byte, 0xf0), Core.Int32Const(3), Core.Int32Const(4)))
+        // The position moves on in both branches. So the processor doesn't have to wait for
+        // the byte to know where the next one is, as long as it guesses the branch.
+        val longer = once(Core.Call(Runtime.characterFrom, List(text, position)))(character => Core.Then(forward(length), character))
+        once(Core.If(below(byte, 0x80), Core.Then(forward(Core.Int32Const(1)), byte), longer))(body)
       }
       Core.LetMutable(name, Core.Int32Const(0), loop(and(Core.Binary(BinaryOp.SignedLess, position, size)), round))
     }

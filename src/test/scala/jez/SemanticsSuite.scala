@@ -236,3 +236,23 @@ class SemanticsSuite extends ProgramChecks:
       assertEquals((outcome.status, outcome.output), (1, lines(expected)), mode)
       assertEquals(outcome.errors.linesIterator.next(), "test.jez:21:3: there is no key '2'")
   }
+
+  testProgram(
+    "a long text grows and gives back its characters",
+    """fn main(): Unit = {
+      |  mt text = ""
+      |  mt parts = MtVector[String]()
+      |  mt kept = ""
+      |  for (i : 0 until 5000) {
+      |    vl part = if (i % 7 == 0) "żółć" else if (i % 3 == 0) "😀" else "ab$i"
+      |    text += part
+      |    parts.add(part)
+      |    if (i == 400) kept = text
+      |  }
+      |  print(text == parts.toList.join("") && text.startsWith(kept))
+      |  mt characters = 0
+      |  mt again = ""
+      |  for (c : text) { characters += 1; again += "$c" }
+      |  print(characters == text.size && again == text)
+      |}""".stripMargin
+  )("true", "true")
