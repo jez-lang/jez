@@ -44,7 +44,7 @@ Dataset(Sale(Coffee, 7.25, 2026-12-25, Some(gift)))
 | Function | What it does |
 | --- | --- |
 | `Dataset.readAvro[T](path)` | Reads a file, or all that fit a path with `*` |
-| `Dataset.readAvro[T](path, inChunks = true)` | Gives a `ChunkedDataset`, for files [larger than memory](/jez/library/datasets/#files-that-dont-fit-in-memory) |
+| `Dataset.readAvro[T](path, inChunks = true)` | Gives a `ChunkedDataset`, for files [larger than memory](/jez/library/dataset-files/#files-that-dont-fit-in-memory) |
 | `sales.writeAvro(path)` | Writes a file, also from a `ChunkedDataset` |
 | `Avro.schemaIn(path)` | The schema in a file |
 

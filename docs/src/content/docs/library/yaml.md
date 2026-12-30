@@ -45,7 +45,7 @@ tags:
 | `Yaml.read[T](text)` | A `Result` with a value of the type |
 | `Yaml.load[T](path)` | The same from a file |
 | `Yaml.validate[T](text)` | The same, but with [all mistakes](/jez/library/json/#all-mistakes-at-once) and not only the first one |
-| `Yaml.parse(text)` | A `Result` with a `Json`, for [reaching in](/jez/library/json/#reaching-in) and all its other functions |
+| `Yaml.parse(text)` | A `Result` with a `Json`, for [reaching in](/jez/library/json-values/#reaching-in) and all its other functions |
 | `Yaml.readAll[T](text)`, `Yaml.parseAll(text)` | The same for a text with several documents, as a `Vector` |
 
 A mistake is a `JsonError` with the reason, the path, the line and the column. All these functions take the same arguments after the text or the path:
@@ -126,7 +126,7 @@ For several documents, join them with `---` between them: `values.map(_.toYaml()
 
 ## Changing a file
 
-`YamlDocument` keeps the comments, the order and the layout of a text. `set`, `update`, `remove`, `insert` and `append` take the same paths as those of [`Json`](/jez/library/json/#making-and-changing), and give a new document. Only the lines that have to change do.
+`YamlDocument` keeps the comments, the order and the layout of a text. `set`, `update`, `remove`, `insert` and `append` take the same paths as those of [`Json`](/jez/library/json-values/#making-and-changing), and give a new document. Only the lines that have to change do.
 
 ```jez
 import jez.json.JsonError

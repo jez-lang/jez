@@ -32,6 +32,7 @@ The pages in `src/content/docs/api` are made from the comments in the library an
 | `jez`, then `text title="Compiler error"` | The compiler reports exactly this |
 | `jez` alone | The program runs and prints nothing |
 | `jez title="shop/orders/Order.jez"` | The next sample can import this file. The title needs a folder. |
+| `jez title="Needs Redis"`, or something else after `Needs` | The compiler accepts the program, but it doesn't run |
 | `jez title="Doesn't run yet"` | The compiler rejects the sample. Add `not-parsed` if the parser does too. |
 
 When a new part of jez makes a "Doesn't run yet" sample work, the check fails. Remove the title, add the output, and update `start/status.md`.

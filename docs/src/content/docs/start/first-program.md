@@ -58,56 +58,6 @@ A program starts at `main`. Run it with:
 jez run fib.jez
 ```
 
-## Commands
-
-| Command | What it does |
-| --- | --- |
-| `jez run fib.jez` | Compiles the program and runs it. What follows the file are [its arguments](/jez/language/functions/#arguments-and-errors-of-a-program). |
-| `jez build fib.jez` | Writes the executable `fib` to the current folder |
-| `jez check fib.jez` | Looks for errors without running the program |
-| `jez tree fib.jez` | Prints the syntax tree |
-| `jez test fib.jez` | Runs the [tests](/jez/start/tests/) in the file |
-| `jez new shop` | Starts a [project](/jez/start/projects/) in the new folder `shop` |
-| `jez help` | Lists the commands |
-
-## Development and release builds
-
-`run` and `build` make a development build. Add `--release` for a release build:
-
-```sh
-jez build --release fib.jez
-```
-
-They differ in what happens to whole numbers:
-
-| | Development | Release |
-| --- | --- | --- |
-| A result is too big for its type | The program stops | The number wraps around |
-| `toInt` or `toLong` doesn't fit | The program stops | Gives the same result as Scala |
-
-Dividing a whole number by zero, or using an index that doesn't exist, stops the program in both.
-
-## Why is this loop slow?
-
-`jez build --report` also prints what the compiler did with each loop and each chain of steps, and what kept it from doing more:
-
-```sh
-jez build --release --report shop.jez
-```
-
-```text
-shop.jez:5:9: 'map', 'filter' and 'sum' share one loop
-shop.jez:5:9: LLVM works on 4 elements at once, in 4 groups for each round
-shop.jez:9:3: the loop checks an index in each round, because only a 'for' over a range with steps of 1 or over elements can check them before it starts
-```
-
-- **Steps** that run one after the other make a collection for each step. `lazy` in front of them asks for one loop.
-- **Indexes** that are checked once, before the loop, let the processor work on several elements at once.
-- **References** to data have to be counted when a loop hands them on, which takes some time in each round.
-- **LLVM** is what turns the program into machine code. Its reasons are in its own words. Sums of `Double` and `Float`, for example, keep their order, because another one would give another result.
-
-The report changes nothing about the program. Loops inside the library only show up as the step of a chain that uses them.
-
 ## When something is wrong
 
 The compiler shows the place of an error:
@@ -124,3 +74,11 @@ test.jez:3:3: 'count' can't be changed. Only an 'mt' can
   count = 2
   ^
 ```
+
+## What comes next
+
+- [A tour of jez](/jez/start/tour/) shows most of the language in one small program.
+- [Coming from Scala](/jez/start/from-scala/) lists what is different.
+- [Projects](/jez/start/projects/) are for everything larger than a file.
+- An [editor](/jez/start/editors/) shows errors while you type.
+- [Commands](/jez/reference/commands/) has everything that `jez` can do.

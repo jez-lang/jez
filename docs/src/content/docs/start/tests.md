@@ -94,7 +94,7 @@ FAILED  averages
 0 passed, 1 failed
 ```
 
-For a comparison with [several values](/jez/language/basics/#comparing-with-several-values), it also shows the first one of a collection that is wrong for `all` or `none`.
+For a comparison with [several values](/jez/language/comparisons/#comparing-with-several-values), it also shows the first one of a collection that is wrong for `all` or `none`.
 
 The test goes on after that, so one run shows all checks that fail. A test has also failed if it ends with an `Err`, stops the program or takes longer than a minute. What a test prints is only shown if it failed.
 

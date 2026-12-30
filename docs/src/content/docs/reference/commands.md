@@ -1,0 +1,103 @@
+---
+title: Commands
+description: Everything that the jez command can do, its options and variables.
+---
+
+In the folder of a [project](/jez/start/projects/) and all folders inside it, the commands work on the project. With a file behind them, they work on the program that starts there.
+
+| Command | In a project | With a file |
+| --- | --- | --- |
+| `jez run` | Compiles the program and runs it. What follows a `--` are [its arguments](/jez/language/functions/#arguments-and-errors-of-a-program): `jez run -- fast` | `jez run fib.jez fast` |
+| `jez build` | Writes the executable to `build/shop` | Writes `fib` to the current folder |
+| `jez check` | Looks for errors in all files, also in those that the program doesn't use, and in [what only shows later](#what-check-finds) | Only in this program |
+| `jez check --services` | Shows what each call of [`inject`](/jez/language/services/) creates | The same |
+| `jez test` | Runs all [tests](/jez/start/tests/). `jez test discount` runs those with this text in their name | Runs the tests in this file |
+| `jez format` | Writes all files in [one style](/jez/start/editors/#formatting) | Only this file |
+
+A file can also be a second program of a project, as in `jez run src/tools/clean.jez`. It then has the packages of the project.
+
+These only make sense in a project:
+
+| Command | What it does |
+| --- | --- |
+| `jez new shop` | Starts a project in the new folder `shop` |
+| `jez add money`, `jez remove money` | Adds or removes a [package](/jez/start/packages/) |
+| `jez update`, `jez update money` | Gets the newest versions of the packages, or of one, that fit |
+| `jez sql check`, `jez sql migrate` | Compares the queries with the [database](/jez/library/migrations/), and brings that up to date |
+| `jez doc`, `jez doc pages` | Writes [pages about the code](/jez/start/projects/#pages-about-the-code) to `build/doc`, or to this folder |
+
+And these work everywhere:
+
+| Command | What it does |
+| --- | --- |
+| `jez tree fib.jez` | Prints the syntax tree |
+| `jez lsp` | Answers the questions of an [editor](/jez/start/editors/#other-editors) |
+| `jez index folder` | Looks for mistakes in the files of an [index](/jez/start/packages/#publish-a-package) |
+| `jez version`, `jez help` | Print the version, and the list of commands |
+
+## Options
+
+| Option | For | Meaning |
+| --- | --- | --- |
+| `--release` | `run`, `build` | Makes a [release build](#development-and-release-builds) |
+| `--report` | `build` | Says [why a loop is slow](#why-is-this-loop-slow) |
+| `--memory` | `run` | Tells how many objects were [never freed](/jez/language/memory/#objects-that-refer-to-each-other) |
+| `--check` | `format` | Changes nothing, and ends with the status 1 if a file isn't in the style |
+| `--sequential` | `test` | Runs one test after the other |
+| `--locked` | all with packages | Stops if [`project.lock`](/jez/start/packages/#the-lock-file) would have to change |
+| `--offline` | all with packages | Only uses packages that are on this computer already |
+
+On a server that tests every change, these find the most: `jez format --check`, `jez check --locked` and `jez test --locked`.
+
+## Variables
+
+| Variable | Meaning |
+| --- | --- |
+| `JEZ_CACHE` | The folder for compiled C code and packages, instead of `~/Library/Caches/jez` or `~/.cache/jez` |
+| `JEZ_INDEX` | The Git address of another [index](/jez/start/packages/#publish-a-package) |
+| `DATABASE_URL` | The database for `jez sql` |
+
+## What check finds
+
+- **`jez check`** reads all files with their tests. It reports wrong syntax and types, warnings, and what only shows when functions become machine code, such as changeable data that two `Future`s would share. It looks at functions with type parameters as if they were for `Int`. Those whose types need a certain trait are only looked at this closely once a program or a test uses them.
+- **`jez check file.jez`** looks at the program that starts in this file, and at what that uses.
+- **`jez sql check`** compares the queries with the database.
+- None of them runs the program. `jez test` does that with the tests.
+
+## Development and release builds
+
+`run` and `build` make a development build. Add `--release` for a release build:
+
+```sh
+jez build --release fib.jez
+```
+
+They differ in what happens to whole numbers:
+
+| | Development | Release |
+| --- | --- | --- |
+| A result is too big for its type | The program stops | The number wraps around |
+| `toInt` or `toLong` doesn't fit | The program stops | Gives the same result as Scala |
+
+Dividing a whole number by zero, or using an index that doesn't exist, stops the program in both.
+
+## Why is this loop slow?
+
+`jez build --report` also prints what the compiler did with each loop and each chain of steps, and what kept it from doing more:
+
+```sh
+jez build --release --report shop.jez
+```
+
+```text
+shop.jez:5:9: 'map', 'filter' and 'sum' share one loop
+shop.jez:5:9: LLVM works on 4 elements at once, in 4 groups for each round
+shop.jez:9:3: the loop checks an index in each round, because only a 'for' over a range with steps of 1 or over elements can check them before it starts
+```
+
+- **Steps** that run one after the other make a collection for each step. `lazy` in front of them asks for one loop.
+- **Indexes** that are checked once, before the loop, let the processor work on several elements at once.
+- **References** to data have to be counted when a loop hands them on, which takes some time in each round.
+- **LLVM** is what turns the program into machine code. Its reasons are in its own words. Sums of `Double` and `Float`, for example, keep their order, because another one would give another result.
+
+The report changes nothing about the program. Loops inside the library only show up as the step of a chain that uses them.

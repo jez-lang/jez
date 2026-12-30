@@ -1,9 +1,7 @@
 ---
-title: Random numbers and math
-description: Random numbers and mathematical functions.
+title: Math
+description: Roots, powers, angles, rounding, and functions for whole arrays.
 ---
-
-## Math
 
 `jez.math` has the usual functions and the constants `pi` and `e`:
 
@@ -42,7 +40,7 @@ fn main(): Unit = {
 
 The result has the type of the arguments, so `sqrt` of a `Float` is a `Float`. Only `round` always gives a `Long`. A whole number that isn't written out needs `.toDouble` first: `sqrt(n.toDouble)`. `sqrt` and `cbrt` also take [quantities](/jez/library/units/#functions-for-all-units), such as `9m2`.
 
-### Rounding
+## Rounding
 
 `round` takes a half away from zero. `floor` goes down, `ceil` goes up, and `trunc` drops the fraction.
 
@@ -62,7 +60,7 @@ fn main(): Unit = {
 
 A number that is too big for a `Long` becomes the closest `Long`.
 
-### Angles in half turns
+## Angles in half turns
 
 `sin(pi)` isn't quite 0, because a `Double` can't hold the exact pi. `sinpi`, `cospi` and `tanpi` take the angle in half turns instead, so 1 is 180 degrees:
 
@@ -80,7 +78,7 @@ fn main(): Unit = {
 0.0
 ```
 
-### When there is no result
+## When there is no result
 
 The program stops if a function has no result for a number:
 
@@ -101,7 +99,7 @@ If an argument is already `NaN` (not a number), so is the result, also for `min`
 
 `abs`, `gcd` and `lcm` can give a whole number that is too big. That works as in [other calculations](/jez/language/basics/): development builds stop, and release builds go on with a wrong number.
 
-### Results that are too big
+## Results that are too big
 
 `+`, `-` and `*` stop a development build if the result doesn't fit into its type, and wrap around in a release build. These functions do the same in both. Each has a version with `Add`, `Subtract` and `Multiply`:
 
@@ -126,7 +124,7 @@ Some(42)
 
 `wrapping…` keeps the lowest bits, `checked…` gives `None`, and `saturating…` the largest or smallest number of the type.
 
-### Precision
+## Precision
 
 Almost all functions give the number that is closest to the exact result, for `Double` and `Float`, so they give the same on every system. They come from [CORE-MATH](https://core-math.gitlabpages.inria.fr/).
 
@@ -186,52 +184,6 @@ Array(1.0, 2.0, 3.0)
 
 The price is a little precision: a `Double` can be one step of its last digit away from the closest result, and two steps for `tanh`. `sqrt` is exact. `sum` and `dot` round differently than adding from the first number to the last. The results are still the same on every system. The program stops if a number has no result, as in `jez.math`.
 
-## Random numbers
-
-`Random` is in the package `jez.random`. `Random.int` works right away, and gives other numbers each time the program runs. `Random(42)` always gives the same numbers in the same order, on every system, which helps in tests.
-
-```jez
-import jez.random.Random
-
-fn main(): Unit = {
-  vl dice = Random.int(1 to 6)
-  print(dice >= 1 && dice <= 6)
-
-  vl repeatable = Random(42)
-  print(repeatable.int(1 to 6))
-  print(repeatable.shuffled(List("a", "b", "c", "d")))
-}
-```
-
-```text title="Output"
-true
-6
-Vector(a, b, d, c)
-```
-
-Both have the same functions:
-
-| Function | Result |
-| --- | --- |
-| `int(1 to 6)` | One number of a range |
-| `long()` | Any `Long` |
-| `double()`, `double(5, 10)` | A `Double` from 0 or the first number, and less than 1 or the second one |
-| `bool()`, `bool(0.9)` | `true` with a chance of one half, or with the given one |
-| `normal()`, `normal(100, 15)` | A normally distributed `Double`. Without arguments, the mean is 0 and the standard deviation is 1. |
-| `pick(xs)` | One element of a collection |
-| `shuffled(xs)` | A `Vector` with all elements in a random order |
-| `sample(xs, 3)` | A `Vector` with some of the elements, each at most once |
-
-The results are exactly even: no number of a range is more likely than another. The program stops if there is nothing to choose from, such as an empty range.
-
-A `Random` that is passed to a function changes with each use, so two functions that share one get different numbers.
-
-### The generator
-
-The numbers come from ChaCha8, in the form that [Go uses too](https://c2sp.org/chacha8rand). It is a cipher, so nobody can work out the next numbers from earlier ones, and no statistical test is known to find a pattern. Generators such as xoshiro256++ are faster, but their next numbers can be worked out. The difference is about one nanosecond for each number.
-
-A number from `Random(42)` is only as secret as its seed. For keys and passwords, use a library that is made for them.
-
 ## All functions
 
-The API has everything about [`jez.math`](/jez/api/jez.math/), [`jez.math.vector`](/jez/api/jez.math.vector/), [`jez.math.precise`](/jez/api/jez.math.precise/) and [`jez.random`](/jez/api/jez.random/).
+The API has everything about [`jez.math`](/jez/api/jez.math/), [`jez.math.vector`](/jez/api/jez.math.vector/) and [`jez.math.precise`](/jez/api/jez.math.precise/).

@@ -66,7 +66,7 @@ TLS, `sslmode`, `trust`, `timeout` and `connections` are the same as for [Postgr
 - `"name"` in double quotes is a name, as in standard SQL, and not a text. `'a' || 'b'` joins texts. Names in backticks work too.
 - The time zone of a connection is UTC.
 - MySQL compares texts without case unless a column says otherwise, so `name == "ann"` also finds `Ann`.
-- MySQL and MariaDB commit before commands such as `create table` and `alter table`. Jez marks **every** migration as pending before running it. If a file creates a table and then fails to insert rows, the table can still exist. Stop other runners, inspect the table and the row in `jez_migrations`, then follow the [recovery steps](/jez/library/sql/#migrations) before retrying.
+- MySQL and MariaDB commit before commands such as `create table` and `alter table`. Jez marks **every** migration as pending before running it. If a file creates a table and then fails to insert rows, the table can still exist. Stop other runners, inspect the table and the row in `jez_migrations`, then follow the [recovery steps](/jez/library/migrations/#migrations) before retrying.
 
 ## Types
 

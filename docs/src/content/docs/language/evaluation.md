@@ -11,7 +11,7 @@ A program runs as it is written. The compiler can do things in another order onl
 - Defaults that a call leaves out come after its arguments.
 - An argument has the value from its turn. What a later one changes doesn't matter for it.
 - `&&` and `||` leave out the right side if the left one decides. `if` and `match` evaluate only the branch that they take.
-- An argument for a parameter with [`=>`](/jez/language/functions/#arguments-that-may-not-be-needed) runs each time the function uses it, or never.
+- An argument for a parameter with [`=>`](/jez/language/more-functions/#arguments-that-may-not-be-needed) runs each time the function uses it, or never.
 
 ```jez
 fn say(n: Int): Int = {

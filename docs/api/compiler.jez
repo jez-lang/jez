@@ -240,7 +240,7 @@ class Window {
 // Messages about what a program does, one line of JSON each. The [guide](/jez/library/logging/) has examples.
 
 // === jez.math
-// Functions for numbers. The [guide](/jez/library/random-math/) has examples. A function without a result for its
+// Functions for numbers. The [guide](/jez/library/math/) has examples. A function without a result for its
 // argument, such as `sqrt(-1.0)`, stops the program.
 
 // === jez.math.precise
@@ -260,7 +260,7 @@ class Window {
 // Runs other programs. The [guide](/jez/library/processes/) has examples.
 
 // === jez.random
-// Random numbers and choices. The [guide](/jez/library/random-math/) has examples. The numbers come from ChaCha8.
+// Random numbers and choices. The [guide](/jez/library/random/) has examples. The numbers come from ChaCha8.
 
 // === jez.sketches
 // Estimates in little memory, for more values than fit in it. Two sketches of the same size can be joined with `+`. The
@@ -310,7 +310,7 @@ class QueryGroups[K, T] {
 
 // === jez.tables
 // Rows of a `Dataset` whose columns are only known while the program runs. The
-// [guide](/jez/library/datasets/#rows-without-a-known-type) has examples.
+// [guide](/jez/library/dataset-files/#rows-without-a-known-type) has examples.
 
 // === jez.telemetry
 // How long the parts of a request take, also across several programs, and counters. The [guide](/jez/library/telemetry/)

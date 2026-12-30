@@ -276,6 +276,6 @@ ok      greets
 
 A mistake in a service that nothing needs doesn't stop `jez run`, only `jez check`.
 
-A service can be a class, an [`object`](/jez/language/classes-and-traits/) or a function, without type parameters.
+A service can be a class, an [`object`](/jez/language/classes/) or a function, without type parameters.
 
 In an [editor](/jez/start/editors/), **Go to Implementations** on a parameter leads to the service that it gets.

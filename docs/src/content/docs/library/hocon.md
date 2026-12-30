@@ -42,7 +42,7 @@ Err(upload: expected a whole number, found "many" (line 2, column 10))
 | `Hocon.load[T](path)` | A `Result` with a value of the type, from a file and those that it includes |
 | `Hocon.read[T](text)` | The same from a text |
 | `Hocon.validate[T](text)` | The same, but with [all mistakes](/jez/library/json/#all-mistakes-at-once) and not only the first one |
-| `Hocon.parse(text)` | A `Result` with a `Json`, for [reaching in](/jez/library/json/#reaching-in) and all its other functions |
+| `Hocon.parse(text)` | A `Result` with a `Json`, for [reaching in](/jez/library/json-values/#reaching-in) and all its other functions |
 
 `Hocon.load[Json](path)` gives a file as a `Json`. A mistake is a `JsonError` with the reason, the path, the line and the column. If it is in a file, the reason names it.
 
@@ -138,7 +138,7 @@ main {
 
 ## Changing a file
 
-`HoconDocument` keeps the comments, the order, the layout, references and includes of a text. `set` and `remove` take a path as in [`Json`](/jez/library/json/#making-and-changing), and give a new document. `has` tells whether the text itself sets a place.
+`HoconDocument` keeps the comments, the order, the layout, references and includes of a text. `set` and `remove` take a path as in [`Json`](/jez/library/json-values/#making-and-changing), and give a new document. `has` tells whether the text itself sets a place.
 
 ```jez
 import jez.hocon.*

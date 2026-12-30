@@ -46,6 +46,7 @@ class DocsSuite extends Databases:
     val code = if sample.code.contains(shop) then sample.code.replace(shop, address(17)) else sample.code
     val source = if definesMain(code) then code else s"fn main(): Unit = {\n$code\n}\n"
     if sample.title.contains(planned) then checkPlanned(source, sample.parses)
+    else if sample.title.exists(_.startsWith(needing)) then assertEquals(Compiler().check("test.jez", source, packages, Nil), Right(()))
     else if sample.code.linesIterator.exists(_.startsWith("@test")) then
       assertNoDiff(testsIn(sample.code, packages), after.filter(_.title.contains("jez test")).fold("")(_.code))
     else
@@ -104,6 +105,9 @@ object DocsSuite:
 
   private val planned = "Doesn't run yet"
 
+  /** Begins the title of a sample that is only checked, because it needs a server or a library to run. */
+  private val needing = "Needs "
+
   /** Where the database of the samples is, as readers see it. */
   private val shop = "postgres://me:secret@localhost/shop"
 
@@ -130,7 +134,11 @@ object DocsSuite:
 
   private def inFolders(all: List[Block]): Packages = new Packages:
     private def folderOf(name: String) = name.split('/').init.toList
-    def files(path: List[String]): List[(String, String)] = all.map(file => file.title.get -> file.code).filter((name, _) => folderOf(name) == path)
+    // The packages without C are like those of a project.
+    private val plain = NativePackages.allNames.diff(NativePackages.names)
+    def files(path: List[String]): List[(String, String)] = path match
+      case List(name) if plain.contains(name) => Project.files(NativePackages.folder(name)).map((file, _) => file.toString -> Files.readString(file))
+      case _                                  => all.map(file => file.title.get -> file.code).filter((name, _) => folderOf(name) == path)
     override def folders: List[List[String]] = all.map(file => folderOf(file.title.get)).distinct
     override def pathFor(from: List[String], path: List[String]): List[String] = NativePackages.all.pathFor(from, path)
 

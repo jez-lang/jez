@@ -36,13 +36,13 @@ A stream does nothing until one of the functions under [Reading](#reading) start
 | | |
 | --- | --- |
 | `Stream(1, 2, 3)`, `vector.toStream` | These values |
-| `channel.toStream` | What arrives in a [channel](/jez/library/concurrency/#channels), until it is closed |
+| `channel.toStream` | What arrives in a [channel](/jez/library/sharing/#channels), until it is closed |
 | `Stream.iterate(1, n => n * 2)` | 1, 2, 4 and so on, without an end |
 | `Stream.ticks(1.seconds)` | 0, 1, 2 and so on, one each second |
 | `Stream.from[Int] { out => … }` | What the function sends with `out.send(x)` |
 | `Stream.failed[Int](error)` | Nothing but this error |
 | `topic.stream` | What somebody sends to a [topic](#one-sender-many-readers) from now on |
-| `request.stream`, `response.stream` | The body of a message in [HTTP](/jez/library/http/#bodies-as-streams) |
+| `request.stream`, `response.stream` | The body of a message in [HTTP](/jez/library/http-streams/#bodies-as-streams) |
 
 The function of `Stream.from` runs in a `Future` of its own. `out.send` waits until the reader has taken the element before, and `room = 100` behind the function lets that many wait. `out.fail(error)` ends the stream with an error.
 

@@ -138,7 +138,7 @@ fn main(): Unit = print(Instant.now() + 1.months)
 
 Between two dates, `daysUntil` gives a number and `until` a `Period`. Subtracting two values of any other type gives a `Duration`.
 
-`toHours`, `toSeconds`, `toMilliseconds` and so on give the whole units in a `Duration`. `a / b` or `a.ratio(b)` says how many times `b` fits into `a`.
+`toDays`, `toHours`, `toMinutes`, `toSeconds`, `toMilliseconds`, `toMicroseconds` and `toNanoseconds` give the whole units in a `Duration`, and `totalMonths` the years and months of a `Period`. `a / b` or `a.ratio(b)` says how many times `b` fits into `a`.
 
 ## Dates
 
@@ -163,7 +163,7 @@ P1Y2M5D
 Vector(2026-12-24, 2026-12-25, 2026-12-26)
 ```
 
-There are also `weekday`, `dayOfYear`, `isLeapYear`, `daysInMonth`, `weekYear`, `firstOfMonth`, `previous`, `withYear`, `withMonth` and `withDay`. Weeks start on Monday, as in ISO 8601. `weekYear` is the year that the week belongs to, which can differ around New Year.
+There are also `weekday`, `dayOfYear`, `isLeapYear`, `daysInMonth`, `weekYear`, `firstOfMonth`, `previous`, `withYear`, `withMonth` and `withDay`, and `day.weekday.isWeekend` for Saturday and Sunday. A `Time` has `withHour`, `withMinute`, `withSecond` and `withNanosecond`. Weeks start on Monday, as in ISO 8601. `weekYear` is the year that the week belongs to, which can differ around New Year.
 
 `floor` rounds down: `Time(18, 44).floor(15.minutes)` is `18:30`. `DateTime` and `Instant` have it too.
 

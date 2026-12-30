@@ -1,6 +1,6 @@
 ---
 title: Loops and ranges
-description: for, repeat, while, yield and ranges.
+description: for, repeat, while, yield, comprehensions and ranges.
 ---
 
 ## `for`
@@ -74,6 +74,61 @@ Bob is 45
 
 Such a loop makes no collection of pairs, so it is as fast as one with an index that you write yourself. This also works with `yield`, and `enumerate` works on strings. Like any `for`, it goes through the collection itself. So if the body changes an array, the loop sees the new elements.
 
+## `yield`
+
+`yield` builds a new collection of the same kind as the one that the loop goes through.
+
+```jez
+vl xs = Array(1, 2, 3, 4)
+print(for (x : xs if x > 2) yield x * 10)
+```
+
+```text title="Output"
+Array(30, 40)
+```
+
+For a range, it gives a `Vector`:
+
+```jez
+vl squares = for (i : 1 to 3) yield i * i
+print(squares)
+```
+
+```text title="Output"
+Vector(1, 4, 9)
+```
+
+To choose the kind of collection, write a [comprehension](#comprehensions), such as `Set(i * i for i : 1 to 3)`.
+
+A loop can also go through [optionals and results](/jez/language/errors/#loops-over-optionals-and-results).
+
+## Comprehensions
+
+Write a calculation and a `for` in the parentheses to fill a new collection:
+
+```jez
+record User(name: String, age: Int)
+
+fn main(): Unit = {
+  vl users = Vector(User("Ann", 31), User("Bob", 7))
+  print(List(u.name for u : users))
+  print(Set(i % 3 for i : 0 to 10))
+  print(Map(u.name -> u.age for u : users if u.age >= 18))
+  print(Vector(x * y for x : 1 to 3, y : 1 to 2))
+}
+```
+
+```text title="Output"
+List(Ann, Bob)
+Set(0, 1, 2)
+Map(Ann -> 31)
+Vector(1, 2, 2, 4, 3, 6)
+```
+
+After `for` stands the same as in the parentheses of a [`for` loop](/jez/language/loops/): patterns, conditions and several sources, with a comma or another `for` between them. Unlike `yield`, which keeps the kind of collection, this makes the one that you name.
+
+It works for `List`, `Vector`, `Map`, `Set`, `Array`, `SortedMap`, `SortedSet`, `Dataset`, `Bytes` and the changeable collections, and for every function with a [`*` parameter](/jez/language/functions/). It is as fast as a loop with `yield`.
+
 ## `repeat`
 
 `repeat` runs something a number of times. The number is an `Int`, and is calculated once. With 0 or less, nothing happens.
@@ -99,33 +154,17 @@ It is as fast as `for (i : 0 until n)`. Use that one if you need the number of t
 
 `repeat` is a reserved word. After a dot, as in `Lazy.repeat`, it is still a normal name.
 
-## `yield`
-
-`yield` builds a new collection of the same kind as the one that the loop goes through.
+## `while`
 
 ```jez
-vl xs = Array(1, 2, 3, 4)
-print(for (x : xs if x > 2) yield x * 10)
+mt n = 100
+while (n > 1) n /= 3
+print(n)
 ```
 
 ```text title="Output"
-Array(30, 40)
+1
 ```
-
-For a range, it gives a `Vector`:
-
-```jez
-vl squares = for (i : 1 to 3) yield i * i
-print(squares)
-```
-
-```text title="Output"
-Vector(1, 4, 9)
-```
-
-To choose the kind of collection, write a [comprehension](/jez/library/collections/#comprehensions), such as `Set(i * i for i : 1 to 3)`.
-
-A loop can also go through [optionals and results](/jez/language/errors/#loops-over-optionals-and-results).
 
 ## Ranges
 
@@ -173,18 +212,6 @@ print((1 to 3) == (1 until 4))
 ```text title="Output"
 Range(1, 2, 3)
 true
-```
-
-## `while`
-
-```jez
-mt n = 100
-while (n > 1) n /= 3
-print(n)
-```
-
-```text title="Output"
-1
 ```
 
 ## What is left out

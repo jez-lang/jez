@@ -1,6 +1,6 @@
 ---
 title: SQL and PostgreSQL
-description: Queries with safe values, rows as records, transactions, and results as streams.
+description: Queries with safe values, rows as records, and transactions.
 ---
 
 `jez.sql` has queries and what comes back from them. The package `postgres` connects to PostgreSQL, from version 14 on. The driver is written in jez, so nothing has to be installed for it. There are also packages for [SQLite and MySQL](/jez/library/sqlite-mysql/).
@@ -242,7 +242,7 @@ Err(column "nothing" does not exist, at: nothing)
 
 ## Transactions
 
-`db.transaction` gives its function a database whose queries count together. They count if the function ends with `Ok`. After an `Err` of the function, or if the `Future` around it is cancelled while it runs, nothing of it has happened. That also holds if a [`within` or a `Scope`](/jez/library/concurrency/#limits-for-a-piece-of-work) ends it. MySQL and MariaDB can only stop a query in the middle by ending its connection. So if that happens in a transaction inside of another one, the outer one fails too.
+`db.transaction` gives its function a database whose queries count together. They count if the function ends with `Ok`. After an `Err` of the function, or if the `Future` around it is cancelled while it runs, nothing of it has happened. That also holds if a [`within` or a `Scope`](/jez/library/cancelling/#limits-for-a-piece-of-work) ends it. MySQL and MariaDB can only stop a query in the middle by ending its connection. So if that happens in a transaction inside of another one, the outer one fails too.
 
 ```jez
 import jez.sql.*
@@ -283,110 +283,6 @@ Vector((1, 2.50), (2, 7.50))
 jez never starts a transaction again by itself. A program can do that after `Conflict`. After `Unknown`, it first has to find out what happened, for example with an id of its own that the transaction writes into a unique column. The same goes for a `Future` that was cancelled just when the transaction ended.
 
 A transaction inside of another one is a savepoint, so it can be undone without the rest. Until it is over, only its own database can be used, and not the one around it. So two `Future`s can't have one each in the same transaction. It has the isolation of the outer one and can't ask for a higher one, but it can be `readOnly` by itself.
-
-## Large results
-
-`db.stream` asks for 1000 rows at once, or for as many as `rows` says. It gets the next ones while the program works on the last ones. The stream has a connection for itself until it ends.
-
-```jez
-import jez.sql.*
-import postgres.Postgres
-
-fn main(): Result[Unit, Error] = {
-  vl db = Postgres.open("postgres://me:secret@localhost/shop")?
-  print(db.stream[Int]("select generate_series(1, 100000)").filter(n => n % 7 == 0).foldLeft(0, (count, n) => count + 1))
-  Ok(())
-}
-```
-
-```text title="Output"
-Ok(14285)
-```
-
-## Many rows at once
-
-`db.copyInto` adds many rows with PostgreSQL's `COPY`. That is much faster than an `insert` for each. All of the rows count, or none:
-
-```jez
-import jez.sql.*
-import postgres.Postgres
-
-record Reading(sensor: Int, celsius: Double)
-
-fn main(): Result[Unit, Error] = {
-  vl db = Postgres.open("postgres://me:secret@localhost/shop")?
-  db.runScript("drop table if exists readings; create table readings (sensor int, celsius float8, note text)")?
-  vl readings = (1 to 10000).toVector.map(i => Reading(i % 10, i.toDouble / 100.0))
-  print(db.copyInto("readings", readings)?)
-  print(db.one[Double]("select max(celsius) from readings")?)
-  Ok(())
-}
-```
-
-```text title="Output"
-10000
-100.0
-```
-
-The fields of a record say which columns get a value. A tuple needs one for each column of the table, in order. The rows can also be a `Dataset`, and `db.copyStreamInto(table, stream)` takes them from a stream as they arrive.
-
-## Messages
-
-`db.notify` tells something to all who listen to a channel, also in other programs. `db.listen` gives what they hear as a stream. In a transaction, messages go out when it counts.
-
-```jez
-import jez.sql.*
-import postgres.Postgres
-import jez.stream.*
-
-fn main(): Result[Unit, Error] = {
-  vl db = Postgres.open("postgres://me:secret@localhost/shop")?
-  vl orders = db.listen("orders")?
-  db.notify("orders", "17")?
-  db.notify("orders", "18")?
-  orders.take(2).foreach(notice => print("order ${notice.text}"))
-}
-```
-
-```text title="Output"
-order 17
-order 18
-```
-
-The stream has a connection for itself. If that breaks, the stream ends with an error, because messages from then on are lost.
-
-## Migrations
-
-The tables of a program change with it. Each change is a file in the folder `migrations`, with a number in front: `001_users.sql`, `002_cities.sql`. `jez sql migrate` runs those that haven't run on the database yet:
-
-```sh
-export DATABASE_URL=postgres://me:secret@localhost/shop
-jez sql migrate
-```
-
-A program can do the same when it starts, with `db.migrate("migrations")?`. That gives the names of the files that have run. The table `jez_migrations` remembers each filename and checksum. Keep applied files unchanged, including their names. After `001_users.sql` has run, neither `1_users.sql` nor `001_people.sql` can reuse its number. Give each new file a higher number.
-
-- PostgreSQL and SQLite normally run each file in one transaction. PostgreSQL takes an advisory lock. SQLite allows one writer at a time.
-- A file starting with `-- no transaction` runs outside a transaction. Use it for a single command that needs this, such as PostgreSQL's `create index concurrently`. PostgreSQL holds a session lock while it runs. On SQLite, run only one such migration runner at a time.
-- [MySQL and MariaDB](/jez/library/sqlite-mysql/#mysql-and-mariadb) always run migration files outside a transaction and take a named lock for each file.
-
-Run nontransactional migrations outside `db.transaction`. The runner records a checksum starting with `pending:` before it runs a file this way. If the command fails or the runner stops before recording success, further migrations stop before applying new changes.
-
-Check the database before retrying. If the command completed, verify the file and remove the `pending:` prefix from that row's checksum. If it did not complete, undo any partial changes and remove the pending row before running the migration again. Keep other migration runners stopped during recovery.
-
-## Checking queries
-
-`jez sql` uses the package in `dependencies` that fits the address, such as `postgres` for `postgres://…`.
-
-The compiler doesn't need a database, so it can't know whether a column exists. `jez sql check` asks the one in `DATABASE_URL` about all queries of the project, without running them:
-
-```text
-src/main.jez:19:9: column "nam" of relation "users" does not exist, at: nam = $1
-  print(db.run("update users set nam = $name"))
-        ^
-```
-
-It looks at names, at the types of columns and values, and at the records behind `db.from`. Queries that are put together while the program runs can only be checked then, so it says how many there are. Without `DATABASE_URL`, both commands use `sql.database` of [`project.jp`](/jez/start/projects/).
 
 ## Connections
 
