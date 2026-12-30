@@ -1,3 +1,6 @@
+# The same bytes on all systems. Git for Windows would change the ends of lines.
+* -text
+
 # Made from grammar.js
 editors/tree-sitter-jez/src/parser.c linguist-generated
 editors/tree-sitter-jez/src/*.json linguist-generated

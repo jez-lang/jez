@@ -35,7 +35,7 @@ object Packages:
   /** The folder of the main file, and those below it. */
   def around(main: Path, read: Path => String = read): Packages = new Packages:
     private val root = Option(main.getParent).getOrElse(Path.of(""))
-    def files(path: List[String]): List[(String, String)] = filesIn(root, path).filter(!Files.isSameFile(_, main)).map(file => file.toString -> read(file))
+    def files(path: List[String]): List[(String, String)] = filesIn(root, path).filter(!Files.isSameFile(_, main)).map(file => Platform.written(file) -> read(file))
     override def folders: List[List[String]] = below(root, Nil)
 
   /** The folders that can be packages. Another project is none, and neither is a folder that nobody may read. */

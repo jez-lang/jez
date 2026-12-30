@@ -43,4 +43,4 @@ object Threads:
   private[llvm] val lastConstant = Int.MinValue / 2
 
   /** Whether the data of a thread is read through a register, as `runtime.c` explains. */
-  private[llvm] val hasSlots: Boolean = sys.props("os.name").startsWith("Mac") && sys.props("os.arch") == "aarch64"
+  private[llvm] val hasSlots: Boolean = jez.Platform.isMac && sys.props("os.arch") == "aarch64"

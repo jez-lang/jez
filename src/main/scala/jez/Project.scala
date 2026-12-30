@@ -29,7 +29,7 @@ final case class Project(
   def files: List[(Path, List[String])] = (if native.isDefined then Nil else Project.files(source)) ++ Project.files(test)
 
   /** Where the executable goes. */
-  def executable: Path = folder.resolve("build").resolve(name)
+  def executable: Path = folder.resolve("build").resolve(name + Platform.programEnd)
 
 object Project:
   val fileName = "project.jp"
@@ -140,7 +140,7 @@ object Project:
   def shown(path: Path): String =
     val here = Path.of("").toAbsolutePath
     val full = path.toAbsolutePath.normalize
-    if full.startsWith(here) then here.relativize(full).toString else full.toString
+    Platform.written(if full.startsWith(here) then here.relativize(full) else full)
 
   /** All source files in a folder and those below it, with their packages. */
   def files(root: Path): List[(Path, List[String])] =

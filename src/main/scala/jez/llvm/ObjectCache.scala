@@ -74,7 +74,8 @@ object ObjectCache:
     def variable(name: String) = sys.env.get(name).filter(_.nonEmpty).map(Path.of(_)).filter(_.isAbsolute)
     val home = sys.props.get("user.home").map(Path.of(_)).filter(_.isAbsolute)
     val usual =
-      if sys.props("os.name").startsWith("Mac") then home.map(_.resolve("Library/Caches"))
+      if jez.Platform.isMac then home.map(_.resolve("Library/Caches"))
+      else if jez.Platform.isWindows then variable("LOCALAPPDATA").orElse(home.map(_.resolve("AppData/Local")))
       else variable("XDG_CACHE_HOME").orElse(home.map(_.resolve(".cache")))
     variable("JEZ_CACHE").orElse(usual.map(_.resolve("jez")))
 

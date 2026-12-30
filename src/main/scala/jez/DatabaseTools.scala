@@ -21,7 +21,7 @@ object DatabaseTools:
       case Some(address) => driverFor(address).flatMap { name =>
         modules.driver(name).toRight(s"'jez sql' needs the driver of the database. Add it to the project with 'jez add $name'")
       }.flatMap { driver =>
-        val executable = Files.createTempFile("jez-sql", "")
+        val executable = Files.createTempFile("jez-sql", Platform.programEnd)
         try
           Compiler().compile("sql.jez", program, BuildMode.Release, executable, driver).map { _ =>
             val builder = ProcessBuilder(executable.toString).directory(project.folder.toFile).redirectError(ProcessBuilder.Redirect.INHERIT)

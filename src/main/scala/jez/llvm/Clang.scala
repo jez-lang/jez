@@ -2,6 +2,7 @@ package jez.llvm
 
 import java.io.IOException
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.{Files, Path}
 import java.util.Comparator
 
@@ -53,6 +54,9 @@ final class Clang(wanted: String = "clang", cache: Option[ObjectCache] = ObjectC
         ) ++ objects ++ Clang.libraries
         val recording = if record.isEmpty then Nil else List("-fsave-optimization-record", s"-foptimization-record-file=${Clang.recordName}", "-foptimization-record-passes=loop-vectorize")
         finish(start(folder, "log", shared ++ recording ++ linking)).map { _ =>
+          // On Windows, clang adds an ending to a name that has none.
+          val named = executable.resolveSibling(s"${executable.getFileName}${jez.Platform.programEnd}")
+          if jez.Platform.isWindows && !executable.getFileName.toString.contains('.') then Files.move(named, executable, REPLACE_EXISTING): Unit
           val file = folder.resolve(Clang.recordName)
           // Without any loop, there is no file.
           for use <- record if Files.exists(file) do use(Files.readString(file))
@@ -131,10 +135,14 @@ object Clang:
     (headers ++ List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c", "tls.c", "net.c", "process.c", "http/messages.c", "http/two.c", "http/sockets.c", "sql/rows.c", "sql/others.c").map(read)).toArray.flatten
 
   /** C's math library, and on older systems with Linux also how a program loads others while it runs. */
-  private val libraries: List[String] = if sys.props("os.name").startsWith("Mac") then List("-lm") else List("-lm", "-ldl")
+  private val libraries: List[String] =
+    if jez.Platform.isMac then List("-lm")
+    // Programs for Windows have all of them inside, so that they run without the files of clang.
+    else if jez.Platform.isWindows then List("-static", "-lm", "-lbcrypt", "-lws2_32")
+    else List("-lm", "-ldl")
 
   /** Tells the linker to leave out the functions in C that a program doesn't use. */
-  private val onlyUsed: String = if sys.props("os.name").startsWith("Mac") then "-Wl,-dead_strip" else "-Wl,--gc-sections"
+  private val onlyUsed: String = if jez.Platform.isMac then "-Wl,-dead_strip" else "-Wl,--gc-sections"
 
   /** The files that a part can include: all in the folders that it names, and in those that these name. So a change of
     * one native package compiles nothing of the others again. A file that leaves its folder can reach any other.

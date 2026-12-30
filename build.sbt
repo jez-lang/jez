@@ -48,6 +48,7 @@ archive := Def.uncached {
   val command = folder / "bin" / "jez"
   IO.write(command, IO.read(baseDirectory.value / "src" / "main" / "launcher" / "jez.sh").replace("@library@", ""))
   command.setExecutable(true, false)
+  IO.copyFile(baseDirectory.value / "src" / "main" / "launcher" / "jez.cmd", folder / "bin" / "jez.cmd")
   for (file <- Seq("LICENSE", "RUNTIME-EXCEPTION.md", "THIRD-PARTY.md")) IO.copyFile(baseDirectory.value / file, folder / file)
   IO.copyDirectory(baseDirectory.value / "src" / "main" / "release", folder)
   val result = results / s"$name.tar.gz"

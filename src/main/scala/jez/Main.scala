@@ -1,6 +1,6 @@
 package jez
 
-import java.io.IOException
+import java.io.{FileDescriptor, IOException}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{FileSystemException, Files, Path}
 
@@ -64,6 +64,10 @@ object Main:
       |Tests run at the same time. With 'jez test --sequential', one follows another.""".stripMargin
 
   def main(args: Array[String]): Unit =
+    // An editor gets the bytes as they are.
+    if Platform.isWindows && !args.headOption.contains("lsp") then
+      System.setOut(Platform.plain(FileDescriptor.out))
+      System.setErr(Platform.plain(FileDescriptor.err))
     // Trees are walked by recursion, and long functions make deep trees.
     // It stays 1 if the compiler itself fails.
     var status = 1
@@ -113,7 +117,7 @@ object Main:
       case List("test", "--sequential", name)                    => test(name, isSequential = true)
       case List("run", file)                                     => withSource(file)(run(_, mode, others, own.contains("--memory")))
       case List("build", file) =>
-        withSource(file)(build(_, mode, Path.of(Path.of(file).getFileName.toString.stripSuffix(".jez")).toAbsolutePath, own.contains("--report")))
+        withSource(file)(build(_, mode, Path.of(Path.of(file).getFileName.toString.stripSuffix(".jez") + Platform.programEnd).toAbsolutePath, own.contains("--report")))
       case List("check", "--services") if mode == BuildMode.Development => withModules { (project, modules) =>
         services(Loader.loadAll(modules.files(withTests = true), project.files.map(_._2).distinct))
       }
@@ -240,7 +244,7 @@ object Main:
   }
 
   private def run(source: Source, mode: BuildMode, arguments: List[String], checkMemory: Boolean): Int =
-    val executable = Files.createTempFile("jez-run", "")
+    val executable = Files.createTempFile("jez-run", Platform.programEnd)
     executable.toFile.deleteOnExit() // also after Ctrl-C
     try
       compile(source, mode, executable, checkMemory) match
@@ -298,7 +302,7 @@ object Main:
   }
 
   private def runTests(loaded: Loaded, folder: Path, isSequential: Boolean, isChosen: Test => Boolean): Int =
-    val executable = Files.createTempFile("jez-test", "")
+    val executable = Files.createTempFile("jez-test", Platform.programEnd)
     executable.toFile.deleteOnExit()
     try
       Compiler().compileTests(loaded, executable) match

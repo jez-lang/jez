@@ -9,7 +9,8 @@ object ProjectEditor:
 
   /** Finds out what a new entry has to say. Returns its name and its value. */
   def entry(what: String, project: Project, cache: GitCache, index: String): Either[String, (String, String)] =
-    val folder = Path.of(what).toAbsolutePath.normalize
+    // An address isn't a path on Windows.
+    lazy val folder = Path.of(what).toAbsolutePath.normalize
     if Project.problemWith(what).isEmpty then
       // The '@' in 'git@github.com' isn't before a version.
       val (url, wanted) = what.lastIndexOf('@') match
@@ -23,7 +24,7 @@ object ProjectEditor:
       yield (other.name, s"{ git = \"${Project.address(url)}\", version = \"${version._2}\" }")
     else if Files.isRegularFile(folder.resolve(Project.fileName)) then
       val written = if Path.of(what).isAbsolute then folder else project.folder.toAbsolutePath.normalize.relativize(folder)
-      if folder == project.folder.toAbsolutePath.normalize then Left("a project can't depend on itself") else Project.read(folder).map(other => (other.name, s"{ folder = \"$written\" }"))
+      if folder == project.folder.toAbsolutePath.normalize then Left("a project can't depend on itself") else Project.read(folder).map(other => (other.name, s"{ folder = \"${Platform.written(written)}\" }"))
     else
       val (name, wanted) = what.split("@", 2) match
         case Array(name, version) => (name, Some(version))
