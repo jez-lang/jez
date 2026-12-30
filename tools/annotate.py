@@ -2,7 +2,7 @@
 import re
 import sys
 
-lines = [re.sub(r"\x1b\[[0-9;]*m", "", line.rstrip()) for line in open(sys.argv[1], encoding="utf-8", errors="replace")]
+lines = [re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line.rstrip()) for line in open(sys.argv[1], encoding="utf-8", errors="replace")]
 wrong = re.compile(r"error[: ]|==> X|\bwarning:|undefined symbol|failed|\[error\]", re.I)
 kept, until = [], -1
 for i, line in enumerate(lines):
@@ -10,7 +10,7 @@ for i, line in enumerate(lines):
         until = i + 14
     elif wrong.search(line):
         until = max(until, i + 1)
-    if i <= until and line not in kept[-40:]:
+    if i <= until and line and line not in kept:
         kept.append(line[:300])
 if not kept:
     kept = lines[-40:]

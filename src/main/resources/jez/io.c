@@ -584,6 +584,16 @@ static char *name_of(const Text *path) {
 
 static Text *result_of(int error) { return error == 0 ? text_of("", 0) : reason_of(error); }
 
+// Puts '/' where Windows has '\'.
+static void make_plain(char *path, size_t length) {
+#ifdef _WIN32
+  for (size_t i = 0; i < length; i++)
+    if (path[i] == '\\') path[i] = '/';
+#else
+  (void)path, (void)length;
+#endif
+}
+
 // How many bytes at the start of a path say where it counts from, and not which names it has.
 static int32_t path_start(const Text *path) {
   const char *at = path->bytes;
@@ -607,10 +617,7 @@ static int32_t path_start(const Text *path) {
 // A part of a path as jez writes it.
 static Text *plain_path(const char *bytes, int32_t length) {
   Text *text = text_of(bytes, length);
-#ifdef _WIN32
-  for (int32_t i = 0; i < length; i++)
-    if (text->bytes[i] == '\\') text->bytes[i] = '/';
-#endif
+  make_plain(text->bytes, (size_t)length);
   return text;
 }
 
@@ -640,6 +647,7 @@ Text *jez_path_known(bool is_home, Array *found) {
     if ((home == NULL || *home == 0) && getpwuid_r(getuid(), &user, space, sizeof space, &known) == 0 && known != NULL) home = known->pw_dir;
 #endif
     if (home != NULL && *home != 0) text = strdup(home);
+    if (text != NULL) make_plain(text, strlen(text));
   } else text = getcwd(NULL, 0);
   int error = text == NULL ? errno : is_utf8((const unsigned char *)text, (int32_t)strlen(text)) ? 0 : EILSEQ;
   *(int64_t *)(found + 1) = error;
@@ -845,6 +853,7 @@ Text *jez_path_temporary(bool is_folder, Array *state) {
   char *name = malloc(length + 16);
   if (name == NULL) out_of_memory();
   snprintf(name, length + 16, "%s%sjez-XXXXXX", place, place[length - 1] == '/' ? "" : "/");
+  make_plain(name, strlen(name));
   int file = is_folder ? (mkdtemp(name) == NULL ? -1 : 0) : mkstemp(name);
   int error = file < 0 ? errno : 0;
   if (error == 0) {

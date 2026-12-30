@@ -50,7 +50,7 @@ The first program takes some seconds longer to compile, because jez keeps the co
 
 jez for Windows is a preview. It needs Windows 10 (from version 1803 on) or 11 with an x86-64 processor. What works is the language and its collections, files, texts, numbers, JSON, CSV and the other formats, time and random numbers. The compiler says so if a program needs something that is still missing:
 
-- several threads, so `Future`, `parallel` and what else starts work next to the program, and `Dataset`s that use them
+- several threads, so `Future`, `within` and what else starts work next to the program. A `Dataset` and `parallel` work, but on one thread
 - the network, so HTTP and databases
 - other processes
 

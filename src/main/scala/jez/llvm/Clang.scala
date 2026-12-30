@@ -142,7 +142,7 @@ object Clang:
   private val libraries: List[String] =
     if jez.Platform.isMac then List("-lm")
     // Programs for Windows have all of them inside, so that they run without the files of clang.
-    else if jez.Platform.isWindows then List("-static", "-lm", "-lbcrypt", "-lshell32", "-Wl,--stack,8388608") // as much stack as on the other systems
+    else if jez.Platform.isWindows then List("-static", "-lm", "-lpthread", "-lbcrypt", "-lshell32", "-Wl,--stack,8388608") // as much stack as on the other systems
     else List("-lm", "-ldl")
 
   /** Tells the linker to leave out the functions in C that a program doesn't use. */
