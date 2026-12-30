@@ -10,31 +10,17 @@ permissions:
   contents: read
 
 jobs:
-  compiler:
+  version:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - run: |
           version=$(python3 tools/version.py)
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::the tag is $GITHUB_REF_NAME, but the version is $version"; exit 1; }
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 21
-          cache: sbt
-      - uses: sbt/setup-sbt@v1
-      - run: sbt archive
-      - run: |
-          tar -xzf target/jez-*.tar.gz -C "$RUNNER_TEMP"
-          printf 'fn main(): Unit = print("Hello, ${1 + 1}")\n' > "$RUNNER_TEMP/hello.jez"
-          jez=$(echo "$RUNNER_TEMP"/jez-*/bin/jez)
-          [ "$("$jez" version)" = "jez ${GITHUB_REF_NAME#v}" ]
-          [ "$("$jez" run "$RUNNER_TEMP/hello.jez")" = "Hello, 2" ]
-      - uses: actions/upload-artifact@v7
-        with:
-          name: compiler
-          path: target/jez-*.tar.gz
-          if-no-files-found: error
+
+  compiler:
+    needs: version
+    uses: ./.github/workflows/archive.yml
 
   editors:
     uses: ./.github/workflows/editors.yml

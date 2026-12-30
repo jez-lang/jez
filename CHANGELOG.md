@@ -13,6 +13,7 @@ Programs from before may need changes for the first one:
 - `db.migrate` always reports an unfinished migration, also if no file is new.
 - The editors no longer rename `km` along with a unit `k` of your own.
 - Nested comparisons are checked quickly with `import jez.tables.*`.
+- Packages for Debian, Ubuntu and Fedora, which also install Java and `clang`
 - `project.lock` is replaced as a whole.
 - The package `pubsub` and `Otlp` take only a status of success as one, and no redirect.
 
