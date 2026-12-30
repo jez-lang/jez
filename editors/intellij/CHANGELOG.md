@@ -1,5 +1,9 @@
 # Changes
 
+## 0.7.0
+
+- Nothing new here. The number follows the one of jez.
+
 ## 0.6.0
 
 - With jez 0.6: renaming a unit of your own, such as `k`, no longer changes `km`

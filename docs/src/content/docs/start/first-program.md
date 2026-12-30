@@ -22,11 +22,11 @@ This also installs Java and OpenSSL, which programs with https need. On macOS, `
 
 ### Debian, Ubuntu and Fedora
 
-Each of the [releases](https://github.com/jez-lang/jez/releases) has a package, which also installs Java and `clang`. Download it, and name the file with its folder, here for version 0.6.0:
+Each of the [releases](https://github.com/jez-lang/jez/releases) has a package, which also installs Java and `clang`. Download it, and name the file with its folder, here for version 0.7.0:
 
 ```sh
-sudo apt install ./jez_0.6.0_all.deb        # Debian 12, Ubuntu 22.04 and newer
-sudo dnf install ./jez-0.6.0-1.noarch.rpm   # Fedora
+sudo apt install ./jez_0.7.0_all.deb        # Debian 12, Ubuntu 22.04 and newer
+sudo dnf install ./jez-0.7.0-1.noarch.rpm   # Fedora
 ```
 
 To update jez, do the same with a newer release. `sudo apt remove jez` or `sudo dnf remove jez` removes it.
@@ -36,9 +36,9 @@ To update jez, do the same with a newer release. `sudo apt remove jez` or `sudo 
 Download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases) and unpack it, for example into your home folder. Then put its folder `bin` on your `PATH`, or link to the command from a folder that is there already:
 
 ```sh
-tar -xzf jez-0.6.0.tar.gz -C ~
+tar -xzf jez-0.7.0.tar.gz -C ~
 mkdir -p ~/.local/bin
-ln -sf ~/jez-0.6.0/bin/jez ~/.local/bin/jez
+ln -sf ~/jez-0.7.0/bin/jez ~/.local/bin/jez
 jez version
 ```
 
