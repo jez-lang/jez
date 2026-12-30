@@ -256,3 +256,22 @@ class SemanticsSuite extends ProgramChecks:
       |  print(characters == text.size && again == text)
       |}""".stripMargin
   )("true", "true")
+
+  // On Linux, the memory of a text can have a few bytes more than whole steps of 64.
+  testProgram(
+    "texts of all lengths grow",
+    """fn main(): Unit = {
+      |  mt sum = 0
+      |  for (size : 1 to 400) {
+      |    mt all = MtVector[String]()
+      |    for (i : 0 until 20) {
+      |      mt text = "x"
+      |      while (text.size < 200 + size) text += "ab"
+      |      for (j : 0 until 300) text += (if (j % size < 3) "żó" else "c")
+      |      all.add(text)
+      |    }
+      |    for (text : all) sum += text.size
+      |  }
+      |  print(sum)
+      |}""".stripMargin
+  )("5721780")

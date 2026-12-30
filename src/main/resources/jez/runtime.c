@@ -712,15 +712,17 @@ int32_t jez_text_shared(const Text *a, const Text *b, int32_t limit) {
   return at;
 }
 
-// The memory that a large text really has, which can be more than it needs.
+// The memory that a large text really has, which can be more than it needs. Only whole
+// steps of 64 bytes count: `text_room` relies on them once the text has grown into them.
 static int64_t large_room(Text *text) {
 #ifdef __APPLE__
-  return (int64_t)malloc_size(text);
+  size_t size = malloc_size(text);
 #elif defined _WIN32
-  return (int64_t)_msize(text);
+  size_t size = _msize(text);
 #else
-  return (int64_t)malloc_usable_size(text);
+  size_t size = malloc_usable_size(text);
 #endif
+  return (int64_t)(size / 64 * 64);
 }
 
 // Like memcpy, but faster for a few bytes.
