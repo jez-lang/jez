@@ -50,9 +50,10 @@ class ScopeSuite extends WorkerChecks:
       |  }))
       |  // A Future outside of the scope that waits for a failed task still has time to clean up.
       |  vl tasks = Shared(MtVector[Task[Int]]())
-      |  vl outside = Future { using(1, x => { sleep(5.milliseconds); print("closed") }) { x => while (tasks.use(all => all.size) == 0) sleep(1.milliseconds); print(tasks.use(all => all[0]).await()) } }
+      |  vl closed = Channel[Int](1)
+      |  vl outside = Future { using(1, x => { sleep(5.milliseconds); print("closed"); closed.send(1) }) { x => while (tasks.use(all => all.size) == 0) sleep(1.milliseconds); print(tasks.use(all => all[0]).await()) } }
       |  print(Scope.run(s => { vl t = s.start { load(20, false) }; tasks.use(all => all.add(t)); load(5000) }))
-      |  sleep(50.milliseconds)
+      |  print(closed.receive())
       |  // The scope inside ends, and the one around it goes on.
       |  print(Scope.run(s => {
       |    vl inner = Scope.run(t => { vl a = t.start { load(2, false) }; vl b = t.start { load(5000) }; Ok(a.await() + b.await()) })
@@ -66,7 +67,7 @@ class ScopeSuite extends WorkerChecks:
       |  print("${done.map(t => t.await())} ${seen.size}")
       |}
       |"""
-  )("cleans", "Err(Bad(no 5))", "Err(Bad(no 20))", "closed", "Err(Bad(no 2))", "Ok(3)", "Ok(1) 1")
+  )("cleans", "Err(Bad(no 5))", "Err(Bad(no 20))", "closed", "Some(1)", "Err(Bad(no 2))", "Ok(3)", "Ok(1) 1")
 
   check(
     "many tasks, also some that start others",
