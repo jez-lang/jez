@@ -2,7 +2,7 @@ package jez
 
 import java.nio.file.Path
 
-import jez.core.{Cancelling, Checker, Counting, Exits, Inlining, Leftovers, Loops, Pass, Program, Report, Views}
+import jez.core.{Cancelling, Checker, Counting, Effect, Exits, Inlining, Leftovers, Loops, Pass, Program, Report, Views}
 import jez.llvm.{Clang, Emitter, MathCode, Threads, ZoneCode}
 import jez.lower.{BuildMode, Lowering}
 import jez.syntax.SourceError
@@ -11,7 +11,8 @@ import jez.typed.{DatabaseQuery, Test, Typer}
 /** The path from source text to a native executable. With `checkMemory`, the
   * program reports data that it didn't free when it ends. `options` are for clang.
   * With `verifies`, it also looks at the internal tree after each step.
-  * `report` gets what it did to make the program faster.
+  * `report` gets what it did to make the program faster. Without `hasThreads`, which is how it is on
+  * Windows so far, a `Dataset` works on one thread, and a program that needs several is an error. The variable JEZ_THREADS with `none` does the same elsewhere, for the tests.
   */
 final class Compiler(
     clang: Clang = Clang(),
@@ -20,7 +21,8 @@ final class Compiler(
     threads: Threads = Threads.default,
     without: Set[Pass] = Pass.leftOut,
     verifies: Boolean = sys.env.contains("JEZ_VERIFY"),
-    report: Option[Report] = None
+    report: Option[Report] = None,
+    hasThreads: Boolean = !Platform.isWindows && !sys.env.get("JEZ_THREADS").contains("none")
 ):
 
   /** Compiles a source file, and what it uses from `packages`. `file` is its name in messages, and `path` its package. Returns the errors as text if there are any. */
@@ -70,9 +72,10 @@ final class Compiler(
 
   /** Compiles the internal tree. */
   def compile(program: Program, executable: Path): Either[String, Unit] =
-    if Platform.isWindows then Compiler.missingOnWindows(program).toLeft(()).flatMap(_ => compileHere(program, executable)) else compileHere(program, executable)
+    if hasThreads then compileAll(program, executable)
+    else Compiler.missingOnWindows(program).toLeft(program.copy(taskRunner = None)).flatMap(compileAll(_, executable))
 
-  private def compileHere(program: Program, executable: Path): Either[String, Unit] =
+  private def compileAll(program: Program, executable: Path): Either[String, Unit] =
     Checker.check(program) match
       case Nil =>
         // Only a program with a `Future` or a `Dataset` has to pay for several threads.
@@ -95,11 +98,12 @@ final class Compiler(
 object Compiler:
   /** Says what a program needs that jez can't do on Windows yet. */
   private def missingOnWindows(program: Program): Option[String] =
-    def uses(start: String) = program.externals.exists(_.name.startsWith(start))
+    // Every program has the one that closes a connection.
+    def uses(start: String) = program.externals.exists(one => one.name.startsWith(start) && one.name != "jez_net_drop")
     val what =
       if uses("jez_net_") then Some("the network")
       else if uses("jez_process_") then Some("other processes")
-      else Option.when(program.taskRunner.isDefined)("several threads, as for a 'Future' or a 'Dataset'")
+      else Option.when(program.externals.exists(one => one.effects(Effect.Limits) || one.effects(Effect.Starts) && one.name != "jez_parallel_start"))("several threads, as a 'Future' does")
     what.map(what => s"this program needs $what, and jez can't do that on Windows yet")
 
   /** A change of the internal tree, and what has to hold after it. */

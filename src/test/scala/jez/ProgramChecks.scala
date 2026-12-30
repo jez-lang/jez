@@ -32,7 +32,7 @@ trait ProgramChecks extends munit.FunSuite:
     try
       compiler(mode, options, without).compile("test.jez", source, mode, executable, packages).left.foreach { problems =>
         // Threads and the network are still missing there, and so are these programs.
-        assume(!(Platform.isWindows && problems.endsWith("jez can't do that on Windows yet")), problems)
+        assume(!problems.endsWith("jez can't do that on Windows yet"), problems)
         fail("\n" + problems)
       }
       val builder = ProcessBuilder((executable.toString :: arguments)*).directory(folder.toFile).redirectInput(inputFile.toFile).redirectOutput(output.toFile).redirectError(errors.toFile)

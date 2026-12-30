@@ -60,7 +60,7 @@ x/y
 Some(users/ann.txt)
 ```
 
-A path that doesn't start with `/` counts from the folder in which the program was started. `Path.current()` gives that folder, and `Path.home` the one of the user. `path.isAbsolute` tells whether it starts with `/`, and `path.parts` has the names in it. If the part behind `/` starts with `/` itself, it counts alone. For a name from outside, such as from a request, check the result with `path.isIn(folder)`.
+A path that doesn't start with `/` counts from the folder in which the program was started. `Path.current()` gives that folder, and `Path.home` the one of the user. `path.isAbsolute` tells whether it starts with `/`, or with a drive such as `C:/` on Windows, and `path.parts` has the names in it. If the part behind `/` starts with `/` itself, it counts alone. For a name from outside, such as from a request, check the result with `path.isIn(folder)`.
 
 ## Reading
 

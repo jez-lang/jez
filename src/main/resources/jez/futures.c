@@ -1551,6 +1551,17 @@ int32_t jez_parallel_wait(Array *array, bool can_wait) {
   return status_for(fiber, state);
 }
 #else
+// With one thread, parallel collections and datasets do everything themselves.
+void jez_parallel_start(void *task, Array *state) {
+  (void)task, (void)state;
+  abort();
+}
+void jez_parallel_check(void) {}
+int32_t jez_parallel_wait(Array *array, bool can_wait) {
+  (void)array, (void)can_wait;
+  return 1;
+}
+
 // A type can have room for a `Future` in a program that never starts one.
 void jez_future_cancel(Array *array) { (void)array; }
 

@@ -573,6 +573,9 @@ static void globfree(glob_t *all) {
   free(all->gl_pathv);
 }
 
+// Closes a connection, of which there are none yet. A type can have room for one in any program.
+void jez_net_drop(int64_t id) { (void)id; }
+
 // The names that the other files use
 
 #undef stat

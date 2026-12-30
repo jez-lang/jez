@@ -5,7 +5,7 @@ description: Install the compiler, then compile and run a jez program.
 
 ## What you need
 
-- macOS or Linux
+- macOS or Linux, or Windows for a [preview](#windows)
 - Java 17 or newer
 - `clang` 15 or newer on your `PATH`. On macOS, `xcode-select --install` installs it. On Linux, jez also finds one with its number in the name, such as `clang-15`, if `clang` is older.
 
@@ -31,7 +31,7 @@ sudo dnf install ./jez-0.6.0-1.noarch.rpm   # Fedora
 
 To update jez, do the same with a newer release. `sudo apt remove jez` or `sudo dnf remove jez` removes it.
 
-### All systems
+### All other systems with macOS or Linux
 
 Download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases) and unpack it, for example into your home folder. Then put its folder `bin` on your `PATH`, or link to the command from a folder that is there already:
 
@@ -45,6 +45,20 @@ jez version
 To update jez, do the same with a newer release.
 
 The first program takes some seconds longer to compile, because jez keeps the compiled C code that programs share. It is in `~/Library/Caches/jez` on macOS and in `~/.cache/jez` on Linux. The variable `JEZ_CACHE` chooses another folder. You can delete it at any time.
+
+### Windows
+
+jez for Windows is a preview. It needs Windows 10 (from version 1803 on) or 11 with an x86-64 processor. What works is the language and its collections, files, texts, numbers, JSON, CSV and the other formats, time and random numbers. The compiler says so if a program needs something that is still missing:
+
+- several threads, so `Future`, `parallel` and what else starts work next to the program, and `Dataset`s that use them
+- the network, so HTTP and databases
+- other processes
+
+1. Install Java 17 or newer, for example with `winget install EclipseAdoptium.Temurin.21.JRE`.
+2. Download `llvm-mingw-…-ucrt-x86_64.zip` from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases). This is `clang` with what it needs to make programs for Windows. Visual Studio isn't needed, and its `clang` doesn't work with jez. Unpack it, and put its folder `bin` on your `PATH`.
+3. Download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases), unpack it with `tar -xzf`, and put its folder `bin` on your `PATH` too.
+
+Then `jez version` works in a new terminal. `jez build` makes an `.exe` that runs on its own. Paths can have `/` or `\`, and jez prints `/`. The compiled C code is in `%LOCALAPPDATA%\jez`.
 
 ### From the source code
 
