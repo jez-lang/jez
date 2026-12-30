@@ -3,7 +3,7 @@ package jez
 import jez.lower.BuildMode
 import java.nio.file.{Files, Path}
 
-/** The package 'jez.hocon'. The comparison with Lightbend's library was run by hand, see plans/formats.md. */
+/** The package 'jez.hocon'. The comparison with Lightbend's library was run by hand. */
 class HoconSuite extends WorkerChecks:
 
   private val imports =

@@ -152,7 +152,7 @@ An index outside an array always stops the program, in release builds too. Loops
 
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md) explains how to take part, and [plans](plans) has what comes next.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to take part, and [plans/later.md](plans/later.md) has ideas for what could come next.
 
 ## License
 

@@ -2,7 +2,7 @@ package jez
 
 import jez.lower.BuildMode
 
-/** The package 'jez.yaml'. The official test suite was run by hand, see plans/formats.md. */
+/** The package 'jez.yaml'. The official test suite was run by hand. */
 class YamlSuite extends WorkerChecks:
 
   private val imports = "import jez.json.{Json, JsonError, toJson}\nimport jez.yaml.{Yaml, YamlDocument, YamlLimits, toYaml}\n"

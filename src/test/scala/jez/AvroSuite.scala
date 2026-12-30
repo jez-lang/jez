@@ -3,7 +3,7 @@ package jez
 import jez.lower.BuildMode
 import java.nio.file.{Files, Path}
 
-/** The package 'avro' in 'packages/avro'. The comparison with the Java library was run by hand, see plans/formats.md. The files in
+/** The package 'avro' in 'packages/avro'. The comparison with the Java library was run by hand. The files in
   * 'src/test/resources/avro' are from that library.
   */
 class AvroSuite extends WorkerChecks:

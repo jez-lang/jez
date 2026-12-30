@@ -1,39 +1,20 @@
-# Later: libraries that aren't collections
+# Later
 
-What is left of the 23 proposals that make sense for jez but don't belong in [the collections plan](collections.md). Nothing here is decided or scheduled. The order is a recommendation.
+What is still open from finished plans and reviews, whose results are in the [changelog](../CHANGELOG.md). Nothing here is decided or scheduled. The names such as P07 are those of the first proposals for the library.
 
-## 1. Language features that replace a library
-
-These need compiler work, not a package. `Color.values`, the useful half of C11 and C12, is built, and so is `user.copy(address.city = "Warsaw")`, instead of P01 Lens.
+## 1. Methods for collections
 
 | Feature | Instead of | Why |
 | --- | --- | --- |
-| `xs.toCounter`, `xs.toMultiMap` | I01 Conversions | Extensions are built, also for packages of the library, so this only needs the methods. Until then, `Counter.from(xs)` does it. |
+| `xs.toCounter`, `xs.toMultiMap` | I01 Conversions | This only needs the methods. Until then, `Counter.from(xs)` does it. |
 
-## 2. jez.sketches
-
-Built on 2026-12-25, in `sketches.jez`. `SketchSuite` tests it.
-
-| Type | Method | Measured |
-| --- | --- | --- |
-| `HyperLogLog` | Ertl's improved estimate, exact up to 512 values | 0.6 to 0.8% off on average, 2 ns for each value |
-| `Quantiles` | KLL, with a precision of 200 | 0.4% off, at most 1.4%, also when joined from 10 parts, 13 ns |
-| `HeavyHitters` | Misra and Gries, with room for twice as many counts | 18 ns |
-| `BloomFilter` | Two hashes make all others | 0.98% wrong answers for 1%, 6 ns |
-| `Sample` | Algorithm R | 1 to 2 ns |
-
-- **The hash** has 64 bits and is the same in each run and on every system: `_longHash` in `Lowering.scala`. Objects of a class have none, because a new object can get the address of an old one.
-- **Chance in `Quantiles`** comes from the order of the values. With the same coins for each sketch, joined parts of the same size all rounded the same way, and the error grew by 60%.
-- **`CountMinSketch`** isn't there, because `HeavyHitters` answers its question better.
-- **Not yet:** saving sketches in files.
-
-## 3. Time series (D02)
+## 2. Time series (D02)
 
 - `jez.time` is built, so this can start. The columns of a `Dataset` would have to hold its types.
 - `lag`, `lead` and windows in `Dataset` already cover shifts, differences and running sums.
 - What is left fits better as steps of `Dataset` than as a new type: a join with the closest earlier row, groups by time interval, and filling gaps.
 
-## 4. Editing and versions
+## 3. Editing and versions
 
 | Proposal | Note |
 | --- | --- |
@@ -42,7 +23,7 @@ Built on 2026-12-25, in `sketches.jez`. `SketchSuite` tests it.
 | P06 Three-way merge | Only after P05 |
 | P09 Rope, as `jez.text.Rope` | For editors. Can reuse the B-tree idea from `SortedMap`. |
 
-## 5. Numbers and space
+## 4. Numbers and space
 
 | Proposal | Note |
 | --- | --- |
@@ -51,7 +32,7 @@ Built on 2026-12-25, in `sketches.jez`. `SketchSuite` tests it.
 | D05 SpatialIndex | Points first, with a k-d tree |
 | D06 VectorIndex | Exact search is a loop over `dot`. Only an approximate index would need a library. |
 
-## 6. Waiting for a real use
+## 5. Waiting for a real use
 
 | Proposal | What would bring it back |
 | --- | --- |
@@ -59,3 +40,25 @@ Built on 2026-12-25, in `sketches.jez`. `SketchSuite` tests it.
 | D01 MultiIndex | A program that keeps three or more maps over the same records in step |
 | G06 Tree | Building a tree from rows with parent IDs. An enum or a record that contains itself already covers the rest. |
 | X03 Incremental computation graph | A user interface library for jez |
+| Sketches in files | A program that joins sketches from several runs |
+| Groups of a `Dataset` that are larger than memory | They would need temporary files |
+| `Future.first`, retries, and a limit on the tasks of a `Scope` | `mapParallel` of streams has such a limit |
+| bzip2 and xz in Avro, and sorting by the `order` of a schema | A file that needs them |
+
+## 6. Compiler and tools
+
+- **Compiling only what changed:** share the checked modules between the editor and the compiler. Measure first where the time goes.
+- **A build for debuggers,** with steps through the source, local variables and usable stack traces.
+- **Tests of concurrent programs that can be repeated:** a clock for tests, control over the order of tasks, and random inputs that get smaller when a test fails.
+- **Circles of objects:** a development build could name the types that keep each other alive when the program ends.
+- **Checked promises about speed,** such as functions that never allocate or wait.
+- **x86-64:** compare the levels of optimization, LLVM 23, and newer instructions. All of this was only measured on ARM.
+- **Sorting by pairs** such as `(age, name)`: sort by the first part, and compare the rest only where it is equal.
+- **Weak references in a `Future`:** it rejects data with them, because another thread could free the object at the same moment.
+
+## 7. Library
+
+- **A shared description of records and enums** for all formats, and a supported interface for packages with C from others.
+- **One form of a query** for both checking and running it.
+- **Money as text:** many APIs send `"amount": "0.10"`, which a `Decimal` field refuses. An annotation could allow it.
+- **Unicode:** normal forms, and steps through what a reader sees as one character.

@@ -2,7 +2,7 @@ package jez
 
 import jez.lower.BuildMode
 
-/** `Decimal`. The comparison with Java's `BigDecimal` was run by hand, see plans/formats.md. */
+/** `Decimal`. The comparison with Java's `BigDecimal` was run by hand. */
 class ExactNumberSuite extends WorkerChecks:
 
   /** Prints each value on a line. */

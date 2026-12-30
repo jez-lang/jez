@@ -43,4 +43,18 @@ Programs from before may need changes for the first three:
 ## 0.3.0
 
 - The first version to download. [Your first program](https://jez-lang.github.io/jez/start/first-program/) tells how to install it.
+- **The language:** records, enums, classes, traits, generics, extensions, `match` that covers every case, `Result` and `?`, optional values, comprehensions, `repeat`, and `weak` fields. Memory is freed without a garbage collector.
+- **Numbers:** signed and unsigned ones from 8 bits, `Decimal`, `jez.math` with precise functions and functions for arrays, and `jez.random`
+- **Collections:** `Vector`, `Map`, `Set`, sorted ones, `jez.collections` with counters, caches, queues, ranges and prefixes, `jez.graph`, `jez.sketches`, and `Dataset` for tables, also in chunks if they are larger than memory
+- **Several threads:** `Future`, `Shared`, `Channel`, parallel collections, `Scope`, `within` and `using`, and cancelling with cleanup. The compiler rejects programs in which two threads could change the same data.
+- **Formats:** JSON with paths, schemas and patches, JSONL, CSV, YAML, HOCON and `jez.binary`
+- **Web:** `jez.http` with servers, controllers and clients for HTTP/1.1 and HTTP/2, https, WebSockets, files, forms and OpenAPI, and `jez.net` and `jez.stream` below it
+- **Databases:** `jez.sql` with queries from code, transactions, migrations, and `jez sql check`
+- **Packages:** `postgres`, `mysql`, `sqlite`, `duckdb`, `avro`, `arrow`, `parquet`, `protobuf`, `grpc`, `s3`, `compression`, `kafka`, `pubsub` and `redis`
+- **Services:** `@service` and `inject`, which the compiler works out. `jez check --services` shows them.
+- **Files, processes and time:** `jez.io`, `jez.process` and `jez.time`
+- **Logs and traces:** `jez.logging` and `jez.telemetry`
+- **Projects:** `jez new`, packages from folders, Git and an index with `project.lock`, tests with `jez test`, `jez format` and `jez doc`
+- **Editors:** a language server, and extensions for VS Code, Zed and IntelliJ IDEA
+- **Speed:** chains of steps run as one loop, new data takes the place of old data, and texts are cut without copies. `jez build --report` tells what the compiler could not make faster.
 - `jez version`

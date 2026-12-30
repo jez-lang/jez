@@ -2,9 +2,7 @@ package jez
 
 import jez.lower.BuildMode
 
-/** Schemas, places as text, patches, and JSON piece by piece. The official test suites were run by hand, see
-  * plans/formats.md.
-  */
+/** Schemas, places as text, patches, and JSON piece by piece. The official test suites were run by hand. */
 class JsonExpertSuite extends WorkerChecks:
 
   /** Prints each value on a line. */
