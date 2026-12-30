@@ -512,7 +512,7 @@ typedef struct {
 static void do_match(void *data) {
   Matching *matching = data;
   char *path = copy_of(matching->path), **found = NULL;
-  size_t length = strlen(path), count = 0;
+  size_t count = 0;
   struct stat about;
   if (strchr(path, '*') == NULL || stat(path, &about) == 0) {
     found = malloc(sizeof *found);
@@ -524,7 +524,7 @@ static void do_match(void *data) {
     if (win_glob(path, &all) == 0) {
 #else
     // Only '*' has a meaning.
-    char *pattern = malloc(length * 2 + 1), *to = pattern;
+    char *pattern = malloc(strlen(path) * 2 + 1), *to = pattern;
     if (pattern == NULL) out_of_memory();
     for (const char *at = path; *at != 0; at++) {
       if (*at == '?' || *at == '[' || *at == '\\') *to++ = '\\';

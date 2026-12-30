@@ -606,5 +606,6 @@ static void globfree(glob_t *all) {
 #define flockfile _lock_file
 #define funlockfile _unlock_file
 #define O_CLOEXEC _O_NOINHERIT
+#define SIZE JEZ_SIZE  // a type of Windows
 #define CLOCK_BOOTTIME CLOCK_MONOTONIC  // which also counts while the computer sleeps
 
