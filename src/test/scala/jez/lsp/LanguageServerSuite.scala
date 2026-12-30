@@ -189,7 +189,7 @@ class LanguageServerSuite extends munit.FunSuite:
 
   editor.test("a native package") { editor =>
     val folder = Path.of("packages/avro").toAbsolutePath
-    editor.write("project.jp", s"name = shop\ndependencies { avro { folder = \"$folder\" } }\n")
+    editor.write("project.jp", s"name = shop\ndependencies { avro { folder = \"${jez.Platform.written(folder)}\" } }\n")
     val text = "import avro.*\n\nrecord User(id: Int)\n\nfn main(): Unit = print(User(1).toAvro)\n"
     editor.open("src/main.jez", text)
     assertEquals(editor.errorsIn("src/main.jez"), Nil)
@@ -268,7 +268,7 @@ class LanguageServerSuite extends munit.FunSuite:
     assertEquals(targets("mailer.se"), List("src/mail/smtp.jez:4:52", "test/app.jez:2:32"))
     assertEquals(hover(editor, "src/main.jez", after(main, "@serv")), "`inject` creates it and passes it to the parameters that it fits")
     assertEquals(
-      hover(editor, "src/main.jez", after(main, "= inj")).replace(editor.folder.toString + "/", ""),
+      hover(editor, "src/main.jez", after(main, "= inj")).replace(jez.Platform.written(editor.folder) + "/", ""),
       """|```
          |inject[App]
          |  1. Smtp (src/mail/smtp.jez:3:1)

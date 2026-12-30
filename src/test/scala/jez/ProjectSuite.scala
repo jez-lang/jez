@@ -85,7 +85,7 @@ class ProjectSuite extends munit.FunSuite:
     Project.read(folder).flatMap { project =>
       val files = Project.files(project.source) ++ Project.files(project.test)
       Compiler().checkFiles(Modules(project, none).files(withTests = true), files.map(_._2).distinct)
-    }.left.map(_.replace(folder.toRealPath().toString + "/", "").replace(folder.toString + "/", ""))
+    }.left.map(_.replace(Platform.written(folder.toRealPath()) + "/", "").replace(Platform.written(folder) + "/", ""))
 
   folder.test("a new project runs") { folder =>
     val shop = folder.resolve("shop")

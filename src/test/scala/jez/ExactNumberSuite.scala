@@ -156,8 +156,8 @@ class ExactNumberSuite extends WorkerChecks:
   test("Datasets") {
     val file = java.nio.file.Files.createTempDirectory("jez-decimal").resolve("items.csv")
     lines("record Item(name: String, price: Decimal, off: Decimal+ = None)\nvl items = Vector(Item(\"a\", Decimal(\"19.99\")), Item(\"b\", 5, Some(Decimal(\"0.10\"))), Item(\"a\", Decimal(\"0.02\")))",
-      s"items.toDataset.writeCsv(\"$file\")" -> "Ok(())",
-      s"Dataset.readCsv[Item](\"$file\").map(_.toVector == items)" -> "Ok(true)",
+      s"items.toDataset.writeCsv(\"${Platform.written(file)}\")" -> "Ok(())",
+      s"Dataset.readCsv[Item](\"${Platform.written(file)}\").map(_.toVector == items)" -> "Ok(true)",
       "items.toDataset.groupBy(_.name).agg(sum(price), avg(price), max(price)).toVector" -> "Vector((20.01, 10.005, 19.99), (5, 5, 5))",
       "items.toDataset.map((name, sum(price).over(Window.partitionBy(name)))).toVector" -> "Vector((a, 20.01), (b, 5), (a, 20.01))",
       "items.toDataset.agg(countDistinct(price), min(price))" -> "Dataset((3, 0.02))",

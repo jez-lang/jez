@@ -584,6 +584,49 @@ static char *name_of(const Text *path) {
 
 static Text *result_of(int error) { return error == 0 ? text_of("", 0) : reason_of(error); }
 
+// How many bytes at the start of a path say where it counts from, and not which names it has.
+static int32_t path_start(const Text *path) {
+  const char *at = path->bytes;
+#ifdef _WIN32
+#define IS_GAP(c) ((c) == '/' || (c) == '\\')
+  if (path->length >= 2 && at[1] == ':' && ((at[0] | 32) >= 'a' && (at[0] | 32) <= 'z')) return path->length > 2 && IS_GAP(at[2]) ? 3 : 2;
+  // Another computer and one of its folders, as in '//server/files'.
+  if (path->length > 2 && IS_GAP(at[0]) && IS_GAP(at[1]) && !IS_GAP(at[2])) {
+    int32_t end = 2;
+    while (end < path->length && !IS_GAP(at[end])) end++;
+    if (end < path->length) end++;
+    while (end < path->length && !IS_GAP(at[end])) end++;
+    return end < path->length ? end + 1 : end;
+  }
+  return path->length > 0 && IS_GAP(at[0]);
+#else
+  return path->length > 0 && at[0] == '/';
+#endif
+}
+
+// A part of a path as jez writes it.
+static Text *plain_path(const char *bytes, int32_t length) {
+  Text *text = text_of(bytes, length);
+#ifdef _WIN32
+  for (int32_t i = 0; i < length; i++)
+    if (text->bytes[i] == '\\') text->bytes[i] = '/';
+#endif
+  return text;
+}
+
+Text *jez_path_start(const Text *path) {
+  Text *start = plain_path(path->bytes, path_start(path));
+#ifdef _WIN32
+  if (start->length >= 2 && start->bytes[1] == ':' && start->bytes[0] >= 'a') start->bytes[0] = (char)(start->bytes[0] - 32);
+#endif
+  return start;
+}
+
+Text *jez_path_rest(const Text *path) {
+  int32_t start = path_start(path);
+  return plain_path(path->bytes + start, path->length - start);
+}
+
 Text *jez_path_known(bool is_home, Array *found) {
   char *text = NULL;
   errno = ENOENT;

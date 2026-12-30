@@ -7,6 +7,9 @@ import jez.time.*
 // The name of a file or a folder, and where it is. It only knows the text: 'File' and 'Folder' do the
 // work. A path that doesn't start with '/' counts from the folder in which the program was started.
 //
+// On Windows, a path can also start with a drive, as in 'C:/work', and have '\\' where others have '/'.
+// The paths that come from jez have '/' on every system, and Windows understands them.
+//
 // A 'String' fits wherever a 'Path' is needed.
 record Path(text: String) extends Ordered[Path] {
   // In the order of the texts.
@@ -19,11 +22,11 @@ record Path(text: String) extends Ordered[Path] {
     else if (text.endsWith("/")) Path("$text${next.text}")
     else Path("$text/${next.text}")
 
-  // Whether it starts with '/', so that it doesn't matter where the program was started.
-  fn isAbsolute: Bool = text.startsWith("/")
+  // Whether it starts with '/', or with a drive on Windows, so that it doesn't matter where the program was started.
+  fn isAbsolute: Bool = _start.nonEmpty
 
   // The names in it, without the '/' between them.
-  fn parts: Vector[String] = text.split("/").toVector.filter(part => part.nonEmpty)
+  fn parts: Vector[String] = _path_rest(text).split("/").toVector.filter(part => part.nonEmpty)
 
   // The last name in it, such as 'ann.txt', or nothing if there is none, as in '/'.
   fn name: String = {
@@ -60,7 +63,7 @@ record Path(text: String) extends Ordered[Path] {
   // The path without its last name. 'None' if there is only one, or none.
   fn parent: Path+ = {
     vl all = parts
-    if (all.size > 1 || all.size == 1 && isAbsolute) Some(_pathOf(isAbsolute, all.take(all.size - 1))) else None
+    if (all.size > 1 || all.size == 1 && isAbsolute) Some(_pathOf(_start, all.take(all.size - 1))) else None
   }
 
   // The shortest path that leads to the same place, without '.', '..' and '//'. It doesn't look at the
@@ -74,24 +77,26 @@ record Path(text: String) extends Ordered[Path] {
       }
       else if (part != "." && !(part == ".." && isAbsolute)) _push(kept, part)
     }
-    if (kept.size == 0 && !isAbsolute) Path(".") else _pathOf(isAbsolute, Vector(kept))
+    if (kept.size == 0 && !isAbsolute) Path(".") else _pathOf(_start, Vector(kept))
   }
 
   // Whether it is this folder or something in it. It only compares the names, after 'normal'.
   fn isIn(folder: Path): Bool = {
     vl mine = normal._names
     vl other = folder.normal._names
-    isAbsolute == folder.isAbsolute && mine.size >= other.size && mine.take(other.size) == other && !mine.drop(other.size).contains("..")
+    _start == folder._start && mine.size >= other.size && mine.take(other.size) == other && !mine.drop(other.size).contains("..")
   }
 
   // The way from a folder to this path, or 'None' if it isn't in there.
   fn from(folder: Path): Path+ =
     if (isIn(folder)) Some({
       vl rest = normal._names.drop(folder.normal._names.size)
-      if (rest.isEmpty) Path(".") else _pathOf(false, rest)
+      if (rest.isEmpty) Path(".") else _pathOf("", rest)
     }) else None
 
   fn _names: Vector[String] = parts.filter(part => part != ".")
+  // '/', a drive such as 'C:/', or nothing.
+  fn _start: String = _path_start(text)
   fn _write(name: String): Unit = printil(text)
 
   object {
@@ -117,10 +122,7 @@ private fn _dotIn(name: String): Int+ = {
   if (name == "..") None else found
 }
 
-private fn _pathOf(isAbsolute: Bool, parts: Vector[String]): Path = {
-  vl text = parts.join("/")
-  Path(if (isAbsolute) "/$text" else text)
-}
+private fn _pathOf(start: String, parts: Vector[String]): Path = Path("$start${parts.join("/")}")
 
 // What a path leads to.
 enum FileKind {
@@ -397,6 +399,8 @@ private fn _file_write(path: String, text: String, adds: Bool): String = _native
 private fn _file_write_bytes(path: String, bytes: Array[Byte], adds: Bool): String = _native
 
 // The current folder, or the one of the user. 'found' gets an error, if there is one.
+private fn _path_start(path: String): String = _native
+private fn _path_rest(path: String): String = _native
 private fn _path_known(isHome: Bool, found: Array[Long]): String = _native
 // The kind, the size, the time in seconds and nanoseconds, and the permissions.
 private fn _path_info(path: String, follows: Bool, to: Array[Long]): String = _native

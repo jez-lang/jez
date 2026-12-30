@@ -7,6 +7,6 @@ if [ "$found" != "$LLVM_MINGW_SHA256" ]; then
   echo "the file has another checksum: $found"
   exit 1
 fi
-unzip -q "$folder/clang.zip" -d "$folder"
+/c/Windows/System32/tar.exe -xf "$(cygpath -w "$folder/clang.zip")" -C "$(cygpath -w "$folder")"
 cygpath -w "$folder/$LLVM_MINGW/bin" >> "$GITHUB_PATH"
 "$folder/$LLVM_MINGW/bin/clang" --version

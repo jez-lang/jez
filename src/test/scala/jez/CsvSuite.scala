@@ -100,7 +100,7 @@ class CsvSuite extends WorkerChecks:
         s"""import jez.io.*
            |record Numbers(a: Float, b: Float+, c: Long, d: Byte, e: Short, f: UInt, g: Decimal, h: ULong, i: Half+)
            |fn main(): Unit = {
-           |  vl file = File("$folder/n.csv")
+           |  vl file = File("${Platform.written(folder)}/n.csv")
            |  vl rows = List(Numbers(1.5.toFloat, None, -5L, 200, -3, 4000000000, Decimal("0.10"), 18446744073709551615, Some(0.1)), Numbers(0.1.toFloat, Some(2.0.toFloat), 7L, 0, 9, 1, Decimal("2"), 0, None)).toDataset
            |  print(rows.writeCsv(file))
            |  printil(file.read().getOrElse("?"))

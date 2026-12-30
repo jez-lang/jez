@@ -42,7 +42,7 @@ final class Editor(val folder: Path):
     val message = Json.parse(String(fromServer.readNBytes(length), UTF_8))
     message("method").text match
       case Some("textDocument/publishDiagnostics") =>
-        val name = folder.toRealPath().relativize(Path.of(java.net.URI(message("params")("uri").text.get)).toRealPath()).toString
+        val name = jez.Platform.written(folder.toRealPath().relativize(Path.of(java.net.URI(message("params")("uri").text.get)).toRealPath()))
         errors(name) = message("params")("diagnostics").items.toList
       case Some("window/logMessage") => logs += message("params")("message").text.get
       case _                         => ()

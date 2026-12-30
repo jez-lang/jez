@@ -18,11 +18,11 @@ class FileSuite extends ProgramChecks:
   /** Runs the code in `main` with a function that gives the path of a file in the folder. */
   private def testFiles(name: String, body: String)(before: Path => Unit)(expected: String*)(after: Path => Unit)(using munit.Location): Unit =
     folder.test(name) { folder =>
-      val source = s"import jez.io.*\nfn at(name: String): String = \"$folder/$$name\"\n$body"
+      val source = s"import jez.io.*\nfn at(name: String): String = \"${Platform.written(folder)}/$$name\"\n$body"
       for mode <- BuildMode.values do
         before(folder)
         val outcome = run(source, mode)
-        assertEquals(outcome.copy(output = outcome.output.replace(folder.toString, "...")), Outcome(0, lines(expected), ""), mode)
+        assertEquals(outcome.copy(output = outcome.output.replace(Platform.written(folder), "...")), Outcome(0, lines(expected), ""), mode)
         after(folder)
     }
 
@@ -56,13 +56,13 @@ class FileSuite extends ProgramChecks:
        |}""".stripMargin
   ) { folder =>
     Files.writeString(folder.resolve("real"), "old")
-    Files.setPosixFilePermissions(folder.resolve("real"), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+    if !Platform.isWindows then Files.setPosixFilePermissions(folder.resolve("real"), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
     Files.deleteIfExists(folder.resolve("a"))
     Files.createSymbolicLink(folder.resolve("a"), folder.resolve("real")): Unit
   }("ok old", "ok ()", "ok ()", "ok ()", "ok 3,", "ok ()", "ok ()", "ok 3,xy", "ok ()", "ok ", "true") { folder =>
     // The link and the permissions stay, and no draft is left.
     assert(Files.isSymbolicLink(folder.resolve("a")))
-    assertEquals(java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(folder.resolve("real"))), "rwx------")
+    if !Platform.isWindows then assertEquals(java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(folder.resolve("real"))), "rwx------")
     assertEquals(folder.toFile.list.toList.sorted, List("a", "real"))
   }
 
@@ -197,7 +197,7 @@ class FileSuite extends ProgramChecks:
   )(_ => ())("ok ()", "ok ()", "ok ()", "ok 2", "ok 2", "ok 2", "ok ()", "ok 3", "ok ()")(_ => ())
 
   folder.test("a temporary folder is deleted if the program stops") { folder =>
-    val source = s"import jez.io.*\nfn main(): Unit = {\n  vl _ = Folder.temporary(f => { File(\"$folder/last\").write(f.path.text)?; f.file(\"x\").write(\"1\")?; print(Array(1)[f.path.text.size]); Ok(1) })\n}\n"
+    val source = s"import jez.io.*\nfn main(): Unit = {\n  vl _ = Folder.temporary(f => { File(\"${Platform.written(folder)}/last\").write(f.path.text)?; f.file(\"x\").write(\"1\")?; print(Array(1)[f.path.text.size]); Ok(1) })\n}\n"
     for mode <- BuildMode.values do
       assertEquals(run(source, mode).status, 1)
       assert(!Files.exists(Path.of(Files.readString(folder.resolve("last")))))
@@ -207,7 +207,7 @@ class FileSuite extends ProgramChecks:
     val file = Files.createTempFile("jez", ".txt")
     try
       Files.writeString(file, "ab\n" * 100000)
-      val source = s"import jez.io.*\nfn main(): Unit = File(\"$file\").read() match { case Ok(text) => print(text.split(\"\\n\").size); case Err(e) => print(e.message) }"
+      val source = s"import jez.io.*\nfn main(): Unit = File(\"${Platform.written(file)}\").read() match { case Ok(text) => print(text.split(\"\\n\").size); case Err(e) => print(e.message) }"
       for mode <- BuildMode.values do assertEquals(run(source, mode), Outcome(0, "100001\n", ""))
     finally Files.delete(file)
   }

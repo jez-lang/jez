@@ -37,7 +37,7 @@ class DependencySuite extends munit.FunSuite:
 
     def read(name: String): String = Files.readString(folder.resolve(name))
 
-    def url(name: String): String = s"file://${folder.resolve(name)}"
+    def url(name: String): String = s"file://${if Platform.isWindows then "/" else ""}${Platform.written(folder.resolve(name))}"
 
     def git(name: String, command: String*): String =
       val settings = List("-c", "user.name=a", "-c", "user.email=a@example.org", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "init.defaultBranch=main")
@@ -67,7 +67,7 @@ class DependencySuite extends munit.FunSuite:
       Project.read(shop).flatMap(project => Dependencies(project, GitCache(folder.resolve(cache), isOffline), url("index"), isLocked, updated).modules()).left.map(short)
 
     /** Messages without the folder of this test. */
-    def short(message: String): String = message.replace(folder.toString, "").replace(folder.toRealPath().toString, "")
+    def short(message: String): String = message.replace(s"file:///${Platform.written(folder)}", "file://").replace(Platform.written(folder), "").replace(Platform.written(folder.toRealPath()), "")
 
     /** What the program prints, or the errors. */
     def run(modules: Either[String, Modules] = modules()): String =
