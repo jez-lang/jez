@@ -3,10 +3,10 @@ name: Archive
 # Makes what others can download, and installs it on clean systems. release.yml uses this too.
 on:
   pull_request:
-    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, .github/workflows/archive.yml]
+    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
   push:
     branches: [main]
-    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, .github/workflows/archive.yml]
+    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
   workflow_call:
   workflow_dispatch:
 
@@ -56,6 +56,13 @@ jobs:
         with:
           name: compiler
           path: files
-      - run: docker run --rm -v "$PWD/files:/packages:ro" -v "$PWD/tools:/tools:ro" "$SYSTEM" sh /tools/linux-test.sh /packages
+      - run: |
+          set -o pipefail
+          docker run --rm -v "$PWD/files:/packages:ro" -v "$PWD/tools:/tools:ro" "$SYSTEM" sh /tools/linux-test.sh /packages 2>&1 | tee test.log
         env:
           SYSTEM: ${{ matrix.system }}
+      # Annotations show what went wrong without opening the log.
+      - if: failure()
+        run: |
+          tail -n 25 test.log | head -c 3000 | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }' | sed 's/^/::error title=Failed installation::/'
+          echo

@@ -1,6 +1,6 @@
 # jez
 
-`bin/jez` is the command. It needs Java 17 or newer, and `clang`. Put the folder `bin` on your `PATH`, or link to `bin/jez` from a folder that is there already.
+`bin/jez` is the command. It needs Java 17 or newer, and `clang` 15 or newer. Put the folder `bin` on your `PATH`, or link to `bin/jez` from a folder that is there already.
 
 The documentation is at https://jez-lang.github.io/jez/, and the source code at https://github.com/jez-lang/jez.
 

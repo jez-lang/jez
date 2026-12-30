@@ -10,14 +10,28 @@ import scala.util.Using
 
 /** Runs `clang`, which optimizes LLVM text and links it into an executable
   * together with the C files of jez. Their compiled form comes from `cache` if it's there.
+  * If `wanted` is missing or too old, the first one of `others` that works takes its place.
   */
-final class Clang(command: String = "clang", cache: Option[ObjectCache] = ObjectCache.default):
+final class Clang(wanted: String = "clang", cache: Option[ObjectCache] = ObjectCache.default, others: Option[List[String]] = None):
+
+  /** The command, and what it says about its version and system. */
+  private lazy val (command: String, version: Option[String]) =
+    val first = Clang.versionOf(wanted)
+    if first.exists(!Clang.isTooOld(_)) then (wanted, first)
+    else
+      others.getOrElse(if wanted == "clang" then Clang.numbered else Nil).iterator
+        .flatMap(name => Clang.versionOf(name).filterNot(Clang.isTooOld).map(text => (name, Some(text))))
+        .nextOption().getOrElse((wanted, first))
 
   /** Returns clang's error output if it fails. `options` are added to the call,
     * and can also name more files. `sources` are more C files by name. Those in
     * a folder are only for the others to include. `record` gets what LLVM says about the loops of the program.
     */
   def link(llvmText: String, executable: Path, options: List[String] = Nil, sources: Map[String, Array[Byte]] = Map.empty, record: Option[String => Unit] = None): Either[String, Unit] =
+    if version.exists(Clang.isTooOld) then Left(s"jez needs clang ${Clang.oldest} or newer, but this is ${version.get.linesIterator.next()}. Install a newer one, such as clang-${Clang.oldest}")
+    else build(llvmText, executable, options, sources, record)
+
+  private def build(llvmText: String, executable: Path, options: List[String], sources: Map[String, Array[Byte]], record: Option[String => Unit]): Either[String, Unit] =
     val folder = Files.createTempDirectory("jez")
     try
       Files.writeString(folder.resolve("program.ll"), llvmText)
@@ -53,7 +67,7 @@ final class Clang(command: String = "clang", cache: Option[ObjectCache] = Object
   private def compile(folder: Path, options: List[String], parts: Map[String, Array[Byte]], included: Map[String, Array[Byte]]): Either[String, List[String]] =
     val names = Clang.runtimeName :: (parts - Clang.runtimeName).keys.toList.sorted
     def objectOf(name: String) = name.stripSuffix(".c") + ".o"
-    val keys = version.fold(Map.empty)(version => names.map(name => name -> keyOf(name, version, options, parts, included)).toMap)
+    val keys = version.filter(_ => cache.nonEmpty).fold(Map.empty)(version => names.map(name => name -> keyOf(name, version, options, parts, included)).toMap)
     val missing = names.filter { name =>
       val found = keys.get(name).flatMap(key => cache.flatMap(_.get(key)))
       found.foreach(Files.write(folder.resolve(objectOf(name)), _))
@@ -77,14 +91,6 @@ final class Clang(command: String = "clang", cache: Option[ObjectCache] = Object
     val texts = List(version, sys.props("os.version"), options.length.toString) ++ options ++ Clang.variables.map(name => sys.env.getOrElse(name, "")) :+ name
     ObjectCache.key(texts.map(_.getBytes(UTF_8)) ++ (parts(name) :: used.flatMap((name, bytes) => List(name.getBytes(UTF_8), bytes))))
 
-  /** What clang says about its version and system. Without that, or without a cache, there is no need for keys. */
-  private lazy val version: Option[String] =
-    if cache.isEmpty then None
-    else
-      val process = ProcessBuilder(command, "--version").redirectErrorStream(true).start()
-      val text = String(process.getInputStream.readAllBytes(), UTF_8)
-      Option.when(process.waitFor() == 0)(text)
-
   private def start(folder: Path, log: String, arguments: List[String]): (Process, Path) =
     val output = folder.resolve(log)
     val process = ProcessBuilder((command :: arguments)*).directory(folder.toFile).redirectErrorStream(true).redirectOutput(output.toFile).start()
@@ -98,6 +104,23 @@ final class Clang(command: String = "clang", cache: Option[ObjectCache] = Object
 object Clang:
   private val runtimeName = "runtime.c"
   private val recordName = "loops.yaml"
+
+  /** The first version that has `_Float16` on x86-64, and that reads pointers without a type, as in `load i32, ptr %data`. */
+  private val oldest = 15
+
+  /** The names that Linux gives to versions next to the usual one, newest first. */
+  private lazy val numbered: List[String] = (40 to oldest by -1).map(number => s"clang-$number").toList
+
+  private def versionOf(command: String): Option[String] =
+    try
+      val process = ProcessBuilder(command, "--version").redirectErrorStream(true).start()
+      val text = String(process.getInputStream.readAllBytes(), UTF_8)
+      Option.when(process.waitFor() == 0 && text.nonEmpty)(text)
+    catch case _: IOException => None
+
+  /** Apple counts in another way, so its versions are taken as they are. */
+  private def isTooOld(version: String): Boolean =
+    !version.startsWith("Apple") && "clang version (\\d{1,4})".r.unanchored.findFirstMatchIn(version).exists(_.group(1).toInt < oldest)
 
   /** Variables that change what clang does. */
   private val variables = List("SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "CCC_OVERRIDE_OPTIONS")

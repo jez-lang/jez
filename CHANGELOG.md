@@ -14,6 +14,7 @@ Programs from before may need changes for the first one:
 - The editors no longer rename `km` along with a unit `k` of your own.
 - Nested comparisons are checked quickly with `import jez.tables.*`.
 - Packages for Debian, Ubuntu and Fedora, which also install Java and `clang`
+- jez finds `clang-15` and newer ones by their names if `clang` is older, as on Debian 12 and Ubuntu 22.04, and says so if there is none.
 - `project.lock` is replaced as a whole.
 - The package `pubsub` and `Otlp` take only a status of success as one, and no redirect.
 

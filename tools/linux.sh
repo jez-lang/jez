@@ -35,7 +35,7 @@ find "$files" -type d -exec chmod 755 {} +
 find "$files" -type f -exec chmod 644 {} +
 chmod 755 "$files/usr/share/jez/bin/jez"
 
-# Debian and Ubuntu. The usual Java of an older system can be too old, so others count too.
+# Debian and Ubuntu. The usual Java and clang of an older system can be too old, so others count too. jez finds `clang-15` by itself.
 cp -R "$files" "$work/deb"
 mkdir "$work/deb/DEBIAN"
 cat > "$work/deb/DEBIAN/control" << END
@@ -44,7 +44,7 @@ Version: $version
 Architecture: all
 Maintainer: $contact
 Installed-Size: $(du -sk "$files" | cut -f 1)
-Depends: default-jre-headless (>= 2:1.17) | openjdk-21-jre-headless | java17-runtime-headless, clang
+Depends: default-jre-headless (>= 2:1.17) | openjdk-21-jre-headless | java17-runtime-headless, clang (>= 1:15) | clang-19 | clang-15
 Recommends: git, openssl
 Section: devel
 Priority: optional
@@ -68,7 +68,7 @@ License: MPL-2.0 AND Apache-2.0 AND MIT
 URL: $page
 BuildArch: noarch
 Requires: java-headless >= 1:17
-Requires: clang
+Requires: clang >= 15
 Recommends: git-core
 Recommends: openssl-libs
 AutoReqProv: no

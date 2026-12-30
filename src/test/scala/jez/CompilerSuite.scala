@@ -107,6 +107,28 @@ class CompilerSuite extends munit.FunSuite:
     assertEquals(result, Left("in function 'start': local 'x' is not defined"))
   }
 
+  executable.test("a clang that is too old") { path =>
+    val folder = Files.createTempDirectory("jez-clang")
+    /** A command that calls itself this version, and otherwise does the same as the real one. */
+    def clang(name: String, version: String): String =
+      val file = Files.writeString(folder.resolve(name), s"#!/bin/sh\nif [ \"$$1\" = --version ]; then echo '$version'; else exec clang \"$$@\"; fi\n")
+      assert(file.toFile.setExecutable(true))
+      file.toString
+    try
+      val old = clang("old", "Debian clang version 14.0.6")
+      val older = clang("older", "Ubuntu clang version 9.0.1-12")
+      val right = clang("right", "Ubuntu clang version 15.0.7")
+      val program = Program(List(start(IntConst(7))), "start")
+      def build(wanted: String, others: String*) = Compiler(Clang(wanted, None, Some(others.toList))).compile(program, path)
+      assertEquals(build(old, folder.resolve("none").toString, older), Left("jez needs clang 15 or newer, but this is Debian clang version 14.0.6. Install a newer one, such as clang-15"))
+      for wanted <- List(old, folder.resolve("none").toString, right, clang("apple", "Apple clang version 14.0.3 (clang-1403.0.22.14.1)")) do
+        assertEquals(build(wanted, older, right), Right(()), wanted)
+        assertEquals(ProcessBuilder(path.toString).start().waitFor(), 7)
+    finally
+      Files.list(folder).forEach(Files.delete(_))
+      Files.delete(folder)
+  }
+
   executable.test("a missing clang is reported") { path =>
     val compiler = Compiler(Clang("clang-that-does-not-exist"))
     val result = compiler.compile(Program(List(start(IntConst(0))), "start"), path)

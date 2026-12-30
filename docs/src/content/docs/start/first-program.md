@@ -7,7 +7,7 @@ description: Install the compiler, then compile and run a jez program.
 
 - macOS or Linux
 - Java 17 or newer
-- `clang` on your `PATH`. On macOS, `xcode-select --install` installs it.
+- `clang` 15 or newer on your `PATH`. On macOS, `xcode-select --install` installs it. On Linux, jez also finds one with its number in the name, such as `clang-15`, if `clang` is older.
 
 ## Install it
 
