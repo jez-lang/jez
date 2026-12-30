@@ -2,7 +2,7 @@
 
 [tools/RELEASE.md](tools/RELEASE.md) tells how to publish a version. The editors have [their](editors/vscode/CHANGELOG.md) [own](editors/zed/CHANGELOG.md) [lists](editors/intellij/CHANGELOG.md).
 
-## Next
+## 0.8.0
 
 - An installer for Windows, `jez-…-windows-x64-setup.exe`, with all that jez needs: also Java and `clang`. `scoop install https://github.com/jez-lang/jez/releases/latest/download/jez.json` installs the same. The command is a real program now, `jez.exe`.
 - `curl -fsSL https://github.com/jez-lang/jez/releases/latest/download/install.sh | sh` installs jez on macOS and Linux without Java. The archives for one system each, such as `jez-…-linux-arm64.tar.gz`, have a small Java inside, with which jez also starts faster.

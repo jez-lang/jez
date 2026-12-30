@@ -1,6 +1,6 @@
 # Changes
 
-## Next
+## 0.8.0
 
 - On Windows, the extension finds `jez.exe` and `jez.cmd`
 

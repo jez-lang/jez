@@ -1,5 +1,9 @@
 # Changes
 
+## 0.8.0
+
+- Nothing new here. The number follows the one of jez.
+
 ## 0.7.0
 
 - Nothing new here. The number follows the one of jez.

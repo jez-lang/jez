@@ -2,7 +2,7 @@
   "name": "jez",
   "displayName": "jez",
   "description": "Errors, completion, colors and formatting for the jez programming language",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "jez-lang",
   "license": "MPL-2.0",
   "icon": "icon.png",

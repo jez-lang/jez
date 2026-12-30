@@ -23,11 +23,11 @@ This also installs Java and OpenSSL, which programs with https need. On macOS, `
 
 ### Debian, Ubuntu and Fedora
 
-Each of the [releases](https://github.com/jez-lang/jez/releases) has a package, which also installs Java and `clang`. Download it, and name the file with its folder, here for version 0.7.0:
+Each of the [releases](https://github.com/jez-lang/jez/releases) has a package, which also installs Java and `clang`. Download it, and name the file with its folder, here for version 0.8.0:
 
 ```sh
-sudo apt install ./jez_0.7.0_all.deb        # Debian 12, Ubuntu 22.04 and newer
-sudo dnf install ./jez-0.7.0-1.noarch.rpm   # Fedora
+sudo apt install ./jez_0.8.0_all.deb        # Debian 12, Ubuntu 22.04 and newer
+sudo dnf install ./jez-0.8.0-1.noarch.rpm   # Fedora
 ```
 
 To update jez, do the same with a newer release. `sudo apt remove jez` or `sudo dnf remove jez` removes it.
