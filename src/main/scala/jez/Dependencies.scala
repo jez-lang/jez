@@ -203,7 +203,7 @@ final class Dependencies(project: Project, cache: GitCache, index: String, isLoc
         for
           files <- files
           other <- read(name, files)
-          _ <- Either.cond(checksum(other) == one.checksum, (), s"the files of '$name' ${one.version} aren't those that $lockName names. They are in $files")
+          _ <- Either.cond(checksum(other) == one.checksum, (), s"the files of '$name' ${one.version} aren't those that $lockName names. They are in ${Platform.written(files)}")
         yield (one.copy(index = indexName), other)
       case None =>
         for
@@ -289,5 +289,7 @@ object Dependencies:
   /** Covers everything that a build reads. */
   private def checksum(project: Project): String =
     val code = if project.native.isDefined then NativePackage.codeIn(project.source) else Nil
-    val files = project.folder.resolve(Project.fileName) :: Project.files(project.source).map(_._1) ++ code
-    ObjectCache.key(files.flatMap(file => List(project.folder.relativize(file).toString.getBytes(UTF_8), Files.readAllBytes(file))))
+    // The names and their order have to be the same on Windows, which sorts paths in another way.
+    def named(files: List[Path]) = files.map(file => Platform.written(project.folder.relativize(file)) -> file).sortBy(_._1)
+    val files = named(List(project.folder.resolve(Project.fileName))) ++ named(Project.files(project.source).map(_._1)) ++ named(code)
+    ObjectCache.key(files.flatMap((name, file) => List(name.getBytes(UTF_8), Files.readAllBytes(file))))

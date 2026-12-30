@@ -106,4 +106,4 @@ object GitCache:
 
   private def delete(folder: Path): Unit =
     if Files.isDirectory(folder) then
-      Using.resource(Files.walk(folder))(_.iterator.asScala.toList).reverse.foreach(Files.deleteIfExists(_))
+      Using.resource(Files.walk(folder))(_.iterator.asScala.toList).reverse.foreach(Platform.delete)

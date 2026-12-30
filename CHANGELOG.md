@@ -2,6 +2,11 @@
 
 [tools/RELEASE.md](tools/RELEASE.md) tells how to publish a version. The editors have [their](editors/vscode/CHANGELOG.md) [own](editors/zed/CHANGELOG.md) [lists](editors/intellij/CHANGELOG.md).
 
+## 0.7.0
+
+- A preview of jez for Windows 10 and 11: the language, collections, files, JSON and the other formats, time and random numbers. `Future`, the network and other processes are still missing there, and the compiler says so. [How to install it](https://jez-lang.github.io/jez/start/first-program/#windows)
+- `Path` knows drives such as `C:/` and paths with `\` on Windows. jez prints `/` on every system.
+
 ## 0.6.0
 
 Programs from before may need changes for the first one:

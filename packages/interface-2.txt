@@ -75,6 +75,7 @@ jez.http: private mt _id
 jez.http: private mt _name
 jez.http: private vl _inChunks
 jez.io: fn _replace(write: String => String): Result[Unit, Error]
+jez.io: fn _start: String
 jez.io: fn _write(name: String): Unit
 jez.io: fn _written(problem: String): Result[Unit, Error]
 jez.io: private fn _file_bytes(to: Array[Byte]): Unit

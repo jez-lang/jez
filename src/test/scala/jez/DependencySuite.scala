@@ -75,7 +75,10 @@ class DependencySuite extends munit.FunSuite:
         val executable = folder.resolve("program")
         val main = shop.resolve("src/main.jez")
         Compiler().compile("main.jez", Files.readString(main), BuildMode.Development, executable, modules.files(withTests = false)).map { _ =>
-          String(ProcessBuilder(executable.toString).redirectErrorStream(true).start().getInputStream.readAllBytes()).trim
+          val process = ProcessBuilder(executable.toString).redirectErrorStream(true).start()
+          val output = String(process.getInputStream.readAllBytes()).trim
+          process.waitFor()
+          output
         }
       }.fold(short, identity)
 
@@ -83,7 +86,7 @@ class DependencySuite extends munit.FunSuite:
 
   private val place = FunFixture[Place](
     setup = _ => Place(Files.createTempDirectory("jez-packages").toRealPath()),
-    teardown = place => Using.resource(Files.walk(place.folder))(_.iterator.asScala.toList).reverse.foreach(Files.delete(_))
+    teardown = place => Using.resource(Files.walk(place.folder))(_.iterator.asScala.toList).reverse.foreach(Platform.delete)
   )
 
   place.test("a folder") { place =>
@@ -128,7 +131,7 @@ class DependencySuite extends munit.FunSuite:
     assertEquals(place.locked, "money 1.0.0")
     val lock = place.shop.resolve("project.lock")
     // Others can read it, as any other file of the project, and nothing else stays.
-    assertEquals(Files.getPosixFilePermissions(lock), Files.getPosixFilePermissions(place.shop.resolve("project.jp")))
+    if !Platform.isWindows then assertEquals(Files.getPosixFilePermissions(lock), Files.getPosixFilePermissions(place.shop.resolve("project.jp")))
     def names = Using.resource(Files.list(place.shop))(_.iterator.asScala.map(_.getFileName.toString).toList.sorted)
     assertEquals(names, List("project.jp", "project.lock", "src"))
     // What is right already isn't written again.

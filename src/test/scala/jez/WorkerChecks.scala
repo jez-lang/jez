@@ -38,6 +38,7 @@ trait WorkerChecks extends ProgramChecks:
 
   /** Compiles a program, and runs it once for each number of workers. */
   protected def runWith(source: String, mode: BuildMode, workers: List[Int], options: List[String] = Nil, input: String = "", environments: List[Map[String, String]] = List(Map.empty), seconds: Int = 60): List[Outcome] =
+    assume(!Platform.isWindows || !options.exists(_.startsWith("-fsanitize")), "MinGW has no sanitizers")
     inFolder { folder =>
       val executable = folder.resolve("program")
       Compiler(checkMemory = mode == BuildMode.Development, options = options, verifies = true)

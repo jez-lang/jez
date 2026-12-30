@@ -30,6 +30,7 @@ final class Clang(wanted: String = "clang", cache: Option[ObjectCache] = ObjectC
     */
   def link(llvmText: String, executable: Path, options: List[String] = Nil, sources: Map[String, Array[Byte]] = Map.empty, record: Option[String => Unit] = None): Either[String, Unit] =
     if version.exists(Clang.isTooOld) then Left(s"jez needs clang ${Clang.oldest} or newer, but this is ${version.get.linesIterator.next()}. Install a newer one, such as clang-${Clang.oldest}")
+    else if jez.Platform.isWindows && wanted == "clang" && !version.exists(_.contains("windows-gnu")) then Left(Clang.neededOnWindows(version))
     else build(llvmText, executable, options, sources, record)
 
   private def build(llvmText: String, executable: Path, options: List[String], sources: Map[String, Array[Byte]], record: Option[String => Unit]): Either[String, Unit] =
@@ -112,6 +113,11 @@ object Clang:
   /** The first version that has `_Float16` on x86-64, and that reads pointers without a type, as in `load i32, ptr %data`. */
   private val oldest = 15
 
+  /** Only clang with MinGW-w64 has the files that a program on Windows needs. The one of Visual Studio works in another way. */
+  private def neededOnWindows(version: Option[String]): String =
+    val found = version.fold("there is no 'clang' on the PATH")(text => s"this is ${text.linesIterator.next()} for another kind of programs")
+    s"jez needs clang with MinGW-w64, but $found. Unpack llvm-mingw-...-ucrt-x86_64.zip from https://github.com/mstorsjo/llvm-mingw/releases, and put its folder 'bin' on the PATH, before others"
+
   /** The names that Linux gives to versions next to the usual one, newest first. */
   private lazy val numbered: List[String] = (40 to oldest by -1).map(number => s"clang-$number").toList
 
@@ -142,7 +148,7 @@ object Clang:
   private val libraries: List[String] =
     if jez.Platform.isMac then List("-lm")
     // Programs for Windows have all of them inside, so that they run without the files of clang.
-    else if jez.Platform.isWindows then List("-static", "-lm", "-lpthread", "-lbcrypt", "-lshell32", "-Wl,--stack,8388608") // as much stack as on the other systems
+    else if jez.Platform.isWindows then List("-static", "-lm", "-lpthread", "-lbcrypt", "-lshell32", "-Wl,--stack,8388608", "-Wl,--strip-debug") // as much stack as on the other systems, and nothing about the code of MinGW
     else List("-lm", "-ldl")
 
   /** Tells the linker to leave out the functions in C that a program doesn't use. */

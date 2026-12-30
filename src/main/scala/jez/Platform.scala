@@ -2,7 +2,8 @@ package jez
 
 import java.io.{FileDescriptor, FileOutputStream, FilterOutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Path
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.{Files, Path}
 
 /** What differs between the systems that the compiler runs on. */
 object Platform:
@@ -20,6 +21,11 @@ object Platform:
       override def write(byte: Int): Unit = if byte != '\r' then out.write(byte)
       override def write(bytes: Array[Byte], from: Int, count: Int): Unit = out.write(bytes.slice(from, from + count).filter(_ != '\r'))
     PrintStream(lines, true, UTF_8)
+
+  /** Deletes a file or an empty folder, if it is there. Windows only does so if one may write it, which Git doesn't allow for its files. */
+  def delete(path: Path): Unit =
+    if isWindows && Files.exists(path, NOFOLLOW_LINKS) && !Files.isSymbolicLink(path) then path.toFile.setWritable(true): Unit
+    Files.deleteIfExists(path): Unit
 
   /** A path as jez writes it, which is the same on all systems. Windows understands it too. */
   def written(path: Path): String = if isWindows then path.toString.replace('\\', '/') else path.toString

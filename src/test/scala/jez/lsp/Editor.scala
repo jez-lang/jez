@@ -99,7 +99,7 @@ final class Editor(val folder: Path):
   def applied(edit: Json, texts: Map[String, String]): Map[String, String] = edit("changes") match
     case Json.Object(files) =>
       files.map { (uri, edits) =>
-        val name = folder.toRealPath().relativize(Path.of(java.net.URI(uri)).toRealPath()).toString
+        val name = jez.Platform.written(folder.toRealPath().relativize(Path.of(java.net.URI(uri)).toRealPath()))
         def offset(position: Json) = LanguageServer.offsetIn(texts(name), position("line").int.get, position("character").int.get)
         name -> edits.items.sortBy(one => -offset(one("range")("start"))).foldLeft(texts(name)) { (text, one) =>
           text.substring(0, offset(one("range")("start"))) + one("newText").text.get + text.substring(offset(one("range")("end")))

@@ -1,10 +1,15 @@
 // Files of Avro, and single values. A file starts with its schema. After that come blocks of rows, each compressed on
 // its own and with the same 16 bytes behind it, which are random for each file.
 
-#include <sys/random.h>
-
 #include "jez.h"
 #include "jez-json.h"
+
+#ifdef _WIN32
+int32_t __stdcall BCryptGenRandom(void *algorithm, unsigned char *bytes, uint32_t size, uint32_t flags);
+#define getentropy(bytes, size) (BCryptGenRandom(NULL, (unsigned char *)(bytes), size, 2) >= 0 ? 0 : -1)  // 2 stands for the generator of the system
+#else
+#include <sys/random.h>
+#endif
 
 #include "avro/codecs.c"
 #include "avro/schema.c"

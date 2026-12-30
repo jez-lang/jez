@@ -74,7 +74,7 @@ static int win_failed(void) {
 
 // A path for Windows, or NULL. A long one needs a start that turns off the limit of 260 characters.
 static wchar_t *wide_path(const char *path) {
-  wchar_t *wide = to_wide(path);
+  wchar_t *wide = to_wide(strcmp(path, "/dev/null") == 0 ? "NUL" : path);
   if (wide == NULL || *wide == 0) {
     free(wide);
     errno = ENOENT;
@@ -242,7 +242,15 @@ static int about_handle(HANDLE file, struct win_stat *about) {
   return 0;
 }
 
+// The names that other systems have for what a program reads and prints, or -1.
+static int standard_file(const char *path) {
+  if (strncmp(path, "/dev/", 5) != 0) return -1;
+  return strcmp(path + 5, "stdin") == 0 ? 0 : strcmp(path + 5, "stdout") == 0 ? 1 : strcmp(path + 5, "stderr") == 0 ? 2 : -1;
+}
+
 static int about_path(const char *path, struct win_stat *about, bool follows) {
+  int standard = standard_file(path);
+  if (standard >= 0) return about_handle((HANDLE)_get_osfhandle(standard), about);
   wchar_t *wide = wide_path(path);
   if (wide == NULL) return -1;
   HANDLE file = CreateFileW(wide, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
@@ -262,6 +270,8 @@ static int win_fstat(int file, struct win_stat *about) { return about_handle((HA
 
 // Others can delete the file or give it another name while it is open, as on other systems.
 static int win_open(const char *path, int flags, ...) {
+  int standard = standard_file(path);
+  if (standard >= 0) return _dup(standard);
   wchar_t *wide = wide_path(path);
   if (wide == NULL) return -1;
   int kind = flags & (_O_RDONLY | _O_WRONLY | _O_RDWR);

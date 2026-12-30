@@ -31,7 +31,7 @@ class CsvSuite extends WorkerChecks:
   private def lineOf(i: Int): Int = i + 2 + (0 until i).count(_ % 7 == 0)
 
   private def program(folder: java.nio.file.Path, body: String): String =
-    s"${types}fn main(): Unit = {\n${body.stripMargin}\n}\n".replace("FOLDER", folder.toString)
+    s"${types}fn main(): Unit = {\n${body.stripMargin}\n}\n".replace("FOLDER", Platform.written(folder))
 
   private val copying =
     """vl rows = Dataset.readCsv[Row]("FOLDER/in.csv").getOrElse(List[Row]().toDataset)
@@ -89,7 +89,7 @@ class CsvSuite extends WorkerChecks:
       Files.writeString(folder.resolve("long.csv"), s"id,text\n1,x\n2,$long\n3,y\n")
       val source = """record Entry(id: Int, text: String)
         |fn main(): Unit = print(Dataset.readCsv[Entry]("FOLDER/long.csv").map(rows => rows.map((id, text.size)).toVector))
-        |""".stripMargin.replace("FOLDER", folder.toString)
+        |""".stripMargin.replace("FOLDER", Platform.written(folder))
       assertEquals(runWith(source, BuildMode.Release, List(1, 8)).map(_.output).distinct, List("Ok(Vector((1, 1), (2, 36000000), (3, 1)))\n"))
     }
   }
@@ -147,7 +147,7 @@ class CsvSuite extends WorkerChecks:
         |  show(rows.writeCsv("$f/none/x.csv"))
         |  show(rows.writeCsv(file, nullValue = ","))
         |  show(rows.map(id).writeCsv("/dev/stdout"))
-        |}""".stripMargin.replace("FOLDER", folder.toString)
+        |}""".stripMargin.replace("FOLDER", Platform.written(folder))
       for mode <- BuildMode.values do
         val outcome = runWith(source, mode, List(4)).head
         assertEquals((outcome.status, outcome.errors), (0, ""))
