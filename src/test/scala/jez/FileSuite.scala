@@ -56,7 +56,7 @@ class FileSuite extends ProgramChecks:
        |}""".stripMargin
   ) { folder =>
     Files.writeString(folder.resolve("real"), "old")
-    if !Platform.isWindows then Files.setPosixFilePermissions(folder.resolve("real"), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+    if !Platform.isWindows then Files.setPosixFilePermissions(folder.resolve("real"), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")): Unit
     Files.deleteIfExists(folder.resolve("a"))
     Files.createSymbolicLink(folder.resolve("a"), folder.resolve("real")): Unit
   }("ok old", "ok ()", "ok ()", "ok ()", "ok 3,", "ok ()", "ok ()", "ok 3,xy", "ok ()", "ok ", "true") { folder =>

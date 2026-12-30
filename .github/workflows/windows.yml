@@ -6,6 +6,11 @@ on:
     branches: [windows]
   workflow_dispatch:
 
+# Only the newest commit counts.
+concurrency:
+  group: windows
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
