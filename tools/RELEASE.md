@@ -23,7 +23,7 @@ A published version can't change. If something is wrong with it, publish another
 | `vscode` | Create the publisher `jez-lang` at the [Visual Studio Marketplace](https://marketplace.visualstudio.com/manage). Under **Trusted Publishing**, add a policy with the owner `jez-lang`, the repository `jez`, the workflow `release.yml` and no environment. |
 | `openvsx`, for VSCodium, Cursor and others | Sign in at [Open VSX](https://open-vsx.org), sign its agreement in the profile, and create a token. Run `npx ovsx create-namespace jez-lang -p <token>`, and save the token as the secret `OVSX_TOKEN`. The owner of a [claimed](https://github.com/eclipse/openvsx/wiki/Namespace-Access) namespace can add a trusted publisher instead, and needs no secret. |
 | `jetbrains` | Create a vendor at the [JetBrains Marketplace](https://plugins.jetbrains.com), and upload `jez-intellij-….zip` of a release by hand. JetBrains looks at it, which takes some days. Then create a token under **My Tokens**, and save it as the secret `JETBRAINS_TOKEN`. |
-| `homebrew` | Create the repository `jez-lang/homebrew-tap` with a file in it. Add a deploy key that can write to it, and save its private half as the secret `HOMEBREW_KEY` here. Then `brew install jez-lang/tap/jez` works. |
+| `homebrew` | Create the repository `jez-lang/homebrew-tap` with a file in it. Make a key with `ssh-keygen -t ed25519 -N "" -f tap-key`. Add `tap-key.pub` there under **Settings \| Deploy keys** with write access, and save the text of `tap-key` as the secret `HOMEBREW_KEY` here. Then delete both files. Then `brew install jez-lang/tap/jez` works. |
 
 ## Zed
 

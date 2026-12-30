@@ -7,6 +7,8 @@ class Jez < Formula
   license "MPL-2.0"
 
   depends_on "openjdk"
+  # Programs that use https load it.
+  depends_on "openssl@3"
 
   uses_from_macos "llvm"
 
