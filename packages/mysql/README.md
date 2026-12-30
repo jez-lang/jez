@@ -24,6 +24,8 @@ Values in a query are always sent apart from its text. [SQLite and MySQL](https:
 
 ## Changes
 
+In 0.1.2, a connection whose transaction could not be undone is closed. Before, the next query could get it in the middle of that transaction.
+
 In 0.1.1, `into` reads up to 100 rows back with one query if they come with their keys. Before, each row needed one.
 
 The source is in [`packages/mysql`](https://github.com/jez-lang/jez/tree/main/packages/mysql) of jez, together with its tests. This repository has the published versions, so please open issues and pull requests there.

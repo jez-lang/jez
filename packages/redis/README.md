@@ -25,4 +25,6 @@ fn main(): Result[Unit, Error] = {
 - Replies include simple strings, integers, bulk bytes, nested arrays and null. Use commands with one RESP2 reply each. Switching to RESP3, subscribing, streaming, cluster redirects and automatic retries are outside this client.
 - Use one owner per connection. Close it when finished. Transport or framing errors close it automatically, and so does a `cancel()` or a `within` that ends a command before its reply. After an interrupted write, check the operation's outcome before retrying.
 
+Version 0.2.0 needs jez 0.5 or newer. `using(db) { db => … }` closes it at the end.
+
 Run `jez test` here for local socket tests. The package uses the [RESP specification](https://redis.io/docs/latest/develop/reference/protocol-spec/) and is licensed under [MPL 2.0](LICENSE).

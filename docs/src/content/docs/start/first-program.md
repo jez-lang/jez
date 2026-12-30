@@ -11,6 +11,15 @@ description: Install the compiler, then compile and run a jez program.
 
 ## Install it
 
+### Homebrew, on macOS and Linux
+
+```sh
+brew install jez-lang/tap/jez
+jez version
+```
+
+This also installs Java and OpenSSL, which programs with https need. On macOS, `clang` comes from the Command Line Tools: `xcode-select --install`. `brew upgrade jez` updates jez, and `brew uninstall jez` removes it.
+
 ### Debian, Ubuntu and Fedora
 
 Each of the [releases](https://github.com/jez-lang/jez/releases) has a package, which also installs Java and `clang`. Download it, and name the file with its folder, here for version 0.6.0:
