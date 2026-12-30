@@ -2,6 +2,10 @@
 
 [tools/RELEASE.md](tools/RELEASE.md) tells how to publish a version. The editors have [their](editors/vscode/CHANGELOG.md) [own](editors/zed/CHANGELOG.md) [lists](editors/intellij/CHANGELOG.md).
 
+## Next
+
+- `scoop install https://github.com/jez-lang/jez/releases/latest/download/jez.json` installs jez on Windows, with Java and `clang`.
+
 ## 0.7.0
 
 - A preview of jez for Windows 10 and 11: the language and its library, with `Future`, HTTP, https and other programs. Packages work too, and those with libraries of others, such as `duckdb`, need the DLLs of these. [How to install it](https://jez-lang.github.io/jez/start/first-program/#windows)

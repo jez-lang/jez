@@ -48,17 +48,31 @@ The first program takes some seconds longer to compile, because jez keeps the co
 
 ### Windows
 
-jez for Windows is a preview. It needs Windows 10 (from version 1803 on) or 11 with an x86-64 processor. The language and its library work there, with some differences:
+jez for Windows is a preview. It needs Windows 10 (from version 1803 on) or 11 with an x86-64 processor. [Scoop](https://scoop.sh) installs it together with Java and `clang`, in PowerShell:
+
+```powershell
+scoop bucket add java
+scoop install https://github.com/jez-lang/jez/releases/latest/download/jez.json
+```
+
+Then `jez version` works in a new terminal. `scoop update jez` updates it, and `scoop uninstall jez` removes it.
+
+Without Scoop, install Java and `clang` with `winget`, and jez by hand:
+
+```powershell
+winget install EclipseAdoptium.Temurin.21.JRE
+winget install MartinStorsjo.LLVM-MinGW.UCRT
+```
+
+Then download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases), unpack it with `tar -xzf`, and put its folder `bin` on your `PATH`.
+
+This `clang` is [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), which has what it needs to make programs for Windows. Visual Studio isn't needed, and its `clang` doesn't work with jez.
+
+`jez build` makes an `.exe` that runs on its own. Paths can have `/` or `\`, and jez prints `/`. The compiled C code is in `%LOCALAPPDATA%\jez`. The language and its library are the same as on other systems, with some differences:
 
 - https needs OpenSSL 3, which Windows doesn't have. jez takes `libssl-3-x64.dll` and `libcrypto-3-x64.dll` from the folder of the program, from the `PATH`, or from [Git for Windows](https://gitforwindows.org). It trusts the certificates that Windows trusts.
 - Programs that `jez.process` starts are those of Windows. There is no `sh`, `ls` or `cat` unless something has installed them.
-- The packages with libraries of others, such as `kafka`, `duckdb` and `compression`, don't work yet.
-
-1. Install Java 17 or newer, for example with `winget install EclipseAdoptium.Temurin.21.JRE`.
-2. Download `llvm-mingw-…-ucrt-x86_64.zip` from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases). This is `clang` with what it needs to make programs for Windows. Visual Studio isn't needed, and its `clang` doesn't work with jez. Unpack it, and put its folder `bin` on your `PATH`.
-3. Download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases), unpack it with `tar -xzf`, and put its folder `bin` on your `PATH` too.
-
-Then `jez version` works in a new terminal. `jez build` makes an `.exe` that runs on its own. Paths can have `/` or `\`, and jez prints `/`. The compiled C code is in `%LOCALAPPDATA%\jez`.
+- Packages with libraries of others, such as `duckdb` and `compression`, need the DLLs of these next to the program or in a folder of the `PATH`. `kafka` isn't tested on Windows yet.
 
 ### From the source code
 

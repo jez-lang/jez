@@ -2,6 +2,7 @@
 .DS_Store
 icon.svg
 package.py
+command.test.js
 package-lock.json
 *.vsix
 **/*.ts

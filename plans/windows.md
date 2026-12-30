@@ -14,7 +14,7 @@ The parser, the types and the optimizer hardly depend on the system. The work is
 | Which versions? | Windows 10 from version 1803, and Windows 11 |
 | Paths | `/` and `\` both work in what a program gets. jez prints and gives back `/`, so that programs and tests are the same everywhere. |
 | Texts | UTF-8 in jez, UTF-16 in calls to Windows. The end of a line stays `\n`: files are always opened as binary. |
-| Where to test | `windows-latest` in GitHub Actions. `.github/workflows/windows.yml` runs for the branch `windows`. With llvm-mingw for macOS and `-Dos.name=Windows`, the compiler on a Mac also makes programs for Windows. |
+| Where to test | `windows-latest` in GitHub Actions. `.github/workflows/windows.yml` runs for each pull request, for `main` and for the branch `windows`. With llvm-mingw for macOS and `-Dos.name=Windows`, the compiler on a Mac also makes programs for Windows. |
 
 Stages 1 to 7 are done: the compiler, the language and its library with threads, the network, https and other processes, and the packages. `windows.c` has what the runtime needs from the system, and `process/windows.c` starts programs.
 
@@ -22,7 +22,7 @@ Stages 1 to 7 are done: the compiler, the language and its library with threads,
 
 | Stage | What | Done when |
 | --- | --- | --- |
-| 8 | Editors, `winget` and Scoop, the documentation, and the job in CI for each pull request | Somebody without knowledge of jez installs it and runs a program with only the documentation |
+| 8 | Editors, Scoop, the documentation, and the job in CI for each pull request | Somebody without knowledge of jez installs it and runs a program with only the documentation |
 
 ARM comes after stage 8.
 
@@ -34,3 +34,4 @@ ARM comes after stage 8.
 - **The console.** What somebody types comes from `ReadConsoleW`. No test covers that, so it needs a look by hand.
 - **An open file.** `MoveFileExW` can't replace a file that another program has open, which works on Linux. `FILE_RENAME_FLAG_POSIX_SEMANTICS` could do it.
 - **`kafka`.** It compiles, and says when librdkafka is missing. Nothing has tested it on Windows with the library and a broker.
+- **jez itself in `winget`.** It only takes installers and programs that end in `.exe`, and jez is a script that starts Java. The archive with a small Java inside from [installing.md](installing.md) could bring a `jez.exe`.

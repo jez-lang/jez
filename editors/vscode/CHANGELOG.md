@@ -1,5 +1,9 @@
 # Changes
 
+## Next
+
+- On Windows, the extension finds `jez.cmd`
+
 ## 0.7.0
 
 - Nothing new here. The number follows the one of jez.

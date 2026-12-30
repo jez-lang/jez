@@ -3,6 +3,7 @@ package jez;
 import com.intellij.execution.ExecutionException;
 import com.intellij.execution.configurations.GeneralCommandLine;
 import com.intellij.execution.configurations.PathEnvironmentVariableUtil;
+import com.intellij.openapi.util.SystemInfo;
 import com.intellij.openapi.vfs.VirtualFile;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +24,9 @@ final class Jez {
 
   private static final Pattern MAIN = Pattern.compile("(?m)^\\s*main\\s*[=:]");
 
+  /** On Windows, it is a script. */
+  private static final String NAME = SystemInfo.isWindows ? "jez.cmd" : "jez";
+
   private Jez() {}
 
   static boolean isProjectFile(VirtualFile file) { return file.getName().equals(PROJECT_FILE); }
@@ -38,10 +42,10 @@ final class Jez {
       if (Files.isExecutable(Path.of(chosen))) return chosen;
       throw new ExecutionException("There is no jez command at '" + chosen + "'. Change its path in Settings | Languages & Frameworks | jez.");
     }
-    var found = PathEnvironmentVariableUtil.findFirst("jez");
+    var found = PathEnvironmentVariableUtil.findFirst(NAME);
     if (found != null) return found.toString();
     // `sbt install` puts it here, which isn't on the path of every shell.
-    var installed = Path.of(System.getProperty("user.home"), ".local", "bin", "jez");
+    var installed = Path.of(System.getProperty("user.home"), ".local", "bin", NAME);
     if (Files.isExecutable(installed)) return installed.toString();
     throw new ExecutionException("The jez command isn't on the PATH. Install it, or write its path into Settings | Languages & Frameworks | jez.");
   }

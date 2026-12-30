@@ -44,9 +44,12 @@ jobs:
           cd files
           mv jez.vsix "jez-vscode-$version.vsix"
           mv jez.zip "jez-intellij-$version.zip"
+          sha256=$(sha256sum "jez-$version.tar.gz" | cut -d ' ' -f 1)
+          # Scoop on Windows installs jez from the address of this file.
+          sed -e "s/@version@/$version/g" -e "s/@sha256@/$sha256/" ../tools/scoop.json > jez.json
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
-          echo "sha256=$(sha256sum "jez-$version.tar.gz" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
       - run: |
           version=${GITHUB_REF_NAME#v}
           awk -v heading="## $version" '/^## / { shown = $0 == heading; next } shown' CHANGELOG.md > notes.md

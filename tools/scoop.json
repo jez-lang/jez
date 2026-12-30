@@ -1,0 +1,15 @@
+{
+  "version": "@version@",
+  "description": "Compiler and tools of the jez programming language",
+  "homepage": "https://jez-lang.github.io/jez/",
+  "license": "MPL-2.0",
+  "depends": ["java/temurin-lts-jre", "main/mingw-mstorsjo-llvm-ucrt"],
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/jez-lang/jez/releases/download/v@version@/jez-@version@.tar.gz",
+      "hash": "@sha256@"
+    }
+  },
+  "extract_dir": "jez-@version@",
+  "bin": "bin\\jez.cmd"
+}

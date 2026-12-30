@@ -1,14 +1,17 @@
 name: Windows
 
-# This runs for the branch where jez for Windows is made, see plans/windows.md.
+# The tests on Windows. The branch `windows` is for trying something there without a pull request.
 on:
+  pull_request:
+    paths-ignore: [docs/**, "**/*.md", editors/intellij/**, editors/zed/**]
   push:
-    branches: [windows]
+    branches: [main, windows]
+    paths-ignore: [docs/**, "**/*.md", editors/intellij/**, editors/zed/**]
   workflow_dispatch:
 
 # Only the newest commit counts.
 concurrency:
-  group: windows
+  group: windows-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -79,6 +82,14 @@ jobs:
           set "status=%ERRORLEVEL%"
           type problems.log
           exit /b %status%
+      # Starts the language server in the way the extension for VS Code does.
+      - if: matrix.name == 'compiler'
+        run: |
+          set -o pipefail
+          export PATH="$(cygpath -u "$RUNNER_TEMP")/$(basename target/jez-*.tar.gz .tar.gz)/bin:$PATH"
+          jez.cmd version
+          node --test --test-reporter=tap editors/vscode/command.test.js 2>&1 | tee problems.log
+          if grep -q "SKIP" problems.log; then echo "failed: it didn't find jez"; exit 1; fi
       - run: sbt "testOnly ${{ matrix.suites }}" 2>&1 | tee problems.log
       - if: failure()
         run: python tools/annotate.py problems.log
@@ -135,5 +146,41 @@ jobs:
             done
             exit $status
           ) 2>&1 | tee problems.log
+      - if: failure()
+        run: python tools/annotate.py problems.log
+
+  # Installs the last release as the documentation says. The file for Scoop is the one of this commit.
+  scoop:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-RestMethod https://get.scoop.sh -OutFile install.ps1
+          ./install.ps1 -RunAsAdmin
+          $env:PATH = "$HOME\scoop\shims;$env:PATH"
+          $env:JAVA_HOME = $null
+          $release = Invoke-RestMethod https://api.github.com/repos/jez-lang/jez/releases/latest -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $version = $release.tag_name.Substring(1)
+          curl.exe -fsSLO "https://github.com/jez-lang/jez/releases/download/v$version/SHA256SUMS"
+          $sha256 = ((Select-String -Path SHA256SUMS -SimpleMatch "jez-$version.tar.gz").Line -split " ")[0]
+          (Get-Content tools/scoop.json -Raw).Replace("@version@", $version).Replace("@sha256@", $sha256) | Set-Content "$env:RUNNER_TEMP\jez.json"
+          & {
+            scoop bucket add java
+            scoop install "$env:RUNNER_TEMP\jez.json"
+          } *>&1 | Tee-Object problems.log
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # A new terminal has what Scoop wrote into the variables of the user.
+      - shell: pwsh
+        run: |
+          $env:PATH = [Environment]::GetEnvironmentVariable("PATH", "User") + ";C:\Windows\System32"
+          $env:JAVA_HOME = [Environment]::GetEnvironmentVariable("JAVA_HOME", "User")
+          cd $env:RUNNER_TEMP
+          'fn main(): Unit = print("Hello, ${1 + 1}")' | Set-Content hello.jez
+          & { Get-Command jez, java, clang | Format-List Source; jez version; jez run hello.jez } *>&1 | Tee-Object "$env:GITHUB_WORKSPACE\problems.log"
+          if (-not (Select-String -Quiet -SimpleMatch "Hello, 2" "$env:GITHUB_WORKSPACE\problems.log")) { exit 1 }
       - if: failure()
         run: python tools/annotate.py problems.log

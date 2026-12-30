@@ -48,6 +48,7 @@ if len(sys.argv) > 1:
     lock = "editors/vscode/package-lock.json"
     write(lock, re.sub(r'("": \{\n\s+"name": "jez",\n\s+"version": ")[^"]+', lambda found: found[1] + new, read(lock), count=1))
     for name in changelogs:
+        write(name, read(name).replace("\n## Next\n", f"\n## {new}\n", 1))  # what has been written since the last version
         if not is_described(new, name):
             write(name, read(name).replace("\n## ", f"\n## {new}\n\n- Nothing new here. The number follows the one of jez.\n\n## ", 1))
             print(f"write into {name} what is new")
