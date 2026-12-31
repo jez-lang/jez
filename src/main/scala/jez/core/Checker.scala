@@ -183,6 +183,10 @@ object Checker:
         expect(capacity, Type.Int32, locals, "capacity")
         Some(Type.Array(element))
 
+      case Expr.SmallArray(element, _) =>
+        if program.isCounted(element) then problems += s"a small array can't have elements of type $element"
+        Some(Type.Array(element))
+
       case Expr.Append(name, value) =>
         locals.get(name) match
           case Some(Local(Type.Array(element), true)) => expect(value, element, locals, s"new element of '$name'")

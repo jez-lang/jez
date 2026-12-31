@@ -227,6 +227,9 @@ enum Expr:
     */
   case NewArray(element: Type, capacity: Expr, isFull: Boolean)
 
+  /** Like a full `NewArray`, but its memory belongs to the function. So nothing can refer to it after the code around it. */
+  case SmallArray(element: Type, size: Int)
+
   /** Evaluates `value` and adds it to the array in the mutable local `name`,
     * which must hold the only reference to it.
     */
@@ -419,7 +422,7 @@ enum Expr:
     case Share(place)                         => Share(change(place))
     case StopAtIndex(message, index, size)    => StopAtIndex(message, change(index), change(size))
     case UnitConst | BoolConst(_) | Int32Const(_) | IntConst(_) | Float32Const(_) | Float64Const(_) | TextConst(_) | Local(_) |
-        _: Expr.Global | WeakToNothing(_) | WriteText(_) | Stop(_) | FreeRoom(_, _) =>
+        _: Expr.Global | WeakToNothing(_) | WriteText(_) | Stop(_) | FreeRoom(_, _) | SmallArray(_, _) =>
       this
 
 /** Operations on two values of the same type. The names spell out the exact

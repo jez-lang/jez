@@ -6,7 +6,7 @@ import jez.lower.BuildMode
 /** What a program does can't depend on the steps of the compiler that make it faster. Set
   * `JEZ_WITHOUT=all` to run any other suite without them.
   */
-class PassSuite extends ProgramChecks:
+class PassSuite extends ProgramChecks, WorkerChecks:
 
   private val choices: List[Set[Pass]] = Set.empty[Pass] :: Pass.values.toSet :: Pass.values.toList.map(Set(_))
 
@@ -278,6 +278,52 @@ class PassSuite extends ProgramChecks:
       |  print((sum, job.await(), (1 to 1000).toVector.parallel.map(x => x * 2).sum))
       |}""".stripMargin
   )("(15, sent, 1001000)")
+
+  /** Some of these arrays can be in the memory of a function, and others are still needed after it. */
+  private val smallArrays =
+    """record Point(x: Int, y: Double)
+      |class Box(mt kept: Vector[Int])
+      |
+      |fn say(x: Int): Int = { print("say $x"); x }
+      |fn pair(x: Int): Vector[Int] = Vector(x, x * 10)
+      |fn deep(n: Int): Int = if (n == 0) 0 else { mt sum = 0; for (x : Vector(n, n + 1)) sum += x + deep(n - 1); sum }
+      |
+      |fn main() {
+      |  vl xs = Vector(1, 2, 3)
+      |  print(xs.flatMap(x => Vector(x, -x)))
+      |  print(xs.flatMap(x => Vector(say(x), say(x + 10))).sum)
+      |  print(xs.flatMap(x => pair(x)).map(_ + 1).sum)
+      |  print(xs.flatMap(x => Vector(Point(x, 0.5), Point(-x, 1.5))).map(p => p.x.toDouble * p.y).sum)
+      |  print(xs.flatMap(x => Vector("a$x", "b")).join(","))
+      |  print(xs.map(x => Vector(x, x + 1)))
+      |  vl box = Box(Vector[Int]())
+      |  for (x : xs) { vl own = Vector(x, x + 1); if (own[1] == 3) box.kept = own }
+      |  print(box.kept)
+      |  mt last = Vector(0, 0)
+      |  for (x : xs) { vl next = Vector(last[1], x); print(next[0] + next[1]); last = next }
+      |  print(last)
+      |  vl array = Array(3, 1, 2)
+      |  array[0] += 5
+      |  for (i : 0 until array.size) printil("${array[i]} ")
+      |  print(array.size)
+      |  vl functions = xs.map(x => { vl own = Vector(x, x * 2); (i: Int) => own[i] })
+      |  print(functions.map(f => f(1)))
+      |  print(deep(3))
+      |  print(xs.flatMap(x => Vector(x, x + 1)).count(_ % 2 == 0))
+      |  print(Vector(Vector(1, 2), Vector(3, 4)).flatten().sum)
+      |  print(xs.sorted(x => (x % 2, -x)))
+      |  vl bytes = Vector(1.toByte, 2.toByte, 3.toByte)
+      |  print(bytes[1] + bytes[2])
+      |}
+      |""".stripMargin
+  private val smallArraysShown = List("Vector(1, -1, 2, -2, 3, -3)", "say 1", "say 11", "say 2", "say 12", "say 3", "say 13", "42", "72", "-6.0", "a1,b,a2,b,a3,b", "Vector(Vector(1, 2), Vector(2, 3), Vector(3, 4))", "Vector(2, 3)", "1", "3", "5", "Vector(2, 3)", "8 1 2 3", "Vector(2, 4, 6)", "29", "3", "10", "Vector(2, 3, 1)", "5")
+
+  testChoices("small arrays that only the code around them uses, and others", smallArrays)(smallArraysShown*)
+
+  test("small arrays in the memory of functions, with sanitizers and threads") {
+    for (threads, options) <- List((List(4), List("-fsanitize=address")), (List(4), List("-fsanitize=thread"))); outcome <- runWith(smallArrays, BuildMode.Release, threads, options) do
+      assertEquals(outcome, Outcome(0, lines(smallArraysShown), ""), options)
+  }
 
   test("circles that are never freed, and those with a weak side") {
     def left(field: String) =

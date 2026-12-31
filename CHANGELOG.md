@@ -14,6 +14,7 @@
   - `xs.parallel.map(f).sum`, `xs.parallel.filter(f).sum` and `.size` make no collection in between, and `xs.parallel.map(f)` of numbers writes straight into its result. For quick functions that is 4 to 8 times as fast, and slow ones take as long as before.
   - Loops such as `for (i : 0 until n by 2)` check their indexes once and not in each round, which makes them up to 8 times as fast.
   - `vl ys = xs.map(f)` with a quick `f` keeps no collection if what follows only reads a few elements or goes through it up to three times, such as for `ys.sum`. That is up to 2.5 times as fast.
+  - Arrays and vectors with up to 16 numbers that only the code around them uses, such as those in `xs.flatMap(x => Vector(x, -x)).sum`, need no memory of their own. That makes such a chain up to 20 times as fast.
   - Constant texts next to each other are joined by the compiler.
   - Sorting by two or three keys, such as `people.sorted(p => (p.age, p.name))`, is 3 to 6 times as fast if the first one is a number or a text.
   - `SortedMap` and `SortedSet` with 50,000 numbers find a key nearly twice as fast, `atOrAfter` and `atOrBefore` are 3 to 4 times as fast, and `removed` and `updated` of a key that is there up to 1.4 times. With texts as keys, the gain is up to 10%.

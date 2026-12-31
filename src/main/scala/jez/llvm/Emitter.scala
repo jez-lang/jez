@@ -1024,6 +1024,15 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
       )
       array
 
+    case Expr.SmallArray(element, size) =>
+      val array = Value(s"%v${freshId()}", Type.Array(element))
+      reservations ++= s"  ${array.text} = alloca [${16 + size * layouts.sizeOf(element)._1} x i8], align 16\n"
+      // Like a constant, it has a reference that nobody gives up.
+      val references = if threads.isOne then "2" else threads.constantReferences
+      for (value, index) <- List(references, layouts.arrayNumber(element).toString, size.toString, size.toString).zipWithIndex do
+        line(s"store i32 $value, ptr ${headerAddress(array, index)}" + (if index == 2 then s", ${Emitter.lengthTag}" else ""))
+      array
+
     case Expr.Append(name, value) =>
       val added = expr(value, locals)
       locals(name) match

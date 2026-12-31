@@ -31,6 +31,7 @@ private[core] final class QuickTypes(program: Program):
     case Expr.Call(name, _)           => results.get(name)
     case Expr.Make(layout, _, _)      => Some(Type.Data(layout))
     case Expr.NewArray(element, _, _) => Some(Type.Array(element))
+    case Expr.SmallArray(element, _)  => Some(Type.Array(element))
     case Expr.Field(place, caseIndex, index) => fieldOf(place, caseIndex, index, locals)
     case Expr.Load(place, caseIndex, index)  => fieldOf(place, caseIndex, index, locals)
     case Expr.Element(place, _)       => of(place, locals).collect { case Type.Array(element) => element }

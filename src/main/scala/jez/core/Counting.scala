@@ -313,6 +313,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
       case Expr.Share(place)                   => all(Type.Unit, place)
       case Expr.Same(left, right)              => all(Type.Bool, left, right)
       case Expr.NewArray(element, capacity, _) => all(Type.Array(element), capacity)
+      case Expr.SmallArray(element, _)         => all(Type.Array(element))
       case Expr.Append(name, value) =>
         val result = all(Type.Unit, value)
         result.copy(changed = result.changed + name)
@@ -611,7 +612,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
     case Expr.Make(name, caseIndex, fields)     => Expr.Make(name, caseIndex, sequence(fields, after))
     case Expr.Return(_, _)                      => stillReturns
     case _: (Expr.Keep | Expr.Drop | Expr.Open | Expr.MakeIn | Expr.FreeRoom) => alreadyCounted
-    case Expr.UnitConst | Expr.BoolConst(_) | Expr.Int32Const(_) | Expr.IntConst(_) | Expr.Float32Const(_) |
+    case Expr.UnitConst | Expr.SmallArray(_, _) | Expr.BoolConst(_) | Expr.Int32Const(_) | Expr.IntConst(_) | Expr.Float32Const(_) |
         Expr.Float64Const(_) | Expr.WriteText(_) | Expr.Stop(_) =>
       expr
 
