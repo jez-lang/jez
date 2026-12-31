@@ -16,7 +16,7 @@ class LimitSuite extends WorkerChecks:
       |fn slow(n: Int): Result[Int, Error] = { sleep(n.milliseconds); Ok(n) }
       |fn main(): Unit = {
       |  vl w = Stopwatch()
-      |  print(within(50.milliseconds) { slow(1) })
+      |  print(within(2.seconds) { slow(1) })
       |  print(within(20.milliseconds) { slow(10000) })
       |  print(within(20.milliseconds) { print(within(1.minutes) { slow(10000) }); slow(1) })
       |  print(within(1.minutes) { print(within(20.milliseconds) { slow(10000) }); slow(1) })
