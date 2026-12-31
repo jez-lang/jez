@@ -62,7 +62,12 @@ With [Homebrew](https://brew.sh), on macOS and Linux:
 brew install jez-lang/tap/jez
 ```
 
-The [releases](https://github.com/jez-lang/jez/releases) have packages from 0.6.0 on. On Debian and Ubuntu, download `jez_…_all.deb` and run `sudo apt install ./jez_…_all.deb`. On Fedora, it is `jez-….noarch.rpm` and `sudo dnf install`. Both also install Java and `clang`.
+With `apt` on Debian and Ubuntu, and `dnf` on Fedora, after [two lines](https://jez-lang.github.io/jez/start/first-program/#debian-and-ubuntu) that tell them where jez is:
+
+```sh
+sudo apt install jez
+sudo dnf install jez
+```
 
 From 0.8.0 on, `curl -fsSL https://github.com/jez-lang/jez/releases/latest/download/install.sh | sh` works on any macOS or Linux without Java, and Windows has an installer with everything inside.
 

@@ -2,6 +2,10 @@
 
 [tools/RELEASE.md](tools/RELEASE.md) tells how to publish a version. The editors have [their](editors/vscode/CHANGELOG.md) [own](editors/zed/CHANGELOG.md) [lists](editors/intellij/CHANGELOG.md).
 
+## Next
+
+- `apt install jez` on Debian and Ubuntu and `dnf install jez` on Fedora, from a signed repository of jez, so that new versions come with the updates of the system. [How to set it up](https://jez-lang.github.io/jez/start/first-program/#debian-and-ubuntu)
+
 ## 0.8.0
 
 - An installer for Windows, `jez-…-windows-x64-setup.exe`, with all that jez needs: also Java and `clang`. `scoop install https://github.com/jez-lang/jez/releases/latest/download/jez.json` installs the same. The command is a real program now, `jez.exe`.

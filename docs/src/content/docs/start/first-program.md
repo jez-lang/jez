@@ -21,16 +21,28 @@ jez version
 
 This also installs Java and OpenSSL, which programs with https need. On macOS, `clang` comes from the Command Line Tools: `xcode-select --install`. `brew upgrade jez` updates jez, and `brew uninstall jez` removes it.
 
-### Debian, Ubuntu and Fedora
+### Debian and Ubuntu
 
-Each of the [releases](https://github.com/jez-lang/jez/releases) has a package, which also installs Java and `clang`. Download it, and name the file with its folder, here for version 0.8.0:
+For Debian 12, Ubuntu 22.04 and newer. The first two lines tell `apt` where jez is, and which key its packages are signed with:
 
 ```sh
-sudo apt install ./jez_0.8.0_all.deb        # Debian 12, Ubuntu 22.04 and newer
-sudo dnf install ./jez-0.8.0-1.noarch.rpm   # Fedora
+sudo curl -fsSL https://jez-lang.github.io/packages/jez.asc -o /etc/apt/keyrings/jez.asc
+echo "deb [signed-by=/etc/apt/keyrings/jez.asc] https://jez-lang.github.io/packages/deb ./" | sudo tee /etc/apt/sources.list.d/jez.list
+sudo apt update && sudo apt install jez
 ```
 
-To update jez, do the same with a newer release. `sudo apt remove jez` or `sudo dnf remove jez` removes it.
+This also installs Java and `clang`. New versions come with the updates of the system, and `sudo apt remove jez` removes jez.
+
+### Fedora
+
+```sh
+sudo curl -fsSL https://jez-lang.github.io/packages/rpm/jez.repo -o /etc/yum.repos.d/jez.repo
+sudo dnf install jez
+```
+
+This also installs Java and `clang`. `dnf` asks once whether to trust the key of the packages. New versions come with the updates of the system, and `sudo dnf remove jez` removes jez.
+
+Each of the [releases](https://github.com/jez-lang/jez/releases) also has both packages as files.
 
 ### All other systems with macOS or Linux
 
