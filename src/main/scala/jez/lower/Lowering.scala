@@ -39,6 +39,16 @@ object Lowering:
       lowered.copy(parts = () => NativeCode.of(natives))
     }
 
+  /** Finds the promises that the functions of a program don't keep, such as `@noAllocation`. `notes` have to come from its
+    * type check, and serve only to say where that is. This always looks at a development build, so that all builds agree.
+    */
+  def brokenPromises(program: Program, sources: Sources, notes: Notes): Either[String, Unit] =
+    attempt(program, BuildMode.Development, sources, notes = Some(notes)) { lowering =>
+      // Nobody may have called these yet. The types of others only show where they are called.
+      val started = program.promising.filter(one => one.typeParams.isEmpty && !one.place.isInstanceOf[Place.Local]).map(_ -> Nil)
+      lowering.brokenPromises(lowering.program(program.main, program.others ++ started))
+    }.flatMap(errors => if errors.isEmpty then Right(()) else Left(errors.map(sources.render).mkString("\n\n")))
+
   /** What the compiler decides about the steps of `Dataset`s and of chains, for tests. */
   private[jez] def decisions(program: Program, mode: BuildMode, sources: Sources): Either[String, List[Boolean]] =
     attempt(program, mode, sources) { lowering =>
@@ -259,6 +269,12 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
 
   /** The functions that come from the program, and not from the library. */
   private val ofProgram = mutable.Set.empty[String]
+
+  /** The functions of the program by the names of their copies. */
+  private val signatures = mutable.LinkedHashMap.empty[String, Signature]
+
+  /** Where the places are that a debugger gets. */
+  private val spans = mutable.Map.empty[core.Place, Span]
   private val waiting = mutable.Queue.empty[() => core.Function]
   private val dataTypes = DataTypes()
   private var temporaries = 0
@@ -359,6 +375,45 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     // This can add layouts, so it comes first.
     val described = this.described()
     core.Program(used, entry, dataTypes.layouts, dataTypes.arrays.toList, externals, globals, taskRunner, sourceTypes = described, shownCases = shownCases)
+
+  def brokenPromises(program: core.Program): List[SourceError] =
+    val promises = core.Promises(program)
+    val errors =
+      for
+        (name, function) <- signatures.toList
+        promise <- function.promises
+        broken <- promises.broken(promise, name)
+        error <- explained(promise, function, broken, program.shownCases)
+      yield (promise.annotation, broken.reason == core.Promises.Reason.Unknown, error)
+    // One reason for each place is enough, and each copy of a generic function finds the same ones.
+    errors.sortBy((_, isUnknown, error) => (error.span.start, isUnknown)).distinctBy((annotation, _, error) => (annotation, error.span)).map(_._3)
+
+  private def explained(promise: core.Promise, function: Signature, broken: core.Promises.Broken, shown: Map[String, List[(String, List[String])]]): Option[SourceError] =
+    import core.Promises.Reason
+    // Behind such a function, the place can be in code that has nothing to do with this.
+    val (direct, others) = broken.way.span(call => !overCases.contains(call.function))
+    for place <- direct.flatMap(_.place).lastOption; span <- spans.get(place) yield
+      val reason = broken.reason match
+        case Reason.NewArray => "makes a new Array"
+        case Reason.Grows    => "adds to an Array, which can need more memory"
+        case Reason.NewText  => "makes a new String"
+        case Reason.NewWeak  => "makes a weak reference, which needs memory"
+        case Reason.Locks    => "waits for the lock of a Shared"
+        case Reason.Waits    => "can wait for other work"
+        case Reason.Unknown  => if promise == core.Promise.NoAllocation then "calls code in C, which can ask for memory" else "calls code in C, which can wait, for example for a file or the network"
+        case Reason.NewObject(layout, index) =>
+          shown.get(layout).flatMap(_.lift(index)).map(_._1) match
+            case Some(name) if name.contains("a function in ")      => "makes a function value, which needs memory for what it uses"
+            case Some(name) if name.nonEmpty && !name.startsWith("*") => s"creates '$name' on the heap"
+            case _                                                  => "creates an object"
+      val what =
+        if others.isEmpty then s"this $reason"
+        else
+          val at = others.flatMap(_.place).lastOption.filter(_ != place).fold("")(place => s" ($place)")
+          s"this calls a function value or the method of a trait. One of those that it can stand for $reason$at"
+      val between = direct.map(_.function).flatMap(signatures.get).filter(_ ne function).map(one => s"'${one.name}'").distinct
+      val way = if between.isEmpty then "" else s". It gets here through ${between.mkString(" and ")}"
+      SourceError(s"$what, but '${function.name}' has '@${promise.annotation}'$way", span)
 
   /** Puts in what `later` has asked for. Only the functions that something still uses stay. */
   private def decided(functions: List[core.Function], roots: List[String]): List[core.Function] =
@@ -497,7 +552,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
 
   /** Says for a debugger where a value comes from. `written` is the expression in the source. */
   private def placed(written: Expr, value: Core): Core =
-    (for notes <- notes if !isInLibrary; span <- notes.placeOf(written) yield Core.At(placeOf(span), value)).getOrElse(value)
+    (for notes <- notes if !isInLibrary; span <- notes.placeOf(written) yield
+      val place = placeOf(span)
+      spans(place) = span
+      Core.At(place, value)
+    ).getOrElse(value)
 
   /** The same for functions that look at every case of a function type or a trait. */
   private def requestOver(name: String)(make: => core.Function): String =
@@ -547,7 +606,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
           Chain(source, chain.steps.zipWithIndex.map((step, i) => step.renamed(s"step$i")))
         }
         val name = nameOf(function, typeArgs) + all.flatMap(known.get).map(f => s" with ${f.name}").mkString + through.fold("")(chain => s" over ${chain.name}")
-        if !function.isLibrary then ofProgram += name
+        if !function.isLibrary then
+          ofProgram += name
+          signatures(name) = function
         requestOnce(name) {
           typeParams = function.typeParams.zip(typeArgs).toMap
           isInLibrary = function.isLibrary

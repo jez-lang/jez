@@ -120,3 +120,54 @@ One of the fields in a line has to be `weak`. Objects that lead to each other in
 The functions of a class can be part of a circle too: a function value that an object keeps, and that uses this object. The line is then `Button.action -> Button`, or `Button.action -> a function in Button.listen -> Button`.
 
 The type of a `weak` field is a class, or a trait that only classes extend.
+
+## Functions that never ask for memory
+
+Code that has to be done in time, such as the sound of the next few milliseconds, should not ask for memory or wait for anything. `@noAllocation` and `@noWaiting` promise that, and the compiler checks it:
+
+```jez
+class LowPass(mt last: Float, vl rate: Float) {
+  fn next(x: Float): Float = {
+    last += (x - last) * rate
+    last
+  }
+}
+
+@noAllocation @noWaiting
+fn play(from: Array[Float], to: Array[Float], filter: LowPass): Unit =
+  for (i : 0 until from.size) to[i] = filter.next(from[i])
+
+fn main(): Unit = {
+  vl sound = Array.fill(3, 0.0f)
+  play(Array(1.0f, 1, 1), sound, LowPass(0, 0.5))
+  print(sound)
+}
+```
+
+```text title="Output"
+Array(0.5, 0.75, 0.875)
+```
+
+The compiler also looks at everything that the function calls, and tells where the promise breaks:
+
+```jez
+class Peak(vl level: Float)
+
+fn peakOf(samples: Array[Float]): Peak = Peak(samples.max)
+
+@noAllocation
+fn isLoud(samples: Array[Float]): Bool = peakOf(samples).level > 0.9
+
+fn main(): Unit = print(isLoud(Array(0.5f)))
+```
+
+```text title="Compiler error"
+test.jez:3:42: this creates 'Peak' on the heap, but 'isLoud' has '@noAllocation'. It gets here through 'peakOf'
+fn peakOf(samples: Array[Float]): Peak = Peak(samples.max)
+                                         ^
+```
+
+- `@noAllocation` allows numbers, small records, reading, and changing elements of an `Array`. New objects, texts and collections break it, and so does adding to a collection, because that can need more room. Steps such as `xs.map(f).sum` make nothing in between, so they are fine.
+- `@noWaiting` forbids files, the network, `print`, `sleep`, waiting for a `Future`, and `use` of a `Shared`, which waits for its lock.
+- A function value or a trait can stand for many things. The compiler looks at all of the program's functions and types that fit there.
+- Stopping the program breaks no promise, and neither does freeing what nothing uses any more. Freeing a large collection takes time, though.

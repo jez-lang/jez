@@ -34,6 +34,7 @@ An annotation starts with `@` and stands before what it is about. The compiler k
 | `@test`, `@test("large orders")` | A function | A [test](/jez/start/tests/) |
 | `@simulated` | A function with `@test` | Tries [many orders of its tasks](/jez/start/tests/#tests-with-time-and-tasks), with a clock that jumps |
 | `@open`, `@close` | A method | What [`using`](/jez/library/cancelling/#cleaning-up) calls before and after its block |
+| `@noAllocation`, `@noWaiting` | A function | The compiler checks that it [never asks for memory, or never waits](/jez/language/memory/#functions-that-never-ask-for-memory) |
 | `@inverse(toCelsius)` | A function | The one that undoes it, for [`under`](/jez/language/more-functions/#there-and-back) |
 
 ## Several at once

@@ -7,8 +7,9 @@ import jez.syntax.Span
   * every expression has a type, and every written number has its final value.
   * All other definitions are reached from `main`. `imported` are the packages of the library that its files import.
   * `others` are functions that belong to it too, although `main` may not use them, with types for their type parameters.
+  * `promising` are the functions of its files with a `Promise`.
   */
-final case class Program(main: Signature, imported: List[List[String]], others: List[(Signature, List[Type])] = Nil)
+final case class Program(main: Signature, imported: List[List[String]], others: List[(Signature, List[Type])] = Nil, promising: List[Signature] = Nil)
 
 /** A function with `@test`, in the package `path`. One with parameters gets random `inputs`, and with `@simulated`, the
   * order of its tasks is random.

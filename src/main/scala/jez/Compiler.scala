@@ -40,10 +40,10 @@ final class Compiler(
     */
   def checkFiles(packages: Packages, paths: List[List[String]]): Either[String, Unit] =
     val loaded = Loader.loadAll(packages, paths)
-    loaded.files.flatMap(Typer.checkFiles) match
+    loaded.files.flatMap(Typer.checkFiles(_)) match
       case Left(errors)   => Left(shown(errors, loaded))
       case Right(program) =>
-        Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut).flatMap { lowered =>
+        keepsPromises(program, loaded, Typer.checkFiles(_, _)).flatMap(_ => Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut)).flatMap { lowered =>
           val problems = Checker.check(lowered)
           if problems.isEmpty then Right(()) else Left(problems.mkString("\n"))
         }
@@ -59,7 +59,8 @@ final class Compiler(
   /** Makes an executable out of all tests in these files. With an index as its argument, it runs that one. */
   def compileTests(loaded: Loaded, executable: Path): Either[String, List[Test]] =
     for
-      (program, tests) <- loaded.files.flatMap(Typer.checkTests).left.map(shown(_, loaded))
+      (program, tests) <- loaded.files.flatMap(Typer.checkTests(_)).left.map(shown(_, loaded))
+      _ <- keepsPromises(program, loaded, Typer.checkTests(_, _).map(_._1))
       lowered <- if tests.isEmpty then Right(None) else Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut).map(Some(_))
       _ <- lowered.fold(Right(()))(compile(_, executable, if tests.exists(_.isSimulated) then List("-DJEZ_SIMULATES") else Nil, splits = true))
     yield tests
@@ -71,7 +72,17 @@ final class Compiler(
     val notes = Option.when(debugs)(Notes(locates = true))
     loaded.files.flatMap(Typer.checkAll(_, notes)) match
       case Left(errors)   => Left(shown(errors, loaded))
-      case Right(program) => Lowering.lower(program, mode, loaded.sources, leftOut, report, notes)
+      case Right(program) =>
+        keepsPromises(program, loaded, Typer.checkAll(_, _)).flatMap(_ => Lowering.lower(program, mode, loaded.sources, leftOut, report, notes))
+
+  /** Whether all functions with `@noAllocation` and the like do what they say. Only a program with one has to be checked a
+    * second time, now with the places of its code, which would make the program itself slower.
+    */
+  private def keepsPromises(program: jez.typed.Program, loaded: Loaded, check: (List[jez.typed.ProgramFile], Option[Notes]) => Either[List[SourceError], jez.typed.Program]): Either[String, Unit] =
+    if program.promising.isEmpty then Right(())
+    else
+      val notes = Notes(locates = true)
+      loaded.files.flatMap(check(_, Some(notes))).left.map(shown(_, loaded)).flatMap(Lowering.brokenPromises(_, loaded.sources, notes))
 
   /** Compiles the internal tree. */
   def compile(program: Program, executable: Path): Either[String, Unit] = compile(program, executable, Nil, splits = false)

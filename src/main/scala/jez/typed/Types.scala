@@ -1,5 +1,6 @@
 package jez.typed
 
+import jez.core.Promise
 import jez.syntax.{ParamKind, Span}
 
 /** The type of an expression. */
@@ -536,6 +537,9 @@ final class Signature(
 
   /** Whether the test has `@simulated`. */
   var isSimulated: Boolean = false
+
+  /** What it promises about its speed, with `@noAllocation` and `@noWaiting`. */
+  var promises: List[Promise] = Nil
 
   /** Whether `inject` can call it to create something. */
   var isService: Boolean = false

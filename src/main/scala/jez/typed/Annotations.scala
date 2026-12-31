@@ -1,5 +1,6 @@
 package jez.typed
 
+import jez.core.Promise
 import jez.syntax
 import jez.syntax.{Annotation, Span, TextPiece}
 
@@ -69,6 +70,10 @@ private final class Annotations(errors: Errors, notes: Option[Notes], typer: Typ
         if annotation.args.nonEmpty then errors.report("'@simulated' takes no arguments", annotation.span)
         else if signature.testText.isEmpty then errors.report("'@simulated' is for tests, so it needs '@test' too", annotation.span)
         else signature.isSimulated = true
+      for promise <- Promise.values; annotation <- source.annotations.find(_.name == promise.annotation) do
+        if annotation.args.nonEmpty then errors.report(s"'@${annotation.name}' takes no arguments", annotation.span)
+        else if !signature.isFinished then errors.report(s"'${signature.name}' has no code here, so it can't have '@${annotation.name}'. It can stand before the methods that have some", annotation.span)
+        else signature.promises :+= promise
       for annotation <- source.annotations.find(_.name == "service") do
         def wrong(problem: String) = errors.report(problem, annotation.span)
         val name = signature.name
@@ -238,7 +243,9 @@ private[jez] object Annotations:
     "service" -> List(Place.Class, Place.Object, Place.Function),
     "open" -> List(Place.Function),
     "close" -> List(Place.Function),
-    "inverse" -> List(Place.Function)
+    "inverse" -> List(Place.Function),
+    "noAllocation" -> List(Place.Function),
+    "noWaiting" -> List(Place.Function)
   )
 
   /** What each annotation does, for an editor. */
@@ -264,7 +271,9 @@ private[jez] object Annotations:
     "service" -> "`inject` creates it and passes it to the parameters that it fits",
     "open" -> "`using` calls the method before its block",
     "close" -> "`using` calls the method after its block, also if the work is cancelled",
-    "inverse" -> "The function that undoes this one, for `under`. It holds in both directions."
+    "inverse" -> "The function that undoes this one, for `under`. It holds in both directions.",
+    "noAllocation" -> "The compiler checks that the function never asks for memory, also in what it calls",
+    "noWaiting" -> "The compiler checks that the function never waits for a file, the network, a lock or another thread, also in what it calls"
   )
 
   /** The annotations for an editor, only those for a place if that is known. */

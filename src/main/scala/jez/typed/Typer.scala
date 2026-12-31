@@ -54,16 +54,19 @@ object Typer:
 
   /** Also writes down where everything is. */
   private[jez] def checkAll(files: List[ProgramFile], notes: Option[Notes]): Either[List[SourceError], Program] =
-    checked(files, _.main(), notes = notes).flatMap((main, imported, errors) => main.map(Program(_, imported)).toRight(errors))
+    var all = List.empty[Typer]
+    checked(files, _.main(), typers => all = typers, notes).flatMap((main, imported, errors) => main.map(Program(_, imported, promising = promisingIn(all))).toRight(errors))
+
+  private def promisingIn(typers: List[Typer]): List[Signature] = typers.headOption.fold(Nil)(_.shared.promising.toList)
 
   /** Makes a program out of all functions with `@test`. Its first argument is the index of the one to run. */
-  def checkTests(files: List[ProgramFile]): Either[List[SourceError], (Program, List[Test])] =
+  def checkTests(files: List[ProgramFile], notes: Option[Notes] = None): Either[List[SourceError], (Program, List[Test])] =
     var all = List.empty[Typer]
-    checked(files, _ => (), typers => all = typers).map { (_, imported, _) =>
+    checked(files, _ => (), typers => all = typers, notes).map { (_, imported, _) =>
       // Packages of others test themselves.
       val own = all.filter(!_.file.path.headOption.exists(_.contains(jez.Dependencies.mark)))
       val tests = own.flatMap(typer => typer.tests.map(test => Test(test.name, test.testText.getOrElse(""), typer.file.path, typer.file.name, hasInputs = test.parameters.nonEmpty, isSimulated = test.isSimulated) -> test))
-      (Program(all.head.startingTests(tests.map(_._2)), imported), tests.map(_._1))
+      (Program(all.head.startingTests(tests.map(_._2)), imported, promising = promisingIn(all)), tests.map(_._1))
     }
 
   /** Checks files too, and returns their queries for a database. */
@@ -79,15 +82,15 @@ object Typer:
   /** Checks files that don't have to be a program. The result is one that does nothing, but has all their functions
     * and methods. Those with type parameters are there for `Int`, unless they need a certain trait.
     */
-  def checkFiles(files: List[ProgramFile]): Either[List[SourceError], Program] =
+  def checkFiles(files: List[ProgramFile], notes: Option[Notes] = None): Either[List[SourceError], Program] =
     var all = List.empty[Typer]
-    checked(files, _ => (), typers => all = typers).map { (_, imported, _) =>
+    checked(files, _ => (), typers => all = typers, notes).map { (_, imported, _) =>
       val start = Signature("main (check)", Place.File, Nil, Some(Nil), Type.Unit, isPrivate = false, isInfix = false, isOverride = false, isFinished = true)
       start.body = Expr.UnitValue
       val own = all.filter(!_.file.path.headOption.exists(_.contains(jez.Dependencies.mark)))
       val ofTypes = own.flatMap(_.ownTypes.values).collect { case data: DataType if !data.isTrait => data }.flatMap(_.methods.values)
       val found = (own.flatMap(_.ownFunctions.values) ++ ofTypes).filter(one => one.isFinished && one.typeParams.forall(_.requirement.isEmpty))
-      Program(start, imported, found.map(one => one -> one.typeParams.map(_ => Type.Int)))
+      Program(start, imported, found.map(one => one -> one.typeParams.map(_ => Type.Int)), promisingIn(all))
     }
 
   /** Checks files, and writes down what an editor wants to know. */
@@ -199,6 +202,9 @@ object Typer:
 
     /** What the calls of `inject` create, which `jez check --services` shows. */
     val injections = ListBuffer.empty[Injection]
+
+    /** The functions with a `Promise`. */
+    val promising = ListBuffer.empty[Signature]
 
     /** Runs the checks in `atEnd`, which can lead to others. */
     def finish(): Unit = while atEnd.nonEmpty do atEnd.remove(0)()
@@ -1240,6 +1246,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       receiverName = receiverName
     )
     Annotations(errors, notes, this).readFunction(signature, function)
+    if signature.promises.nonEmpty then shared.promising += signature
     for annotation <- function.annotations.find(_.name == "service") if signature.isService do addService(signature, annotation, function.span)
     for annotation <- function.annotations.find(_.name == "inverse") do
       val scope = scopeFor(place, typeNames)
@@ -1297,6 +1304,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       val params = function.params.map(parameters(_, typeNames, around, checks))
       val signature = Signature(function.name, Place.Local(scope.typeParams), typeParams, params, typeOf(function.result, typeNames), isPrivate = false, isInfix = false, isOverride = false, isFinished = true, isLibrary = isLibrary, origin = origin)
       for annotation <- function.annotations.find(_.name == "service") do errors.report(insideFunction, annotation.span)
+      Annotations(errors, notes, this).readFunction(signature, function.copy(annotations = function.annotations.filter(_.name != "service"))(using function.span))
+      if signature.promises.nonEmpty then shared.promising += signature
       for notes <- notes do notes.defineLocal(signature, function.name, function.span)
       (function, signature, around)
     }
