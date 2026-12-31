@@ -92,7 +92,7 @@ jez build --release --report shop.jez
 ```text
 shop.jez:5:9: 'map', 'filter' and 'sum' share one loop
 shop.jez:5:9: LLVM works on 4 elements at once, in 4 groups for each round
-shop.jez:9:3: the loop checks an index in each round, because only a 'for' over a range with steps of 1 or over elements can check them before it starts
+shop.jez:9:3: the loop checks an index in each round, because only a 'for' over elements or over a range whose step is a constant can check them before it starts
 ```
 
 - **Steps** that run one after the other make a collection for each step. `lazy` in front of them asks for one loop.

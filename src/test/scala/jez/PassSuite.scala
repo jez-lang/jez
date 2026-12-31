@@ -55,6 +55,135 @@ class PassSuite extends ProgramChecks:
   )("a1", "a2", "b1", "b2", "2", "a1", "b1", "a2", "b2", "2", "c1", "c2", "true", "d1", "d2", "1 is 1", "2 is 2")
 
   testChoices(
+    "collections of numbers that keep some of their elements",
+      """fn f(xs: Vector[Int], k: Int): Unit = {
+        |  print(xs.filter(x => x > k))
+        |  print(xs.filter(x => x != 0).map(x => 100 / x))
+        |  print(xs.filter(x => x > k).map(x => x * k + 1).filter(x => x % 2 == 0))
+        |  print(xs.map(x => x.toDouble / 2.0).filter(x => x > 1.0))
+        |  print(xs.filter(x => x > 100).size)
+        |  print(for (x : xs if x > 1 if x < 5) yield x.toLong)
+        |  print(xs.filter(x => x > 1).take(2))
+        |  print(xs.drop(1).filter(x => x > 1).toVector)
+        |  print(xs.takeWhile(x => x > 0).filter(x => x > 1).map(x => x > 3))
+        |  print("héllo wörld".filter(c => c > 'l'))
+        |  print(Set(1, 2, 3).filter(x => x > 1).map(x => x * 2))
+        |  vl a = Array(3, 0, 1, 2)
+        |  print((for (x : a if x > 0) yield a[x]).toVector)
+        |  print(Vector("a", "b", "").filter(x => x.size > 0))
+        |  print(xs.enumerate().filter((i, x) => i > 1).map((i, x) => x))
+        |  mt n = 0
+        |  print(for (x : xs if x > 1) yield { n += 1; n })
+        |}
+        |fn main(): Unit = {
+        |  f(Vector(5, 6, 0, 7, 1, -3, 2, 2), 3)
+        |  f(Vector(), 1)
+        |  vl big = (0 until 100000).toVector.filter(x => x % 1000 == 0)
+        |  print("${big.size} ${big.sum}")
+        |}""".stripMargin
+  )("Vector(5, 6, 7)", "Vector(20, 16, 14, 100, -33, 50, 50)", "Vector(16, 22)", "Vector(2.5, 3.0, 3.5)", "0", "Vector(2, 2)", "Vector(5, 6)", "Vector(6, 7, 2, 2)", "Vector(true, true)", "éowör", "Set(4, 6)", "Vector(2, 0, 1)", "Vector(a, b)", "Vector(0, 7, 1, -3, 2, 2)", "Vector(1, 2, 3, 4, 5)", "Vector()", "Vector()", "Vector()", "Vector()", "0", "Vector()", "Vector()", "Vector()", "Vector()", "éowör", "Set(4, 6)", "Vector(2, 0, 1)", "Vector(a, b)", "Vector()", "Vector()", "100 4950000")
+
+  testChoices(
+    "objects that nothing else needs",
+      """class Counter(mt n: Int) {
+        |  fn add(k: Int): Unit = n += k
+        |  fn twice(): Int = n * 2
+        |}
+        |class Pair(vl a: Int, vl b: String) {
+        |  print("made $b")
+        |  fn text(): String = "$b$a"
+        |}
+        |fn half(x: Int): Int+ = if (x % 2 == 0) Some(x / 2) else None
+        |fn early(x: Int): Int+ = {
+        |  vl c = Counter(x)
+        |  vl h = half(c.n)?
+        |  c.add(h)
+        |  Some(c.twice())
+        |}
+        |fn kept(all: MtVector[Counter], k: Int): Unit = { vl c = Counter(k); c.add(1); all.add(c); c.add(1) }
+        |fn choose(b: Bool): Int = {
+        |  vl c = if (b) Counter(1) else Counter(10)
+        |  c.add(5)
+        |  c.n
+        |}
+        |fn same(): Bool = { vl a = Counter(1); vl b = a; b.add(1); a.n == 2 }
+        |fn main(): Unit = {
+        |  vl p = Pair(3, "x")
+        |  print(p.text())
+        |  print("${early(4)} ${early(3)}")
+        |  vl all = MtVector[Counter]()
+        |  kept(all, 5)
+        |  print(all[0].n)
+        |  print("${choose(true)} ${choose(false)} ${same()}")
+        |  mt total = 0
+        |  for (i : 0 until 5) { vl c = Counter(i); vl f = (k: Int) => c.add(k); f(2); total += c.n }
+        |  print(total)
+        |  vl s = Counter(2147483640)
+        |  for (i : 0 until 3) s.add(i)
+        |  print(s.n)
+        |}""".stripMargin
+  )("made x", "x3", "Some(12) None", "7", "6 15 true", "20", "2147483643")
+
+  testChoices(
+    "elements that are calculated again",
+      """fn both(xs: Vector[Int], k: Int): Unit = {
+        |  vl ys = xs.map(x => (x ^ k) + 2)
+        |  vl zs = ys.map(y => y - 1)
+        |  print("${ys[1]} ${ys[-1]} ${ys.size} ${ys.sum} ${ys.max} ${zs.sum} ${zs[0]}")
+        |  vl halves = xs.map(x => x.toDouble).map(x => x * 0.5)
+        |  print("${halves.sum} ${halves.min} ${halves[0]}")
+        |}
+        |fn main(): Unit = {
+        |  both(Vector(5, 6, 7, 1), 3)
+        |  vl ys = Vector(1, 2).map(x => x + 1)
+        |  print(ys.sum)
+        |  print(ys[5])
+        |}""".stripMargin,
+    error = "test.jez:12:9: there is no element 5, because the size is 2"
+  )("7 4 4 25 8 21 7", "9.5 0.5 2.5", "5")
+
+  testChoices(
+    "work in parts",
+      """fn main(): Unit = {
+        |  vl xs = (0 until 3000).toVector
+        |  print("${xs.parallel.map(x => x % 7).sum} ${xs.parallel.filter(x => x % 7 == 3).size} ${xs.parallel.filter(x => x > 2990).sum}")
+        |  vl none = Vector[Int]()
+        |  print("${none.parallel.map(x => x + 1).sum} ${none.parallel.filter(x => x > 1).size} ${none.parallel.map(x => x + 1)}")
+        |  print("${Set(1, 2, 3).parallel.map(x => x / 2).sum} ${Set(1, 2, 3).parallel.filter(x => x > 1).size}")
+        |  print("${xs.parallel.map(x => x * 2)[2999]} ${xs.parallel.map(x => x.toDouble)[7]} ${xs.parallel.map(x => "n$x")[8]}")
+        |  print("${xs.parallel.map(x => x.toLong * 3000000000).sum} ${xs.parallel.map(x => (x, x + 1))[5]}")
+        |}""".stripMargin
+  )("8994 429 26955", "0 0 Vector()", "1 2", "5998 7.0 n8", "13495500000000000 (5, 6)")
+
+  testChoices(
+    "loops with steps",
+      """fn walk(a: Array[Int], from: Int, end: Int): Unit = {
+        |  mt s = 0
+        |  for (i : from until end by 3) s = s * 10 + a[i]
+        |  for (i : end to from by -2) s = s * 10 + a[i - 1]
+        |  print(s)
+        |}
+        |fn main(): Unit = {
+        |  vl a = Array(1, 2, 3, 4, 5, 6, 7)
+        |  walk(a, 1, 6)
+        |  walk(a, 5, 5)
+        |  walk(a, -3, 0)
+        |  for (i : 0 until 9 by 4) print(a[i])
+        |}""".stripMargin,
+    error = "test.jez:12:34: there is no element 8, because the size is 7"
+  )("25642", "5", "575", "1", "5")
+
+  testChoices(
+    "texts that are joined",
+      """fn main(): Unit = {
+        |  vl name = "é"
+        |  print("ab" + "cd" + name + "" + "x" + "y😀" + "!")
+        |  print(("a" + "b").size + ("" + "").size)
+        |  print("a" + ("b" + "c") == "ab" + "c")
+        |}""".stripMargin
+  )("abcdéxy😀!", "2", "true")
+
+  testChoices(
     "the first of two failures",
     "fn main(): Unit = print(Vector(1, 0).map(x => 10 / x).map(x => Array(1)[x]).sum)",
     error = "test.jez:1:47: division by zero"

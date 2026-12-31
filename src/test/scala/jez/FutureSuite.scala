@@ -721,3 +721,18 @@ class FutureSuite extends WorkerChecks:
   testRejected("an operation that parallel doesn't have", "print(Vector(1).parallel.sorted)")("'parallel' has no 'sorted', only map, filter, flatMap, reduce, sum, count and foreach")
   testRejected("parallel texts can't be added", "print(Vector(\"a\").parallel.sum)")("'sum' doesn't work here, because String is not a number")
   testRejected("parallel on a single value", "print(5.parallel.map(x => x))")("has no member 'parallel'")
+
+  for name <- List("thread", "address") do
+    test(s"parts that write to one collection, with the $name sanitizer") {
+      val source =
+      """fn main(): Unit = {
+        |  vl xs = (0 until 200000).toVector
+        |  mt s = 0L
+        |  for (r : 0 until 30) {
+        |    vl ys = xs.parallel.map(x => x * 3 + r)
+        |    s += ys[r].toLong + ys.sum.toLong + xs.parallel.map(x => x.toLong).sum + xs.parallel.filter(x => x % 3 == 0).size.toLong + xs.parallel.filter(x => x > r).sum.toLong
+        |  }
+        |  print(s)
+        |}""".stripMargin
+      assertEquals(runWith(source, BuildMode.Release, List(1, 4), List(s"-fsanitize=$name")), List.fill(2)(Outcome(0, "551942638535\n", "")))
+    }

@@ -7,6 +7,8 @@ enum Pass(val word: String):
   /** One loop for several steps of a chain, such as `map` and `sum`. `lower.Lowering` does this. */
   case Fusion extends Pass("fusion")
   case Inlining extends Pass("inlining")
+  /** Locals for the fields of objects that nobody else sees. */
+  case Unpacking extends Pass("unpacking")
   /** Names for parts of texts instead of copies of them. */
   case Views extends Pass("views")
   case Loops extends Pass("loops")

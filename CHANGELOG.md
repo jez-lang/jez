@@ -5,6 +5,13 @@
 ## Next
 
 - `apt install jez` on Debian and Ubuntu and `dnf install jez` on Fedora, from a signed repository of jez, so that new versions come with the updates of the system. [How to set it up](https://jez-lang.github.io/jez/start/first-program/#debian-and-ubuntu)
+- Faster release builds, measured on an Apple M4 Pro:
+  - Collections of numbers: `filter`, alone or with a `map` after it, is up to 9 times as fast if the processor can't guess which elements fit.
+  - Objects of a class that only one function uses need no memory of their own. A loop that made a small one in each round runs up to 12 times as fast.
+  - `xs.parallel.map(f).sum`, `xs.parallel.filter(f).sum` and `.size` make no collection in between, and `xs.parallel.map(f)` of numbers writes straight into its result. For quick functions that is 4 to 8 times as fast, and slow ones take as long as before.
+  - Loops such as `for (i : 0 until n by 2)` check their indexes once and not in each round, which makes them up to 8 times as fast.
+  - `vl ys = xs.map(f)` with a quick `f` keeps no collection if what follows only reads a few elements or goes through it up to three times, such as for `ys.sum`. That is up to 2.5 times as fast.
+  - Constant texts next to each other are joined by the compiler.
 
 ## 0.8.0
 

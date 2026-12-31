@@ -2,7 +2,7 @@ package jez
 
 import java.nio.file.Path
 
-import jez.core.{Cancelling, Checker, Counting, Exits, Inlining, Leftovers, Loops, Pass, Program, Report, Views}
+import jez.core.{Cancelling, Checker, Counting, Exits, Inlining, Leftovers, Loops, Pass, Program, Report, Unpacking, Views}
 import jez.llvm.{Clang, Emitter, MathCode, Threads, ZoneCode}
 import jez.lower.{BuildMode, Lowering}
 import jez.syntax.SourceError
@@ -96,6 +96,7 @@ object Compiler:
   /** What happens between `Lowering` and `Emitter`, in this order. */
   def steps(without: Set[Pass] = Pass.leftOut, report: Option[Report] = None): List[Step] = List(
     Step("Inlining", if without(Pass.Inlining) then identity else Inlining.inline),
+    Step("Unpacking", if without(Pass.Unpacking) then identity else Unpacking.unpack),
     Step("Views", if without(Pass.Views) then identity else Views.insert),
     Step("Loops", if without(Pass.Loops) then identity else Loops.simplify(_, report)),
     Step("Cancelling", Cancelling.insert),

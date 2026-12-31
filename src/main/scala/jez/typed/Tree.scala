@@ -281,6 +281,9 @@ enum Operation:
   /** Whether a type is `Float` or `Double`, which is known then too. */
   case IsDecimal(tpe: Type)
 
+  /** Whether values of the type are only numbers and the like, without references to anything. */
+  case IsPlain(tpe: Type)
+
   /** Whether a type is `Float`, which is known then too. */
   case IsFloat(tpe: Type)
 

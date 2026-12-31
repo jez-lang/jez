@@ -181,6 +181,10 @@ object Lowering:
       case Number(kind, _, _)                  => s"$kind from"
       case _: Zip                              => "zip"
 
+    def givesOneAtMost: Boolean = this match
+      case Apply(kind, _) => kind != "flatMap" && kind != "flatten"
+      case _              => true
+
     /** The name of the method. */
     def method: String = this match
       case Apply(kind, _) => kind
@@ -844,7 +848,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     case Expr.ReadValue(value, tpe)     => fileValue(value, tpe)
     case Expr.Assign(variable, value)   => Core.Assign(nameFor(variable), expr(value))
 
+    case OnRepeated(again) => expr(again)
+
     case OnChain(made) => made
+
+    case InParts(call) => directCall(call)
 
     case call: Expr.Call => directCall(call)
 
@@ -943,14 +951,20 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     case convert: Expr.Convert    => conversion(convert)
 
     case Expr.Block(statements, result) =>
-      val parts = statements.map(statement) // in the order of the source
-      parts.foldRight(expr(result))(_(_))
+      val again = repeatable(statements, result)
+      repeated ++= again
+      val parts = statements.filter { case Statement.Define(variable, _) => !again.contains(variable); case _ => true }.map(statement) // in the order of the source
+      val made = parts.foldRight(expr(result))(_(_))
+      repeated --= again.keys
+      made
 
     // Only one of the branches is compiled.
     case Expr.If(Expr.Builtin(Operation.HasRank(tpe), _, _), thenBranch, elseBranch) =>
       expr(if hasRank(actual(tpe)) then thenBranch else elseBranch)
     case Expr.If(Expr.Builtin(Operation.IsText(tpe), _, _), thenBranch, elseBranch) =>
       expr(if actual(tpe) == Type.String then thenBranch else elseBranch)
+    case Expr.If(Expr.Builtin(Operation.IsPlain(tpe), _, _), thenBranch, elseBranch) =>
+      expr(if holdsReferences(actual(tpe)) then elseBranch else thenBranch)
     case Expr.If(Expr.Builtin(Operation.IsDecimal(tpe), _, _), thenBranch, elseBranch) =>
       expr(if actual(tpe).isDecimal then thenBranch else elseBranch)
     case Expr.If(Expr.Builtin(Operation.IsFloat(tpe), _, _), thenBranch, elseBranch) =>
@@ -1575,10 +1589,63 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
             }
           }
         }
+      // At most one element for each one of an array.
+      case Expr.ForEach(_, Expr.Read(ChainOf(chain)), OneAtMost(), None)
+          if isCompact(element) && chain.source.isInstanceOf[Source.Items] && hasPositions(chain.source) && chain.steps.forall(_.givesOneAtMost) =>
+        once(sizeOf(chain.source))(compacting(result, element, _)(expr(body)))
+      case Expr.ForEach(variable, values, inside @ OneAtMost(), None) if isCompact(element) && !isChain(values) && isArray(values.tpe) =>
+        once(expr(values)) { array =>
+          once(Core.Length(array)) { size =>
+            names -= variable
+            compacting(result, element, size)(counting(size)(index => Core.Let(nameFor(variable), Core.Element(array, index)(), expr(inside))))
+          }
+        }
       case _ =>
         val capacity = size.fold(Core.Int32Const(0))(expr)
         val name = nameFor(result)
         Core.LetMutable(name, newArray(element, capacity, isFull = false), Core.Then(expr(body), Core.Local(name)))
+
+  /** Code that collects a value, or does so if a condition is true. */
+  private object OneAtMost:
+    def unapply(body: Expr): Boolean = body match
+      case Expr.Collect(_, _)                                       => true
+      case Expr.If(_, then_, Expr.UnitValue)                        => unapply(then_)
+      case Expr.Block(Nil, inside)                                  => unapply(inside)
+      case _                                                        => false
+
+  /** Whether writing an element that isn't needed costs less than a wrong guess of the processor. */
+  private def isCompact(element: Type): Boolean =
+    val tpe = actual(element)
+    mode == BuildMode.Release && !without(Pass.Fusion) && (tpe.isWhole || tpe.isDecimal || tpe == Type.Bool || tpe == Type.Char)
+
+  /** Turns a loop that adds some elements to `result` into one that writes each of them to the next free place, and only
+    * moves on from it if the element belongs there. So the processor has nothing to guess. There are at most `size`.
+    */
+  private def compacting(result: Variable, element: Type, size: Core)(loop: => Core): Core =
+    val (name, counter) = (nameFor(result), nameTemporary())
+    val (array, count) = (Core.Local(name), Core.Local(counter))
+    def moved(by: Core): Core = Core.Assign(counter, Core.Binary(BinaryOp.WrappingAdd, count, by))
+    /** Whether something can be calculated even if nobody asked for it. */
+    def isHarmless(value: Core): Boolean = value match
+      case _: (Core.Local | Core.Int32Const | Core.IntConst | Core.Float32Const | Core.Float64Const | Core.BoolConst) => true
+      case Core.Binary(BinaryOp.WrappingDiv | BinaryOp.Rem | BinaryOp.UnsignedDiv | BinaryOp.UnsignedRem, _, _)       => false
+      case _: (Core.Binary | Core.Convert | Core.If | Core.Let) => value.parts.forall(isHarmless)
+      case Core.Call(function, args)                            => harmless(function) && args.forall(isHarmless)
+      case _                                                    => false
+    def written(value: Core): Option[Core] = value match
+      case Core.Append(`name`, value) if isHarmless(value) => Some(Core.SetElement(array, count, value))
+      case Core.Let(local, value, rest) if isHarmless(value) => written(rest).map(Core.Let(local, value, _))
+      case _                                                 => None
+    def change(part: Core): Core = part match
+      case Core.If(condition, then_, Core.UnitConst) if written(then_).isDefined =>
+        once(change(condition))(fits => Core.Then(written(then_).get, moved(Core.If(fits, Core.Int32Const(1), Core.Int32Const(0)))))
+      case Core.Append(`name`, value) => Core.Then(Core.SetElement(array, count, value), moved(Core.Int32Const(1)))
+      case other                      => other.mapParts(change)
+    // An array that is mostly empty would waste memory for as long as it lives.
+    val isMostlyEmpty = Core.Binary(BinaryOp.SignedLess, count, Core.Binary(BinaryOp.UnsignedShiftRight, size, Core.Int32Const(1)))
+    val smaller = building(element, count)(set => counting(count)(index => set(index, Core.Element(array, index)())))
+    val filled = Core.Then(Core.Then(change(loop), Core.Resize(array, count)), Core.If(isMostlyEmpty, smaller, array))
+    Core.Let(name, newArray(element, size, isFull = true), Core.LetMutable(counter, Core.Int32Const(0), filled))
 
   /** Stops the program if there are more elements than an array can have. */
   private def roomFor(size: Core): Core =
@@ -1626,6 +1693,120 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
             yield started(receiver)((chain, source, steps) => joined(call.copy(receiver = Some(chain))(call.span), method, passing, source, steps))
           case _ => None
         }
+
+  /** The functions that only calculate a bit, so that they can also run if nobody needs what they give. */
+  private val harmless = mutable.Set.empty[String]
+
+  /** Variables such as `ys` in `vl ys = xs.map(_ + 1)`, if calculating the elements again wherever they are used is
+    * faster than keeping them.
+    */
+  private val repeated = mutable.Map.empty[Variable, Expr.Call]
+
+  /** The variables of a block that `repeated` can have. Their elements are numbers, and come from a few quick operations
+    * on those of a `Vector`. What follows goes through them a few times at most, or reads single ones, and never in a loop.
+    */
+  private def repeatable(statements: List[Statement], result: Expr): Map[Variable, Expr.Call] =
+    if mode != BuildMode.Release || without(Pass.Fusion) then Map.empty
+    else
+      // What is made from such elements is kept, so that nothing is calculated again and again.
+      statements.tails.foldLeft(Map.empty[Variable, Expr.Call]) {
+        case (found, Statement.Define(variable, call @ Expr.Call(function, _, Some(Expr.Read(from)), List(Argument(_, Expr.Lambda(List(item), body))), false)) :: rest)
+            if !variable.mutable && !from.mutable && function.name == "map" && isLibraryMethod(function) && isVectorOfNumbers(from.tpe) && isVectorOfNumbers(variable.tpe)
+              && !repeated.contains(from) && !found.contains(from) && isQuick(body, item) && isUsedLittle(variable, (rest, result)) =>
+          found.updated(variable, call)
+        case (found, _) => found
+      }
+
+  private def isVectorOfNumbers(tpe: Type): Boolean = actual(tpe) match
+    case Type.Data(DataType.Vector, List(element)) => element.isWhole || element.isDecimal
+    case _                                         => false
+
+  /** Whether an expression takes hardly longer than reading its result. A product and a sum of whole numbers in one step do. */
+  private def isQuick(body: Expr, item: Variable): Boolean = isHarmless(body, List(item), withProducts = false)
+
+  /** Whether an expression is a short calculation that can't stop the program in release mode. */
+  private def isHarmless(body: Expr, items: List[Variable], withProducts: Boolean): Boolean =
+    def size(value: Expr): Int = value match
+      case Expr.Read(variable) if !variable.mutable && (items.contains(variable) || actual(variable.tpe).isWhole || actual(variable.tpe).isDecimal) => 1
+      case _: (Expr.WholeNumber | Expr.DecimalNumber) => 1
+      case Expr.Arithmetic(op, left, right) if !Set(ArithmeticOp.Divide, ArithmeticOp.Remainder)(op) && (withProducts || op != ArithmeticOp.Multiply || actual(left.tpe).isDecimal) =>
+        1 + size(left) + size(right)
+      case Expr.Convert(value, tpe) if actual(value.tpe).isWhole && (actual(tpe).isWhole || actual(tpe).isDecimal) => 1 + size(value)
+      case _ => 100
+    size(body) <= 7
+
+  private def isUsedLittle(variable: Variable, code: Any): Boolean =
+    var (passes, reads, isOther) = (0, 0, false)
+    def visit(part: Any, isInside: Boolean): Unit = part match
+      case Expr.Call(function, _, Some(Itself(`variable`)), args, false) if isLibraryMethod(function) =>
+        if isInside then isOther = true
+        else if function.name == "size" then reads += 1
+        else if collectionMethods.passing(DataType.Collection.methods(function.name)) == Chains.Passing.Whole && args.forall(arg => arg.value.isInstanceOf[Expr.Lambda] || isSimple(arg.value)) then passes += 1
+        else isOther = true
+        visit(args, isInside)
+      case Expr.Element(Itself(`variable`), index, _) =>
+        if isInside then isOther = true else reads += 1
+        visit(index, isInside = true)
+      case Expr.Read(`variable`) => isOther = true
+      // Such a function can use the variable without showing it here.
+      case Expr.Call(function, _, _, _, _) if function.place.isInstanceOf[Place.Local] => isOther = true
+      case Expr.Lambda(_, body)            => visit(body, isInside = true)
+      case Expr.While(condition, body)     => visit(List(condition, body), isInside = true)
+      case Expr.ForEach(_, values, body, goesOn) =>
+        visit(values, isInside)
+        visit(List(body, goesOn), isInside = true)
+      case Expr.FillArray(_, size, _, value) =>
+        visit(size, isInside)
+        visit(value, isInside = true)
+      case _: (Type | Signature | DataCase | Parameter | Variable) => ()
+      case parts: Iterable[?] => parts.foreach(visit(_, isInside))
+      case part: Product      => part.productIterator.foreach(visit(_, isInside))
+      case _                  => ()
+    visit(code, isInside = false)
+    !isOther && passes <= 3 && reads <= 4 && passes + reads > 0
+
+  private def isLibraryMethod(function: Signature): Boolean =
+    function.isLibrary && !function.name.startsWith("_") && function.owner.exists(owner => (owner eq DataType.Collection) || owner.isCollection) && DataType.Collection.methods.contains(function.name)
+
+  /** A variable, or what it holds. */
+  private object Itself:
+    def unapply(value: Expr): Option[Variable] = value match
+      case Expr.Read(variable)                                                     => Some(variable)
+      case Expr.Field(target, dataCase, _, _) if dataCase.definition.isTransparent => unapply(target)
+      case _                                                                       => None
+
+  /** What to calculate instead of using a `repeated` variable. */
+  private object OnRepeated:
+    def unapply(value: Expr): Option[Expr] =
+      if repeated.isEmpty then None
+      else
+        value match
+          case call @ Expr.Call(function, _, Some(Itself(variable)), _, false) if repeated.contains(variable) =>
+            // There are as many elements as before the step.
+            val steps = repeated(variable)
+            Some(call.copy(receiver = if function.name == "size" then steps.receiver else Some(steps))(call.span))
+          case element @ Expr.Element(Itself(variable), index, _) if repeated.contains(variable) =>
+            val Expr.Call(_, _, Some(from), List(Argument(_, Expr.Lambda(List(item), body))), _) = repeated(variable): @unchecked
+            Some(Expr.Block(List(Statement.Define(item, Expr.Element(from, index, item.tpe)(element.span))), body))
+          case _ => None
+
+  /** What `sum` or `size` gives for the result of a step after `parallel`. Then no collection has to hold that
+    * result, because each thread can work out its part. That needs an operation whose order nobody can see, so a
+    * sum must not be able to stop the program or to round.
+    */
+  private object InParts:
+    private val methods = Map(("_parallelMap", "sum") -> "_parallelMapSum", ("_parallelFilter", "sum") -> "_parallelFilterSum", ("_parallelFilter", "size") -> "_parallelCount")
+
+    def unapply(call: Expr.Call): Option[Expr.Call] = call match
+      case Expr.Call(function, _, Some(step: Expr.Call), Nil, false)
+          if !without(Pass.Fusion) && function.isLibrary && function.owner.exists(owner => (owner eq DataType.Collection) || owner.isCollection) && isOrdered(step.tpe)
+            && step.function.owner.exists(_ eq DataType.Collection) && (function.name == "size" || mode == BuildMode.Release && actual(call.tpe).holdsWhole) =>
+        methods.get((step.function.name, function.name)).map { name =>
+          val method = DataType.Collection.methods(name)
+          val args = step.args.map(arg => arg.copy(parameter = method.parameters(step.function.parameters.indexWhere(_ eq arg.parameter))))
+          Expr.Call(method, step.typeArgs, step.receiver, args, isExact = false)(call.span)
+        }
+      case _ => None
 
   /** The steps in front of a method, with the collection where they start. */
   private def stepsOf(receiver: Expr): Option[(Expr, List[Step])] = receiver match
@@ -2064,6 +2245,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case Operation.IsText(tpe) => Core.BoolConst(actual(tpe) == Type.String)
       case Operation.AsText      => expr(arg(0))
       // The order of a sum can also matter for a `Decimal`, if it has too many digits.
+      case Operation.IsPlain(tpe)   => Core.BoolConst(!holdsReferences(actual(tpe)))
       case Operation.IsDecimal(tpe) => Core.BoolConst(actual(tpe).isDecimal || actual(tpe).isExact)
       case Operation.IsFloat(tpe)   => Core.BoolConst(actual(tpe) == Type.Float)
       case Operation.Wraps          => Core.BoolConst(mode == BuildMode.Release)
@@ -2373,6 +2555,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       outerFunctions.get(variable).fold(List(Use(variable.name, actual(variable.tpe), isInLibrary)))(_.uses)
     }
     if !isInLibrary then ofProgram += name
+    if mode == BuildMode.Release && isHarmless(lambda.body, lambda.params, withProducts = true) then harmless += name
     KnownFunction(name, tpe, fields, uses)
 
   /** The function that an expression surely stands for, if the compiler can tell. */

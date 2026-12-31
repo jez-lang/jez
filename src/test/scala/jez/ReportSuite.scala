@@ -36,7 +36,7 @@ class ReportSuite extends munit.FunSuite:
       "3:8: the loop checks its indexes once, before it starts",
       "4:8: the loop checks some indexes once, before it starts",
       "4:8: the loop checks an index in each round, because what it reads there depends on more than the number of the round",
-      "6:3: the loop checks an index in each round, because only a 'for' over a range with steps of 1 or over elements can check them before it starts"
+      "6:3: the loop checks an index in each round, because only a 'for' over elements or over a range whose step is a constant can check them before it starts"
     ))
     assert(ofLlvm.exists(_.matches("3:8: LLVM works on \\d+ elements at once.*")), ofLlvm)
     assert(ofLlvm.exists(_.startsWith("4:8: LLVM works on one element at a time: ")), ofLlvm)

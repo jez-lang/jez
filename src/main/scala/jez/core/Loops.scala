@@ -76,10 +76,10 @@ private final class LoopChecks(program: Program, quickTypes: QuickTypes, allowsC
         loop.mapParts(simplify)
       case other => other.mapParts(simplify)
 
-  /** Reports about a loop that isn't one over a range with steps of 1 or over elements. */
+  /** Reports about a loop that isn't one over a range whose step is a constant or over elements. */
   private def noteOther(loop: Expr.While): Unit =
     if report.isDefined && !hasLoop(loop.condition) && !hasLoop(loop.body) then
-      noteChecks(loop.place, checksIn(loop), "only a 'for' over a range with steps of 1 or over elements can check them before it starts")
+      noteChecks(loop.place, checksIn(loop), "only a 'for' over elements or over a range whose step is a constant can check them before it starts")
 
   private def noteChecks(place: Option[Place], count: Int, reason: => String): Unit =
     for report <- report; place <- place if count > 0 do
@@ -92,12 +92,12 @@ private final class LoopChecks(program: Program, quickTypes: QuickTypes, allowsC
       case _                                                                                                          => 0
     own + expr.parts.map(checksIn).sum
 
-  /** One round of a loop. `last` is the largest value of the counter, as an `Int64`,
-    * and `rebuild` makes the loop from another body.
+  /** One round of a loop. No value of the counter is past `last`, an `Int64`. That is the largest one,
+    * or the smallest one if the loop counts down. `rebuild` makes the loop from another body.
     */
-  private final case class Round(name: String, body: Expr, last: Expr, place: Option[Place], rebuild: Expr => Expr)
+  private final case class Round(name: String, body: Expr, last: Expr, place: Option[Place], rebuild: Expr => Expr, isDown: Boolean = false)
 
-  /** Recognizes the loops that `jez.lower` makes for ranges with a step of 1 and for elements. */
+  /** Recognizes the loops that `jez.lower` makes for ranges whose step is a constant and for elements. */
   private def roundOf(counter: String, loop: Expr): Option[Round] =
     val one = Expr.Int32Const(1)
     val next = Expr.Assign(counter, Expr.Binary(BinaryOp.WrappingAdd, Expr.Local(counter), one))
@@ -111,6 +111,25 @@ private final class LoopChecks(program: Program, quickTypes: QuickTypes, allowsC
             Expr.UnitConst
           ) if isInt32(last) =>
         Some(Round(name, body, wide(last), loop.place, changed => Expr.While(Expr.Then(Expr.Let(name, Expr.Local(counter), changed), rest), Expr.UnitConst)(loop.place)))
+      // Such a loop only runs if the range isn't empty, and stops before the counter gets past the last number.
+      case loop @ Expr.While(
+            Expr.Then(
+              Expr.Let(name, Expr.Local(`counter`), body),
+              rest @ Expr.If(near, _, Expr.Then(Expr.Assign(`counter`, Expr.Binary(BinaryOp.WrappingAdd, Expr.Local(`counter`), Expr.Int32Const(step))), _))
+            ),
+            Expr.UnitConst
+          ) =>
+        val last = near match
+          case Expr.Binary(BinaryOp.UnsignedLess, Expr.Binary(BinaryOp.WrappingSub, last, Expr.Local(`counter`)), Expr.Int32Const(`step`)) if step > 0 => Some(last)
+          case Expr.Binary(
+                BinaryOp.UnsignedLess,
+                Expr.Binary(BinaryOp.WrappingSub, Expr.Local(`counter`), last),
+                Expr.Binary(BinaryOp.WrappingSub, Expr.Int32Const(0), Expr.Int32Const(`step`))
+              ) if step < 0 => Some(last)
+          case _ => None
+        last.filter(isInt32).map { last =>
+          Round(name, body, wide(last), loop.place, changed => Expr.While(Expr.Then(Expr.Let(name, Expr.Local(counter), changed), rest), Expr.UnitConst)(loop.place), step < 0)
+        }
       case _ => None
 
   private def isInt32(expr: Expr): Boolean = expr match
@@ -148,7 +167,9 @@ private final class LoopChecks(program: Program, quickTypes: QuickTypes, allowsC
       None
     else
       val steps = mutable.ListBuffer.empty[Step]
-      val fast = removing(body, round.name, wide(start), round.last, changed, steps)
+      val fast = 
+        if round.isDown then removing(body, round.name, round.last, wide(start), changed, steps)
+        else removing(body, round.name, wide(start), round.last, changed, steps)
       for report <- report; place <- round.place if steps.nonEmpty do 
         report.add(place, s"the loop checks ${if checksIn(fast) == 0 then "its" else "some"} indexes once, before it starts")
       if report.isDefined then noteChecks(round.place, checksIn(fast), "what it reads there depends on more than the number of the round")
@@ -167,7 +188,7 @@ private final class LoopChecks(program: Program, quickTypes: QuickTypes, allowsC
     case Step.Test(condition) :: rest     => Expr.If(condition, testing(rest), Expr.BoolConst(false))
     case Step.Read(name, value) :: rest   => Expr.Let(name, value, testing(rest))
 
-  /** Removes the checks that `steps` can do before the loop. */
+  /** Removes the checks that `steps` can do before the loop. The counter is never below `first` or above `last`. */
   private def removing(body: Expr, counter: String, first: Expr, last: Expr, changed: Set[String], steps: mutable.ListBuffer[Step]): Expr =
     val indexes = mutable.Map[String, Index](counter -> Index.Moving(Expr.Int32Const(0)))
     val before = mutable.Set.empty[String]

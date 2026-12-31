@@ -660,7 +660,14 @@ trait _Collection[out T] {
 
   fn _parallelMap[B](f: T => B): _Same[B] = {
     vl items = _toArray
-    _from(_resultsOf(_withThreads(items.size, () => _Part(_room[B](0)), (into, start, end) => for (i : start until end) _push(into._items, f(_get(items, i))))))
+    if (_isPlain[B]()) {
+      // Each part writes to its own places in the result. Nobody reads them before all parts are done.
+      vl result = _room[B](items.size)
+      _resize(result, items.size)
+      vl parts = _withThreads(items.size, () => _Part(_room[Int](0)), (into, start, end) => for (i : start until end) _set(result, i, f(_get(items, i))))
+      _from(result)
+    }
+    else _from(_resultsOf(_withThreads(items.size, () => _Part(_room[B](0)), (into, start, end) => for (i : start until end) _push(into._items, f(_get(items, i))))))
   }
 
   fn _parallelFilter(f: T => Bool): _Same[T] = {
@@ -721,6 +728,30 @@ trait _Collection[out T] {
       for (part : parts, x : part._items) result = _add(result, x)
       result
     }
+
+  // What the compiler makes of 'xs.parallel.map(f).sum' and 'xs.parallel.filter(f).sum' for whole numbers
+  // that start again when they get too large. Each part only gives its sum.
+
+  fn _parallelMapSum[B](f: T => B): B = {
+    vl items = _toArray
+    _sumOfParts(_withThreads(items.size, () => _Part(_room[B](0)), (into, start, end) => {
+      mt result = _zero[B]()
+      for (i : start until end) result = _add(result, f(_get(items, i)))
+      _push(into._items, result)
+    }))
+  }
+
+  fn _parallelFilterSum(f: T => Bool): T = {
+    vl items = _toArray
+    _sumOfParts(_withThreads(items.size, () => _Part(_room[T](0)), (into, start, end) => {
+      mt result = _zero[T]()
+      for (i : start until end) {
+        vl item = _get(items, i)
+        if (f(item)) result = _add(result, item)
+      }
+      _push(into._items, result)
+    }))
+  }
 
   // The same elements, for which the steps after this run one by one, and only when something needs
   // the result.
@@ -6133,6 +6164,12 @@ fn _withThreads[A](size: Int, make: () => A, work: (A, Int, Int) => Unit): Array
   vl results = _inParallel(size, true, 0L, true, make, work)
   if (results.size == 0) _stop("the program is stuck, because everything waits for something else")
   results
+}
+
+fn _sumOfParts[T](parts: Array[_Part[T]]): T = {
+  mt result = _zero[T]()
+  for (part : parts, x : part._items) result = _add(result, x)
+  result
 }
 
 fn _workOnParts[A](start: Int, size: Int, results: Array[A], state: Array[Long], counts: Array[Long], make: () => A, work: (A, Int, Int) => Unit): Unit = {

@@ -11,8 +11,16 @@ import scala.collection.mutable
   *
   * The same goes for a function that only puts its arguments into new data, such
   * as `node(left, key, right)`. `Reuse` can then see where the data is made.
+  *
+  * Texts that the program puts together from constants become constants too.
   */
 object Inlining:
+
+  /** Puts two texts together while the program runs. */
+  private val join = "jez_text_join"
+
+  /** Joining longer constants would make the program larger than doing it when it runs. */
+  private val longestText = 1000
 
   def inline(program: Program): Program =
     val paths = program.functions.filter(function => isPath(function.body)).map(function => function.name -> function).toMap
@@ -21,6 +29,10 @@ object Inlining:
     var names = 0
 
     def change(expr: Expr): Expr = expr.mapParts(change) match
+      // Two halves of a character in UTF-16 aren't the same as the character.
+      case Expr.Call(`join`, List(Expr.TextConst(first), Expr.TextConst(second)))
+          if first.length + second.length <= longestText && !(first.lastOption.exists(_.isHighSurrogate) && second.headOption.exists(_.isLowSurrogate)) =>
+        Expr.TextConst(first + second)
       case call @ Expr.Call(name, args) if makers.contains(name) => makerFor(name).fold(call)(filledIn(_, args))
       case call @ Expr.Call(name, args) =>
         paths.get(name).filter(_.params.zip(args).forall((param, arg) => isSimple(arg) || !program.isCounted(param.tpe))).fold(call) { function =>
@@ -66,7 +78,7 @@ object Inlining:
       val body = filled(function.body, function.params.map(_.name).zip(locals).toMap)
       locals.zip(args).foldRight(body) { case ((local, value), body) => Expr.Let(local, value, body) }
 
-    if paths.isEmpty && makers.isEmpty then program else program.copy(functions = program.functions.map(function => function.copy(body = change(function.body))))
+    program.copy(functions = program.functions.map(function => function.copy(body = change(function.body))))
 
   /** Data like this takes about as much code as a call. */
   private val mostParts = 40

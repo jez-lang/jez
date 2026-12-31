@@ -1491,7 +1491,7 @@ private final class Bodies(
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_unitName" | "_columns" | "_canShare" | "_isDecimal" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro" | "_sqlFields" | "_sqlTable" | "_sqlValues" | "_readRow" | "_writeRow") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_unitName" | "_columns" | "_canShare" | "_isDecimal" | "_isPlain" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro" | "_sqlFields" | "_sqlTable" | "_sqlValues" | "_readRow" | "_writeRow") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -1936,6 +1936,7 @@ private final class Bodies(
       case "_unitName" => Some(made(Operation.UnitName(typeArgs.get.head), Type.String))
       case "_isText"  => Some(made(Operation.IsText(typeArgs.get.head), Type.Bool))
       case "_asText"  => Some(made(Operation.AsText, Type.String, value(0)))
+      case "_isPlain"   => Some(made(Operation.IsPlain(typeArgs.get.head), Type.Bool))
       case "_isDecimal" => Some(made(Operation.IsDecimal(typeArgs.get.head), Type.Bool))
       case "_isFloat"   => Some(made(Operation.IsFloat(typeArgs.get.head), Type.Bool))
       case "_wraps"     => Some(made(Operation.Wraps, Type.Bool))
