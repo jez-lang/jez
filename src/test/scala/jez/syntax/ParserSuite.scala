@@ -466,11 +466,23 @@ class ParserSuite extends munit.FunSuite:
     assertEquals(error.render("x.jez", source), "x.jez:2:9: expected an expression, found ')'\n\tvl b = )\n\t       ^")
   }
 
+  test("a block right after the parameters is the body of a function without a result") {
+    for (short, long) <- List(
+        "fn f() { g() }"                       -> "fn f(): Unit = { g() }",
+        "fn f { g() }"                         -> "fn f: Unit = { g() }",
+        "fn f[T](x: T) {\n  g(x)\n}"           -> "fn f[T](x: T): Unit = {\n  g(x)\n}",
+        "trait A {\n fn f()  { g() }\n fn h(): Int\n}" -> "trait A {\n fn f(): Unit = { g() }\n fn h(): Int\n}"
+      )
+    do assertEquals(parsed(short), parsed(long))
+  }
+
   // What the decisions rule out
 
   testError("fn f(a«)»: Int = 1", "expected ':' and the type of 'a', found ')'")
   testError("fn f(«)» = 1", "'f' needs a result type, such as ': Unit'")
   testError("fn f(): Unit «{» }", "a function body needs '=' before it")
+  testError("fn f(): Int «{» 1 }", "a function body needs '=' before it")
+  testError("fn f(«)»\n{ }", "'f' needs a result type, such as ': Unit'")
   testError("class A {\n fn «f»(): Int\n}", "'f' needs '=' and a body. Only traits can leave it out")
   testError("trait A {\n «vl» x = 1\n}", "a trait can't have stored fields")
   testError("record A(«vl» x: Int)", "record fields can always be read and never changed, so they don't take 'vl'")

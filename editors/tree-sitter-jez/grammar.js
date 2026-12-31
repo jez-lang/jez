@@ -119,7 +119,10 @@ module.exports = grammar({
     function_definition: $ => seq(
       optional($._start), 'fn', field('name', choice($.identifier, $.operator_name)),
       optional($.type_parameters), optional($.parameters),
-      ':', field('result', $._type), optional(seq('=', field('body', $._expression))),
+      choice(
+        seq(':', field('result', $._type), optional(seq('=', field('body', $._expression)))),
+        field('body', $.block),
+      ),
     ),
     operator_name: _ => choice('+', '-', '*', '/', '%', '==', '<', '>', '<=', '>=', seq('[', ']'), seq('[', ']', '=')),
 

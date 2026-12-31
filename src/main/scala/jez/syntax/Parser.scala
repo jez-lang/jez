@@ -451,12 +451,15 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
         case _     => if count != 1 then fail(s"'$functionName' must have one parameter", nameSpan)
     if modifiers(Modifier.Infix) && !params.exists(_.length == 1) then
       fail("an 'infix' method must have one parameter", nameSpan)
-    if !continues(":") then
-      fail(s"'$functionName' needs a result type, such as ': Unit'", Span(previousEnd - 1, previousEnd))
-    advance()
-    val result = typeExpr()
+    // `fn f() { ... }` is short for `fn f(): Unit = { ... }`.
+    val isShort = sameLine && isSymbol("{")
+    if !isShort then
+      if !continues(":") then
+        fail(s"'$functionName' needs a result type, such as ': Unit'", Span(previousEnd - 1, previousEnd))
+      advance()
+    val result = if isShort then Type.Named(List("Unit"), Nil)(using Span(previousEnd, previousEnd)) else typeExpr()
     val functionBody =
-      if sameLine && accept(Symbol("=")) then Some(closedExpr())
+      if isShort || sameLine && accept(Symbol("=")) then Some(closedExpr())
       else if continues("{") then fail("a function body needs '=' before it", current.span)
       else if place == Place.InTrait then None
       else fail(s"'$functionName' needs '=' and a body. Only traits can leave it out", nameSpan)

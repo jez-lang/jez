@@ -10,7 +10,9 @@ Much of jez reads like Scala 3 with braces. These are the differences that matte
 | Scala | jez | |
 | --- | --- | --- |
 | `val x = 1`, `var x = 1` | `vl x = 1`, `mt x = 1` | [Basics](/jez/language/basics/) |
-| `def f(x: Int): Int = x` | `fn f(x: Int): Int = x` | The result type is never left out |
+| `def f(x: Int): Int = x` | `fn f(x: Int): Int = x` | The result type is only left out if it is `Unit` |
+| `def f(): Unit = { … }` | `fn f() { … }` | [Only before a block](/jez/language/functions/#defining-a-function) |
+| `people.map(_.name)` | `people.map(name)` | [For fields](/jez/language/functions/#fields-without-a-parameter), and `_.name` works too |
 | `case class Point(x: Int)` | `record Point(x: Int)` | [Records](/jez/language/records/) |
 | `Boolean` | `Bool` | |
 | `Option[String]` | `String+` | [Missing values](/jez/language/errors/#missing-values) |

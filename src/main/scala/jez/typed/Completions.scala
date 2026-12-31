@@ -93,12 +93,14 @@ private final class Completions(
         case (name, _: (Entry.Window))           => Candidate(name, Kind.Variable, "Window")
         case (name, Entry.Broken)                => Candidate(name, Kind.Variable, "")
       }
+      // A function can start with a field of its parameter, as in `people.map(name)`.
+      val fields = hint.map(_.known).toList.collect { case Type.Function(List(owner), _) => members(owner, scope).filter(one => bodies.fieldNames(owner)(one.name)) }.flatten
       val own = scope.self.toList.flatMap(self => members(self.tpe, scope)) ++ scope.owner.toList.flatMap(static(_, scope))
       val always = List(DataType.Option, DataType.Result).flatMap(_.cases).map(ofCase) :+ Candidate("Nil", Kind.Case, "List")
       val others = List("print" -> "fn print(value): Unit", "printil" -> "fn printil(value): Unit", "input" -> "fn input(): String+", "using" -> "fn using(resource, close, work)", "inject" -> "inject[T](values)", "any" -> "x > any(values)", "all" -> "x > all(values)", "none" -> "x == none(values)", "atLeast" -> "x > atLeast(count, values)", "atMost" -> "x > atMost(count, values)", "exactly" -> "x > exactly(count, values)").map(Candidate(_, Kind.Function, _))
       val inTests = if scope.test.isEmpty then Nil else List("check", "given", "when", "then").map(Candidate(_, Kind.Function, ""))
       val words = List("if", "else", "match", "case", "for", "while", "repeat", "yield", "vl", "mt", "fn", "true", "false", "this").map(Candidate(_, Kind.Word, ""))
-      distinct(local ++ needed ++ own ++ definitions ++ inTests ++ always ++ others ++ words)
+      distinct(local ++ fields ++ needed ++ own ++ definitions ++ inTests ++ always ++ others ++ words)
 
   /** What can stand in a pattern for a value of this type. */
   def patterns(tpe: Type): List[Candidate] =

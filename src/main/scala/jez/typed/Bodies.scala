@@ -723,6 +723,66 @@ private final class Bodies(
     case syntax.Expr.Repeated(args)                                 => args.exists(arg => needsTypes(arg.value))
     case _                                                          => false
 
+  // Fields without a parameter, as in `people.filter(age > 18)`
+
+  /** The type of the parameter if this could be a function that is written without one. */
+  private def fieldOwner(expr: syntax.Expr, needed: Type): Option[Type] = needed.known match
+    case Type.Function(List(input), _) if !needsTypes(expr) => Some(input.known)
+    case _                                                  => None
+
+  /** Whether an argument has a name that only a field can explain. Then the other arguments have to tell the type of its owner. */
+  private def canUseFields(expr: syntax.Expr, needed: Type, scope: Scope): Boolean =
+    fieldOwner(expr, needed).isDefined && syntax.FieldNames.free(expr).keys.exists(!isKnown(_, scope))
+
+  /** The fields that code outside of a type can read. Those of the library don't count, because it can get new ones. */
+  private[typed] def fieldNames(tpe: Type): Set[String] = tpe.known match
+    case Type.Data(data, _) if data.isLibrary || data.isObject => Set.empty
+    case Type.Data(data, _) if data.isRecord                   => data.cases.head.parameters.map(_.name).toSet
+    case Type.Data(data, _)                                    => data.fields.filter(_.access == Access.Public).map(_.name).toSet
+    case _                                                     => Set.empty
+
+  private def hasMethod(tpe: Type, name: String): Boolean =
+    name == "size" && tpe.known == Type.String || !name.startsWith("_") && (Members.dataOf(tpe) ++ methodsOf(tpe).map(_.self)).exists(data => Members.method(data, name).exists(!_.signature.isPrivate) && !isHidden(data.definition, name))
+
+  /** Whether a name means something without the fields. */
+  private def isKnown(name: String, scope: Scope): Boolean =
+    scope.names.contains(name) || functions.contains(name) || values.contains(name) || types.contains(name)
+      || scope.self.exists(self => hasMember(self.tpe, name))
+      || scope.owner.exists(owner => owner.companion.contains(name) || owner.values.contains(name))
+      || typer.memberOf(name).isDefined || name == "print" || name == "printil" || Bodies.openFunctions(name)
+
+  /** Types an argument. If it isn't a function but has to be one, the fields of the parameter can be used by their names. A
+    * name that is also defined outside keeps that meaning, so that a new field never changes what a program does.
+    */
+  private def withFields(expr: syntax.Expr, needed: Type, scope: Scope): Expr =
+    val fields = fieldOwner(expr, needed).fold(Set.empty[String])(fieldNames)
+    def method = fieldOwner(expr, needed).flatMap(owner => syntax.FieldNames.free(expr).toList.sortBy(_._2.start).find((name, _) => !fields(name) && !isKnown(name, scope) && hasMethod(owner, name)).map(owner -> _))
+    if typer.notes.isEmpty && method.isDefined then
+      val (owner, (name, span)) = method.get
+      invalid(s"'$name' is a method of ${owner.show}, and only fields can stand without their owner. Write it as in '_.$name'", span)
+    else if fields.isEmpty then check(expr, needed, scope)
+    else
+      val owner = fieldOwner(expr, needed).get
+      val used = syntax.FieldNames.free(expr).filter((name, _) => fields(name))
+      val (outside, clear) = used.partition((name, _) => isKnown(name, scope))
+      def ambiguous(name: String) =
+        invalid(s"'$name' is a field of ${owner.show}, but also defined outside of it. Name the parameter, as in 'x => x.$name'", used(name))
+      if clear.isEmpty && outside.isEmpty then check(expr, needed, scope)
+      else if clear.isEmpty then
+        val typed = infer(expr, Some(needed), scope)
+        if isUnknown(typed) || typed.tpe.known.isInstanceOf[Type.Function] then conform(typed, needed, expr, scope)
+        else ambiguous(outside.minBy(_._2.start)._1)
+      else if outside.nonEmpty then ambiguous(outside.minBy(_._2.start)._1)
+      else
+        lambda(List((None, None, expr.span)), Some(needed), expr.span, scope) { (params, result, inner) =>
+          val entries = for
+            // An editor also offers the fields that the code doesn't use yet.
+            name <- if typer.notes.isDefined then fields.filter(!isKnown(_, scope)) else clear.keySet
+            case Meaning.Value(value) <- member(Expr.Read(params.head), name, expr.span, inner)
+          yield name -> Entry.Column(value)
+          lambdaBody(expr, result, inner.copy(names = inner.names ++ entries))
+        }
+
   /** Makes a function value of a function's name. */
   private def functionValue(
       function: Signature,
@@ -2612,7 +2672,8 @@ private final class Bodies(
         arg.copy(value = value)(using arg.span) -> Some(index)
     }
 
-    def typed(arg: syntax.Argument, index: Int) = Argument(params(index), check(arg.value, paramTypes(index), scope))
+    def typed(arg: syntax.Argument, index: Int) = Argument(params(index), withFields(arg.value, paramTypes(index), scope))
+    def needsTypes(arg: syntax.Argument, index: Int) = this.needsTypes(arg.value) || canUseFields(arg.value, paramTypes(index), scope)
 
     // Written numbers don't decide what a type parameter stands for if anything else does.
     def neededType(index: Int): Type = paramTypes(index).known match
@@ -2620,14 +2681,14 @@ private final class Bodies(
       case tpe                                                                => tpe
     def isNumber(arg: syntax.Argument, index: Int) = isWritten(arg.value) && neededType(index).isInstanceOf[Type.Open]
     // Function values come last, because the other arguments can tell the types of their parameters.
-    def waits(arg: syntax.Argument, index: Int) = isNumber(arg, index) || needsTypes(arg.value)
+    def waits(arg: syntax.Argument, index: Int) = isNumber(arg, index) || needsTypes(arg, index)
     val early = targets.map {
       case (arg, None) =>
         infer(arg.value, Some(Type.Unknown), scope): Unit
         None
       case (arg, Some(index)) => Option.when(!waits(arg, index))(typed(arg, index))
     }
-    val waiting = targets.zip(early).collect { case ((arg, Some(index)), None) if !needsTypes(arg.value) => arg -> index }
+    val waiting = targets.zip(early).collect { case ((arg, Some(index)), None) if !needsTypes(arg, index) => arg -> index }
     for (_, index) <- waiting do
       val tpe = neededType(index)
       if tpe.isInstanceOf[Type.Open] then
@@ -2637,7 +2698,7 @@ private final class Bodies(
           case _               => false
         inference.same(tpe, if isDecimal then Type.Double else writtenType(numbers, None)): Unit
     val withNumbers = targets.zip(early).map {
-      case ((arg, Some(index)), None) if !needsTypes(arg.value) => Some(typed(arg, index))
+      case ((arg, Some(index)), None) if !needsTypes(arg, index) => Some(typed(arg, index))
       case (_, typed)                                           => typed
     }
     val result = targets.zip(withNumbers).flatMap {
@@ -3667,7 +3728,7 @@ private final class Bodies(
   private def assign(assign: syntax.Expr.Assign, scope: Scope): Expr = jsonRoot(assign.target, scope).fold(assignPlace(assign, scope))(assignJson(assign, _, scope))
 
   private def assignPlace(assign: syntax.Expr.Assign, scope: Scope): Expr = assign.target match
-    case target @ syntax.Expr.Name(name) if scope.names.contains(name) =>
+    case target @ syntax.Expr.Name(name) if scope.names.get(name).exists(!_.isInstanceOf[Entry.Column]) =>
       variable(name, target.span, scope.names(name)) match
         case None => wrongTarget(assign, scope)
         case Some(variable) =>

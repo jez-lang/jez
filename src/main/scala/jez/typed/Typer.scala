@@ -1293,7 +1293,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     val changeable = scope.names.values.collect { case Entry.Defined(variable) if variable.mutable => variable }.toSet
     val outer = scope.names.map {
       case (name, Entry.Defined(variable)) if scope.unfinished.exists(_(variable)) => name -> Entry.Unfinished
-      case (name, _: Entry.Column) => name -> Entry.Unusable(s"a function inside this argument can't use the column '$name'. Give it a parameter")
+      case (name, _: Entry.Column) => name -> Entry.Unusable(s"a function inside this argument can't use the ${if scope.rows.isDefined then "column" else "field"} '$name'. Give it a parameter")
       case other                   => other
     }
     val made = functions.map { function =>

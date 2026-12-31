@@ -6,6 +6,8 @@
 
 - `apt install jez` on Debian and Ubuntu and `dnf install jez` on Fedora, from a signed repository of jez, so that new versions come with the updates of the system. [How to set it up](https://jez-lang.github.io/jez/start/first-program/#debian-and-ubuntu)
 - `uses: jez-lang/setup-jez@v1` installs jez in GitHub Actions, and the image `ghcr.io/jez-lang/jez` has it for Docker, on x86-64 and ARM. [How to use them](https://jez-lang.github.io/jez/reference/commands/#on-a-server)
+- `people.map(name.toUpperCase)` and `people.filter(age > 18 && name.nonEmpty)` work for all collections and for your own functions: where a function with one parameter is needed, the fields of the parameter can stand alone. [How it works](https://jez-lang.github.io/jez/language/functions/#fields-without-a-parameter)
+- `fn f() { … }` is short for `fn f(): Unit = { … }`.
 - Faster release builds, measured on an Apple M4 Pro:
   - Collections of numbers: `filter`, alone or with a `map` after it, is up to 9 times as fast if the processor can't guess which elements fit.
   - Objects of a class that only one function uses need no memory of their own. A loop that made a small one in each round runs up to 12 times as fast.

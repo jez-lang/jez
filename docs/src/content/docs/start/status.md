@@ -10,7 +10,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Basics](/jez/language/basics/) | `vl`, `mt`, values outside functions, blocks, `if`, tuples, names in backticks | |
 | [Numbers](/jez/language/numbers/) | `Int`, `Long`, `ULong`, `Float`, `Double`, and [small ones](/jez/language/numbers/#small-numbers) such as `Byte` and `Half` | |
 | [Comparisons](/jez/language/comparisons/) | `0 < x < 10`, `between`, `in`, `any`, `all`, `none`, `atLeast`, `atMost`, `exactly` | |
-| [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, partly applied functions, functions inside functions, `xs: Int*`, `main` with arguments or a `Result`, parameters that are taken apart | |
+| [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, fields without a parameter such as `people.map(name)`, partly applied functions, functions inside functions, `xs: Int*`, `main` with arguments or a `Result`, parameters that are taken apart | |
 | [More about functions](/jez/language/more-functions/) | `body: => T`, `infix`, `under` and `@inverse`, types inside functions | |
 | [Records](/jez/language/records/) | `copy`, also with paths, values in the body, `==`, methods, operators, companions | |
 | [Enums and match](/jez/language/enums/) | Shared fields, `Color.values`, `match`, also for collections | |

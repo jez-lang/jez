@@ -25,7 +25,7 @@ Dataset(Maciej, Andrzej)
 
 ## Columns
 
-Inside the operations of a `Dataset`, the name of a field means the column. If a variable outside has the same name, the column wins.
+Inside the operations of a `Dataset`, the name of a field means the column. If a variable outside has the same name, the column wins. In [other collections](/jez/language/functions/#fields-without-a-parameter), that is an error.
 
 A lambda works too, and is the way to use the whole row: `people.filter(p => p.age > 21)` or `people.filter(_.age > 21)`.
 

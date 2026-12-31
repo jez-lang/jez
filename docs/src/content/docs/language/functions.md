@@ -5,7 +5,7 @@ description: Defining functions, passing them around and leaving out arguments.
 
 ## Defining a function
 
-A function starts with `fn`. It always has a result type and an `=` before the body. The type is `Unit` if there is nothing to return.
+A function starts with `fn`. It has a result type and an `=` before the body.
 
 ```jez
 fn twice(x: Int): Int = x * 2
@@ -27,6 +27,22 @@ Hello, Ann
 ```
 
 The last expression of the body is the result. There is no early `return`.
+
+The type is `Unit` if there is nothing to return. Before a block, `: Unit =` can be left out:
+
+```jez
+fn greet(name: String) {
+  print("Hello, $name")
+}
+
+fn main() {
+  greet("Ann")
+}
+```
+
+```text title="Output"
+Hello, Ann
+```
 
 ## Defaults and named arguments
 
@@ -112,6 +128,51 @@ fn main(): Unit = {
 ```
 
 Functions can't be printed or compared with `==`. Both are errors.
+
+### Fields without a parameter
+
+If an argument has to be a function with one parameter, the fields of the parameter can stand alone:
+
+```jez
+record Address(city: String)
+record Person(name: String, age: Int, address: Address)
+
+fn main() {
+  vl people = List(Person("Ann", 30, Address("Oslo")), Person("Bob", 12, Address("Bergen")))
+  print(people.map(name.toUpperCase))
+  print(people.filter(age > 18 && address.city == "Oslo").map("$name is $age"))
+  print(people.sorted(age).map(name))
+}
+```
+
+```text title="Output"
+List(ANN, BOB)
+List(Ann is 30)
+List(Bob, Ann)
+```
+
+`people.map(name.toUpperCase)` is short for `people.map(person => person.name.toUpperCase)`. It works for your own functions too. Two rules keep it clear what a name means:
+
+- Only the fields of your own records and classes can stand alone, not their methods. For a method, write `names.map(_.size)`.
+- If something outside has the same name as a field, the compiler asks you to name the parameter:
+
+```jez
+record Person(name: String, age: Int)
+
+fn main() {
+  vl people = List(Person("Ann", 30))
+  vl age = 18
+  print(people.filter(age > 18))
+}
+```
+
+```text title="Compiler error"
+test.jez:6:23: 'age' is a field of Person, but also defined outside of it. Name the parameter, as in 'x => x.age'
+  print(people.filter(age > 18))
+                      ^
+```
+
+In the operations of a [`Dataset`](/jez/library/datasets/#columns), the field wins instead.
 
 ### Taking parameters apart
 

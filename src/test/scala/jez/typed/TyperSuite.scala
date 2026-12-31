@@ -491,3 +491,29 @@ class TyperSuite extends munit.FunSuite:
   testPassUpError("fn f(a: Int = «some(1)?): Int = a", "'?' can only be used in a function, because it can end it")
   testPassUpError("fn f(xs: List[Int]): List[Int+] = xs.map(x => «some(x)? + 1)", "expected Int+, found Int")
   testPassUpError("fn f(xs: List[Int]): List[Int] = xs.filter(x => «some(x)? > 1)", "'?' can end this function with None, but its result type is Bool. It could be Bool+")
+
+  /** The code becomes the body of `main`, with a few people to work on. */
+  private def testFieldError(marked: String, message: String)(using munit.Location): Unit =
+    testError(
+      s"""record Pet(name: String, age: Int)
+         |record Person(name: String, age: Int, pets: List[Pet]) { fn isAdult: Bool = age >= 18 }
+         |class Account(vl id: Int, secret: Int)
+         |fn main(): Unit = {
+         |  vl people = List(Person("Ann", 30, Nil))
+         |  $marked
+         |}
+         |""".stripMargin,
+      message
+    )
+
+  testFieldError("vl age = 5; people.map(«age)", "'age' is a field of Person, but also defined outside of it. Name the parameter, as in 'x => x.age'")
+  testFieldError("vl age = 5; people.filter(name.isEmpty && «age > 3)", "'age' is a field of Person, but also defined outside of it. Name the parameter, as in 'x => x.age'")
+  testFieldError("people.filter(pets.exists(«age > 3))", "'age' is a field of Pet, but also defined outside of it. Name the parameter, as in 'x => x.age'")
+  testFieldError("people.filter(«isAdult)", "'isAdult' is a method of Person, and only fields can stand without their owner. Write it as in '_.isAdult'")
+  testFieldError("people.map(name).map(«size)", "'size' is a method of String, and only fields can stand without their owner. Write it as in '_.size'")
+  testFieldError("people.map(name + «nam)", "'nam' is not defined")
+  testFieldError("people.filter(«age)", "expected Bool, found Int")
+  testFieldError("List(Account(1, 2)).map(«secret)", "'secret' is not defined")
+  testFieldError("people.map { fn next(): Int = «age + 1; next() }", "a function inside this argument can't use the field 'age'. Give it a parameter")
+  testFieldError("mt sum = 0; people.foreach { «sum += age }", "a function can't change 'sum', because it is defined outside it")
+  testFieldError("people.foreach { «age = 1 }", "'age' can't be changed, because it is a field of a record. Use 'copy'")

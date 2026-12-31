@@ -167,6 +167,8 @@ class LanguageServerSuite extends munit.FunSuite:
     assertEquals(offered(editor, at("user.na|me.size")), "copy fn copy(...): User; greeting fn greeting(word: String): String; id Int; name String; toString String")
     assertEquals(offered(editor, at("vl x = |"), "user", "sum", "names", "total", "User", "Some", "Color", "if"), "Color; Some (value: Int); User; if; sum Int; total fn total(orders: List[Order]): Double; user User".replace("Some (value: Int)", "Some (value: T)"))
     assertEquals(offered(editor, at("Color.|")), "Mixed (parts: Int); Red")
+    assertEquals(offered(editor, at("List(user).map(|)"), "id", "name", "greeting"), "id Int; name String")
+    assertEquals(offered(editor, at("List(user).map(name + i|)"), "id", "name", "greeting"), "id Int; name String")
     assertEquals(offered(editor, at("vl x: Us|"), "User", "Int", "Color", "user"), "Color; Int; User")
     assertEquals(offered(editor, at("print(\"${user.|}\")"), "name"), "name String")
     assertEquals(offered(editor, at("Color.Red match { case | }"), "Red", "Mixed"), "Mixed (parts: Int); Red")
