@@ -49,7 +49,7 @@ What is still open from finished plans and reviews, whose results are in the [ch
 
 - **The compiler in the background on Windows:** there it would keep the files of jez open, so that an update can't replace them. It needs a way to end it first.
 - **Programs behind a wrapper on Windows:** jez kills only the program that it has started. `sh.exe` in the folder `bin` of Git and the shims of Scoop start the real one as another program, which then goes on. A job of its own for each program could end both.
-- **Compiling only what changed:** development builds do it for the machine code of large programs. Checking the types and the steps before LLVM still go through the whole program, which is most of the 0.65 seconds that `benchmarks/datasets.jez` takes after a change with the compiler in the background.
+- **Compiling only what changed:** development builds do it for the machine code of large programs, so `benchmarks/datasets.jez` takes 0.5 seconds after a change with the compiler in the background. Half of that is `clang` for the changed parts. Of the rest, `Counting` takes the most, with 70 ms. `jez.PhaseBench` measures each step.
 - **More for debuggers:** the extensions for editors could start one with a click, and gdb could show values of texts, collections and enums as lldb does. The live tests in `DebugSuite` only run where lldb may start programs, so not on a Mac without the mode for developers.
 - **More for repeatable tests:** a network between simulated tasks that loses and delays messages, random values of quantities and of types with rules of their own, and a list of the switches between tasks when a test fails.
 - **Checked promises about speed,** such as functions that never allocate or wait.

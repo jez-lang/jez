@@ -39,7 +39,8 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
   private def build(llvmText: String, executable: Path, options: List[String], sources: Map[String, Array[Byte]], record: Option[String => Unit], debugs: Boolean, splits: Boolean): Either[String, Unit] =
     val folder = Files.createTempDirectory("jez")
     try
-      Files.writeString(folder.resolve("program.ll"), llvmText)
+      val isSplit = splits && record.isEmpty && !debugs && llvmText.length >= splitsFrom
+      if !isSplit then Files.writeString(folder.resolve("program.ll"), llvmText): Unit
       val shared = options ++ List(
         "-O2",
         "-ffp-contract=on", // what CORE-MATH recommends
@@ -55,7 +56,7 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
         // Most of the time for a large program goes into its own code, which is often the same as last time, such as in tests.
         val known = if record.isEmpty && llvmText.length >= Clang.largeProgram then version.flatMap(version => cache.map(_.ofPrograms -> keyOf(version, shared, llvmText))) else None
         val program: Either[String, List[String]] =
-          if splits && record.isEmpty && !debugs && llvmText.length >= splitsFrom then compileParts(folder, shared.filter(_.startsWith("-")) :+ target, llvmText)
+          if isSplit then compileParts(folder, shared.filter(_.startsWith("-")) :+ target, llvmText)
           else if debugs then finish(start(folder, "log", shared.filter(option => option.startsWith("-") && option != "-O2") ++ List(target, "-O0", "-c", "program.ll"))).map(_ => List("program.o")) else known.fold(Right(List("program.ll"))) { (cache, key) =>
           val file = folder.resolve("program.o")
           cache.get(key) match
@@ -116,10 +117,10 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
 
   /** Compiles a large program in parts, except for those that are the same as in an earlier one. Returns the names of the files. */
   private def compileParts(folder: Path, options: List[String], llvmText: String): Either[String, List[String]] =
-    val parts = Parts.split(llvmText, Parts.countFor(llvmText.length)).zipWithIndex.map((text, index) => (s"part$index", text))
     val known = version.flatMap(version => cache.map(cache => (cache.ofPrograms, (text: String) => keyOf(version, options, text))))
-    val missing = parts.flatMap { (name, text) =>
-      val key = known.map(_._2(text))
+    // Finding the key takes as long as the rest, so each thread does it for its part too.
+    val parts = Parts.split(llvmText, Parts.countFor(llvmText.length))(text => (text, known.map(_._2(text)))).zipWithIndex.map { case ((text, key), index) => (s"part$index", text, key) }
+    val missing = parts.flatMap { (name, text, key) =>
       val found = for (cache, _) <- known; key <- key; bytes <- cache.get(key) yield bytes
       found.foreach(Files.write(folder.resolve(s"$name.o"), _))
       Option.when(found.isEmpty) {
@@ -129,13 +130,15 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
     }
     compileAll(folder, options, missing.map((name, _) => s"$name.ll")).map { _ =>
       for (cache, _) <- known; (name, key) <- missing; key <- key do cache.put(key, Files.readAllBytes(folder.resolve(s"$name.o")))
-      parts.map((name, _) => s"$name.o")
+      parts.map((name, _, _) => s"$name.o")
     }
 
   /** Everything that the compiled form of a part depends on. */
   private def keyOf(name: String, version: String, options: List[String], parts: Map[String, Array[Byte]], included: Map[String, Array[Byte]]): String =
     val used = if name == Clang.runtimeName then Nil else Clang.usedBy(parts(name), included) // the runtime includes only files of the system
-    ObjectCache.key((circumstances(version, options) :+ name).map(_.getBytes(UTF_8)) ++ (parts(name) :: used.flatMap((name, bytes) => List(name.getBytes(UTF_8), bytes))))
+    // The runtime is large and always the same, so a compiler that stays in the background reads it only once for this.
+    val content = if name == Clang.runtimeName then Clang.runtimeKey else parts(name)
+    ObjectCache.key((circumstances(version, options) :+ name).map(_.getBytes(UTF_8)) ++ (content :: used.flatMap((name, bytes) => List(name.getBytes(UTF_8), bytes))))
 
   /** The same for the program's own code. */
   private def keyOf(version: String, options: List[String], llvmText: String): String =
@@ -209,6 +212,8 @@ object Clang:
     val headers = List("jez.h", "jez-json.h", "jez-sql.h").map(name => String(read(s"native/$name"), UTF_8).replaceAll("#include \"jez[a-z-]*\\.h\"\n", "").getBytes(UTF_8))
     val ofSystem = if jez.Platform.isWindows then List("windows.c") else Nil
     (headers ++ (ofSystem ++ List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "tests.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c", "tls.c", "net.c", "process/child.c", if jez.Platform.isWindows then "process/windows.c" else "process/unix.c", "process.c", "http/messages.c", "http/two.c", "http/sockets.c", "sql/rows.c", "sql/others.c")).map(read)).toArray.flatten
+
+  private lazy val runtimeKey: Array[Byte] = ObjectCache.key(List(runtime)).getBytes(UTF_8)
 
   /** C's math library, and on older systems with Linux also how a program loads others while it runs. */
   private val libraries: List[String] =

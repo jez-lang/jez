@@ -357,11 +357,16 @@ enum Expr:
 
   /** The expressions directly inside this one, in the order in which they are written here. */
   def parts: List[Expr] =
-    productIterator.flatMap {
-      case part: Expr    => List(part)
-      case many: List[?] => many.collect { case part: Expr => part }
-      case _             => Nil
-    }.toList
+    // Every step asks for this many times, so it makes nothing but the list.
+    var result = List.empty[Expr]
+    var index = productArity - 1
+    while index >= 0 do
+      productElement(index) match
+        case part: Expr => result = part :: result
+        case many: ::[?] => result = many.collect { case part: Expr => part } ::: result
+        case _          => ()
+      index -= 1
+    result
 
   /** The same expression with each of its `parts` changed. */
   def mapParts(change: Expr => Expr): Expr = this match

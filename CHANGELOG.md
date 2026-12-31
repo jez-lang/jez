@@ -19,8 +19,8 @@
 - `jez run --memory` names the types and fields that keep objects alive in a circle, such as `Node.parent -> Node.children -> Node`, and not only the number of objects. [What to do about them](https://jez-lang.github.io/jez/language/memory/#objects-that-refer-to-each-other)
 - A test can have parameters, and then runs 100 times with random values for them, also of your own records and enums. If one fails, `jez test` looks for the simplest values that still do. [How to use it](https://jez-lang.github.io/jez/start/tests/#random-inputs)
 - `@test @simulated` tries many orders of the tasks in a test, and its clock jumps when all of them wait, so `sleep(1.hours)` takes no time. `jez test --seed` repeats a run exactly. [How to use it](https://jez-lang.github.io/jez/start/tests/#tests-with-time-and-tasks)
-- Large programs build faster, also for tests. After a change, only the parts that differ are compiled again: a program with 2 MB of LLVM code takes 1.3 instead of 3.0 seconds on an Apple M4 Pro, and 0.7 with the compiler in the background. In development builds, such programs run up to about 10% slower than before. Release builds stay as they were.
-- If a function of the library divides by zero, the message names its place in the library, and no longer one that doesn't exist in the program.
+- Large programs build faster, also for tests. After a change, only the parts that differ are compiled again: a program with 2 MB of LLVM code takes 1.1 instead of 3.0 seconds on an Apple M4 Pro, and 0.5 with the compiler in the background. In development builds, such programs run up to about 10% slower than before. Release builds stay as they were.
+- If a function of the library divides by zero, the message names its place in the library. Before, that place and those of some other mistakes in the library didn't exist in the program.
 
 ## 0.8.0
 

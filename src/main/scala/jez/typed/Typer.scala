@@ -1295,7 +1295,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       require(function.typeParams, typeNames)
       val around = scope.copy(names = outer, typeNames = typeNames, typeParams = scope.typeParams ++ typeParams, placeholders = Nil, outside = scope.outside ++ changeable, ending = None, rows = None)
       val params = function.params.map(parameters(_, typeNames, around, checks))
-      val signature = Signature(function.name, Place.Local(scope.typeParams), typeParams, params, typeOf(function.result, typeNames), isPrivate = false, isInfix = false, isOverride = false, isFinished = true, origin = origin)
+      val signature = Signature(function.name, Place.Local(scope.typeParams), typeParams, params, typeOf(function.result, typeNames), isPrivate = false, isInfix = false, isOverride = false, isFinished = true, isLibrary = isLibrary, origin = origin)
       for annotation <- function.annotations.find(_.name == "service") do errors.report(insideFunction, annotation.span)
       for notes <- notes do notes.defineLocal(signature, function.name, function.span)
       (function, signature, around)

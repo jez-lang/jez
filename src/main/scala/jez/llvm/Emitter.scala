@@ -22,7 +22,9 @@ object Emitter:
     val problems = if verifies then Leftovers.rooms(program) else Nil
     if problems.nonEmpty then throw IllegalStateException(problems.map(problem => s"after Reuse: $problem").mkString("\n"))
     val debug = Option.when(debugs)(DebugInfo(program, layouts))
-    def emitter = FunctionEmitter(program, layouts, texts, checkMemory, threads, places, debug)
+    val resultTypes = program.functions.map(f => f.name -> f.result).toMap
+    val externalsByName = program.externals.map(e => e.name -> e).toMap
+    def emitter = FunctionEmitter(program, resultTypes, externalsByName, layouts, texts, checkMemory, threads, places, debug)
     val functions = program.functions.map(f => emitter.emit(f))
     val counting = List(ownAccess(threads), references(threads), freeLists(threads), emitter.freeing) ++ Option.when(!threads.isOne)(emitter.sharing) ++ Option.when(checkMemory)(emitter.visiting)
     val externals = program.externals.map { external =>
@@ -391,11 +393,16 @@ object Emitter:
     }.mkString
 
   private[llvm] def escaped(text: String): String =
-    text.getBytes(UTF_8).map { byte =>
-      val char = (byte & 0xff).toChar
-      if char < 128 && (char.isLetterOrDigit || char == '_' || char == '.') then char.toString
-      else f"\\${byte & 0xff}%02X"
-    }.mkString
+    def isPlain(byte: Int): Boolean =
+      byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '_' || byte == '.'
+    val out = StringBuilder(text.length + 16)
+    for byte <- text.getBytes(UTF_8) do
+      val value = byte & 0xff
+      if isPlain(value) then out += value.toChar
+      else out += '\\' += hexadecimal(value >> 4) += hexadecimal(value & 15)
+    out.toString
+
+  private val hexadecimal = "0123456789ABCDEF"
 
 /** How data is laid out in LLVM.
   *
@@ -700,7 +707,7 @@ private final class Places:
     val all = if found.isEmpty then Nil else List(s"!llvm.dbg.cu = !{${found.map(unit => s"!$unit").mkString(", ")}}")
     (all ++ List(s"!llvm.module.flags = !{!$version}", s"!$version = !{i32 2, !\"Debug Info Version\", i32 3}") ++ lines.result()).mkString("", "\n", "\n")
 
-private final class FunctionEmitter(program: Program, layouts: Layouts, texts: Texts, checkMemory: Boolean, threads: Threads, places: Option[Places], debug: Option[DebugInfo]):
+private final class FunctionEmitter(program: Program, resultTypes: Map[String, Type], externals: Map[String, External], layouts: Layouts, texts: Texts, checkMemory: Boolean, threads: Threads, places: Option[Places], debug: Option[DebugInfo]):
   import Emitter.symbol
   import layouts.typeName
 
@@ -717,8 +724,6 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
   private type Locals = Map[String, Local]
 
   private val unit = Value("zeroinitializer", Type.Unit)
-  private val resultTypes = program.functions.map(f => f.name -> f.result).toMap
-  private val externals = program.externals.map(e => e.name -> e).toMap
   private val out = StringBuilder()
 
   /** Memory is reserved at the start of the function, so that loops don't reserve it again. */

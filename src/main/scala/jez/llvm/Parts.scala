@@ -1,9 +1,11 @@
 package jez.llvm
 
 import java.nio.charset.StandardCharsets.UTF_8
+import java.util.stream.IntStream
 import java.util.zip.CRC32
 
 import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
 
 /** Cuts the LLVM text of a large program into parts that clang compiles on their own. So it does that at the
   * same time, and after a change only for the parts that differ.
@@ -36,13 +38,14 @@ private[llvm] object Parts:
 
   /** Something that a line defines, such as a constant or a type. */
   private final case class Line(text: String):
-    lazy val used: List[String] = symbolsIn(List(text.drop(1)))
-    lazy val types: List[String] = typesIn(List(text.drop(1)))
+    val used: List[String] = symbolsIn(List(text.drop(1)))
+    val types: List[String] = typesIn(List(text.drop(1)))
 
   /** The number of parts for a text of this length. */
   def countFor(length: Int): Int = (Integer.highestOneBit(length / 100000) max 4) min 32
 
-  def split(text: String, count: Int): List[String] =
+  /** The result of `use` for each part. Several threads do this at the same time. */
+  def split[A](text: String, count: Int)(use: String => A): List[A] =
     val functions = mutable.LinkedHashMap.empty[String, Function]
     val globals = mutable.LinkedHashMap.empty[String, Line]
     val types = mutable.LinkedHashMap.empty[String, Line]
@@ -67,7 +70,9 @@ private[llvm] object Parts:
 
     val common = others.result().mkString("", "\n", "\n")
     val byPart = functions.values.filterNot(_.isAlwaysInline).toList.groupBy(function => partOf(function.name, count))
-    List.tabulate(count)(index => part(byPart.getOrElse(index, Nil), hasGlobals = index == 0, functions, globals, types, declared) + common)
+    IntStream.range(0, count).parallel().mapToObj { index =>
+      use(part(byPart.getOrElse(index, Nil), hasGlobals = index == 0, functions, globals, types, declared) + common)
+    }.toList.asScala.toList
 
   private def partOf(name: String, count: Int): Int =
     val sum = CRC32()
@@ -147,18 +152,22 @@ private[llvm] object Parts:
     val numbers = mutable.Map.empty[String, Int]
     "@(text|object)\\d+\\b".r.replaceAllIn(text, found => s"@${found.group(1)}${numbers.getOrElseUpdate(found.matched, numbers.size)}")
 
-  private def symbolsIn(lines: List[String]): List[String] = namesIn(lines, '@')
-  private def typesIn(lines: List[String]): List[String] = namesIn(lines, '%')
+  private def symbolsIn(lines: List[String]): List[String] = namesIn(lines, '@', _ => true)
+
+  /** The names of types. All others with this sign are registers and blocks. */
+  private def typesIn(lines: List[String]): List[String] = namesIn(lines, '%', next => next == '"' || next == 'j')
 
   /** All names that start with this sign. In texts and quoted names, the emitter writes it as a number. */
-  private def namesIn(lines: List[String], sign: Char): List[String] =
+  private def namesIn(lines: List[String], sign: Char, isWanted: Char => Boolean): List[String] =
     val found = mutable.LinkedHashSet.empty[String]
     for line <- lines do
       var at = line.indexOf(sign)
       while at >= 0 do
-        val name = nameAt(line, at)
-        found += name
-        at = line.indexOf(sign, at + name.length)
+        if at + 1 < line.length && isWanted(line(at + 1)) then
+          val name = nameAt(line, at)
+          found += name
+          at = line.indexOf(sign, at + name.length)
+        else at = line.indexOf(sign, at + 1)
     found.toList
 
   private def nameAt(line: String, start: Int): String =

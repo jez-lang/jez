@@ -243,11 +243,18 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
       known.put(expr, result)
       result
 
+  private def joined(left: Set[String], right: Set[String]): Set[String] =
+    if right.isEmpty then left else if left.isEmpty then right else left ++ right
+
   private def findFacts(expr: Expr): Facts =
     def all(tpe: Type, parts: Expr*): Facts =
-      parts.map(facts).foldLeft(Facts(tpe, Set.empty, Set.empty)) { (sofar, part) =>
-        Facts(tpe, sofar.owned ++ part.owned, sofar.changed ++ part.changed)
-      }
+      var owned = Set.empty[String]
+      var changed = Set.empty[String]
+      for part <- parts do
+        val found = facts(part)
+        owned = joined(owned, found.owned)
+        changed = joined(changed, found.changed)
+      Facts(tpe, owned, changed)
 
     expr match
       case Expr.UnitConst       => all(Type.Unit)
