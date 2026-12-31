@@ -280,7 +280,7 @@ class SqliteSuite extends WorkerChecks, DatabaseCommands:
        |print(db.copyStreamInto("numbers", rows.toStream.tryMap(r => if (r[0] < 9000) Ok(r) else Err(SqlError(SqlProblem.Other, "stop")))).mapErr(e => e.message))
        |print(db.copyInto("nowhere", rows).mapErr(e => e.message))
        |print(db.one[(Int, Int)]("select count(*), sum(a) from numbers")?)
-       |vl reads = (1 to 200).toVector.map(i => Future { db.one[Int]("select count(*) from numbers where a <= $i").getOrElse(-1) })
+       |vl reads = (1 to 200).toVector.map(i => Future { db.one[Int]("select count(*) from numbers where a > 0 and a <= $i").getOrElse(-1) })
        |vl writes = (1 to 100).toVector.map(i => Future { db.run("insert into numbers values (${-i}, 'x')").getOrElse(-1L) })
        |print(reads.map(f => f.await()).sum)
        |print(writes.map(f => f.await()).sum)
