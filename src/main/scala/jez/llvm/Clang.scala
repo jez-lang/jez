@@ -46,15 +46,22 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
       ) ++ Option.when(jez.Platform.isWindows)(s"-I${NativeCode.ofSystem}")
       val (included, parts) = sources.partition(_._1.contains("/"))
       compile(folder, shared.filter(_.startsWith("-")), parts + (Clang.runtimeName -> Clang.runtime), included).flatMap { objects =>
-        val linking = List(
-          "-Wno-override-module", // the text names no target, so clang uses the host's
-          "-o",
-          executable.toAbsolutePath.toString,
-          "program.ll",
-          Clang.onlyUsed
-        ) ++ objects ++ Clang.libraries
+        val target = "-Wno-override-module" // the text names no target, so clang uses the host's
+        def linking(program: String) = List(target, "-o", executable.toAbsolutePath.toString, program, Clang.onlyUsed) ++ objects ++ Clang.libraries
         val recording = if record.isEmpty then Nil else List("-fsave-optimization-record", s"-foptimization-record-file=${Clang.recordName}", "-foptimization-record-passes=loop-vectorize")
-        finish(start(folder, "log", shared ++ recording ++ linking)).map { _ =>
+        // Most of the time for a large program goes into its own code, which is often the same as last time, such as in tests.
+        val known = if record.isEmpty && llvmText.length >= Clang.largeProgram then version.flatMap(version => cache.map(_.ofPrograms -> keyOf(version, shared, llvmText))) else None
+        val program = known.fold(Right("program.ll")) { (cache, key) =>
+          val file = folder.resolve("program.o")
+          cache.get(key) match
+            case Some(found) => Right(Files.write(file, found).getFileName.toString)
+            case None =>
+              finish(start(folder, "log", shared.filter(_.startsWith("-")) ++ List(target, "-c", "program.ll"))).map { _ =>
+                cache.put(key, Files.readAllBytes(file))
+                file.getFileName.toString
+              }
+        }
+        program.flatMap(program => finish(start(folder, "log", shared ++ recording ++ linking(program)))).map { _ =>
           // On Windows, clang adds an ending to a name that has none.
           val named = executable.resolveSibling(s"${executable.getFileName}${jez.Platform.programEnd}")
           if jez.Platform.isWindows && !executable.getFileName.toString.contains('.') then Files.move(named, executable, REPLACE_EXISTING): Unit
@@ -93,8 +100,14 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
   /** Everything that the compiled form of a part depends on. */
   private def keyOf(name: String, version: String, options: List[String], parts: Map[String, Array[Byte]], included: Map[String, Array[Byte]]): String =
     val used = if name == Clang.runtimeName then Nil else Clang.usedBy(parts(name), included) // the runtime includes only files of the system
-    val texts = List(version, sys.props("os.version"), options.length.toString) ++ options ++ Clang.variables.map(name => sys.env.getOrElse(name, "")) :+ name
-    ObjectCache.key(texts.map(_.getBytes(UTF_8)) ++ (parts(name) :: used.flatMap((name, bytes) => List(name.getBytes(UTF_8), bytes))))
+    ObjectCache.key((circumstances(version, options) :+ name).map(_.getBytes(UTF_8)) ++ (parts(name) :: used.flatMap((name, bytes) => List(name.getBytes(UTF_8), bytes))))
+
+  /** The same for the program's own code. */
+  private def keyOf(version: String, options: List[String], llvmText: String): String =
+    ObjectCache.key((circumstances(version, options) ++ List("program.ll", llvmText)).map(_.getBytes(UTF_8)))
+
+  private def circumstances(version: String, options: List[String]): List[String] =
+    List(version, sys.props("os.version"), options.length.toString) ++ options ++ Clang.variables.map(name => sys.env.getOrElse(name, ""))
 
   private def start(folder: Path, log: String, arguments: List[String]): (Process, Path) =
     val output = folder.resolve(log)
@@ -118,6 +131,9 @@ object Clang:
     beside.filter(Files.isRegularFile(_)).fold("clang")(_.toString)
 
   private val runtimeName = "runtime.c"
+
+  /** From this many characters of LLVM text on, it is worth to keep the compiled form of a program. */
+  private val largeProgram = 300000
   private val recordName = "loops.yaml"
 
   /** The first version that has `_Float16` on x86-64, and that reads pointers without a type, as in `load i32, ptr %data`. */

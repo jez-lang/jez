@@ -28,15 +28,20 @@ object Counting:
     val program = original.copy(functions = original.functions.map(parting.change))
     val ownership = Ownership(program)
     // A new ownership decision changes how the callee binds its parameters
-    // and how its direct callers pass arguments. Keep the original visit order
-    // within each round, including for mutually recursive calls.
-    def count(f: Function): Function = FunctionCounting(program, ownership, parting, f).insert()
-    var result = program.functions.map(count)
+    // and how its direct callers pass arguments. So callees come first, and only
+    // those that call each other in a circle, and their callers, need more rounds.
+    val order = ownership.calleesFirst
+    val result = mutable.Map.empty[String, Function]
+    def count(names: List[String]): Unit =
+      for name <- names do
+        ownership.visited += name
+        result(name) = FunctionCounting(program, ownership, parting, ownership.original(name)).insert()
+    count(order)
     while ownership.changed.nonEmpty do
       val revisit = ownership.changed.toSet
       ownership.changed.clear()
-      result = result.map(f => if revisit(f.name) then count(ownership.original(f.name)) else f)
-    program.copy(functions = result.map { function =>
+      count(order.filter(revisit))
+    program.copy(functions = program.functions.map(function => result(function.name)).map { function =>
       val params = function.params.zipWithIndex.map((param, index) => param.copy(isLent = program.isCounted(param.tpe) && !ownership.takes(function.name, index)))
       function.copy(params = params)
     })
@@ -48,7 +53,30 @@ private final class Ownership(program: Program):
   private val byName = program.functions.map(f => f.name -> f).toMap
   private val reachable = mutable.Map.empty[String, Set[String]]
 
+  /** The functions that each one calls. */
+  private lazy val callees = byName.view.mapValues(function => Ownership.callees(function.body)).toMap
+
+  /** All functions, in an order in which each one comes after those that it calls, apart from circles. */
+  def calleesFirst: List[String] =
+    val seen = mutable.Set.empty[String]
+    val order = List.newBuilder[String]
+    for start <- program.functions if seen.add(start.name) do
+      // Calls can go deeper than the stack of the compiler allows.
+      val open = mutable.Stack(start.name -> callees(start.name).iterator)
+      while open.nonEmpty do
+        val (name, rest) = open.top
+        rest.find(callee => byName.contains(callee) && !seen(callee)) match
+          case Some(callee) =>
+            seen += callee
+            open.push(callee -> callees(callee).iterator)
+          case None =>
+            order += name
+            open.pop(): Unit
+    order.result()
+
+  /** The functions that have used an older decision. */
   val changed = mutable.Set.empty[String]
+  val visited = mutable.Set.empty[String]
   def original(name: String): Function = byName(name)
   def takes(function: String, param: Int): Boolean = taken(function -> param)
 
@@ -56,8 +84,7 @@ private final class Ownership(program: Program):
   def isLent(function: String, param: Int): Boolean = byName.get(function).exists(_.params(param).isLent)
   def take(function: String, param: Int): Unit =
     if !isLent(function, param) && taken.add(function -> param) then
-      changed += function
-      changed ++= callers.getOrElse(function, Nil)
+      changed ++= (function :: callers.getOrElse(function, Nil)).filter(visited)
   def result(function: String): Type = externals.get(function).fold(byName(function).result)(_.result)
   def isExternal(function: String): Boolean = externals.contains(function)
   private val loudExternals = program.externals.filterNot(_.isQuiet).map(_.name).toSet
@@ -90,17 +117,27 @@ private final class Ownership(program: Program):
   def isQuiet(function: String): Boolean = !noisy(function) && !loudExternals(function)
 
   private val usingField = mutable.Map.empty[(String, Int), Set[String]]
-  private lazy val callers = program.functions.flatMap(f => Ownership.callees(f.body).map(_ -> f.name)).groupMap(_._1)(_._2)
+  private lazy val callers = program.functions.flatMap(f => callees(f.name).map(_ -> f.name)).groupMap(_._1)(_._2)
 
   /** Whether a call of the function can read or change this field of some object. */
   def usesField(function: String, layout: String, index: Int): Boolean =
     usingField.getOrElseUpdate((layout, index), {
-      def isUsing(function: Function): Boolean =
-        lazy val locals = quickTypes.localsOf(function)
-        def find(expr: Expr): Boolean = Ownership.usesField(expr, layout, index, name => locals.get(name), quickTypes) || expr.parts.exists(find)
-        find(function.body)
-      Ownership.closure(program.functions.filter(isUsing).map(_.name), callers)
+      // A place of an unknown type can be any object.
+      val users = (fieldUsers.getOrElse(Some(Type.Data(layout)) -> index, Nil) ++ fieldUsers.getOrElse(None -> index, Nil)).distinct
+      Ownership.closure(users, callers)
     })(function)
+
+  /** The functions that read or change a field themselves, for the type of the object and the position of the field. */
+  private lazy val fieldUsers: Map[(Option[Type], Int), List[String]] =
+    program.functions.flatMap { function =>
+      lazy val locals = quickTypes.localsOf(function)
+      val found = mutable.Set.empty[(Option[Type], Int)]
+      def find(expr: Expr): Unit =
+        for (place, field) <- Ownership.fieldOf(expr) do found += quickTypes.of(place, name => locals.get(name)) -> field
+        expr.parts.foreach(find)
+      find(function.body)
+      found.map(_ -> function.name)
+    }.groupMap(_._1)(_._2)
 
   /** Whether a call of `from` can lead to a call of `to`. */
   def leadsTo(from: String, to: String): Boolean =
@@ -108,7 +145,7 @@ private final class Ownership(program: Program):
       val found = mutable.Set.empty[String]
       val waiting = mutable.Queue(from)
       while waiting.nonEmpty do
-        for callee <- Ownership.callees(byName(waiting.dequeue()).body) if byName.contains(callee) && found.add(callee) do
+        for callee <- callees(waiting.dequeue()) if byName.contains(callee) && found.add(callee) do
           waiting.enqueue(callee)
       found.toSet
     })(to)
@@ -117,12 +154,14 @@ private object Ownership:
 
   /** Whether an expression itself, and not one inside it, reads or changes a field of objects with the layout. */
   def usesField(expr: Expr, layout: String, index: Int, locals: String => Option[Type], types: QuickTypes): Boolean =
-    def isIn(place: Expr, field: Int) = field == index && types.of(place, locals).forall(_ == Type.Data(layout))
-    expr match
-      case Expr.Load(place, _, field)        => isIn(place, field)
-      case Expr.Store(place, _, field, _)    => isIn(place, field)
-      case Expr.AppendTo(place, _, field, _) => isIn(place, field)
-      case _                                 => false
+    fieldOf(expr).exists((place, field) => field == index && types.of(place, locals).forall(_ == Type.Data(layout)))
+
+  /** The object and the position of the field that an expression itself reads or changes. */
+  private def fieldOf(expr: Expr): Option[(Expr, Int)] = expr match
+    case Expr.Load(place, _, field)        => Some(place -> field)
+    case Expr.Store(place, _, field, _)    => Some(place -> field)
+    case Expr.AppendTo(place, _, field, _) => Some(place -> field)
+    case _                                 => None
 
   /** Everything that can be reached from `start` over `next`, and `start` itself. */
   private def closure(start: List[String], next: Map[String, List[String]]): Set[String] =

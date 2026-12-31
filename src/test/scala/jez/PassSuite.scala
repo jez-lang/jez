@@ -184,6 +184,32 @@ class PassSuite extends ProgramChecks:
   )("abcdéxy😀!", "2", "true")
 
   testChoices(
+    "sorting by keys of several parts",
+      """fn main(): Unit = {
+        |  vl xs = Vector((2, "b", 1), (1, "b", 2), (2, "a", 3), (1, "b", 4), (2, "b", 5), (1, "a", 6), (2, "", 7))
+        |  print(xs.sorted((n, t, i) => (n, t)).map((n, t, i) => i))
+        |  print(xs.sorted((n, t, i) => (n, t), reverse = true).map((n, t, i) => i))
+        |  print(xs.sorted((n, t, i) => (n, t)).reversed.map((n, t, i) => i))
+        |  print(xs.sorted((n, t, i) => (n, t), reverse = true).reversed.map((n, t, i) => i))
+        |  print(xs.sorted((n, t, i) => (t, n)).map((n, t, i) => i))
+        |  print(xs.sorted((n, t, i) => (t.size, n, 0 - i)).map((n, t, i) => i))
+        |  print(xs.sorted((n, t, i) => ((n, t), i)).map((n, t, i) => i))
+        |  vl nan = 0.0 / 0.0
+        |  vl ds = Vector((0.0, 3), (nan, 1), (-0.0, 2), (-1.0, 9), (nan, 0), (0.0, 1))
+        |  print(ds.sorted((d, i) => (d, i)))
+        |  print(ds.sorted((d, i) => (d, 0 - i), reverse = true))
+        |  print(ds.sorted)
+        |  vl many = (0 until 3000).toVector.map(i => (i * 7919 % 13, "t${i * 31 % 50}", i))
+        |  vl a = many.sorted((a, t, i) => (a, t))
+        |  mt wrong = 0
+        |  for (i : 1 until a.size) { vl (x, y) = (a[i - 1], a[i]); if (x[0] > y[0] || x[0] == y[0] && (x[1] > y[1] || x[1] == y[1] && x[2] > y[2])) wrong += 1 }
+        |  print("$wrong ${a[0]} ${a[2999]}")
+        |  vl none = Vector[Int]()
+        |  print(none.sorted(x => (x, x)))
+        |}""".stripMargin
+  )("Vector(6, 2, 4, 7, 3, 1, 5)", "Vector(1, 5, 3, 7, 2, 4, 6)", "Vector(5, 1, 3, 7, 4, 2, 6)", "Vector(6, 4, 2, 7, 3, 5, 1)", "Vector(7, 6, 3, 2, 4, 1, 5)", "Vector(7, 6, 4, 2, 5, 3, 1)", "Vector(6, 2, 4, 7, 3, 1, 5)", "Vector((-1.0, 9), (0.0, 1), (-0.0, 2), (0.0, 3), (NaN, 0), (NaN, 1))", "Vector((NaN, 0), (NaN, 1), (0.0, 1), (-0.0, 2), (0.0, 3), (-1.0, 9))", "Vector((-1.0, 9), (0.0, 1), (-0.0, 2), (0.0, 3), (NaN, 0), (NaN, 1))", "0 (0, t0, 0) (12, t9, 2489)", "Vector()")
+
+  testChoices(
     "the first of two failures",
     "fn main(): Unit = print(Vector(1, 0).map(x => 10 / x).map(x => Array(1)[x]).sum)",
     error = "test.jez:1:47: division by zero"

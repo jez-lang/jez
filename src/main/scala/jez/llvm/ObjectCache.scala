@@ -15,9 +15,12 @@ import scala.util.Using
 /** Compiled C files, which most programs share. Each file in `folder` starts
   * with a checksum of the rest, so a damaged one counts as missing. Several
   * builds can use the folder at once. A folder that doesn't work only makes
-  * builds slower.
+  * builds slower. What nothing used for some `days` goes away.
   */
-final class ObjectCache(folder: Path):
+final class ObjectCache(folder: Path, days: Int = 30):
+
+  /** For whole programs. Each change makes another one, so they stay only for a short time. */
+  lazy val ofPrograms: ObjectCache = ObjectCache(folder.resolve("programs"), days = 3)
 
   def get(key: String): Option[Array[Byte]] =
     try
@@ -46,9 +49,9 @@ final class ObjectCache(folder: Path):
 
   private def fileOf(key: String): Path = folder.resolve(s"$key.o")
 
-  /** Removes what nothing used for a month, such as the files of older versions. */
+  /** Removes what nothing used for a long time, such as the files of older versions. */
   private def removeOld(): Unit =
-    val limit = FileTime.from(Instant.now().minus(30, DAYS))
+    val limit = FileTime.from(Instant.now().minus(days, DAYS))
     def isOurs(file: Path) = file.getFileName.toString.matches("[0-9a-f]{64}\\.o|new[0-9]+\\.tmp")
     val files = Using.resource(Files.list(folder))(_.toArray(Array.ofDim[Path](_)))
     for file <- files if isOurs(file) do

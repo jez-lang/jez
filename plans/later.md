@@ -47,7 +47,7 @@ What is still open from finished plans and reviews, whose results are in the [ch
 
 ## 6. Compiler and tools
 
-- **Compiling only what changed:** share the checked modules between the editor and the compiler. Measure first where the time goes.
+- **Compiling only what changed:** an unchanged program already skips `clang`. For a large one that changed, such as `benchmarks/datasets.jez`, `clang` takes 1.8 of 3.0 seconds, and only 0.2 without its optimizations (`-O0`). For a small one, nearly all of the 0.7 seconds is jez itself, which starts and checks its library. A server that keeps the checked library, as the editor does, could save much of that.
 - **A build for debuggers,** with steps through the source, local variables and usable stack traces.
 - **Tests of concurrent programs that can be repeated:** a clock for tests, control over the order of tasks, and random inputs that get smaller when a test fails.
 - **Circles of objects:** a development build could name the types that keep each other alive when the program ends.
@@ -55,8 +55,6 @@ What is still open from finished plans and reviews, whose results are in the [ch
 - **x86-64:** compare the levels of optimization, LLVM 23, and newer instructions. All of this was only measured on ARM.
 - **Counting references in programs with threads:** data that surely stays with one worker could be counted as in a program without threads, which would save 8% to 24% in such loops. This needs a proof through fields, calls and `Share`, and a mistake would free memory too early. Measure first with a program that has a `Future` next to a loop of its own.
 - **Tasks of parallel steps:** fewer workers for work that only waits for the memory, one reference for a whole task instead of one for each element, and arrays that are used again in each round. None of it has been measured yet.
-- **Counting references in the compiler** takes most of the time of the optimizer for large programs. It could look only at the functions that changed.
-- **Sorting by pairs** such as `(age, name)`: sort by the first part, and compare the rest only where it is equal.
 - **Weak references in a `Future`:** it rejects data with them, because another thread could free the object at the same moment.
 
 ## 7. Library

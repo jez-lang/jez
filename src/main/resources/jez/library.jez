@@ -531,6 +531,19 @@ trait _Collection[out T] {
     _from(_withoutKeys(pairs))
   }
 
+  // The same for keys of two or three parts.
+  fn _sortedByTwo[A, B](key: T => (A, B), reverse: Bool, turnsEqual: Bool): _Same[T] = {
+    vl pairs = _withKeys(key)
+    _sortByParts(pairs, pair => pair[0][0], pair => pair[0][1], reverse, turnsEqual)
+    _from(_withoutKeys(pairs))
+  }
+
+  fn _sortedByThree[A, B, C](key: T => (A, B, C), reverse: Bool, turnsEqual: Bool): _Same[T] = {
+    vl pairs = _withKeys(key)
+    _sortByParts(pairs, pair => pair[0][0], pair => (pair[0][1], pair[0][2]), reverse, turnsEqual)
+    _from(_withoutKeys(pairs))
+  }
+
   fn _withKeys[K](key: T => K): Array[(K, T)] = {
     mt pairs = _room[(K, T)](_expected)
     for (x : this) _push(pairs, (key(x), x))
@@ -918,6 +931,33 @@ fn _sortBy[T, K](items: Array[T], key: T => K, isDescending: Bool, turnsEqual: B
     else if (isDescending) _sort(items, (a, b) => _less(key(b), key(a)))
     else _sort(items, (a, b) => _less(key(a), key(b)))
   }
+
+// The same for a key of two parts. The second one only counts where the first one is the same. Most of the time,
+// numbers and texts can so be sorted without comparing two elements.
+fn _sortByParts[T, A, B](items: Array[T], first: T => A, second: T => B, isDescending: Bool, turnsEqual: Bool): Unit =
+  if (_hasRank[A]() || _isText[A]()) {
+    _sortBy(items, first, isDescending, false)
+    vl size = items.size
+    mt part = _room[T](0)
+    mt start = 0
+    while (start < size) {
+      mt end = start + 1
+      while (end < size && _isSameKey(first(_get(items, start)), first(_get(items, end)))) end += 1
+      if (end - start == size) _sortBy(items, second, isDescending, turnsEqual)
+      else if (end - start > 1) {
+        for (i : start until end) _push(part, _take(items, i))
+        _sortBy(part, second, isDescending, turnsEqual)
+        _move(part, items, 0, end - start, start)
+        // Its elements are all back in 'items'.
+        _resize(part, 0)
+      }
+      start = end
+    }
+  }
+  else _sortBy(items, x => (first(x), second(x)), isDescending, turnsEqual)
+
+fn _isSameKey[K](a: K, b: K): Bool =
+  if (_hasRank[K]()) _rank(a) == _rank(b) else if (_isText[K]()) _asText(a) == _asText(b) else false
 
 // Sorts an array. Elements of which none comes before the other keep their order.
 // 'isBefore' always gets the later element first.

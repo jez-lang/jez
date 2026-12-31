@@ -78,6 +78,19 @@ class ObjectCacheSuite extends munit.FunSuite:
     assertEquals(used("#include \"d/d.c\"\n"), files.keys.toList.sorted)
   }
 
+  folder.test("a large program is compiled once, until it changes") { folder =>
+    def program(result: Int) = Program(
+      Function("start", Nil, Type.Int64, Expr.IntConst(result)) :: List.tabulate(6000)(i => Function(s"other$i", Nil, Type.Int64, Expr.IntConst(i))),
+      "start"
+    )
+    val executable = folder.resolve("program")
+    val cache = folder.resolve("cache")
+    for (result, kept) <- List(42 -> 1, 42 -> 1, 43 -> 2, 42 -> 2) do
+      assertEquals(Compiler(Clang(cache = Some(ObjectCache(cache)))).compile(program(result), executable), Right(()))
+      assertEquals(ProcessBuilder(executable.toString).start().waitFor(), result)
+      assertEquals(files(cache.resolve("programs")).length, kept)
+  }
+
   folder.test("builds work without a usable folder, and use one that works") { folder =>
     val program = Program(List(Function("start", Nil, Type.Int64, Expr.IntConst(42))), "start")
     val executable = folder.resolve("program")

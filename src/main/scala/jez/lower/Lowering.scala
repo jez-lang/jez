@@ -854,6 +854,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
 
     case InParts(call) => directCall(call)
 
+    case ByParts(call) => directCall(call)
+
     case call: Expr.Call => directCall(call)
 
     case Expr.Create(dataCase, typeArgs, args, span) =>
@@ -1805,6 +1807,27 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
           val method = DataType.Collection.methods(name)
           val args = step.args.map(arg => arg.copy(parameter = method.parameters(step.function.parameters.indexWhere(_ eq arg.parameter))))
           Expr.Call(method, step.typeArgs, step.receiver, args, isExact = false)(call.span)
+        }
+      case _ => None
+
+  /** Sorting by a key such as `(age, name)`, which is faster if its parts are sorted one after the other. */
+  private object ByParts:
+    def unapply(call: Expr.Call): Option[Expr.Call] = call match
+      case Expr.Call(function, List(container, element, key), receiver @ Some(_), args, false) if function.isLibrary && function.name.startsWith("_sortedBy") && function.owner.exists(_ eq DataType.Collection) =>
+        val turnsEqual = function.name == "_sortedByReversed"
+        val name = if !turnsEqual && function.name != "_sortedBy" then None else
+          actual(key) match
+            case Type.Data(definition, parts) if definition.isTuple && parts.size == 2 => Some("_sortedByTwo" -> parts)
+            case Type.Data(definition, parts) if definition.isTuple && parts.size == 3 => Some("_sortedByThree" -> parts)
+            case _                                                                     => None
+        name.map { (name, parts) =>
+          val method = DataType.Collection.methods(name)
+          val List(by, reverse, turns) = method.parameters: @unchecked
+          // The second of two reversals turns the first one around, but not the order of equal elements.
+          def direction(value: Expr) = if turnsEqual then Expr.Not(value) else value
+          val given_ = args.map(arg => if arg.parameter eq function.parameters.head then Argument(by, arg.value) else Argument(reverse, direction(arg.value)))
+          val missing = Option.when(args.size == 1)(Argument(reverse, direction(Expr.Bool(false))))
+          Expr.Call(method, container :: element :: parts, receiver, given_ ++ missing :+ Argument(turns, Expr.Bool(turnsEqual)), isExact = false)(call.span)
         }
       case _ => None
 
