@@ -30,8 +30,9 @@ final class ObjectCache(folder: Path, days: Int = 30):
         val (checksum, content) = Files.readAllBytes(file).splitAt(ObjectCache.checksumSize)
         if !checksum.sameElements(ObjectCache.checksum(content)) then None
         else
-          // `removeOld` goes by this time.
-          Files.setLastModifiedTime(file, FileTime.from(Instant.now()))
+          // `removeOld` goes by this time. Only the owner of a file can change it, but others can use the file.
+          try Files.setLastModifiedTime(file, FileTime.from(Instant.now())): Unit
+          catch case _: IOException => ()
           Some(content)
     catch case _: IOException => None
 

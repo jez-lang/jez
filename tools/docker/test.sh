@@ -10,9 +10,9 @@ cp "$(dirname "$0")/hello.jez" "$work"
 chmod -R a+rwX "$work"
 
 expect() {
-  if [ "$1" != "$2" ]; then echo "expected '$2', found '$1'" >&2; exit 1; fi
+  if [ "$1" != "$2" ]; then step="$step, with '$1' instead of '$2'"; exit 1; fi
 }
-in_image() { docker run --rm -v "$work:/work" "$@"; }
+in_image() { docker run --rm -v "$work:/work" --workdir /work "$@"; }
 
 step="jez version"
 expect "$(in_image "$image" jez version)" "jez $version"
