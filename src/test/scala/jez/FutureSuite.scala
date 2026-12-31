@@ -467,6 +467,48 @@ class FutureSuite extends WorkerChecks:
   }
 
   testFuture(
+    "long arrays that several threads free",
+    """vl town = Town("Gdynia", Vector("Long", "Short"))
+      |vl shared = Child("shared", None)
+      |Future { shared.name.size }.await()
+      |fn text(i: Int): String = "number $i with a longer name"
+      |vl n = 70000
+      |print(Array.tabulate(n, i => text(i)).size)
+      |print((1 to n).toArray.parallel.map(i => Town(text(i), Vector(text(i), "b"))).count(x => x.streets.size == 2))
+      |// Some of these have several references, from here or from each other.
+      |vl kept = Array.tabulate(n, i => House(i, if (i % 50 == 0) town else Town(text(i), Vector("a"))))
+      |print(kept.count(x => x.place.exists(y => y.name == "Gdynia")))
+      |vl first = kept[0]
+      |vl twice = { vl one = Town(text(1), Vector("c")); Array.tabulate(n, i => if (i % 100 < 2) one else Town(text(i), Vector("d"))) }
+      |print(twice.map(x => x.streets.size).sum)
+      |print(Array.tabulate(n, i => if (i % 3 == 0) shared else Child(text(i), None)).count(x => x.name == "shared"))
+      |// Many references to one object, but not at the start
+      |print(Array.tabulate(n, i => if (i < 9000) Town(text(i), Vector("e")) else town).count(x => x.name == "Gdynia"))
+      |vl nested = Array.tabulate(3, k => Array.tabulate(n, i => (text(i + k), i, if (i % 2 == 0) Some(text(i)) else None)))
+      |print(nested.map(x => x.count(y => y[2].exists(z => z.size > 5))).sum)
+      |vl deep = Array.tabulate(n, i => if (i == 69000) Array.tabulate(n, k => text(k)).toVector else Vector(text(i)))
+      |print(deep.map(x => x.size).sum)
+      |vl parents = Array.tabulate(n, i => Parent(text(i)))
+      |vl children = Array.tabulate(n, i => Child("c", Some(parents[n - 1 - i])))
+      |print(children.count(x => x.parent.exists(y => y.name.size > 5)))
+      |vl several = (1 to 4).map(k => Future { Array.tabulate(n, i => Town(text(i + k), Vector("f"))).count(x => x.name.size > 5) })
+      |print(several.map(f => f.await()).sum)
+      |print(first.number + town.streets.size + shared.name.size)"""
+  )("70000", "70000", "1400", "70000", "23334", "61000", "105000", "139999", "70000", "280000", "8")
+
+  test("long arrays that several threads free are never read after that") {
+    val body =
+      """vl config = Town("one", Vector("a"))
+        |for (r : 1 to 20) {
+        |  vl all = Array.tabulate(70000, i => House(i, if (i % 200 == 0) config else Town("number $i", Vector("street $r"))))
+        |  vl made = (1 to 70000).toArray.parallel.map(i => (config, "text $i"))
+        |  if (all.size != made.size) print("wrong")
+        |}
+        |print(config.streets.size)"""
+    for outcome <- runWith(program(body), BuildMode.Release, List(2, 8), List("-fsanitize=address", "-DJEZ_FINDS_LATE_READS")) do assertEquals(outcome, Outcome(0, "1\n", ""))
+  }
+
+  testFuture(
     "links that several threads make at once",
     """vl all = (1 to 300).map(i => {
       |  vl p = Parent("p$i")

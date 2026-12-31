@@ -46,6 +46,7 @@ typedef struct {
   int32_t locks;          // how many `Shared`s it uses at the moment
   char *net_bytes;        // in `net.c`, as the next one
   uint32_t net_events;
+  struct KeptBack *left;  // in `futures.c`
 } Own;
 
 // Only a program with JEZ_THREADS has several threads. On Macs, a variable of a

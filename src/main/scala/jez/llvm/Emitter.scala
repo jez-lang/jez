@@ -26,7 +26,7 @@ object Emitter:
     val externalsByName = program.externals.map(e => e.name -> e).toMap
     def emitter = FunctionEmitter(program, resultTypes, externalsByName, layouts, texts, checkMemory, threads, places, debug)
     val functions = program.functions.map(f => emitter.emit(f))
-    val counting = List(ownAccess(threads), references(threads), freeLists(threads), emitter.freeing) ++ Option.when(!threads.isOne)(emitter.sharing) ++ Option.when(checkMemory)(emitter.visiting)
+    val counting = List(ownAccess(threads), references(threads), freeLists(threads), emitter.freeing(unique = false)) ++ (if threads.isOne then Nil else List(emitter.sharing, emitter.freeing(unique = true), emitter.freeingApart)) ++ Option.when(checkMemory)(emitter.visiting)
     val externals = program.externals.map { external =>
       def shown(tpe: Type) = if tpe == Type.Bool then "i1 zeroext" else layouts.typeName(tpe)
       val result = external.result match
@@ -180,6 +180,9 @@ object Emitter:
 
   /** Whether the processor can halve the numbers in a vector, as ARM does. */
   private[llvm] val hasNarrowing = sys.props("os.arch") == "aarch64"
+
+  /** How many elements an array has at least if several threads free them. */
+  private[llvm] val longArray = 65536
 
   /** What `Expr.Strong` gives if the data is freed. It counts as a case without fields, so nothing counts its references. */
   private[llvm] val nothing = "inttoptr (i64 1 to ptr)"
@@ -1496,12 +1499,12 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
       line(s"call void @jez_recycle(ptr %data, i64 ${sizeClass(size)})")
 
   /** Goes over the elements of the array in `%data`. The labels start with the array's number. */
-  private def eachElement(element: Type, number: Int)(use: String => Unit): Unit =
+  private def eachElement(element: Type, number: Int, before: String = "case", from: String = "0", to: Option[String] = None)(use: String => Unit): Unit =
     val array = Value("%data", Type.Array(element))
-    val length = header(array, 2, Emitter.lengthTag)
+    val length = to.fold(header(array, 2, Emitter.lengthTag))(Value(_, Type.Int32))
     line(s"br label %test$number")
     startBlock(s"test$number")
-    line(s"%index$number = phi i32 [ 0, %case$number ], [ %following$number, %element$number.end ]")
+    line(s"%index$number = phi i32 [ $from, %$before$number ], [ %following$number, %element$number.end ]")
     val index = Value(s"%index$number", Type.Int32)
     val isInside = register(Type.Bool, s"icmp slt ${index.typed}, ${length.text}")
     line(s"br ${isInside.typed}, label %element$number, label %finished$number")
@@ -1580,6 +1583,82 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
     line(s"br label %marked_$name")
     startBlock(s"marked_$name")
 
+  /** Whether several threads may free the elements of an array together. An `ending` can need the work that it belongs to. */
+  private def freesApart(element: Type): Boolean = !threads.isOne && program.isCounted(element) && !canEnd(element)
+
+  private def canEnd(tpe: Type): Boolean = tpe match
+    case Type.Data(name)     => ends(name)
+    case Type.Array(element) => canEnd(element)
+    case _                   => false
+
+  /** The data that leads to some with an `ending`. */
+  private lazy val ends: Set[String] =
+    val found = mutable.Set.from(program.layouts.filter(_.ending.isDefined).map(_.name))
+    def leads(tpe: Type): Boolean = tpe match
+      case Type.Data(name)     => found(name)
+      case Type.Array(element) => leads(element)
+      case _                   => false
+    var before = -1
+    while found.size != before do
+      before = found.size
+      found ++= program.layouts.filter(_.cases.exists(_.exists(leads))).map(_.name)
+    found.toSet
+
+  /** `jez_free_part`, which drops some elements of an array, for `futures.c`. */
+  def freeingApart: String =
+    val arrays = program.arrays.filter(freesApart)
+    for element <- arrays do
+      val number = layouts.arrayNumber(element)
+      startBlock(s"case$number")
+      eachElement(element, number, from = "%from", to = Some("%to"))(reference => line(s"call void @jez_drop_unique(ptr $reference)"))
+      line("br label %next")
+    s"""declare i32 @jez_free_apart(ptr) cold
+       |declare void @jez_leave_apart(ptr) cold
+       |
+       |define void @jez_give_up_later(ptr %data) {
+       |  call void @jez_give_up(ptr %data)
+       |  ret void
+       |}
+       |
+       |${unique("drop", "jez_free_unique")}
+       |${unique("give_up", "jez_push_dead")}
+       |define void @jez_free_part(ptr %data, i32 %from, i32 %to) {
+       |entry:
+       |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
+       |  %number = load i32, ptr %position
+       |  switch i32 %number, label %next [ ${arrays.map(layouts.arrayNumber).map(number => s"i32 $number, label %case$number").mkString(" ")} ]
+       |${out}next:
+       |  ret void
+       |}
+       |""".stripMargin
+
+  /** Gives up a reference. Data that others refer to too goes to `jez_leave_apart`, unless several threads can use it. */
+  private def unique(name: String, whenLast: String): String =
+    s"""define internal void @jez_${name}_unique(ptr %data) alwaysinline {
+       |  %address = ptrtoint ptr %data to i64
+       |  %is_plain = trunc i64 %address to i1
+       |  br i1 %is_plain, label %done, label %counted
+       |counted:
+       |  %old = load atomic i32, ptr %data monotonic, align 4
+       |  %is_unique = icmp eq i32 %old, 1
+       |  br i1 %is_unique, label %dead, label %others
+       |others:
+       |  %is_own = icmp sgt i32 %old, 0
+       |  br i1 %is_own, label %own, label %shared
+       |own:
+       |  call void @jez_leave_apart(ptr %data)
+       |  br label %done
+       |shared:
+       |  %was_last = call zeroext i1 @jez_drop_shared(ptr %data)
+       |  br i1 %was_last, label %dead, label %done
+       |dead:
+       |  call void @$whenLast(ptr %data)
+       |  br label %done
+       |done:
+       |  ret void
+       |}
+       |""".stripMargin
+
   /** `jez_visit`, which calls `use` with each reference in an object and the index of its field, and what messages call the objects. */
   def visiting: String =
     val cases = boxedCases.filter((layout, index, _) => layout.cases(index).exists(program.isCounted))
@@ -1616,23 +1695,38 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
   /** `jez_free`, which frees an object, and then all others that only it kept alive. After
     * a lot of them, the free memory gets sorted, so that new data doesn't end up all over it.
     * With a loop instead of the call at the end, clang would make programs up to 20% slower.
+    *
+    * `jez_free_unique` does the same while several threads free an array. It leaves everything with
+    * several references that aren't counted with atomic operations to the thread that such data belongs to.
     */
-  def freeing: String =
+  def freeing(unique: Boolean): String =
+    val name = if unique then "@jez_free_unique" else "@jez_free"
+    val giveUp = if unique then "@jez_give_up_unique" else "@jez_give_up"
     // The count is read like this because `jez_link_take` can still look at it.
     val cases = boxedCases
     for (layout, caseIndex, number) <- cases do
       startBlock(s"case$number")
       end("%data", layout, caseIndex)
       for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if program.isCounted(tpe) do
-        eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void @jez_give_up(ptr $reference)"))
-      unlink("%data", layout, caseIndex, "@jez_give_up")
+        eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void $giveUp(ptr $reference)"))
+      unlink("%data", layout, caseIndex, giveUp)
       releaseDead(layouts.boxSize(layout, caseIndex))
       line("br label %next")
     for element <- program.arrays do
       val number = layouts.arrayNumber(element)
       startBlock(s"case$number")
       val array = Value("%data", Type.Array(element))
-      if program.isCounted(element) then eachElement(element, number)(reference => line(s"call void @jez_give_up(ptr $reference)"))
+      if !unique && freesApart(element) then
+        val length = header(array, 2, Emitter.lengthTag)
+        val isLong = register(Type.Bool, s"icmp sge ${length.typed}, ${Emitter.longArray}")
+        line(s"br ${isLong.typed}, label %apart$number, label %rest$number")
+        startBlock(s"apart$number")
+        line(s"%done$number = call i32 @jez_free_apart(ptr %data)")
+        line(s"br label %rest$number")
+        startBlock(s"rest$number")
+        line(s"%from$number = phi i32 [ 0, %case$number ], [ %done$number, %apart$number ]")
+        eachElement(element, number, "rest", s"%from$number")(reference => line(s"call void @jez_give_up(ptr $reference)"))
+      else if program.isCounted(element) then eachElement(element, number)(reference => line(s"call void $giveUp(ptr $reference)"))
       val capacity = convert(header(array, 3, Emitter.lengthTag), Type.Int64)
       val bytes = register(Type.Int64, s"mul ${capacity.typed}, ${layouts.sizeOf(element)._1}")
       val size = register(Type.Int64, s"add ${bytes.typed}, ${Emitter.headerSize}")
@@ -1646,7 +1740,7 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
     releaseDead(linkSize)
     line("br label %next")
     val numbers = 0 :: cases.map(_._3) ++ program.arrays.map(layouts.arrayNumber) :+ layouts.linkNumber
-    s"""define internal void @jez_free(ptr %first) noinline {
+    s"""define internal void $name(ptr %first) noinline {
        |entry:
        |${Emitter.ownData(threads)}
        |  %top_place = ${Emitter.ownField(threads, Emitter.deadTop)}

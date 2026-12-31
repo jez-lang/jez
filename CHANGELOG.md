@@ -16,6 +16,7 @@
   - Sorting by two or three keys, such as `people.sorted(p => (p.age, p.name))`, is 3 to 6 times as fast if the first one is a number or a text.
   - Loops that make and free many small objects are up to 10% faster in programs with a `Future`.
   - Short parallel steps, such as `xs.parallel.map(x => x + 1)`, use fewer threads. They are up to 15% faster and need about half the processor time.
+  - In programs with several threads, idle ones help to free arrays with 65,536 elements or more. On an M-series Mac with 14 threads, 4 million small objects take 1.9 ms instead of 13 ms.
 - The next command in the same folder is much faster on macOS and Linux, because a compiler [waits in the background](https://jez-lang.github.io/jez/reference/commands/#the-compiler-in-the-background) for ten minutes: `jez check` of a small program takes 0.07 instead of 0.3 seconds, and `jez build` 0.12 instead of 0.38. `jez stop` ends it, and with `JEZ_SERVER=off` in the environment none starts.
 - `@noAllocation` and `@noWaiting` before a function promise that it never asks for memory or never waits, also in what it calls. The compiler checks that, and tells where a promise breaks. [How they work](https://jez-lang.github.io/jez/language/memory/#functions-that-never-ask-for-memory)
 - A `Future`, a `Channel` and other work in several threads can use objects with `weak vl` fields, and objects that weak references refer to. [What to look out for](https://jez-lang.github.io/jez/library/sharing/)

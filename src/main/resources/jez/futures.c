@@ -1142,6 +1142,128 @@ void jez_simulation_enter(void) {}
 void jez_simulation_settle(void) {}
 #endif
 
+// Freeing long arrays
+//
+// The workers with nothing else to do help a thread that frees a long array. It waits for them,
+// so everything is gone afterwards, as with short arrays.
+//
+// Most data is counted without atomic operations, because only one thread uses it. If it has
+// just one reference, then only who frees the object with that reference can get to it, so any
+// thread may free it. If it has several, two threads could count at once. So all of them, the first
+// one too, leave these references alone. The first thread gives them up at the end.
+
+#define APART ((int32_t)4096)  // elements that a thread takes at once
+
+// The references that one thread has left.
+typedef struct KeptBack {
+  void **all;
+  int64_t count, capacity;
+  struct KeptBack *next;
+} KeptBack;
+
+typedef struct {
+  Array *array;
+  int32_t begin;  // of the first part
+  int32_t parts;
+  _Atomic int32_t next;
+  _Atomic int32_t helpers;
+  _Atomic bool stops;  // because too many references were left
+  KeptBack *_Atomic left;
+} Freeing;
+
+// The one that needs help. Several at the same time would seldom find free workers.
+static Freeing *_Atomic freeing = NULL;
+static pthread_mutex_t freeing_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void jez_free_part(Array *array, int32_t from, int32_t to);  // in the compiler's code, like the next one
+void jez_give_up_later(void *data);
+
+// The compiler's code calls this for a reference that is left for the end.
+void jez_leave_apart(void *data) {
+  KeptBack *left = own->left;
+  if (left->count == left->capacity) {
+    left->capacity = left->capacity == 0 ? 256 : left->capacity * 2;
+    left->all = realloc(left->all, (size_t)left->capacity * sizeof *left->all);
+    if (left->all == NULL) out_of_memory();
+  }
+  left->all[left->count++] = data;
+}
+
+static void free_parts(Freeing *job) {
+  KeptBack *left = calloc(1, sizeof *left);
+  if (left == NULL) out_of_memory();
+  own->left = left;
+  for (int64_t done = APART; !job->stops; done += APART) {
+    int32_t part = atomic_fetch_add(&job->next, 1);
+    if (part >= job->parts) break;
+    int64_t from = job->begin + (int64_t)part * APART, to = from + APART;
+    jez_free_part(job->array, (int32_t)from, to < job->array->length ? (int32_t)to : job->array->length);
+    if (left->count > done / 4) job->stops = true;
+  }
+  own->left = NULL;
+  left->next = job->left;
+  while (!atomic_compare_exchange_weak(&job->left, &left->next, left)) {}
+}
+
+static void help_free(void) {
+  if (atomic_load_explicit(&freeing, memory_order_relaxed) == NULL) return;
+  pthread_mutex_lock(&freeing_lock);
+  Freeing *job = freeing;
+  if (job != NULL) job->helpers++;
+  pthread_mutex_unlock(&freeing_lock);
+  if (job == NULL) return;
+  free_parts(job);
+  job->helpers--;  // The job can be gone after this.
+}
+
+// Drops the elements at the start of a long array, and returns how many. The compiler's code does the rest.
+int32_t jez_free_apart(Array *array) {
+  Own *mine = own;
+  if (mine->worker == NULL || IS_SIMULATED || pool.count <= 2 || freeing != NULL || mine->left != NULL) return 0;
+  // What this thread is about to free has to wait, because `jez_free` starts without any.
+  void **dead_start = mine->dead_start, **dead_top = mine->dead_top, **dead_end = mine->dead_end;
+  mine->dead_start = mine->dead_top = mine->dead_end = NULL;
+  Freeing job = {.array = array, .begin = 64};
+  KeptBack first = {0};
+  // The first elements show whether many references would be left.
+  mine->left = &first;
+  jez_free_part(array, 0, job.begin);
+  mine->left = NULL;
+  int64_t done = job.begin;
+  if (first.count < job.begin / 8) {
+    job.parts = (int32_t)(((int64_t)array->length - job.begin + APART - 1) / APART);
+    Freeing *none = NULL;
+    bool is_first = atomic_compare_exchange_strong(&freeing, &none, &job);
+    if (is_first)
+      for (int32_t i = 0; i < job.parts / 8 && i < pool.count && pool.idle_count > 0; i++) call_idle();
+    free_parts(&job);
+    if (is_first) {
+      pthread_mutex_lock(&freeing_lock);
+      freeing = NULL;
+      pthread_mutex_unlock(&freeing_lock);
+      for (int tries = 1; job.helpers > 0; tries++)
+        if (tries % 64 == 0) sched_yield();
+    }
+    int32_t taken = job.next < job.parts ? job.next : job.parts;
+    done += (int64_t)taken * APART;
+    if (done > array->length) done = array->length;
+  }
+  free(mine->dead_start);
+  mine->dead_start = dead_start;
+  mine->dead_top = dead_top;
+  mine->dead_end = dead_end;
+  for (int64_t i = 0; i < first.count; i++) jez_give_up_later(first.all[i]);
+  free(first.all);
+  for (KeptBack *left = job.left; left != NULL;) {
+    for (int64_t i = 0; i < left->count; i++) jez_give_up_later(left->all[i]);
+    KeptBack *next = left->next;
+    free(left->all);
+    free(left);
+    left = next;
+  }
+  return (int32_t)done;
+}
+
 static void *work(void *data) {
   Worker *worker = data;
   jez_enter_thread();
@@ -1192,15 +1314,18 @@ static void *work(void *data) {
     }
     Task task = pop_task(worker, true);
     if (task.task == NULL) task = steal(worker);
+    if (task.task == NULL) help_free();
     // Work often comes in short intervals, and sleeping takes longer than looking again.
     for (int i = 0; task.task == NULL && i < 50 && worker->sleeping_count == 0; i++) {
       sched_yield();
+      help_free();
       task = steal(worker);
     }
     if (task.task == NULL) {
       set_idle(worker, true);
       task = steal(worker);
-      if (task.task == NULL) {
+      // Whoever frees an array looks for idle workers after it has set this.
+      if (task.task == NULL && freeing == NULL) {
         pthread_mutex_lock(&worker->lock);
         if (worker->ready == NULL && !worker->is_called && !pool.ends) {
           rest(worker, worker->sleeping_count > 0 ? worker->sleeping[0]->wakes_at : 0);
