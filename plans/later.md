@@ -53,6 +53,9 @@ What is still open from finished plans and reviews, whose results are in the [ch
 - **Circles of objects:** a development build could name the types that keep each other alive when the program ends.
 - **Checked promises about speed,** such as functions that never allocate or wait.
 - **x86-64:** compare the levels of optimization, LLVM 23, and newer instructions. All of this was only measured on ARM.
+- **Counting references in programs with threads:** data that surely stays with one worker could be counted as in a program without threads, which would save 8% to 24% in such loops. This needs a proof through fields, calls and `Share`, and a mistake would free memory too early. Measure first with a program that has a `Future` next to a loop of its own.
+- **Tasks of parallel steps:** fewer workers for work that only waits for the memory, one reference for a whole task instead of one for each element, and arrays that are used again in each round. None of it has been measured yet.
+- **Counting references in the compiler** takes most of the time of the optimizer for large programs. It could look only at the functions that changed.
 - **Sorting by pairs** such as `(age, name)`: sort by the first part, and compare the rest only where it is equal.
 - **Weak references in a `Future`:** it rejects data with them, because another thread could free the object at the same moment.
 
@@ -62,3 +65,17 @@ What is still open from finished plans and reviews, whose results are in the [ch
 - **One form of a query** for both checking and running it.
 - **Money as text:** many APIs send `"amount": "0.10"`, which a `Decimal` field refuses. An annotation could allow it.
 - **Unicode:** normal forms, and steps through what a reader sees as one character.
+
+## 8. Windows
+
+jez for Windows works, with an installer, Scoop, threads, the network and packages. `clang` with MinGW-w64 compiles, because the one of Visual Studio lacks most functions that the runtime uses. The branch `windows` runs the tests too, for trying something. On a Mac, llvm-mingw and `-Dos.name=Windows` make programs for Windows.
+
+- **ARM.** Its rules for calls and its `jez_switch` are separate work.
+- **The console.** What somebody types comes from `ReadConsoleW`. No test covers that, so it needs a look by hand.
+- **IntelliJ and Zed.** Only the extension for VS Code has been tried on Windows.
+- **`kafka`.** It compiles, and says when librdkafka is missing. Nothing has tested it with the library and a broker.
+- **https.** OpenSSL 3 is usually missing, so jez takes the one of Git for Windows too. SChannel would need no installation, but is a second implementation of `tls.c`. Decide this with what users say.
+- **Many connections.** All sockets of a worker are watched through one handle of the driver. [wepoll](https://github.com/piscisaureus/wepoll) uses one for 32 sockets each. Measure whether that is faster with thousands of them.
+- **An open file.** `MoveFileExW` can't replace a file that another program has open, which works on Linux. `FILE_RENAME_FLAG_POSIX_SEMANTICS` could do it.
+- **A signature.** Without one, Windows warns about the installer, and **Run anyway** starts it. A certificate belongs to a person or a company, and costs money each year.
+- **`winget`.** Each new version needs a pull request at [winget-pkgs](https://github.com/microsoft/winget-pkgs).
