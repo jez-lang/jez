@@ -3328,7 +3328,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
 
   // Numbers
 
-  private def message(what: String, span: Span): String = s"${sources.place(span)}: $what"
+  private def message(what: String, span: Span): String =
+    s"${if isInLibrary then Library.place(span) else sources.place(span)}: $what"
 
   private def stopIf(condition: Core, what: String, span: Span)(result: Core): Core =
     Core.Then(Core.If(condition, Core.Stop(message(what, span)), Core.UnitConst), result)

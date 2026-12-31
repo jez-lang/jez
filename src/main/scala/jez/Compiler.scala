@@ -29,7 +29,7 @@ final class Compiler(
 
   /** Compiles a source file, and what it uses from `packages`. `file` is its name in messages, and `path` its package. Returns the errors as text if there are any. */
   def compile(file: String, source: String, mode: BuildMode, executable: Path, packages: Packages = Packages.none, path: List[String] = Nil): Either[String, Unit] =
-    lowered(file, source, mode, packages, path).flatMap(compile(_, executable))
+    lowered(file, source, mode, packages, path).flatMap(compile(_, executable, Nil, splits = mode == BuildMode.Development))
 
   /** Finds the errors of a program without making an executable. */
   def check(file: String, source: String, packages: Packages, path: List[String]): Either[String, Unit] =
@@ -61,7 +61,7 @@ final class Compiler(
     for
       (program, tests) <- loaded.files.flatMap(Typer.checkTests).left.map(shown(_, loaded))
       lowered <- if tests.isEmpty then Right(None) else Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut).map(Some(_))
-      _ <- lowered.fold(Right(()))(compile(_, executable, if tests.exists(_.isSimulated) then List("-DJEZ_SIMULATES") else Nil))
+      _ <- lowered.fold(Right(()))(compile(_, executable, if tests.exists(_.isSimulated) then List("-DJEZ_SIMULATES") else Nil, splits = true))
     yield tests
 
   private def shown(errors: List[SourceError], loaded: Loaded): String = errors.map(loaded.sources.render).mkString("\n\n")
@@ -74,9 +74,9 @@ final class Compiler(
       case Right(program) => Lowering.lower(program, mode, loaded.sources, leftOut, report, notes)
 
   /** Compiles the internal tree. */
-  def compile(program: Program, executable: Path): Either[String, Unit] = compile(program, executable, Nil)
+  def compile(program: Program, executable: Path): Either[String, Unit] = compile(program, executable, Nil, splits = false)
 
-  private def compile(program: Program, executable: Path, forTests: List[String]): Either[String, Unit] =
+  private def compile(program: Program, executable: Path, forTests: List[String], splits: Boolean): Either[String, Unit] =
     Checker.check(program) match
       case Nil =>
         // Only a program with a `Future` or a `Dataset` has to pay for several threads.
@@ -92,7 +92,7 @@ final class Compiler(
         counted.flatMap { counted =>
           report.foreach(_.addCounting(counted))
           val text = Emitter.emit(counted, checkMemory, threads, sanitizer = options.collectFirst { case s"-fsanitize=$name" => name }, reuses = !leftOut(Pass.Reuse), verifies = verifies, locates = report.isDefined, debugs = debugs)
-          clang.link(text, executable, all, MathCode.of(program) ++ ZoneCode.of(program) ++ program.parts(), report.map(report => report.addRecord), debugs)
+          clang.link(text, executable, all, MathCode.of(program) ++ ZoneCode.of(program) ++ program.parts(), report.map(report => report.addRecord), debugs, splits)
         }
       case problems => Left(problems.mkString("\n"))
 

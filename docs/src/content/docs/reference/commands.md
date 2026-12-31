@@ -110,6 +110,8 @@ They differ in what happens to whole numbers:
 
 Dividing a whole number by zero, or using an index that doesn't exist, stops the program in both.
 
+jez compiles a large program in parts for a development build and for tests, and after a change only those that differ. A release build is always compiled as a whole, which takes longer but makes faster programs.
+
 ## Debugging
 
 `jez debug` compiles the program and starts lldb with it, or gdb if there is no lldb:

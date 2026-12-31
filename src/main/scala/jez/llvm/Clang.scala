@@ -12,8 +12,9 @@ import scala.util.Using
 /** Runs `clang`, which optimizes LLVM text and links it into an executable
   * together with the C files of jez. Their compiled form comes from `cache` if it's there.
   * If `wanted` is missing or too old, the first one of `others` that works takes its place.
+  * Programs with at least `splitsFrom` characters of LLVM text can be compiled in parts.
   */
-final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = ObjectCache.default, others: Option[List[String]] = None):
+final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = ObjectCache.default, others: Option[List[String]] = None, splitsFrom: Int = Clang.largeProgram):
 
   /** The command, and what it says about its version and system. */
   private lazy val (command: String, version: Option[String]) =
@@ -27,14 +28,15 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
   /** Returns clang's error output if it fails. `options` are added to the call,
     * and can also name more files. `sources` are more C files by name. Those in
     * a folder are only for the others to include. `record` gets what LLVM says about the loops of the program.
+    * With `splits`, a large program is compiled in parts, which takes much less time but makes it a bit slower.
     * With `debugs`, the program itself stays as it is written, and a debugger finds what `llvmText` says about it.
     */
-  def link(llvmText: String, executable: Path, options: List[String] = Nil, sources: Map[String, Array[Byte]] = Map.empty, record: Option[String => Unit] = None, debugs: Boolean = false): Either[String, Unit] =
+  def link(llvmText: String, executable: Path, options: List[String] = Nil, sources: Map[String, Array[Byte]] = Map.empty, record: Option[String => Unit] = None, debugs: Boolean = false, splits: Boolean = false): Either[String, Unit] =
     if version.exists(Clang.isTooOld) then Left(s"jez needs clang ${Clang.oldest} or newer, but this is ${version.get.linesIterator.next()}. Install a newer one, such as clang-${Clang.oldest}")
     else if jez.Platform.isWindows && wanted == "clang" && !version.exists(_.contains("windows-gnu")) then Left(Clang.neededOnWindows(version))
-    else build(llvmText, executable, options, sources, record, debugs)
+    else build(llvmText, executable, options, sources, record, debugs, splits)
 
-  private def build(llvmText: String, executable: Path, options: List[String], sources: Map[String, Array[Byte]], record: Option[String => Unit], debugs: Boolean): Either[String, Unit] =
+  private def build(llvmText: String, executable: Path, options: List[String], sources: Map[String, Array[Byte]], record: Option[String => Unit], debugs: Boolean, splits: Boolean): Either[String, Unit] =
     val folder = Files.createTempDirectory("jez")
     try
       Files.writeString(folder.resolve("program.ll"), llvmText)
@@ -48,18 +50,20 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
       val (included, parts) = sources.partition(_._1.contains("/"))
       compile(folder, shared.filter(_.startsWith("-")), parts + (Clang.runtimeName -> Clang.runtime), included).flatMap { objects =>
         val target = "-Wno-override-module" // the text names no target, so clang uses the host's
-        def linking(program: String) = List(target, "-o", executable.toAbsolutePath.toString, program, Clang.onlyUsed) ++ objects ++ Clang.libraries ++ (if debugs then Clang.largeStack else Nil)
+        def linking(program: List[String]) = List(target, "-o", executable.toAbsolutePath.toString) ++ program ++ List(Clang.onlyUsed) ++ objects ++ Clang.libraries ++ (if debugs then Clang.largeStack else Nil)
         val recording = if record.isEmpty then Nil else List("-fsave-optimization-record", s"-foptimization-record-file=${Clang.recordName}", "-foptimization-record-passes=loop-vectorize")
         // Most of the time for a large program goes into its own code, which is often the same as last time, such as in tests.
         val known = if record.isEmpty && llvmText.length >= Clang.largeProgram then version.flatMap(version => cache.map(_.ofPrograms -> keyOf(version, shared, llvmText))) else None
-        val program = if debugs then finish(start(folder, "log", shared.filter(option => option.startsWith("-") && option != "-O2") ++ List(target, "-O0", "-c", "program.ll"))).map(_ => "program.o") else known.fold(Right("program.ll")) { (cache, key) =>
+        val program: Either[String, List[String]] =
+          if splits && record.isEmpty && !debugs && llvmText.length >= splitsFrom then compileParts(folder, shared.filter(_.startsWith("-")) :+ target, llvmText)
+          else if debugs then finish(start(folder, "log", shared.filter(option => option.startsWith("-") && option != "-O2") ++ List(target, "-O0", "-c", "program.ll"))).map(_ => List("program.o")) else known.fold(Right(List("program.ll"))) { (cache, key) =>
           val file = folder.resolve("program.o")
           cache.get(key) match
-            case Some(found) => Right(Files.write(file, found).getFileName.toString)
+            case Some(found) => Right(List(Files.write(file, found).getFileName.toString))
             case None =>
               finish(start(folder, "log", shared.filter(_.startsWith("-")) ++ List(target, "-c", "program.ll"))).map { _ =>
                 cache.put(key, Files.readAllBytes(file))
-                file.getFileName.toString
+                List(file.getFileName.toString)
               }
         }
         program.flatMap(program => finish(start(folder, "log", shared ++ recording ++ linking(program)))).flatMap { _ =>
@@ -99,13 +103,34 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
       for (name, bytes) <- included ++ missing.map(name => name -> parts(name)) do
         Files.createDirectories(folder.resolve(name).getParent)
         Files.write(folder.resolve(name), bytes)
-    // One call compiles its files one after another, so there is a call for each processor core.
-    val cores = Runtime.getRuntime.availableProcessors
-    val calls = missing.zipWithIndex.groupMap(_._2 % cores)(_._1).toList.map((index, files) => start(folder, s"log$index", options ++ ("-c" :: files)))
-    val failed = calls.map(finish).collectFirst { case Left(problem) => problem }
-    if failed.isEmpty then
+    compileAll(folder, options, missing).map { _ =>
       for name <- missing; key <- keys.get(name); cache <- cache do cache.put(key, Files.readAllBytes(folder.resolve(objectOf(name))))
-    failed.toLeft(names.map(objectOf))
+      names.map(objectOf)
+    }
+
+  /** Compiles files at the same time. One call does it one after another, so there is a call for each processor core. */
+  private def compileAll(folder: Path, options: List[String], files: List[String]): Either[String, Unit] =
+    val cores = Runtime.getRuntime.availableProcessors
+    val calls = files.zipWithIndex.groupMap(_._2 % cores)(_._1).toList.map((index, files) => start(folder, s"log$index", options ++ ("-c" :: files)))
+    calls.map(finish).collectFirst { case Left(problem) => problem }.toLeft(())
+
+  /** Compiles a large program in parts, except for those that are the same as in an earlier one. Returns the names of the files. */
+  private def compileParts(folder: Path, options: List[String], llvmText: String): Either[String, List[String]] =
+    val parts = Parts.split(llvmText, Parts.countFor(llvmText.length)).zipWithIndex.map((text, index) => (s"part$index", text))
+    val known = version.flatMap(version => cache.map(cache => (cache.ofPrograms, (text: String) => keyOf(version, options, text))))
+    val missing = parts.flatMap { (name, text) =>
+      val key = known.map(_._2(text))
+      val found = for (cache, _) <- known; key <- key; bytes <- cache.get(key) yield bytes
+      found.foreach(Files.write(folder.resolve(s"$name.o"), _))
+      Option.when(found.isEmpty) {
+        Files.writeString(folder.resolve(s"$name.ll"), text)
+        (name, key)
+      }
+    }
+    compileAll(folder, options, missing.map((name, _) => s"$name.ll")).map { _ =>
+      for (cache, _) <- known; (name, key) <- missing; key <- key do cache.put(key, Files.readAllBytes(folder.resolve(s"$name.o")))
+      parts.map((name, _) => s"$name.o")
+    }
 
   /** Everything that the compiled form of a part depends on. */
   private def keyOf(name: String, version: String, options: List[String], parts: Map[String, Array[Byte]], included: Map[String, Array[Byte]]): String =

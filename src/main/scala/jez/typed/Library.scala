@@ -2,11 +2,12 @@ package jez.typed
 
 import java.nio.charset.StandardCharsets.UTF_8
 
+import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-import jez.syntax.{Import, Parser, Source, SourceError, Sources}
+import jez.syntax.{Import, Lines, Parser, Source, SourceError, Sources, Span}
 import jez.typed.Typer.LibraryFile
 
 /** The part of jez that is written in jez. Every program can use what is in
@@ -239,6 +240,14 @@ object Library:
 
   /** Where the definitions of the library are. */
   private[jez] val notes: Notes = Notes(onlyDefinitions = true)
+
+  /** Shows a place in the library as `file:line:column`. */
+  def place(span: Span): String =
+    val source = synchronized(sources.findLast(_.start <= span.start)).get
+    val (line, column) = linesOf.getOrElseUpdate(source, Lines(source.text)).position(span.start - source.start)
+    s"${source.name}:$line:$column"
+
+  private val linesOf = TrieMap.empty[Source, Lines]
 
   /** The files that have been read so far. */
   private[jez] def readSources: List[Source] = synchronized(sources.toList)

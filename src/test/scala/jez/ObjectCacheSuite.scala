@@ -9,6 +9,7 @@ import scala.util.Using
 
 import jez.core.{Expr, Function, Program, Type}
 import jez.llvm.{Clang, ObjectCache}
+import jez.lower.BuildMode
 
 /** The compiled C files that builds share. */
 class ObjectCacheSuite extends munit.FunSuite:
@@ -89,6 +90,48 @@ class ObjectCacheSuite extends munit.FunSuite:
       assertEquals(Compiler(Clang(cache = Some(ObjectCache(cache)))).compile(program(result), executable), Right(()))
       assertEquals(ProcessBuilder(executable.toString).start().waitFor(), result)
       assertEquals(files(cache.resolve("programs")).length, kept)
+  }
+
+  folder.test("a change of a large program compiles only the parts that differ") { folder =>
+    val source =
+      """enum Shape {
+        |  case Circle(radius: Double)
+        |  case Box(name: String, sides: List[Int])
+        |}
+        |vl kept = Shared(MtSet("a"))
+        |fn shapes(n: Int): Vector[Shape] = (1 to n).toVector.map(i => if (i % 2 == 0) Circle(i.toDouble) else Box("box $i", List(i, i + 1)))
+        |fn total(all: Vector[Shape]): Int = all.map(one => one match {
+        |  case Circle(radius)  => radius.toInt
+        |  case Box(name, more) => name.size + more.sum
+        |}).sum
+        |fn main(): Unit = {
+        |  vl task = Future { total(shapes(10)) }
+        |  kept.use(set => set.add("b"))
+        |  print("${task.await()} ${kept.use(set => set.size)} ${shapes(3)}")
+        |}
+        |""".stripMargin
+    val executable = folder.resolve("program")
+    val cache = folder.resolve("cache")
+    def build(source: String, mode: BuildMode = BuildMode.Development): (String, Int) =
+      val before = if Files.exists(cache.resolve("programs")) then files(cache.resolve("programs")).toSet else Set.empty
+      assertEquals(Compiler(Clang(cache = Some(ObjectCache(cache)), splitsFrom = 0), checkMemory = true).compile("a.jez", source, mode, executable), Right(()))
+      val process = ProcessBuilder(executable.toString).redirectErrorStream(true).start()
+      (String(process.getInputStream.readAllBytes(), "UTF-8").trim, (files(cache.resolve("programs")).toSet -- before).size)
+    val shown = "Vector(Box(box 1, List(1, 2)), Circle(2.0), Box(box 3, List(3, 4)))"
+    val (output, all) = build(source)
+    assertEquals(output, s"110 2 $shown")
+    assert(all >= 4, all)
+    assertEquals(build(source), (output, 0))
+    // A line above moves the places in messages, and a new text the numbers of the others.
+    for (changed, expected) <- List(
+        source.replace("name.size", "name.size * 2") -> s"135 2 $shown",
+        source.replace("fn main", "fn unused(): Unit = print(\"new\")\n\nfn main") -> output
+      ) do
+      val (result, compiled) = build(changed)
+      assertEquals(result, expected)
+      assert(compiled < all, s"$compiled of $all")
+    // A release build stays whole.
+    assertEquals(build(source, BuildMode.Release)._1, output)
   }
 
   folder.test("builds work without a usable folder, and use one that works") { folder =>
