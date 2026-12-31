@@ -78,6 +78,28 @@ If you use the archive for all systems instead, it needs Java and [llvm-mingw](h
 - Programs that `jez.process` starts are those of Windows. There is no `sh`, `ls` or `cat` unless something has installed them.
 - Packages with libraries of others, such as `duckdb` and `compression`, need the DLLs of these next to the program or in a folder of the `PATH`. `kafka` isn't tested on Windows yet.
 
+### Docker
+
+The image `ghcr.io/jez-lang/jez` has jez with `clang`, Git and OpenSSL, for x86-64 and ARM. This runs a program from the current folder:
+
+```sh
+docker run --rm -v "$PWD:/work" ghcr.io/jez-lang/jez jez run fib.jez
+```
+
+`latest` is the newest version, and `ghcr.io/jez-lang/jez:0.8.0` always the same one. A finished program needs neither jez nor `clang`, so it can go into a small image:
+
+```dockerfile title="Dockerfile"
+FROM ghcr.io/jez-lang/jez AS build
+COPY . /work
+RUN jez build --release server.jez
+
+FROM debian:trixie-slim
+COPY --from=build /work/server /usr/local/bin/server
+CMD ["server"]
+```
+
+If the program uses https, the second image also needs `openssl` and `ca-certificates`.
+
 ### From the source code
 
 To build the compiler yourself, you also need a JDK instead of only Java, and [sbt](https://www.scala-sbt.org/):

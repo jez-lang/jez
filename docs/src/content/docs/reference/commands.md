@@ -47,7 +47,25 @@ And these work everywhere:
 | `--locked` | all with packages | Stops if [`project.lock`](/jez/start/packages/#the-lock-file) would have to change |
 | `--offline` | all with packages | Only uses packages that are on this computer already |
 
-On a server that tests every change, these find the most: `jez format --check`, `jez check --locked` and `jez test --locked`.
+### On a server
+
+These find the most on a server that tests every change. For GitHub Actions, [setup-jez](https://github.com/jez-lang/setup-jez) installs jez on Linux, macOS and Windows, and keeps compiled C code and packages for the next run:
+
+```yaml title=".github/workflows/test.yml"
+name: Test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: jez-lang/setup-jez@v1
+      - run: jez format --check
+      - run: jez check --locked
+      - run: jez test --locked
+```
+
+`with: { version: 0.8.0 }` chooses a version, from 0.8.0 on. Elsewhere, such as in GitLab, the [image for Docker](/jez/start/first-program/#docker) has all that these commands need.
 
 ## Variables
 

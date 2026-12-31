@@ -1,0 +1,77 @@
+name: Docker
+
+# Puts a release into the image ghcr.io/jez-lang/jez. release.yml uses this. By hand, it adds a release that is already
+# there. A change of the image itself is only tried.
+on:
+  workflow_call:
+    inputs:
+      tag: { type: string, required: true }
+  workflow_dispatch:
+    inputs:
+      tag: { type: string, required: true, description: "The release, such as v0.8.0" }
+  push:
+    branches: [main, windows]
+    paths: [tools/docker/**, .github/workflows/docker.yml]
+  pull_request:
+    paths: [tools/docker/**, .github/workflows/docker.yml]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/jez-lang/jez
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, processor: x64 }
+          - { runner: ubuntu-24.04-arm, processor: arm64 }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.image.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: image
+        run: |
+          tag=${TAG:-$(gh release view --repo jez-lang/jez --json tagName --jq .tagName)}
+          version=${tag#v}
+          cp -R tools/docker image
+          gh release download "$tag" --repo jez-lang/jez --dir image --pattern "jez-*-linux-$PROCESSOR.tar.gz" --pattern SHA256SUMS
+          (cd image && sha256sum --check --ignore-missing SHA256SUMS)
+          docker build --build-arg "VERSION=$version" --tag "$IMAGE:$version-$PROCESSOR" image
+          tools/docker/test.sh "$IMAGE:$version-$PROCESSOR" "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ inputs.tag }}
+          PROCESSOR: ${{ matrix.processor }}
+      - if: inputs.tag != ''
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION-$PROCESSOR"
+        env:
+          VERSION: ${{ steps.image.outputs.version }}
+          PROCESSOR: ${{ matrix.processor }}
+
+  # One name for both processors
+  publish:
+    needs: build
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          names=(--tag "$IMAGE:$VERSION")
+          # An older release that is added later isn't the newest one.
+          newest=$(gh release view --repo jez-lang/jez --json tagName --jq .tagName)
+          if [ "$newest" = "v$VERSION" ]; then names+=(--tag "$IMAGE:latest"); fi
+          docker buildx imagetools create "${names[@]}" "$IMAGE:$VERSION-x64" "$IMAGE:$VERSION-arm64"
+        env:
+          VERSION: ${{ needs.build.outputs.version }}

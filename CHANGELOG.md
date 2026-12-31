@@ -5,6 +5,7 @@
 ## Next
 
 - `apt install jez` on Debian and Ubuntu and `dnf install jez` on Fedora, from a signed repository of jez, so that new versions come with the updates of the system. [How to set it up](https://jez-lang.github.io/jez/start/first-program/#debian-and-ubuntu)
+- `uses: jez-lang/setup-jez@v1` installs jez in GitHub Actions, and the image `ghcr.io/jez-lang/jez` has it for Docker, on x86-64 and ARM. [How to use them](https://jez-lang.github.io/jez/reference/commands/#on-a-server)
 - Faster release builds, measured on an Apple M4 Pro:
   - Collections of numbers: `filter`, alone or with a `map` after it, is up to 9 times as fast if the processor can't guess which elements fit.
   - Objects of a class that only one function uses need no memory of their own. A loop that made a small one in each round runs up to 12 times as fast.
@@ -12,6 +13,8 @@
   - Loops such as `for (i : 0 until n by 2)` check their indexes once and not in each round, which makes them up to 8 times as fast.
   - `vl ys = xs.map(f)` with a quick `f` keeps no collection if what follows only reads a few elements or goes through it up to three times, such as for `ys.sum`. That is up to 2.5 times as fast.
   - Constant texts next to each other are joined by the compiler.
+  - Sorting by two or three keys, such as `people.sorted(p => (p.age, p.name))`, is 3 to 6 times as fast if the first one is a number or a text.
+- jez builds a large program that hasn't changed since the last time in less than half the time, such as for another `jez run` or `jez test`.
 
 ## 0.8.0
 

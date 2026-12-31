@@ -1,0 +1,6 @@
+import jez.time.*
+
+fn main(): Unit = {
+  vl work = Future { 1 + 1 }
+  print("Hello, ${work.await()} ${90min}")
+}
