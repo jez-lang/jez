@@ -1,0 +1,54 @@
+name: Packages
+
+# Puts the packages of a release into jez-lang/packages, from where apt and dnf install and update jez.
+# release.yml uses this. By hand, it adds a release that is already there.
+on:
+  workflow_call:
+    inputs:
+      tag: { type: string, required: true }
+  workflow_dispatch:
+    inputs:
+      tag: { type: string, required: true, description: "The release, such as v0.8.0" }
+
+permissions:
+  contents: read
+
+concurrency: packages
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: jez
+      - uses: actions/checkout@v6
+        with:
+          repository: jez-lang/packages
+          ssh-key: ${{ secrets.PACKAGES_KEY }}
+          path: packages
+      - run: sudo apt-get update -q && sudo apt-get install -qy apt-utils createrepo-c rpm
+      - run: gh release download "$TAG" --repo jez-lang/jez --dir files --pattern "*.deb" --pattern "*.rpm" --pattern SHA256SUMS && cd files && sha256sum --check --ignore-missing SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: printf '%s\n' "$KEY" | gpg --batch --import
+        env:
+          KEY: ${{ secrets.PACKAGES_SIGNING_KEY }}
+      # The branch only ever has one commit, so that old packages don't fill the repository.
+      - run: |
+          files=$PWD/files
+          mkdir site
+          cd packages
+          if [ -n "$(git ls-remote origin refs/heads/gh-pages)" ]; then
+            git fetch --depth 1 origin gh-pages
+            git archive FETCH_HEAD | tar -x -C ../site
+          fi
+          cd ..
+          jez/tools/repository.sh site "$files"/*.deb "$files"/*.rpm
+          cd packages
+          export GIT_WORK_TREE="$PWD/../site" GIT_INDEX_FILE="$RUNNER_TEMP/index"
+          git add --all
+          commit=$(git -c user.name=jez -c user.email=jez@users.noreply.github.com commit-tree "$(git write-tree)" -m "jez ${TAG#v}")
+          git push --force origin "$commit:refs/heads/gh-pages"

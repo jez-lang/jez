@@ -9,7 +9,7 @@ python3 tools/version.py 0.8.0   # writes the version into all files
 Then write what is new into the four files `CHANGELOG.md` that it names, commit, and wait until CI is green on `main`:
 
 ```bash
-git tag v0.8.0 && git push origin v0.7.0
+git tag v0.8.0 && git push origin v0.8.0
 ```
 
 A published version can't change. If something is wrong with it, publish another one.
@@ -18,7 +18,7 @@ The release has the archive for all systems, and packages for Debian, Ubuntu and
 
 ## The stores
 
-`.github/workflows/release.yml` only uses the stores that the variable `STORES` names, in **Settings | Secrets and variables | Actions | Variables** of the repository. With all of them it is `vscode openvsx jetbrains homebrew`. Each needs this once:
+`.github/workflows/release.yml` only uses the stores that the variable `STORES` names, in **Settings | Secrets and variables | Actions | Variables** of the repository. With all of them it is `vscode openvsx jetbrains homebrew packages`. Each needs this once:
 
 | Store | What to do before adding it to `STORES` |
 | --- | --- |
@@ -26,6 +26,28 @@ The release has the archive for all systems, and packages for Debian, Ubuntu and
 | `openvsx`, for VSCodium, Cursor and others | Sign in at [Open VSX](https://open-vsx.org), sign its agreement in the profile, and create a token. Run `npx ovsx create-namespace jez-lang -p <token>`, and save the token as the secret `OVSX_TOKEN`. The owner of a [claimed](https://github.com/eclipse/openvsx/wiki/Namespace-Access) namespace can add a trusted publisher instead, and needs no secret. |
 | `jetbrains` | Create a vendor at the [JetBrains Marketplace](https://plugins.jetbrains.com), and upload `jez-intellij-….zip` of a release by hand. JetBrains looks at it, which takes some days. Then create a token under **My Tokens**, and save it as the secret `JETBRAINS_TOKEN`. |
 | `homebrew` | Create the repository `jez-lang/homebrew-tap` with a file in it. Make a key with `ssh-keygen -t ed25519 -N "" -f tap-key`. Add `tap-key.pub` there under **Settings \| Deploy keys** with write access, and save the text of `tap-key` as the secret `HOMEBREW_KEY` here. Then delete both files. Then `brew install jez-lang/tap/jez` works. |
+| `packages`, for apt and dnf | See [below](#apt-and-dnf). |
+
+## apt and dnf
+
+They download jez from GitHub Pages of the repository `jez-lang/packages`. `.github/workflows/packages.yml` puts the packages of a release there with `tools/repository.sh`, which also signs them. It needs this once:
+
+1. Create the public repository `jez-lang/packages` with a file in it.
+2. Make a key that may write there, with `ssh-keygen -t ed25519 -N "" -f packages-key`. Add `packages-key.pub` there under **Settings | Deploy keys** with write access, and save the text of `packages-key` as the secret `PACKAGES_KEY` here. Then delete both files.
+3. Make the key that signs the packages:
+
+   ```bash
+   export GNUPGHOME=$(mktemp -d)
+   gpg --batch --passphrase "" --quick-generate-key "jez packages <jez@users.noreply.github.com>" rsa4096 sign never
+   gpg --armor --export-secret-keys > signing-key.asc
+   ```
+
+   Save the text of `signing-key.asc` as the secret `PACKAGES_SIGNING_KEY` here, and keep the file in a safe place, such as a password manager. Without it, everybody who uses the packages has to set them up again. Whoever has it can sign packages as jez.
+4. Start the workflow **Packages** under **Actions** with the tag of the newest release.
+5. In `jez-lang/packages`, choose the branch `gh-pages` under **Settings | Pages**, if it isn't already chosen.
+6. Add `packages` to `STORES`. Then each release does the rest.
+
+The branch `gh-pages` has the three newest versions, and only ever one commit.
 
 ## Zed
 

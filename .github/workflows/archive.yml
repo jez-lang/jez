@@ -3,10 +3,10 @@ name: Archive
 # Makes what others can download, and installs it on clean systems. release.yml uses this too.
 on:
   pull_request:
-    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, tools/bundle*, tools/install.sh, tools/jez.iss, tools/scoop.json, tools/windows*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
+    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, tools/repository*, tools/bundle*, tools/install.sh, tools/jez.iss, tools/scoop.json, tools/windows*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
   push:
     branches: [main, windows] # the second one is for trying something
-    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, tools/bundle*, tools/install.sh, tools/jez.iss, tools/scoop.json, tools/windows*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
+    paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, tools/repository*, tools/bundle*, tools/install.sh, tools/jez.iss, tools/scoop.json, tools/windows*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
   workflow_call:
   workflow_dispatch:
 
@@ -66,6 +66,46 @@ jobs:
         run: |
           tail -n 25 test.log | head -c 3000 | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }' | sed 's/^/::error title=Failed installation::/'
           echo
+
+  # Installs and updates jez with apt and dnf, from a repository like the real one
+  repository:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: compiler
+          path: files
+      - run: |
+          set -eo pipefail
+          (
+            set -e
+            sudo apt-get update -q
+            sudo apt-get install -qy apt-utils createrepo-c rpm
+            gpg --batch --passphrase "" --quick-generate-key "a test" rsa4096 sign never
+            export JEZ_PAGES=http://localhost:8000/current
+            mkdir older site
+            cp files/jez-*.tar.gz older/jez-0.0.1.tar.gz
+            tools/linux.sh older/jez-0.0.1.tar.gz older
+            tools/repository.sh site/old older/*.deb older/*.rpm
+            # The server only tells files apart that are a second older or newer.
+            sleep 2
+            cp -R site/old site/new
+            tools/repository.sh site/new files/*.deb files/*.rpm
+            [ "$(ls site/new/deb/*.deb site/new/rpm/*.rpm | wc -l)" = 4 ]
+            sleep 2
+            cp -R site/new site/forged
+            sed -i 's/^Suite: stable/Suite: forged/' site/forged/deb/InRelease
+            echo "<!-- forged -->" >> site/forged/rpm/repodata/repomd.xml
+            python3 -m http.server --directory site 8000 > /dev/null 2>&1 &
+            for system in debian:12 debian:13 ubuntu:22.04 ubuntu:26.04 fedora:latest; do
+              echo "== $system"
+              docker run --rm --network host -v "$PWD/site:/site" -v "$PWD/tools:/tools:ro" "$system" sh /tools/repository-test.sh /site "$JEZ_PAGES"
+            done
+          ) 2>&1 | tee problems.log
+      - if: failure()
+        run: python3 tools/annotate.py problems.log
 
   # Packages for one system each, with a small Java inside. The one for Windows also has clang.
   bundle:

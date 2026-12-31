@@ -1,7 +1,7 @@
 name: Release
 
 # A tag such as v0.3.0 makes a release. It goes to the stores that the repository's variable STORES names,
-# for example "vscode openvsx jetbrains homebrew". tools/RELEASE.md tells what each of them needs.
+# for example "vscode openvsx jetbrains homebrew packages". tools/RELEASE.md tells what each of them needs.
 on:
   push:
     tags: ["v*"]
@@ -129,3 +129,11 @@ jobs:
           git push
         env:
           SHA256: ${{ needs.release.outputs.sha256 }}
+
+  packages:
+    needs: release
+    if: contains(vars.STORES, 'packages')
+    uses: ./.github/workflows/packages.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
