@@ -1171,6 +1171,9 @@ typedef struct {
   KeptBack *_Atomic left;
 } Freeing;
 
+// Not part of `Own`, because the packages in C know that.
+static _Thread_local KeptBack *kept_back = NULL;
+
 // The one that needs help. Several at the same time would seldom find free workers.
 static Freeing *_Atomic freeing = NULL;
 static pthread_mutex_t freeing_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1180,7 +1183,7 @@ void jez_give_up_later(void *data);
 
 // The compiler's code calls this for a reference that is left for the end.
 void jez_leave_apart(void *data) {
-  KeptBack *left = own->left;
+  KeptBack *left = kept_back;
   if (left->count == left->capacity) {
     left->capacity = left->capacity == 0 ? 256 : left->capacity * 2;
     left->all = realloc(left->all, (size_t)left->capacity * sizeof *left->all);
@@ -1192,7 +1195,7 @@ void jez_leave_apart(void *data) {
 static void free_parts(Freeing *job) {
   KeptBack *left = calloc(1, sizeof *left);
   if (left == NULL) out_of_memory();
-  own->left = left;
+  kept_back = left;
   for (int64_t done = APART; !job->stops; done += APART) {
     int32_t part = atomic_fetch_add(&job->next, 1);
     if (part >= job->parts) break;
@@ -1200,7 +1203,7 @@ static void free_parts(Freeing *job) {
     jez_free_part(job->array, (int32_t)from, to < job->array->length ? (int32_t)to : job->array->length);
     if (left->count > done / 4) job->stops = true;
   }
-  own->left = NULL;
+  kept_back = NULL;
   left->next = job->left;
   while (!atomic_compare_exchange_weak(&job->left, &left->next, left)) {}
 }
@@ -1219,16 +1222,16 @@ static void help_free(void) {
 // Drops the elements at the start of a long array, and returns how many. The compiler's code does the rest.
 int32_t jez_free_apart(Array *array) {
   Own *mine = own;
-  if (mine->worker == NULL || IS_SIMULATED || pool.count <= 2 || freeing != NULL || mine->left != NULL) return 0;
+  if (mine->worker == NULL || IS_SIMULATED || pool.count <= 2 || freeing != NULL || kept_back != NULL) return 0;
   // What this thread is about to free has to wait, because `jez_free` starts without any.
   void **dead_start = mine->dead_start, **dead_top = mine->dead_top, **dead_end = mine->dead_end;
   mine->dead_start = mine->dead_top = mine->dead_end = NULL;
   Freeing job = {.array = array, .begin = 64};
   KeptBack first = {0};
   // The first elements show whether many references would be left.
-  mine->left = &first;
+  kept_back = &first;
   jez_free_part(array, 0, job.begin);
-  mine->left = NULL;
+  kept_back = NULL;
   int64_t done = job.begin;
   if (first.count < job.begin / 8) {
     job.parts = (int32_t)(((int64_t)array->length - job.begin + APART - 1) / APART);

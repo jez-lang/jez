@@ -5,6 +5,9 @@ import java.nio.file.{Files, Path}
 /** Functions with `@test`, and what `jez test` shows. */
 class TestSuite extends munit.FunSuite:
 
+  /** Some of these start a program hundreds of times, which takes Windows longer than the usual 30 seconds. */
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+
   private def errorsIn(source: String): String =
     val executable = Files.createTempFile("jez-test", "")
     try Compiler().compileTests(Loader.load("a.jez", source, Packages.none), executable).left.getOrElse("")

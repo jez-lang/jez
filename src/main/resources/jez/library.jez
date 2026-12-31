@@ -6288,13 +6288,18 @@ fn _workOnPart[A](start: Int, size: Int, results: Array[A], state: Array[Long], 
     vl least = size / count
     vl larger = size % count
     vl from = start + part * least + (if (part < larger) part else larger)
-    vl result = make()
-    work(result, from, from + least + (if (part < larger) 1 else 0))
-    _set(results, part, result)
+    _doPart(results, part, from, from + least + (if (part < larger) 1 else 0), make, work)
     if (_parallel_end(counts) == count) _future_finish(state)
     true
   }
   else false
+}
+
+// On its own, so that 'result' is given up before others hear that the part has ended. They count its references too.
+fn _doPart[A](results: Array[A], part: Int, from: Int, until: Int, make: () => A, work: (A, Int, Int) => Unit): Unit = {
+  vl result = make()
+  work(result, from, until)
+  _set(results, part, result)
 }
 
 // Puts the results together. This empties the parts.

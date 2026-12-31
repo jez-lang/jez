@@ -466,6 +466,18 @@ class FutureSuite extends WorkerChecks:
     for outcome <- runWith(program(body), BuildMode.Release, List(2, 8), List("-fsanitize=address", "-DJEZ_FINDS_LATE_READS")) do assertEquals(outcome, Outcome(0, "0\n", ""))
   }
 
+  // Data that weak references can refer to is given up at the end of a function, and not before.
+  test("parallel steps that make data for weak references have no races") {
+    val body =
+      """vl numbers = (1 to 70000).toArray
+        |mt found = 0
+        |for (r : 1 to 25) found += numbers.parallel.map(i => Town("number $i", Vector("a $i", "b"))).count(x => x.streets.size == 2)
+        |print(found)
+        |vl town = Town("Gdynia", Vector("Long"))
+        |print(House(3, town).place.exists(x => x.name == town.name))"""
+    for outcome <- runWith(program(body), BuildMode.Release, List(3, 8, 14), List("-fsanitize=thread")) do assertEquals(outcome, Outcome(0, "1750000\ntrue\n", ""))
+  }
+
   testFuture(
     "long arrays that several threads free",
     """vl town = Town("Gdynia", Vector("Long", "Short"))

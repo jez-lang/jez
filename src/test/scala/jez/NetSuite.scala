@@ -140,10 +140,13 @@ class NetSuite extends WorkerChecks:
        |c.write("a")?
        |print(server.await().isOk)
        |vl second = Connection.open("127.0.0.1", port)?
+       |vl accepted = Channel[Int](1)
        |vl reader = Future {
        |  vl other = listener.accept()
+       |  accepted.send(1)
        |  other.map(o => o.readBytes())
        |}
+       |accepted.receive()
        |sleep(20.milliseconds)
        |reader.cancel()
        |print(second.readBytes())""".stripMargin), "true\nOk(None)\n")
