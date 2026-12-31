@@ -217,6 +217,8 @@ object BuildServer:
     server.register(selector, SelectionKey.OP_ACCEPT)
     val isBusy = AtomicBoolean(true)
     @volatile var isOver = false
+    // Something has asked for the end while there was work, which comes first.
+    @volatile var isEnding = false
     var isRested = false
     var lastUse = System.nanoTime()
     def work(action: => Boolean): Unit =
@@ -225,7 +227,7 @@ object BuildServer:
         catch case _: Throwable => isOver = true
         finally
           isBusy.set(false)
-          if isOver then selector.wakeup(): Unit
+          if isOver || isEnding then selector.wakeup(): Unit
       , "jez", 1L << 29)
       thread.setDaemon(true)
       thread.start()
@@ -234,7 +236,7 @@ object BuildServer:
       endOthers(socket)
       true
     }
-    while !isOver do
+    while !isOver && (!isEnding || isBusy.get) do
       val left = minutesIdle * 60000 - (System.nanoTime() - lastUse) / 1000000
       selector.select(if isRested then left.max(1) else millisUntilRest)
       selector.selectedKeys.clear()
@@ -254,7 +256,7 @@ object BuildServer:
           if runtime.totalMemory - runtime.freeMemory > mostMemory then isOver = true
         else if System.nanoTime() - lastUse >= minutesIdle * 60000 * 1000000 then isOver = true
       try Files.setLastModifiedTime(lockOf(socket), FileTime.from(Instant.now())): Unit
-      catch case _: IOException => isOver = true // the cache was deleted
+      catch case _: IOException => isEnding = true // `stop` or somebody else has deleted it
 
   /** Compiles a small program, so that the library is checked and Java has loaded everything. */
   private def prepare(): Unit =
@@ -312,12 +314,12 @@ object BuildServer:
       sockets(own.getParent).filter(_ != own).sortBy(-lastUse(_)).drop(mostServers - 1).foreach(stop)
     catch case NonFatal(_) => ()
 
+  /** A server that has no time to read this sees that its lock is gone. */
   private def stop(socket: Path): Unit =
     try
+      Files.deleteIfExists(lockOf(socket)): Unit
       connected(socket) match
         case Some(channel) => Using.resource(channel)(_ => Channels.newOutputStream(channel).write(new Array[Byte](4)))
         // The server was killed.
-        case None =>
-          Files.deleteIfExists(socket): Unit
-          Files.deleteIfExists(lockOf(socket)): Unit
+        case None => Files.deleteIfExists(socket): Unit
     catch case _: IOException => ()

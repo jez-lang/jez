@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.util.concurrent.TimeUnit
 
+import scala.concurrent.{Await, Future}
+import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
@@ -120,5 +122,28 @@ class BuildServerSuite extends munit.FunSuite:
     assertEquals(servers(folder).length, 2)
     assertEquals(jez(folder, "stop"), (0, ""))
     while servers(folder).nonEmpty && System.nanoTime() < end do Thread.sleep(50)
+    assertEquals(servers(folder), Nil)
+  }
+
+  place.test("a server that still has work ends too") { folder =>
+    write(folder, "a.jez", "fn main(): Unit = print(1)\n")
+    // The server starts at the beginning of the command.
+    val command = Future(jez(folder, "run", "a.jez"))
+    val end = System.nanoTime() + 60_000_000_000L
+    def pause(): Unit =
+      assert(System.nanoTime() < end, "the server doesn't end")
+      Thread.sleep(5)
+    while servers(folder).isEmpty do pause()
+    // It now compiles a program of its own. It sleeps until something has asked it to end.
+    val server = Using.resource(ProcessHandle.allProcesses)(_.iterator.asScala.find { one =>
+      val line = one.info.commandLine.orElse("")
+      line.contains("jez.BuildServer") && line.contains(folder.toString)
+    }).get
+    def signal(name: String) = assertEquals(ProcessBuilder("kill", s"-$name", server.pid.toString).start().waitFor(), 0)
+    signal("STOP")
+    try assertEquals(jez(folder, "stop"), (0, ""))
+    finally signal("CONT")
+    while server.isAlive do pause()
+    assertEquals(Await.result(command, 2.minutes), (0, "1\n"))
     assertEquals(servers(folder), Nil)
   }
