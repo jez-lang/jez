@@ -23,7 +23,7 @@ record RangeSet[T](_tree: _Tree[T, T] = _emptyTree[T, T]()) extends _Collection[
   fn contains(x: T): Bool = spanAt(x).nonEmpty
 
   // The span that something is in.
-  fn spanAt(x: T): Span[T]+ = _entryOrNone(_tree, _lastUpTo(_tree, x)) match {
+  fn spanAt(x: T): Span[T]+ = _tree._lastUpTo(x) match {
     case Some((start, end)) => if (_less(x, end)) Some(Span(start, end)) else None
     case None               => None
   }

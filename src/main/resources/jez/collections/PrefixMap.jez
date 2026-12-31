@@ -55,7 +55,7 @@ record PrefixMap[V](_map: SortedMap[String, V] = SortedMap(_emptyTree[String, V]
     mt rest = text
     mt result: (String, V)+ = None
     mt goesOn = true
-    while (goesOn) _entryOrNone(tree, _lastUpTo(tree, rest)) match {
+    while (goesOn) tree._lastUpTo(rest) match {
       case None => goesOn = false
       case Some((key, value)) =>
         if (_text_starts(rest, key)) {

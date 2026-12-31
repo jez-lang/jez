@@ -25,13 +25,13 @@ record RangeMap[T, V](_tree: _Tree[T, (T, V)] = _emptyTree[T, (T, V)]()) extends
   }
 
   // The value for something, or 'None' if it is in no span.
-  fn get(x: T): V+ = _entryOrNone(_tree, _lastUpTo(_tree, x)) match {
+  fn get(x: T): V+ = _tree._lastUpTo(x) match {
     case Some((_, (end, value))) => if (_less(x, end)) Some(value) else None
     case None                    => None
   }
 
   // The span that something got its value with, or what is left of it.
-  fn spanAt(x: T): Span[T]+ = _entryOrNone(_tree, _lastUpTo(_tree, x)) match {
+  fn spanAt(x: T): Span[T]+ = _tree._lastUpTo(x) match {
     case Some((start, (end, _))) => if (_less(x, end)) Some(Span(start, end)) else None
     case None                    => None
   }

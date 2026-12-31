@@ -2521,17 +2521,22 @@ class _Tree[K, V](mt _keys: Array[K], mt _starts: Array[Long], mt _values: Array
   fn _seek(key: K, start: Long): Int = {
     vl keys = _keys
     vl starts = _starts
+    // The processor can't guess which half is right. So the number of rounds doesn't depend on it, and for numbers
+    // there is no jump that does.
     mt low = 0
-    mt high = keys.size
-    while (low < high) {
-      vl middle = (low + high) / 2
+    mt count = keys.size
+    while (count > 0) {
+      vl half = count + 1 >>> 1
+      vl middle = low + half - 1
       vl isBefore =
         if (_isText[K]()) {
           vl other = _get(starts, middle)
-          other < start || other == start && _less(_get(keys, middle), key)
+          // Two starts are rarely the same.
+          if (other == start) _less(_get(keys, middle), key) else other < start
         }
         else _less(_get(keys, middle), key)
-      if (isBefore) low = middle + 1 else high = middle
+      low = if (isBefore) low + half else low
+      count -= half
     }
     low
   }
@@ -2562,6 +2567,25 @@ class _Tree[K, V](mt _keys: Array[K], mt _starts: Array[Long], mt _values: Array
       for (i : 0 until position) result += _get(_children, i)._size
       vl child = _get(_children, position)
       result + (if (_isAt(position, key, start)) child._size else child._countBefore(key))
+    }
+  }
+
+  // The entry with this key, or else the closest one after it.
+  fn _firstFrom(key: K): (K, V)+ = {
+    vl start = _startOf(key)
+    vl position = _seek(key, start)
+    vl below = if (_isLeaf || _isAt(position, key, start)) None else _get(_children, position)._firstFrom(key)
+    if (below.nonEmpty || position == _keys.size) below else Some((_get(_keys, position), _get(_values, position)))
+  }
+
+  // The entry with this key, or else the closest one before it.
+  fn _lastUpTo(key: K): (K, V)+ = {
+    vl start = _startOf(key)
+    vl position = _seek(key, start)
+    if (_isAt(position, key, start)) Some((_get(_keys, position), _get(_values, position)))
+    else {
+      vl below = if (_isLeaf) None else _get(_children, position)._lastUpTo(key)
+      if (below.nonEmpty || position == 0) below else Some((_get(_keys, position - 1), _get(_values, position - 1)))
     }
   }
 
@@ -2664,32 +2688,39 @@ class _Tree[K, V](mt _keys: Array[K], mt _starts: Array[Long], mt _values: Array
     _moveLastTo(_children, position + 1)
   }
 
-  // Removes a key, which must be there. Before this goes to a child, the child
+  // Removes a key and returns whether it was there. Before this goes to a child, the child
   // gets more keys than it needs, so that it can lose one.
-  fn _remove(key: K): Unit = {
+  fn _remove(key: K): Bool = {
     vl start = _startOf(key)
     vl position = _seek(key, start)
-    _size -= 1
-    if (_isLeaf) {
-      _removeKey(position)
-      _removeAt(_values, position)
-    }
-    else if (!_isAt(position, key, start)) _removeBelow(_refill(position), key)
-    else if (_canLose(position)) {
-      vl child = _takeChild(position)
-      _replace(position, child._removeLast())
-      _put(_children, position, child)
-    }
-    else if (_canLose(position + 1)) {
-      vl child = _takeChild(position + 1)
-      _replace(position, child._removeFirst())
-      _put(_children, position + 1, child)
-    }
-    else {
-      _merge(position)
-      _removeBelow(position, key)
-    }
-    ()
+    vl isHere = _isAt(position, key, start)
+    vl isFound =
+      if (_isLeaf) {
+        if (isHere) {
+          _removeKey(position)
+          _removeAt(_values, position)
+        }
+        isHere
+      }
+      else if (!isHere) _removeBelow(_refill(position), key)
+      else if (_canLose(position)) {
+        vl child = _takeChild(position)
+        _replace(position, child._removeLast())
+        _put(_children, position, child)
+        true
+      }
+      else if (_canLose(position + 1)) {
+        vl child = _takeChild(position + 1)
+        _replace(position, child._removeFirst())
+        _put(_children, position + 1, child)
+        true
+      }
+      else {
+        _merge(position)
+        _removeBelow(position, key)
+      }
+    if (isFound) _size -= 1
+    isFound
   }
 
   // Removes a key, but not its value.
@@ -2706,10 +2737,11 @@ class _Tree[K, V](mt _keys: Array[K], mt _starts: Array[Long], mt _values: Array
     _set(_values, position, entry[1])
   }
 
-  fn _removeBelow(position: Int, key: K): Unit = {
+  fn _removeBelow(position: Int, key: K): Bool = {
     vl child = _takeChild(position)
-    child._remove(key)
+    vl isFound = child._remove(key)
     _put(_children, position, child)
+    isFound
   }
 
   fn _removeFirst(): (K, V) = {
@@ -2956,12 +2988,6 @@ fn _partOfTree[K, V](tree: _Tree[K, V], start: Int, end: Int): _Tree[K, V] =
 fn _entryOrNone[K, V](tree: _Tree[K, V], index: Int): (K, V)+ =
   if (index < 0 || index >= tree._size) None else Some(tree._entry(index))
 
-// The position of the last key that is this one or before it, or -1.
-fn _lastUpTo[K, V](tree: _Tree[K, V], key: K): Int = {
-  vl index = tree._countBefore(key)
-  if (index < tree._size && !_less(key, tree._entry(index)[0])) index else index - 1
-}
-
 // Of several pairs with the same key, the last one counts.
 fn _sortedTreeOf[K, V](pairs: Array[(K, V)]): _Tree[K, V] = {
   mt isRising = true
@@ -3046,7 +3072,8 @@ record SortedMap[K, out V](_tree: _Tree[K, V]) extends _Collection[(K, V)], _Sor
 
   // The same without this key.
   fn removed(key: K): SortedMap[K, V] =
-    if (!contains(key)) this
+    // A search first is only worth it if it can save a copy.
+    if (!_isOnly(_tree) && !contains(key)) this
     else {
       vl tree = _ownedTree(_tree)
       SortedMap(_removed(tree, key))
@@ -3061,9 +3088,9 @@ record SortedMap[K, out V](_tree: _Tree[K, V]) extends _Collection[(K, V)], _Sor
   // The part from 'start' on and before 'end'.
   fn between(start: K, end: K): SortedMap[K, V] = SortedMap(_partOfTree(_tree, rank(start), rank(end)))
   // The pair with this key, or else with the closest one before it.
-  fn atOrBefore(key: K): (K, V)+ = _entryOrNone(_tree, _lastUpTo(_tree, key))
+  fn atOrBefore(key: K): (K, V)+ = _tree._lastUpTo(key)
   // The pair with this key, or else with the closest one after it.
-  fn atOrAfter(key: K): (K, V)+ = _entryOrNone(_tree, rank(key))
+  fn atOrAfter(key: K): (K, V)+ = _tree._firstFrom(key)
 
   // By position
 
@@ -3121,7 +3148,8 @@ record SortedSet[T](_tree: _Tree[T, Unit]) extends _Collection[T], _Sorted[T] {
 
   // The same without this value.
   fn removed(value: T): SortedSet[T] =
-    if (!contains(value)) this
+    // A search first is only worth it if it can save a copy.
+    if (!_isOnly(_tree) && !contains(value)) this
     else {
       vl tree = _ownedTree(_tree)
       SortedSet(_removed(tree, value))
@@ -3152,9 +3180,9 @@ record SortedSet[T](_tree: _Tree[T, Unit]) extends _Collection[T], _Sorted[T] {
   // The part from 'start' on and before 'end'.
   fn between(start: T, end: T): SortedSet[T] = SortedSet(_partOfTree(_tree, rank(start), rank(end)))
   // This value if it is there, or else the closest one before it.
-  fn atOrBefore(value: T): T+ = _elementOrNone(_lastUpTo(_tree, value))
+  fn atOrBefore(value: T): T+ = _tree._lastUpTo(value).map(_[0])
   // This value if it is there, or else the closest one after it.
-  fn atOrAfter(value: T): T+ = _elementOrNone(rank(value))
+  fn atOrAfter(value: T): T+ = _tree._firstFrom(value).map(_[0])
   fn _elementOrNone(index: Int): T+ = if (index < 0 || index >= size) None else Some(_tree._entry(index)[0])
 
   // By position
