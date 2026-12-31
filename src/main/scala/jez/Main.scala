@@ -70,6 +70,8 @@ object Main:
       |as 'sql.database = "postgres://..."'.
       |
       |Tests run at the same time. With 'jez test --sequential', one follows another.
+      |A test with parameters gets random values for them, and runs 100 times or as
+      |often as '--runs' says. '--seed' gives it the same values again.
       |
       |A compiler waits in the background for ten minutes, so that the next build in
       |the same folder is faster. With JEZ_SERVER=off in the environment, none does.""".stripMargin
@@ -105,9 +107,9 @@ object Main:
     try
       next match
         case Next.Run(executable, arguments) => ProcessBuilder((executable.toString :: arguments)*).inheritIO().start().waitFor()
-        case Next.RunTests(executable, tests, folder, isSequential) =>
+        case Next.RunTests(executable, tests, folder, settings) =>
           var failed = 0
-          TestRunner.run(executable, tests, folder, isSequential) { outcome =>
+          TestRunner.run(executable, tests, folder, settings) { outcome =>
             if !outcome.isPassed then failed += 1
             println(TestRunner.show(outcome))
           }
@@ -153,10 +155,9 @@ object Main:
       case List("run")                                           => withProject((_, source) => run(source, mode, others, own.contains("--memory")))
       case List("build")                                         => withProject(build(_, _, mode, own.contains("--report"), own.contains("--debug")))
       case List("check") if mode == BuildMode.Development       => withModules(check)
-      case List("test")                                          => testProject("", isSequential = false)
-      case List("test", "--sequential")                          => testProject("", isSequential = true)
-      case List("test", name)                                    => test(name, isSequential = false)
-      case List("test", "--sequential", name)                    => test(name, isSequential = true)
+      case "test" :: rest if testSettings(rest).isDefined =>
+        val (settings, name) = testSettings(rest).get
+        name.fold(testProject("", settings))(test(_, settings))
       case List("debug") if mode == BuildMode.Development        => withProject((project, source) => debug(source, project.executable.getFileName.toString, others))
       case List("debug", file) if mode == BuildMode.Development  => withSource(file)(debug(_, Path.of(file).getFileName.toString.stripSuffix(".jez") + Platform.programEnd, others))
       case List("run", file)                                     => withSource(file)(run(_, mode, others, own.contains("--memory")))
@@ -343,31 +344,40 @@ object Main:
       println(if all.isEmpty then "nothing calls 'inject'" else all.mkString("\n\n"))
       0
 
+  /** The settings after `jez test`, and the name if there is one. */
+  private def testSettings(args: List[String], settings: TestRunner.Settings = TestRunner.Settings()): Option[(TestRunner.Settings, Option[String])] = args match
+    case Nil                                                            => Some((settings, None))
+    case "--sequential" :: rest                                         => testSettings(rest, settings.copy(isSequential = true))
+    case "--runs" :: count :: rest if count.toIntOption.exists(_ > 0)   => testSettings(rest, settings.copy(runs = count.toInt))
+    case "--seed" :: seed :: rest if seed.toLongOption.exists(_ >= 0)   => testSettings(rest, settings.copy(seed = Some(seed.toLong)))
+    case name :: rest if !name.startsWith("--")                         => testSettings(rest, settings).filter(_._2.isEmpty).map((found, _) => (found, Some(name)))
+    case _                                                              => None
+
   /** `name` is a file, or a part of the names of tests. */
-  private def test(name: String, isSequential: Boolean)(using Access): Int =
-    if !name.endsWith(".jez") then testProject(name, isSequential)
+  private def test(name: String, settings: TestRunner.Settings)(using Access): Int =
+    if !name.endsWith(".jez") then testProject(name, settings)
     else
       withSource(name) { one =>
         val folder = Option(Path.of(name).toAbsolutePath.getParent).getOrElse(Path.of(""))
-        runTests(Loader.load(one.name, one.text, one.packages, one.path), folder, isSequential, _.file == one.name)
+        runTests(Loader.load(one.name, one.text, one.packages, one.path), folder, settings, _.file == one.name)
       }
 
-  private def testProject(name: String, isSequential: Boolean)(using Access): Int = withModules { (project, modules) =>
+  private def testProject(name: String, settings: TestRunner.Settings)(using Access): Int = withModules { (project, modules) =>
     val files = project.files
     if files.isEmpty && project.native.isDefined then failure(s"the package '${project.name}' has no tests in '${Project.shown(project.test)}'")
     else if files.isEmpty then failure(s"the project '${project.name}' has no files in '${Project.shown(project.source)}'")
     else
       val loaded = Loader.loadAll(modules.files(withTests = true), files.map(_._2).distinct)
-      runTests(loaded, project.folder, isSequential, test => name.isEmpty || s"${test.fullName}: ${test.text}".contains(name))
+      runTests(loaded, project.folder, settings, test => name.isEmpty || s"${test.fullName}: ${test.text}".contains(name))
   }
 
-  private def runTests(loaded: Loaded, folder: Path, isSequential: Boolean, isChosen: Test => Boolean)(using Access): Int =
+  private def runTests(loaded: Loaded, folder: Path, settings: TestRunner.Settings, isChosen: Test => Boolean)(using Access): Int =
     withExecutable("jez-test") { executable =>
       Compiler().compileTests(loaded, executable).flatMap { all =>
         val chosen = all.zipWithIndex.filter((test, _) => isChosen(test))
         if all.isEmpty then Left("there are no tests. A test is a function with '@test' before it")
         else if chosen.isEmpty then Left("there is no such test")
-        else Right(Next.RunTests(executable, chosen, folder, isSequential))
+        else Right(Next.RunTests(executable, chosen, folder, settings))
       }
     }
 

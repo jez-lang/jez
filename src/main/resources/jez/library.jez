@@ -5730,6 +5730,49 @@ fn _test_chosen(index: Int): Bool = _native
 fn _test_failed(message: String): Unit = _native
 fn _test_status(): Long = _native
 
+// Tests that run several times. 'tests.c' says what a choice is. 'InputCode.scala' calls the
+// functions that make random values. In collections and recursive data, 'depth' is the number of others around them.
+fn _test_next(): Bool = _native
+fn _test_shows(): Bool = _native
+fn _test_choose(count: Long): Long = _native
+fn _test_more(depth: Int): Bool = _native
+fn _test_whole(signedBits: Int): Long = _native
+fn _test_decimal(isLong: Bool): Double = _native
+fn _test_character(): Int = _native
+
+fn _anyIndex(count: Int): Int = _test_choose(count.toLong).toInt
+fn _next(depth: Int): Int = depth + 1
+fn _anyBool(): Bool = _test_choose(2L) == 1L
+fn _anyChar(): Char = _convert[Char](_test_character())
+fn _anyDecimal(): Decimal = {
+  vl number = _test_whole(64)
+  Decimal(number >> 63, number, _anyIndex(10))
+}
+fn _anyString(depth: Int): String = {
+  mt result = ""
+  while (_test_more(depth)) result += "${_anyChar()}"
+  result
+}
+fn _anyItems[T](depth: Int, make: => T): Array[T] = {
+  mt result = _room[T](4)
+  while (_test_more(depth)) _push(result, make)
+  result
+}
+
+// Runs a test with a clock that only moves when everything waits, and with one task at a time.
+fn _simulated(test: => Unit): Unit = {
+  _simulation_begin()
+  Future._create({
+    _simulation_enter()
+    test
+    _simulation_settle()
+  }).await()
+}
+
+fn _simulation_begin(): Unit = _native
+fn _simulation_enter(): Unit = _native
+fn _simulation_settle(): Unit = _native("waits")
+
 // The arguments for a parameter with '*', if some come from collections.
 fn _joinedParts[T](parts: Array[Vector[T]]): Vector[T] = {
   mt size = 0

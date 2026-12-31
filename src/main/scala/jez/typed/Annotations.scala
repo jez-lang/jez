@@ -65,6 +65,10 @@ private final class Annotations(errors: Errors, notes: Option[Notes], typer: Typ
       for annotation <- source.annotations.find(_.name == "test") do
         if signature.place != jez.typed.Place.File then errors.report("only a function outside of types can be a test", annotation.span)
         else signature.testText = if annotation.args.isEmpty then Some("") else text(annotation).orElse(Some(""))
+      for annotation <- source.annotations.find(_.name == "simulated") do
+        if annotation.args.nonEmpty then errors.report("'@simulated' takes no arguments", annotation.span)
+        else if signature.testText.isEmpty then errors.report("'@simulated' is for tests, so it needs '@test' too", annotation.span)
+        else signature.isSimulated = true
       for annotation <- source.annotations.find(_.name == "service") do
         def wrong(problem: String) = errors.report(problem, annotation.span)
         val name = signature.name
@@ -230,6 +234,7 @@ private[jez] object Annotations:
     "header" -> List(Place.Parameter),
     "cookie" -> List(Place.Parameter),
     "test" -> List(Place.Function),
+    "simulated" -> List(Place.Function),
     "service" -> List(Place.Class, Place.Object, Place.Function),
     "open" -> List(Place.Function),
     "close" -> List(Place.Function),
@@ -255,6 +260,7 @@ private[jez] object Annotations:
     "header" -> "The parameter gets this header of the request",
     "cookie" -> "The parameter gets this cookie of the request",
     "test" -> "A test, which `jez test` runs",
+    "simulated" -> "Runs the test with many orders of its tasks, and with a clock that jumps when all of them wait",
     "service" -> "`inject` creates it and passes it to the parameters that it fits",
     "open" -> "`using` calls the method before its block",
     "close" -> "`using` calls the method after its block, also if the work is cancelled",

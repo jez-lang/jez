@@ -10,8 +10,12 @@ import jez.syntax.Span
   */
 final case class Program(main: Signature, imported: List[List[String]], others: List[(Signature, List[Type])] = Nil)
 
-/** A function with `@test`, in the package `path`. */
-final case class Test(name: String, text: String, path: List[String], file: String):
+/** A function with `@test`, in the package `path`. One with parameters gets random `inputs`, and with `@simulated`, the
+  * order of its tasks is random.
+  */
+final case class Test(name: String, text: String, path: List[String], file: String, hasInputs: Boolean = false, isSimulated: Boolean = false):
+  /** Whether each run can be another one. */
+  def isRepeated: Boolean = hasInputs || isSimulated
   def fullName: String = (path :+ name).mkString(".")
 
 /** A value that a file defines outside of functions, also in an object. `origin` is the file, as in

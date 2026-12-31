@@ -154,7 +154,30 @@ static struct {
 
 #define ACTIVE ((int64_t)1 << 32)
 
+// Only the tests with '@simulated' have this. One worker runs all fibers, including the one of the test itself,
+// and chooses each time which one goes on. When all of them wait, its clock jumps to the next time that one waits for.
+#ifdef JEZ_SIMULATES
+static struct {
+  bool is_on;
+  _Atomic int64_t time;  // in nanoseconds since 1970, for both clocks
+  Fiber *front;          // of the test, which takes the place of `main`
+} simulation;
+
+// The start of the year 2000 in UTC.
+#define SIMULATED_START ((int64_t)946684800000000000)
+// How long the clock waits for the network and other programs before it jumps.
+#define REAL_TIME ((int64_t)50000000)
+#define IS_SIMULATED simulation.is_on
+#define FRONT (simulation.front != NULL ? simulation.front : &pool.main)
+#else
+#define IS_SIMULATED false
+#define FRONT (&pool.main)
+#endif
+
 static int64_t clock_steady(void) {
+#ifdef JEZ_SIMULATES
+  if (IS_SIMULATED) return simulation.time;
+#endif
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
@@ -616,10 +639,10 @@ static void wake_waiting(Fiber *fiber) {
 static void end_stuck(void) {
   if (pool.cancels_all) return;
   pool.is_stuck = true;
-  wake_waiting(&pool.main);
+  wake_waiting(FRONT);
 }
 
-static bool is_stuck(Fiber *fiber) { return fiber == &pool.main && pool.is_stuck; }
+static bool is_stuck(Fiber *fiber) { return fiber == FRONT && pool.is_stuck; }
 
 // Whoever wakes the fiber adds it again, before it can wait itself.
 static void count_wait(Fiber *fiber) {
@@ -875,7 +898,7 @@ static void start_job(Job *job) {
 static void block(void (*work)(void *), void *data) {
   Worker *worker = own->worker;
   // With a lock, nothing else can run on this thread, because it could need the lock.
-  if (worker == NULL || worker->current == &pool.main || own->locks > 0) {
+  if (worker == NULL || worker->current == &pool.main || own->locks > 0 || IS_SIMULATED) {
     work(data);
     return;
   }
@@ -1012,6 +1035,113 @@ static void call_idle(void) {
   if (worker != NULL) call_worker(worker);
 }
 
+#ifdef JEZ_SIMULATES
+static int64_t count_ready(Worker *worker) {
+  int64_t count = 0;
+  for (Fiber *fiber = worker->ready; fiber != NULL; fiber = fiber->next) count++;
+  return count;
+}
+
+// Takes one of the fibers that can go on, or of the tasks behind them. Returns NULL if there is none.
+static Fiber *choose_fiber(Worker *worker) {
+  pthread_mutex_lock(&worker->lock);
+  int64_t ready = count_ready(worker), count = ready + worker->count;
+  pthread_mutex_unlock(&worker->lock);
+  // Nobody else changes them, because the test is in a fiber of this worker too.
+  if (count == 0) return NULL;
+  int64_t chosen = count == 1 ? 0 : (int64_t)choose((uint64_t)count);
+  if (chosen < ready) {
+    pthread_mutex_lock(&worker->lock);
+    Fiber **place = &worker->ready, *before = NULL;
+    for (; chosen > 0; chosen--) {
+      before = *place;
+      place = &before->next;
+    }
+    Fiber *fiber = *place;
+    *place = fiber->next;
+    if (worker->last_ready == fiber) worker->last_ready = before;
+    pthread_mutex_unlock(&worker->lock);
+    return fiber;
+  }
+  pthread_mutex_lock(&worker->lock);
+  int64_t at = worker->first + chosen - ready, end = worker->first + worker->count, mask = worker->capacity - 1;
+  Task task = worker->tasks[at & mask];
+  for (; at + 1 < end; at++) worker->tasks[at & mask] = worker->tasks[(at + 1) & mask];
+  worker->count--;
+  pthread_mutex_unlock(&worker->lock);
+  return new_fiber(worker, task);
+}
+
+// Lets others go on first, or not. Mistakes in the order of tasks show where they use the same thing.
+static void maybe_switch(void) {
+  Worker *worker = own->worker;
+  if (!IS_SIMULATED || worker == NULL || worker->current == &pool.main || own->locks > 0) return;
+  if (worker->ready == NULL && worker->count == 0) return;
+  if (choose(2) == 0) return;
+  wake(worker->current);
+  leave(worker, 0);
+}
+
+// Runs one fiber until it waits, or waits itself. Returns false at the end of the program.
+static bool simulate(Worker *worker) {
+  Fiber *fiber = choose_fiber(worker);
+  if (fiber == NULL) {
+    Task task = steal(worker);  // from `main`, which starts the test
+    if (task.task != NULL) fiber = new_fiber(worker, task);
+  }
+  if (fiber != NULL) {
+    run(worker, fiber);
+    return true;
+  }
+  set_idle(worker, true);
+  if (pool.workers[0].count == 0) {
+    pthread_mutex_lock(&worker->lock);
+    if (worker->ready == NULL && !worker->is_called && !pool.ends) {
+      if (worker->sleeping_count == 0) rest(worker, 0);
+      else {
+        // The network and other programs take real time. They get some before the clock jumps.
+        // An event that wakes nobody can end each `rest`.
+        bool is_real = worker->has_poll || helpers.threads > 0;
+        int64_t end = is_real ? real_clock() + REAL_TIME : 0;
+        for (int64_t left = REAL_TIME; is_real && left > 0 && worker->ready == NULL && !worker->is_called; left = end - real_clock())
+          rest(worker, simulation.time + left);
+        if (worker->ready == NULL && !worker->is_called) simulation.time = worker->sleeping[0]->wakes_at;
+      }
+    }
+    worker->is_called = false;
+    pthread_mutex_unlock(&worker->lock);
+  }
+  set_idle(worker, false);
+  return !pool.ends || worker->ready != NULL;
+}
+
+void jez_simulation_begin(void) {
+  if (pool.workers != NULL) return;
+  simulation.is_on = true;
+  if (simulation.time == 0) simulation.time = SIMULATED_START;
+}
+
+void jez_simulation_enter(void) { simulation.front = own->worker->current; }
+
+// Lets all others go on until they wait or end, so that the next run doesn't have them.
+void jez_simulation_settle(void) {
+  Worker *worker = own->worker;
+  while (worker->ready != NULL || worker->count > 0) {
+    wake(worker->current);
+    leave(worker, 0);
+  }
+  simulation.front = NULL;
+}
+
+static void begin_simulated_run(void) { simulation.time = SIMULATED_START; }
+#else
+static void maybe_switch(void) {}
+static void begin_simulated_run(void) {}
+void jez_simulation_begin(void) {}
+void jez_simulation_enter(void) {}
+void jez_simulation_settle(void) {}
+#endif
+
 static void *work(void *data) {
   Worker *worker = data;
   jez_enter_thread();
@@ -1037,6 +1167,13 @@ static void *work(void *data) {
         wake_waiting(fiber);
       }
     }
+#ifdef JEZ_SIMULATES
+    if (IS_SIMULATED) {
+      if (worker->has_poll && ++worker->runs % 64 == 0) look_at_poll(worker, 0);
+      if (!simulate(worker)) break;
+      continue;
+    }
+#endif
     pthread_mutex_lock(&worker->lock);
     Fiber *ready = pop_ready(worker);
     pthread_mutex_unlock(&worker->lock);
@@ -1103,7 +1240,7 @@ static void start_workers(void) {
 #ifdef _WIN32
   timeBeginPeriod(1);  // Otherwise, each wait can take 15 milliseconds too long.
 #endif
-  pool.count = 1 + count_workers();
+  pool.count = 1 + (IS_SIMULATED ? 1 : count_workers());
   pool.workers = calloc((size_t)pool.count, sizeof(Worker));
   if (pool.workers == NULL) out_of_memory();
   pthread_condattr_t attributes;
@@ -1235,6 +1372,7 @@ void jez_future_start(void *task, Array *state) {
   worker->count++;
   pthread_mutex_unlock(&worker->lock);
   call_idle();
+  maybe_switch();
 }
 
 // After `main`, everything is cancelled. If a fiber can't be left early, there is
@@ -1460,6 +1598,8 @@ void jez_release_cancel(void) {
 #else
 
 static void block(void (*work)(void *), void *data) { work(data); }
+static void maybe_switch(void) {}
+static void begin_simulated_run(void) {}
 
 void jez_using_begin(void) {}
 bool jez_using_closes(void) { return false; }
@@ -1495,6 +1635,7 @@ void jez_lock_make(Array *array) {
 
 // Returns false if this thread already has the lock.
 bool jez_lock_take(Array *array) {
+  maybe_switch();
   Lock *lock = lock_in(array);
   Own *mine = own;
   if (atomic_load_explicit(&lock->owner, memory_order_relaxed) == mine) return false;
@@ -1616,6 +1757,7 @@ bool jez_channel_wait(Array *array, bool sends) {
 // this thread can use the channel until it calls `jez_channel_end`. There is no
 // place if the result is -1, and there never will be if it is -2.
 int32_t jez_channel_begin(Array *array, bool sends) {
+  maybe_switch();
   Channel *channel = channel_in(array);
   lock_channel(channel);
   if (sends ? !channel->is_closed && channel->count < channel->size : channel->count > 0) {
@@ -1655,6 +1797,9 @@ void jez_channel_close(Array *array) {
 // For parallel collections and datasets
 
 int64_t jez_parallel_clock(void) {
+#ifdef JEZ_THREADS
+  if (IS_SIMULATED) return clock_steady();
+#endif
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;

@@ -188,6 +188,8 @@ void jez_log_failed(const Text *message) {
 
 static int test_status;
 
+static const char *argument_at(int32_t index) { return index < argument_count ? argument_values[index] : NULL; }
+
 bool jez_test_chosen(int32_t index) { return argument_count > 1 && atoi(argument_values[1]) == index; }
 
 // Several threads can fail at the same time. The message goes out in one piece.

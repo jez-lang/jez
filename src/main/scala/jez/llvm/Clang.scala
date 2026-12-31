@@ -183,7 +183,7 @@ object Clang:
   private lazy val runtime: Array[Byte] =
     val headers = List("jez.h", "jez-json.h", "jez-sql.h").map(name => String(read(s"native/$name"), UTF_8).replaceAll("#include \"jez[a-z-]*\\.h\"\n", "").getBytes(UTF_8))
     val ofSystem = if jez.Platform.isWindows then List("windows.c") else Nil
-    (headers ++ (ofSystem ++ List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c", "tls.c", "net.c", "process/child.c", if jez.Platform.isWindows then "process/windows.c" else "process/unix.c", "process.c", "http/messages.c", "http/two.c", "http/sockets.c", "sql/rows.c", "sql/others.c")).map(read)).toArray.flatten
+    (headers ++ (ofSystem ++ List("characters.c", "rapidhash.c", "decimals.c", "runtime.c", "exact.c", "tests.c", "futures.c", "io.c", "bytes.c", "json.c", "json/tools.c", "deflate.c", "yaml/parser.c", "yaml/convert.c", "yaml/write.c", "yaml/yaml.c", "hocon/parser.c", "hocon/resolver.c", "hocon/write.c", "hocon/hocon.c", "input.c", "csv.c", "math.c", "random.c", "time/clock.c", "tls.c", "net.c", "process/child.c", if jez.Platform.isWindows then "process/windows.c" else "process/unix.c", "process.c", "http/messages.c", "http/two.c", "http/sockets.c", "sql/rows.c", "sql/others.c")).map(read)).toArray.flatten
 
   /** C's math library, and on older systems with Linux also how a program loads others while it runs. */
   private val libraries: List[String] =

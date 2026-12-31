@@ -22,7 +22,7 @@ import jez.typed.{Library, Test}
 /** What a command does after the compiler: it runs a program or tests, in the terminal of the user. */
 enum Next:
   case Run(executable: Path, arguments: List[String])
-  case RunTests(executable: Path, tests: List[(Test, Int)], folder: Path, isSequential: Boolean)
+  case RunTests(executable: Path, tests: List[(Test, Int)], folder: Path, settings: TestRunner.Settings)
 
 /** A compiler that waits in the background, because most of the time for a small program goes into starting Java and
   * checking the library. It compiles for commands in the same folder, with the same environment and the same version
@@ -166,7 +166,7 @@ object BuildServer:
         output.writeByte(1)
         writeText(output, executable.toString)
         writeAll(output, arguments)(writeText(output, _))
-      case Some(Next.RunTests(executable, tests, folder, isSequential)) =>
+      case Some(Next.RunTests(executable, tests, folder, settings)) =>
         output.writeByte(2)
         writeText(output, executable.toString)
         writeAll(output, tests) { (test, index) =>
@@ -174,10 +174,14 @@ object BuildServer:
           writeText(output, test.text)
           writeAll(output, test.path)(writeText(output, _))
           writeText(output, test.file)
+          output.writeBoolean(test.hasInputs)
+          output.writeBoolean(test.isSimulated)
           output.writeInt(index)
         }
         writeText(output, folder.toString)
-        output.writeBoolean(isSequential)
+        output.writeBoolean(settings.isSequential)
+        output.writeInt(settings.runs)
+        writeAll(output, settings.seed.toList)(output.writeLong(_))
 
   private def readAnswer(input: DataInputStream): Answer =
     val output = readAll(input)((input.readBoolean(), readBytes(input)))
@@ -187,8 +191,8 @@ object BuildServer:
       case 1 => Some(Next.Run(Path.of(readText(input)), readAll(input)(readText(input))))
       case _ =>
         val executable = Path.of(readText(input))
-        val tests = readAll(input)((Test(readText(input), readText(input), readAll(input)(readText(input)), readText(input)), input.readInt()))
-        Some(Next.RunTests(executable, tests, Path.of(readText(input)), input.readBoolean()))
+        val tests = readAll(input)((Test(readText(input), readText(input), readAll(input)(readText(input)), readText(input), input.readBoolean(), input.readBoolean()), input.readInt()))
+        Some(Next.RunTests(executable, tests, Path.of(readText(input)), TestRunner.Settings(input.readBoolean(), input.readInt(), readAll(input)(input.readLong()).headOption)))
     Answer(output, status, next)
 
   // The server

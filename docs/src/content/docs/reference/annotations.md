@@ -32,6 +32,7 @@ An annotation starts with `@` and stands before what it is about. The compiler k
 | --- | --- | --- |
 | `@service` | A class, an object, a function | [`inject`](/jez/language/services/) creates it, and passes it to those who need it |
 | `@test`, `@test("large orders")` | A function | A [test](/jez/start/tests/) |
+| `@simulated` | A function with `@test` | Tries [many orders of its tasks](/jez/start/tests/#tests-with-time-and-tasks), with a clock that jumps |
 | `@open`, `@close` | A method | What [`using`](/jez/library/cancelling/#cleaning-up) calls before and after its block |
 | `@inverse(toCelsius)` | A function | The one that undoes it, for [`under`](/jez/language/more-functions/#there-and-back) |
 

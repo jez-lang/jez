@@ -62,7 +62,7 @@ object Typer:
     checked(files, _ => (), typers => all = typers).map { (_, imported, _) =>
       // Packages of others test themselves.
       val own = all.filter(!_.file.path.headOption.exists(_.contains(jez.Dependencies.mark)))
-      val tests = own.flatMap(typer => typer.tests.map(test => Test(test.name, test.testText.getOrElse(""), typer.file.path, typer.file.name) -> test))
+      val tests = own.flatMap(typer => typer.tests.map(test => Test(test.name, test.testText.getOrElse(""), typer.file.path, typer.file.name, hasInputs = test.parameters.nonEmpty, isSimulated = test.isSimulated) -> test))
       (Program(all.head.startingTests(tests.map(_._2)), imported), tests.map(_._1))
     }
 
@@ -753,8 +753,10 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     val place = Span(0, 0)
     def call(function: Signature, args: Expr*) =
       Expr.Call(function, Nil, None, function.parameters.zip(args).map(Argument(_, _)), isExact = false)(place)
+    val inputs = InputCode()
     val runs = tests.zipWithIndex.map { (test, index) =>
-      val called = call(test)
+      val args = test.parameters.map(one => Variable(one.name, one.variable.tpe, mutable = false))
+      val called = call(test, args.map(Expr.Read(_))*)
       val run = test.result match
         case Type.Data(DataType.Result, List(_, tpe)) =>
           val List(ok, err) = DataType.Result.cases: @unchecked
@@ -765,7 +767,16 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
             Branch(Pattern.Fits(err, List(Pattern.Bind(error, Pattern.Anything))), None, call(library.function("_test_failed"), message))
           ))
         case _ => called
-      Statement.Run(Expr.If(call(library.function("_test_chosen"), Expr.WholeNumber(index, Type.Int)), run, Expr.UnitValue))
+      val made = args.map(one => Statement.Define(one, inputs.make(one.tpe, Expr.WholeNumber(0, Type.Int))))
+      val shown = for (one, index) <- args.zipWithIndex if !Members.holdsFunction(one.tpe) && !JsonCode.isRandom(one.tpe) yield
+        val quote = if one.tpe.known == Type.String then "\"" else ""
+        val start = s"${if index == 0 then "with" else "    "} ${one.name} = $quote"
+        val text = Expr.Format(List(PrintPiece.Characters(start), PrintPiece.Value(Expr.Read(one)), PrintPiece.Characters(quote)))
+        Statement.Run(Expr.If(call(library.function("_test_shows")), call(library.function("_print_error"), text), Expr.UnitValue))
+      val whole = if args.isEmpty then run else Expr.Block(made ++ shown, run)
+      val once = if test.isSimulated then call(library.function("_simulated"), Expr.Lambda(Nil, whole)) else whole
+      val all = if args.isEmpty && !test.isSimulated then once else Expr.While(call(library.function("_test_next")), once)()
+      Statement.Run(Expr.If(call(library.function("_test_chosen"), Expr.WholeNumber(index, Type.Int)), all, Expr.UnitValue))
     }
     val start = Signature("main (tests)", Place.File, Nil, Some(Nil), Type.Long, isPrivate = false, isInfix = false, isOverride = false, isFinished = true)
     start.body = Expr.Block(runs, call(library.function("_test_status")))
@@ -774,7 +785,11 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
   /** Checks how a function with `@test` looks. */
   private def checkTest(function: Definition.Function, signature: Signature): Unit =
     if function.params.isEmpty then errors.report(s"a test needs parentheses: 'fn ${function.name}(): Unit'", function.span)
-    for param <- function.params.getOrElse(Nil).headOption do errors.report("a test can't have parameters", param.span)
+    for (param, parameter) <- function.params.getOrElse(Nil).zip(signature.parameters) do
+      if param.kind != ParamKind.Single then errors.report("a parameter of a test gets one random value, so it can't have '*' or '=>'", param.span)
+      else if param.default.isDefined then errors.report("a parameter of a test gets random values, so it needs no default", param.span)
+      else for reason <- InputCode.problem(parameter.variable.tpe) do
+        errors.report(s"a test can't get random values of ${parameter.variable.tpe.show}, because $reason. Take a 'Random', and make them from that", param.span)
     for param <- function.typeParams.headOption do errors.report("a test can't have type parameters", param.span)
     signature.result match
       case Type.Unit | Type.Unknown => ()

@@ -46,6 +46,8 @@ And these work everywhere:
 | `--memory` | `run` | Tells how many objects were [never freed](/jez/language/memory/#objects-that-refer-to-each-other), and which fields keep them alive |
 | `--check` | `format` | Changes nothing, and ends with the status 1 if a file isn't in the style |
 | `--sequential` | `test` | Runs one test after the other |
+| `--runs 1000` | `test` | How often tests with [random inputs](/jez/start/tests/#random-inputs) or `@simulated` run, instead of 100 times |
+| `--seed 1` | `test` | Repeats the random inputs and orders of an earlier run |
 | `--locked` | all with packages | Stops if [`project.lock`](/jez/start/packages/#the-lock-file) would have to change |
 | `--offline` | all with packages | Only uses packages that are on this computer already |
 

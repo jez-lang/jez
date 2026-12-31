@@ -445,3 +445,6 @@ private fn _limit_left(): Long = _native
 private fn _clock_sleep(seconds: Long, nanoseconds: Int): Int = _native("waits")
 private fn _llvm_floor[T](x: T): T = _native("local", "ends")
 private fn _llvm_round[T](x: T): T = _native("local", "ends")
+
+// Whole seconds are simpler than others.
+fn _anyDuration(): Duration = _parts(_test_whole(24), if (_anyBool()) 1000L else 1L)

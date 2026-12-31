@@ -61,7 +61,7 @@ final class Compiler(
     for
       (program, tests) <- loaded.files.flatMap(Typer.checkTests).left.map(shown(_, loaded))
       lowered <- if tests.isEmpty then Right(None) else Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut).map(Some(_))
-      _ <- lowered.fold(Right(()))(compile(_, executable))
+      _ <- lowered.fold(Right(()))(compile(_, executable, if tests.exists(_.isSimulated) then List("-DJEZ_SIMULATES") else Nil))
     yield tests
 
   private def shown(errors: List[SourceError], loaded: Loaded): String = errors.map(loaded.sources.render).mkString("\n\n")
@@ -74,12 +74,14 @@ final class Compiler(
       case Right(program) => Lowering.lower(program, mode, loaded.sources, leftOut, report, notes)
 
   /** Compiles the internal tree. */
-  def compile(program: Program, executable: Path): Either[String, Unit] =
+  def compile(program: Program, executable: Path): Either[String, Unit] = compile(program, executable, Nil)
+
+  private def compile(program: Program, executable: Path, forTests: List[String]): Either[String, Unit] =
     Checker.check(program) match
       case Nil =>
         // Only a program with a `Future` or a `Dataset` has to pay for several threads.
         val threads = if program.taskRunner.isDefined && this.threads.isOne then Threads.Several else this.threads
-        val all = threads.options ++ Option.when(checkMemory)("-DJEZ_CHECK_MEMORY") ++ options
+        val all = threads.options ++ Option.when(checkMemory)("-DJEZ_CHECK_MEMORY") ++ forTests ++ options
         val counted = Compiler.steps(leftOut, report).foldLeft[Either[String, Program]](Right(program)) { (before, step) =>
           before.flatMap { program =>
             val changed = step.change(program)

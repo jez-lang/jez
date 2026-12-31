@@ -1,6 +1,9 @@
 // The clocks of 'jez.time'.
 
 static int64_t read_clock(clockid_t clock) {
+#ifdef JEZ_THREADS
+  if (IS_SIMULATED) return clock_steady();
+#endif
   struct timespec now;
   clock_gettime(clock, &now);
   return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;

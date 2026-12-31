@@ -291,11 +291,11 @@ class LanguageServerSuite extends munit.FunSuite:
     editor.write("project.jp", "name = shop\n")
     editor.open("src/main.jez", "")
     def at(text: String, wanted: String*) = offered(editor, text, wanted*)
-    val all = "alias; close; cookie; decimal; delete; get; header; inverse; name; names; open; patch; path; post; put; service; skip; table; tag; test; unit"
+    val all = "alias; close; cookie; decimal; delete; get; header; inverse; name; names; open; patch; path; post; put; service; simulated; skip; table; tag; test; unit"
     assertEquals(at("@se|\nclass A"), "path; service")
     assertEquals(at("@|\nobject A"), "service")
     assertEquals(at("@service @|\nclass A"), "path; service")
-    assertEquals(at("@|\nfn f(): Int = 1"), "close; delete; get; inverse; open; patch; post; put; service; test")
+    assertEquals(at("@|\nfn f(): Int = 1"), "close; delete; get; inverse; open; patch; post; put; service; simulated; test")
     assertEquals(at("record A(@| x: Int)"), "alias; decimal; name; skip; unit")
     assertEquals(at("fn f(): Int = 1\n@|"), all)
     assertEquals(at("// @|"), "")

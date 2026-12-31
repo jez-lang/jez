@@ -345,3 +345,8 @@ fn _checkedDateTimeAt(local: Long, nanos: Long): DateTime = {
   vl seconds = local + _floorDiv(nanos, 1000000000L)
   DateTime(_dateAt(_floorDiv(seconds, 86400L)), _timeAt(_floorMod(seconds, 86400L).toInt, _floorMod(nanos, 1000000000L).toInt))
 }
+
+// Random values for tests. The simplest ones are the start of the year 2000 and midnight.
+fn _anyDate(): Date = _dateAt(10957L + _test_whole(17))
+fn _anyTime(): Time = Time(_anyIndex(24), _anyIndex(60), _anyIndex(60), if (_anyBool()) _anyIndex(1000000000) else 0)
+fn _anyDateTime(): DateTime = DateTime(_anyDate(), _anyTime())

@@ -8,6 +8,7 @@ class Random(seed: Long, _isFromSystem: Bool = false) {
   // 124 random numbers, and what the next ones are made from.
   private vl _numbers = Array.fill(128, 0L)
   private mt _used = 124
+  private mt _isForTest = false
 
   if (_isFromSystem) _random_key(_numbers) else _set(_numbers, 124, seed)
 
@@ -20,13 +21,36 @@ class Random(seed: Long, _isFromSystem: Bool = false) {
   }
 
   // Any 'Long'.
-  fn long(): Long = {
+  fn long(): Long = if (_isForTest) _test_whole(64) else _bits(0L)
+
+  // 64 random bits. In a test, the ones that 'jez test' has chosen, for a number below 'count'. '_used'
+  // then stays at 124, so that all other programs only ask for that when they need new numbers.
+  private fn _bits(count: Long): Long = {
     if (_used == 124) {
-      _random_fill(_numbers)
-      _used = 0
+      if (_isForTest) {
+        _set(_numbers, 123, _chosenBits(count))
+        _used = 123
+      } else {
+        _random_fill(_numbers)
+        _used = 0
+      }
     }
     _used += 1
     _get(_numbers, _used - 1)
+  }
+
+  // The smallest bits for which '_below' and '_part' give the chosen number.
+  private fn _chosenBits(count: Long): Long = {
+    vl chosen = _test_choose(count)
+    if (count == 9007199254740992L) chosen << 11
+    else if (count > 2147483647L) chosen << 32
+    else ((chosen << 32) + count - 1L) / count << 32
+  }
+
+  // Lets 'jez test' choose the numbers, so that it can look for simpler ones.
+  fn _forTest(): Random = {
+    _isForTest = true
+    this
   }
 
   // At least 'low', and less than 'high'.
@@ -49,7 +73,11 @@ class Random(seed: Long, _isFromSystem: Bool = false) {
   // Normally distributed. This is the polar method of Marsaglia.
 
   // A normally distributed number, around this mean and with this standard deviation.
-  fn normal(mean: Double = 0.0, deviation: Double = 1.0): Double = {
+  fn normal(mean: Double = 0.0, deviation: Double = 1.0): Double =
+    // The mean is the simplest number for a test.
+    if (_isForTest && !_anyBool()) mean else _normal(mean, deviation)
+
+  private fn _normal(mean: Double, deviation: Double): Double = {
     if (!(deviation >= 0.0)) _stop("a deviation must be at least 0, not $deviation")
     mt x = 0.0
     mt square = 0.0
@@ -103,21 +131,21 @@ class Random(seed: Long, _isFromSystem: Bool = false) {
   }
 
   // At least 0.0 and less than 1.0, in steps of 2^-53.
-  private fn _part: Double = (long() >>> 11).toDouble * 1.1102230246251565e-16
+  private fn _part: Double = (_bits(9007199254740992L) >>> 11).toDouble * 1.1102230246251565e-16
 
   // A number from 0 until 'count', which is at most 2^32. Every one is equally likely.
   private fn _below(count: Long): Long =
     if (count > 2147483647L) {
-      mt result = long() >>> 32
-      while (result >= count) result = long() >>> 32
+      mt result = _bits(count) >>> 32
+      while (result >= count) result = _bits(count) >>> 32
       result
     } else {
       // Lemire's method: the upper half of a product is the result. A few
       // numbers would make some results more likely, so they don't count.
-      mt product = (long() >>> 32) * count
+      mt product = (_bits(count) >>> 32) * count
       if ((product & 4294967295L) < count) {
         vl unfair = 4294967296L % count
-        while ((product & 4294967295L) < unfair) product = (long() >>> 32) * count
+        while ((product & 4294967295L) < unfair && !_isForTest) product = (_bits(count) >>> 32) * count
       }
       product >>> 32
     }
@@ -136,6 +164,8 @@ class Random(seed: Long, _isFromSystem: Bool = false) {
 }
 
 private vl _shared = Random(0L, true)
+
+fn _randomForTest(): Random = Random(0L)._forTest()
 
 private fn _random_fill(numbers: Array[Long]): Int = _native
 private fn _random_key(numbers: Array[Long]): Int = _native

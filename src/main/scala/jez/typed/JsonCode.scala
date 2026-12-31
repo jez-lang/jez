@@ -430,6 +430,10 @@ private[jez] object JsonCode:
     case data: Type.Data => data.definition.isLibrary && data.definition.name == name && data.definition.origin == path.mkString(".")
     case _               => false
 
+  def isRandom(tpe: Type): Boolean = tpe.known match
+    case data: Type.Data => data.definition.isLibrary && data.definition.name == "Random" && data.definition.origin == "jez.random"
+    case _               => false
+
   /** Whether it is a type of the library that is written as a text, such as `Date`. */
   private[typed] def hasOwnText(data: Type.Data): Boolean = Quantities.isQuantity(data.definition) ||
     data.definition.isLibrary && (data.definition.isImported || data.isExact) && data.definition.isRecord && data.args.isEmpty

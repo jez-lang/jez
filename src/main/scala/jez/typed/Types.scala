@@ -534,6 +534,9 @@ final class Signature(
   /** The text of `@test`, which can be empty. */
   var testText: Option[String] = None
 
+  /** Whether the test has `@simulated`. */
+  var isSimulated: Boolean = false
+
   /** Whether `inject` can call it to create something. */
   var isService: Boolean = false
 

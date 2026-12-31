@@ -262,3 +262,5 @@ private fn _zone_end(zone: Int, seconds: Long): Long = _native("local")
 private fn _zone_offset(zone: Int, seconds: Long): Int = _native("local")
 private fn _zone_is_summer(zone: Int, seconds: Long): Bool = _native("local")
 private fn _zone_letters(zone: Int, seconds: Long): String = _native("local")
+
+fn _anyInstant(): Instant = Instant(946684800L + _test_whole(32), if (_anyBool()) _anyIndex(1000000000) else 0)

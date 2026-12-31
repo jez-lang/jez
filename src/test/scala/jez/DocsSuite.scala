@@ -80,7 +80,7 @@ class DocsSuite extends Databases:
     try
       val tests = Compiler().compileTests(Loader.load("numbers.jez", source, packages), executable).fold(fail(_), identity)
       val outcomes = List.newBuilder[TestRunner.Outcome]
-      TestRunner.run(executable, tests.zipWithIndex, Path.of(""), isSequential = true)(outcomes += _)
+      TestRunner.run(executable, tests.zipWithIndex, Path.of(""), TestRunner.Settings(isSequential = true, seed = Some(1)))(outcomes += _)
       val (passed, failed) = outcomes.result().partition(_.isPassed)
       s"${outcomes.result().map(TestRunner.show(_) + "\n").mkString}\n${passed.length} passed, ${failed.length} failed\n"
     finally Files.deleteIfExists(executable): Unit
