@@ -5741,7 +5741,7 @@ fn _test_decimal(isLong: Bool): Double = _native
 fn _test_character(): Int = _native
 
 fn _anyIndex(count: Int): Int = _test_choose(count.toLong).toInt
-fn _next(depth: Int): Int = depth + 1
+fn _deeper(depth: Int): Int = depth + 1
 fn _anyBool(): Bool = _test_choose(2L) == 1L
 fn _anyChar(): Char = _convert[Char](_test_character())
 fn _anyDecimal(): Decimal = {

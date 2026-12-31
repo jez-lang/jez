@@ -77,7 +77,7 @@ private object InputCode:
   private def number(value: Int): Expr = Expr.WholeNumber(value, Type.Int)
   private def next(depth: Expr): Expr = depth match
     case Expr.WholeNumber(value, tpe) => Expr.WholeNumber(value + 1, tpe)
-    case other                        => call("_next", other)
+    case other                        => call("_deeper", other)
 
   private def callTo(function: Signature, typeArgs: List[Type], args: Expr*): Expr =
     Expr.Call(function, typeArgs, None, function.parameters.zip(args).map(Argument(_, _)), isExact = false)(nowhere)
