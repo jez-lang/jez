@@ -1,5 +1,9 @@
 # Changes
 
+## Next
+
+- Reads functions without a result type, such as `fn f() { … }`.
+
 ## 0.8.0
 
 - Nothing new here. The number follows the one of jez.
