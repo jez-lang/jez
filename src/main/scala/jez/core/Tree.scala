@@ -17,7 +17,9 @@ final case class Program(
     /** The function that runs a task, which C calls. It takes over its only argument. */
     taskRunner: Option[String] = None,
     /** More files in C that it needs, for `Clang.link`. */
-    parts: () => Map[String, Array[Byte]] = Program.noParts
+    parts: () => Map[String, Array[Byte]] = Program.noParts,
+    /** The types of the variables that a debugger shows. */
+    sourceTypes: Map[String, SourceType] = Map.empty
 ):
 
   private val layoutsByName = layouts.map(l => l.name -> l).toMap
@@ -61,7 +63,9 @@ final case class Function(
     name: String,
     params: List[Param],
     result: Type,
-    body: Expr
+    body: Expr,
+    /** Only there for a debugger, and only if it isn't a function of the library. */
+    origin: Option[Origin] = None
 )
 
 /** If it `isLent`, the function has to borrow the argument, also if it keeps it on some of its ways. It then makes
@@ -164,6 +168,9 @@ enum Expr:
 
   /** Evaluates `first`, ignores its result, then evaluates `second`. */
   case Then(first: Expr, second: Expr)
+
+  /** Evaluates `value`, which stands at this place of the source. This is only there for a debugger. */
+  case At(place: Place, value: Expr)
 
   /** Evaluates only the branch that `condition` selects. */
   case If(condition: Expr, thenBranch: Expr, elseBranch: Expr)
@@ -360,6 +367,7 @@ enum Expr:
     case LetMutable(name, value, body)        => LetMutable(name, change(value), change(body))
     case Assign(name, value)                  => Assign(name, change(value))
     case Then(first, second)                  => Then(change(first), change(second))
+    case At(place, value)                     => At(place, change(value))
     case If(condition, yes, no)               => If(change(condition), change(yes), change(no))
     case loop @ While(condition, body)        => While(change(condition), change(body))(loop.place)
     case Binary(op, left, right)              => Binary(op, change(left), change(right))

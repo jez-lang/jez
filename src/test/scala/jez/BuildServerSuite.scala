@@ -4,12 +4,16 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.util.concurrent.TimeUnit
 
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 /** Runs the command itself, as only that asks a server. */
 class BuildServerSuite extends munit.FunSuite:
   override def munitIgnore: Boolean = Platform.isWindows
+
+  /** Each command starts Java and compiles the runtime, next to other suites. */
+  override val munitTimeout: Duration = 5.minutes
 
   private val jars = List(classOf[BuildServerSuite], Main.getClass, classOf[Option[?]], classOf[scala.deriving.Mirror])
     .map(one => Path.of(one.getProtectionDomain.getCodeSource.getLocation.toURI).toString).distinct
@@ -40,7 +44,7 @@ class BuildServerSuite extends munit.FunSuite:
     val process = builder.start()
     Using.resource(process.getOutputStream)(_.write(input.getBytes(UTF_8)))
     val output = String(process.getInputStream.readAllBytes(), UTF_8)
-    assert(process.waitFor(60, TimeUnit.SECONDS))
+    assert(process.waitFor(120, TimeUnit.SECONDS))
     (process.exitValue, output)
 
   private def write(folder: Path, name: String, text: String): Unit =
@@ -57,7 +61,7 @@ class BuildServerSuite extends munit.FunSuite:
   private def start(folder: Path): Unit =
     write(folder, "start.jez", "fn main(): Unit = print(1)\n")
     assertEquals(jez(folder, "check", "start.jez"), (0, ""))
-    val end = System.nanoTime() + 30_000_000_000L
+    val end = System.nanoTime() + 120_000_000_000L
     while !isUsed(folder) do
       assert(System.nanoTime() < end, "no server answers")
       Thread.sleep(100)
@@ -111,7 +115,7 @@ class BuildServerSuite extends munit.FunSuite:
     start(folder)
     // Another environment gets a server of its own.
     assertEquals(jezWith(folder, Map("CPATH" -> "/nowhere"), "")("run", "a.jez"), (0, "1\n"))
-    val end = System.nanoTime() + 30_000_000_000L
+    val end = System.nanoTime() + 120_000_000_000L
     while servers(folder).length < 2 && System.nanoTime() < end do Thread.sleep(50)
     assertEquals(servers(folder).length, 2)
     assertEquals(jez(folder, "stop"), (0, ""))

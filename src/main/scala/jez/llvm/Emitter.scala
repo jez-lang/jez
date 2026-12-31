@@ -12,16 +12,17 @@ import jez.core.*
 object Emitter:
 
   /** With `checkMemory`, all memory goes through functions in `runtime.c` that find mistakes.
-    * A `sanitizer` of clang, such as `thread` or `address`, looks at all functions.
+    * With `debugs`, there is information for a debugger. A `sanitizer` of clang, such as `thread` or `address`, looks at all functions.
     */
-  def emit(counted: Program, checkMemory: Boolean = false, threads: Threads = Threads.One, sanitizer: Option[String] = None, reuses: Boolean = true, verifies: Boolean = false, locates: Boolean = false): String =
+  def emit(counted: Program, checkMemory: Boolean = false, threads: Threads = Threads.One, sanitizer: Option[String] = None, reuses: Boolean = true, verifies: Boolean = false, locates: Boolean = false, debugs: Boolean = false): String =
     val texts = Texts(threads)
     val places = Option.when(locates)(Places())
     val layouts = Layouts(counted, threads)
     val program = if reuses then Reuse.insert(counted, layouts.roomFor) else counted
     val problems = if verifies then Leftovers.rooms(program) else Nil
     if problems.nonEmpty then throw IllegalStateException(problems.map(problem => s"after Reuse: $problem").mkString("\n"))
-    def emitter = FunctionEmitter(program, layouts, texts, checkMemory, threads, places)
+    val debug = Option.when(debugs)(DebugInfo(program, layouts))
+    def emitter = FunctionEmitter(program, layouts, texts, checkMemory, threads, places, debug)
     val functions = program.functions.map(f => emitter.emit(f))
     val counting = List(ownAccess(threads), references(threads), freeLists(threads), emitter.freeing) ++ Option.when(!threads.isOne)(emitter.sharing)
     val externals = program.externals.map { external =>
@@ -38,9 +39,13 @@ object Emitter:
         else ""
       s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})$attributes\n"
     }
-    val all = (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, emitter, threads), texts.definitions, externals.mkString, declarations, metadata) ++ places.map(_.definitions)).mkString("\n")
+    val all = (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, emitter, threads), texts.definitions, externals.mkString, declarations, metadata) ++ places.map(_.definitions) ++ debug.map(_.definitions)).mkString("\n")
     sanitizer.fold(all) { name =>
-      all.linesIterator.map(line => if line.startsWith("define ") then s"${line.stripSuffix(" {")} sanitize_$name {" else line).mkString("\n")
+      all.linesIterator.map(line => if line.startsWith("define ") then
+        // Attributes come before the mark for a debugger.
+        val end = line.indexOf(" !dbg ") match { case -1 => line.length - 2; case found => found }
+        s"${line.take(end)} sanitize_$name${line.drop(end)}"
+      else line).mkString("\n")
     }
 
   /** Tells LLVM that writing an element of an array never changes the length
@@ -378,6 +383,13 @@ object Emitter:
 
   private[llvm] def global(name: String): String = symbol(s"value $name")
 
+  /** A name in quotes for the metadata, which can have any character. */
+  private[llvm] def escapedName(name: String): String =
+    name.getBytes(UTF_8).map { byte =>
+      val char = (byte & 0xff).toChar
+      if char >= ' ' && char < 127 && char != '"' && char != '\\' then char.toString else f"\\${byte & 0xff}%02X"
+    }.mkString
+
   private[llvm] def escaped(text: String): String =
     text.getBytes(UTF_8).map { byte =>
       val char = (byte & 0xff).toChar
@@ -563,6 +575,40 @@ private final class Layouts(program: Program, threads: Threads):
     val alignment = fields.map(_._2).maxOption.getOrElse(1)
     (roundUp(end, alignment), alignment)
 
+  /** Where the fields of a case are, in bytes from the start of the data, for a debugger. */
+  def offsets(layout: Layout, caseIndex: Int): List[Int] =
+    if layout.boxed then
+      val fields = layout.cases(caseIndex).map(sizeOf) ++ Option.when(layout.isObserved)((8, 8))
+      val positions = fields.indices.map(boxPosition(layout, caseIndex, _))
+      val all = starts((4, 4) :: (4, 4) :: fields.zip(positions).sortBy(_._2).map(_._1))
+      layout.cases(caseIndex).indices.map(field => all(positions(field))).toList
+    else
+      val shape = inPlace(layout)
+      val all = starts(members(shape).map(sizeOf))
+      shape.slotOf(caseIndex).map(slot => all(shape.positionOf(slot)))
+
+  private def starts(fields: List[(Int, Int)]): List[Int] =
+    fields.scanLeft((0, 0)) { case ((_, end), (size, alignment)) =>
+      val start = (end + alignment - 1) / alignment * alignment
+      (start, start + size)
+    }.tail.map(_._1)
+
+  /** How a debugger finds out which case data has, as a list in JSON. */
+  def choiceOf(layout: Layout): String =
+    if layout.boxed then s"""["box",${firstNumbers(layout.name)}]"""
+    else
+      val shape = inPlace(layout)
+      shape.choice match
+        case Choice.One        => """["one"]"""
+        case Choice.Index(tpe) => s"""["index",${starts(members(shape).map(sizeOf))(indexPosition(shape))},${sizeOf(tpe)._1}]"""
+        case Choice.ByValue(full, spare) =>
+          val (at, _) = spare.path.foldLeft((0, layout)) { case ((sofar, inside), position) =>
+            val found = inPlace(inside)
+            val next = members(found)(position)
+            (sofar + starts(members(found).map(sizeOf))(position), next match { case Type.Data(name) => program.layout(name).get; case _ => inside })
+          }
+          s"""["value",$full,$at,${spare.whole.fold(0)(sizeOf(_)._1)},${spare.used}]"""
+
   /** The bytes that a case takes on the heap. */
   def boxSize(layout: Layout, caseIndex: Int): Int =
     val fields = layout.cases(caseIndex).map(sizeOf) ++ Option.when(layout.isObserved)((8, 8))
@@ -654,7 +700,7 @@ private final class Places:
     val all = if found.isEmpty then Nil else List(s"!llvm.dbg.cu = !{${found.map(unit => s"!$unit").mkString(", ")}}")
     (all ++ List(s"!llvm.module.flags = !{!$version}", s"!$version = !{i32 2, !\"Debug Info Version\", i32 3}") ++ lines.result()).mkString("", "\n", "\n")
 
-private final class FunctionEmitter(program: Program, layouts: Layouts, texts: Texts, checkMemory: Boolean, threads: Threads, places: Option[Places]):
+private final class FunctionEmitter(program: Program, layouts: Layouts, texts: Texts, checkMemory: Boolean, threads: Threads, places: Option[Places], debug: Option[DebugInfo]):
   import Emitter.symbol
   import layouts.typeName
 
@@ -683,9 +729,59 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
   def emit(function: Function): String =
     val params = function.params.zipWithIndex.map((p, i) => p.name -> Value(s"%p$i", p.tpe))
     val signature = params.map((_, value) => value.typed).mkString(", ")
+    origin = if debug.isEmpty then None else function.origin
+    val scoped = for debug <- debug; origin <- origin yield
+      val id = debug.function(function, origin)
+      scope = id
+      place = origin.place
+      for ((name, value), index) <- params.zipWithIndex do show(name, value.tpe, stored(value), index + 1)
+      s" !dbg !$id"
     val result = expr(function.body, params.map((name, value) => name -> Local.Fixed(value)).toMap)
     line(s"ret ${result.typed}")
-    s"define internal ${typeName(function.result)} ${symbol(function.name)}($signature) {\nentry:\n$reservations$out}\n"
+    s"define internal ${typeName(function.result)} ${symbol(function.name)}($signature)${scoped.getOrElse("")} {\nentry:\n$reservations$out}\n"
+
+  // For a debugger
+
+  private var origin = Option.empty[Origin]
+  private var scope = 0
+  private var place = Place("", 0, 0)
+
+  /** Tells the debugger that the variable with this name is at `address` from now on. */
+  private def show(name: String, tpe: Type, address: String, parameter: Int = 0): Unit =
+    for debug <- debug; variable <- origin.flatMap(_.variables.get(name)) if tpe != Type.Unit do
+      line(s"call void @llvm.dbg.declare(metadata ptr $address, metadata !${debug.variable(scope, variable, place, parameter)}, metadata !DIExpression())")
+
+  /** Puts a value into memory, and returns its address. */
+  private def stored(value: Value): String =
+    val address = s"%v${freshId()}"
+    reservations ++= s"  $address = alloca ${typeName(value.tpe)}\n"
+    line(s"store ${value.typed}, ptr $address")
+    address
+
+  /** Emits code with other places than what follows it. */
+  private def around(emit: => Value): Value =
+    val (outerScope, outerPlace) = (scope, place)
+    try emit
+    finally
+      scope = outerScope
+      place = outerPlace
+
+  /** Shows a new variable to the debugger in all that `rest` emits. */
+  private def defining(name: String, written: Expr, value: Value, address: Option[String])(rest: => Value): Value =
+    debug.filter(_ => origin.exists(_.variables.contains(name))).fold(rest) { debug =>
+      around {
+        val outer = place
+        written match
+          case Expr.At(own, _) => place = own
+          case _               => ()
+        // Still outside of the new scope, or a breakpoint in this line would stop twice.
+        val shown = address.getOrElse(stored(value))
+        scope = debug.block(scope, place)
+        show(name, value.tpe, shown)
+        place = outer
+        rest
+      }
+    }
 
   private val ownGlobals = if threads.isOne then Map.empty else program.globals.filter(_.isOwn).map(g => g.name -> g).toMap
 
@@ -751,14 +847,21 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     case Expr.Global(name, tpe) => register(tpe, s"load ${typeName(tpe)}, ptr ${Emitter.global(name)}")
 
     case Expr.Let(name, value, body) =>
-      expr(body, locals.updated(name, Local.Fixed(expr(value, locals))))
+      val found = expr(value, locals)
+      defining(name, value, found, None)(expr(body, locals.updated(name, Local.Fixed(found))))
+
+    case Expr.At(own, value) =>
+      around {
+        place = own
+        expr(value, locals)
+      }
 
     case Expr.LetMutable(name, value, body) =>
       val initial = expr(value, locals)
       val address = s"%m${freshId()}"
       reservations ++= s"  $address = alloca ${typeName(initial.tpe)}\n"
       line(s"store ${initial.typed}, ptr $address")
-      expr(body, locals.updated(name, Local.Mutable(address, initial.tpe)))
+      defining(name, value, initial, Some(address))(expr(body, locals.updated(name, Local.Mutable(address, initial.tpe))))
 
     case Expr.Assign(name, value) =>
       val assigned = expr(value, locals)
@@ -1558,7 +1661,10 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
     out ++= s"$label:\n"
     currentBlock = label
 
-  private def line(text: String): Unit = out ++= s"  $text\n"
+  private def line(text: String): Unit =
+    val mark = if origin.isEmpty then "" else debug.fold("")(debug => s", !dbg !${debug.location(scope, place)}")
+    // Without the optimizer, AddressSanitizer would complain about writing nothing.
+    if debug.isEmpty || !text.startsWith("store {} ") then out ++= s"  $text$mark\n"
 
   private def freshId(): Int =
     nextId += 1

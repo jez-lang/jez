@@ -169,12 +169,15 @@ static void begin_to_stop(void) {
   pthread_mutex_lock(&stopping);
 }
 
+// A debugger waits for this function, once the reason has been printed.
+__attribute__((noinline)) _Noreturn void jez_stopped(void) { exit(1); }
+
 _Noreturn void jez_stop(const char *message, int64_t length) {
   begin_to_stop();
   fflush(stdout);
   fwrite(message, 1, (size_t)length, stderr);
   fputc('\n', stderr);
-  exit(1);
+  jez_stopped();
 }
 
 _Noreturn void jez_stop_at_index(const char *message, int64_t length, int32_t index, int32_t size) {
@@ -182,7 +185,7 @@ _Noreturn void jez_stop_at_index(const char *message, int64_t length, int32_t in
   fflush(stdout);
   fwrite(message, 1, (size_t)length, stderr);
   fprintf(stderr, "there is no element %d, because the size is %d\n", index, size);
-  exit(1);
+  jez_stopped();
 }
 
 void out_of_memory(void) { jez_stop("out of memory", 13); }
@@ -833,7 +836,7 @@ _Noreturn void jez_stop_with(const Text *place, const Text *message) {
   fwrite(place->bytes, 1, (size_t)place->length, stderr);
   fwrite(message->bytes, 1, (size_t)message->length, stderr);
   fputc('\n', stderr);
-  exit(1);
+  jez_stopped();
 }
 
 _Noreturn void jez_stop_with_index(const Text *place, int32_t index, int32_t size) {

@@ -10,9 +10,9 @@ import jez.syntax.{Lifting, Span}
   * definitions that names stand for are objects such as `Variable`, `Signature`
   * and `DataType`. With a `marker`, the code has a name that ends with it, and
   * the only question is which names could stand there. With `onlyDefinitions`,
-  * this is for the library.
+  * this is for the library. With `locates`, it also knows where each expression is, for a debugger.
   */
-private[jez] final class Notes(val marker: Option[Notes.Marker] = None, onlyDefinitions: Boolean = false):
+private[jez] final class Notes(val marker: Option[Notes.Marker] = None, onlyDefinitions: Boolean = false, locates: Boolean = false):
   import Notes.*
 
   /** Where the definitions are. */
@@ -43,6 +43,12 @@ private[jez] final class Notes(val marker: Option[Notes.Marker] = None, onlyDefi
 
   /** What could stand at the marker. */
   var candidates: List[Candidate] = Nil
+
+  private val places: IdentityHashMap[Expr, Span] = IdentityHashMap()
+
+  /** Remembers where a typed expression stands, unless something inside it is the same one. */
+  def locate(expr: Expr, span: Span): Unit = if locates && expr != Expr.UnitValue && expr != Expr.Invalid then places.putIfAbsent(expr, span): Unit
+  def placeOf(expr: Expr): Option[Span] = Option(places.get(expr))
 
   /** `span` is where the whole definition is. */
   def define(what: AnyRef, name: String, span: Span): Unit = definitions.put(what, Defined(Lifting.shown(name), span)): Unit

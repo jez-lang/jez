@@ -123,6 +123,8 @@ object Checker:
             expect(value, local.tpe, locals, s"new value of '$name'")
         Some(Type.Unit)
 
+      case Expr.At(_, value) => typeOf(value, locals)
+
       case Expr.Then(first, second) =>
         typeOf(first, locals): Unit
         typeOf(second, locals)

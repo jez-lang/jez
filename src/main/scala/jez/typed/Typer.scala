@@ -50,8 +50,11 @@ object Typer:
   def check(file: SourceFile): Either[List[SourceError], Program] = checkAll(List(ProgramFile(file)))
 
   /** The same for a program with several files. The first one has `main`. */
-  def checkAll(files: List[ProgramFile]): Either[List[SourceError], Program] =
-    checked(files, _.main()).flatMap((main, imported, errors) => main.map(Program(_, imported)).toRight(errors))
+  def checkAll(files: List[ProgramFile]): Either[List[SourceError], Program] = checkAll(files, None)
+
+  /** Also writes down where everything is. */
+  private[jez] def checkAll(files: List[ProgramFile], notes: Option[Notes]): Either[List[SourceError], Program] =
+    checked(files, _.main(), notes = notes).flatMap((main, imported, errors) => main.map(Program(_, imported)).toRight(errors))
 
   /** Makes a program out of all functions with `@test`. Its first argument is the index of the one to run. */
   def checkTests(files: List[ProgramFile]): Either[List[SourceError], (Program, List[Test])] =

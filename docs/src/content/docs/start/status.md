@@ -23,7 +23,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Loops](/jez/language/loops/) | `for`, also over pairs with `enumerate` and `zip`, `repeat`, `while`, ranges, `yield`, comprehensions such as `Set(x * 2 for x : xs)` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, loops over them, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports of definitions, whole packages and what is in types | |
-| [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check`, `test` and `doc`, `jez check --services`, reports on loops with `jez build --report` | |
+| [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check`, `test` and `doc`, `jez check --services`, reports on loops with `jez build --report`, [debugging](/jez/reference/commands/#debugging) with `jez debug` | |
 | [Packages of others](/jez/start/packages/) | From Git and folders, with a lock file, and from an index | The [index](https://github.com/jez-lang/index) includes `arrow`, `avro`, `compression`, `duckdb`, `grpc`, `kafka`, `mysql`, `parquet`, `postgres`, `protobuf`, `pubsub`, `redis`, `s3` and `sqlite` |
 | [Tests](/jez/start/tests/) | `@test`, `check`, `given`, `when`, `then` | |
 | [Editors](/jez/start/editors/) | `jez lsp` with extensions for VS Code, Zed and IntelliJ IDEA, `jez format` | The extensions aren't in the stores of the editors yet |

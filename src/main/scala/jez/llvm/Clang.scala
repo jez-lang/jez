@@ -27,13 +27,14 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
   /** Returns clang's error output if it fails. `options` are added to the call,
     * and can also name more files. `sources` are more C files by name. Those in
     * a folder are only for the others to include. `record` gets what LLVM says about the loops of the program.
+    * With `debugs`, the program itself stays as it is written, and a debugger finds what `llvmText` says about it.
     */
-  def link(llvmText: String, executable: Path, options: List[String] = Nil, sources: Map[String, Array[Byte]] = Map.empty, record: Option[String => Unit] = None): Either[String, Unit] =
+  def link(llvmText: String, executable: Path, options: List[String] = Nil, sources: Map[String, Array[Byte]] = Map.empty, record: Option[String => Unit] = None, debugs: Boolean = false): Either[String, Unit] =
     if version.exists(Clang.isTooOld) then Left(s"jez needs clang ${Clang.oldest} or newer, but this is ${version.get.linesIterator.next()}. Install a newer one, such as clang-${Clang.oldest}")
     else if jez.Platform.isWindows && wanted == "clang" && !version.exists(_.contains("windows-gnu")) then Left(Clang.neededOnWindows(version))
-    else build(llvmText, executable, options, sources, record)
+    else build(llvmText, executable, options, sources, record, debugs)
 
-  private def build(llvmText: String, executable: Path, options: List[String], sources: Map[String, Array[Byte]], record: Option[String => Unit]): Either[String, Unit] =
+  private def build(llvmText: String, executable: Path, options: List[String], sources: Map[String, Array[Byte]], record: Option[String => Unit], debugs: Boolean): Either[String, Unit] =
     val folder = Files.createTempDirectory("jez")
     try
       Files.writeString(folder.resolve("program.ll"), llvmText)
@@ -47,11 +48,11 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
       val (included, parts) = sources.partition(_._1.contains("/"))
       compile(folder, shared.filter(_.startsWith("-")), parts + (Clang.runtimeName -> Clang.runtime), included).flatMap { objects =>
         val target = "-Wno-override-module" // the text names no target, so clang uses the host's
-        def linking(program: String) = List(target, "-o", executable.toAbsolutePath.toString, program, Clang.onlyUsed) ++ objects ++ Clang.libraries
+        def linking(program: String) = List(target, "-o", executable.toAbsolutePath.toString, program, Clang.onlyUsed) ++ objects ++ Clang.libraries ++ (if debugs then Clang.largeStack else Nil)
         val recording = if record.isEmpty then Nil else List("-fsave-optimization-record", s"-foptimization-record-file=${Clang.recordName}", "-foptimization-record-passes=loop-vectorize")
         // Most of the time for a large program goes into its own code, which is often the same as last time, such as in tests.
         val known = if record.isEmpty && llvmText.length >= Clang.largeProgram then version.flatMap(version => cache.map(_.ofPrograms -> keyOf(version, shared, llvmText))) else None
-        val program = known.fold(Right("program.ll")) { (cache, key) =>
+        val program = if debugs then finish(start(folder, "log", shared.filter(option => option.startsWith("-") && option != "-O2") ++ List(target, "-O0", "-c", "program.ll"))).map(_ => "program.o") else known.fold(Right("program.ll")) { (cache, key) =>
           val file = folder.resolve("program.o")
           cache.get(key) match
             case Some(found) => Right(Files.write(file, found).getFileName.toString)
@@ -61,7 +62,10 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
                 file.getFileName.toString
               }
         }
-        program.flatMap(program => finish(start(folder, "log", shared ++ recording ++ linking(program)))).map { _ =>
+        program.flatMap(program => finish(start(folder, "log", shared ++ recording ++ linking(program)))).flatMap { _ =>
+          // On macOS, the information stays in the compiled files, which are gone soon.
+          if debugs && jez.Platform.isMac then collect(folder, executable) else Right(())
+        }.map { _ =>
           // On Windows, clang adds an ending to a name that has none.
           val named = executable.resolveSibling(s"${executable.getFileName}${jez.Platform.programEnd}")
           if jez.Platform.isWindows && !executable.getFileName.toString.contains('.') then Files.move(named, executable, REPLACE_EXISTING): Unit
@@ -74,6 +78,12 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
     finally
       // What is in a folder comes before the folder.
       Using.resource(Files.walk(folder))(_.sorted(Comparator.reverseOrder).forEach(Files.delete(_)))
+
+  /** Puts what a debugger reads next to the program, where it looks for it. */
+  private def collect(folder: Path, executable: Path): Either[String, Unit] =
+    val output = folder.resolve("log")
+    val process = ProcessBuilder("dsymutil", executable.toAbsolutePath.toString, "-o", s"${executable.toAbsolutePath}.dSYM").redirectErrorStream(true).redirectOutput(output.toFile).start()
+    if process.waitFor() == 0 then Right(()) else Left(s"dsymutil failed:\n${Files.readString(output)}")
 
   /** Puts the compiled form of all `parts` into `folder`, and returns the names of the files. */
   private def compile(folder: Path, options: List[String], parts: Map[String, Array[Byte]], included: Map[String, Array[Byte]]): Either[String, List[String]] =
@@ -120,6 +130,14 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
     if status == 0 then Right(()) else Left(s"$command failed with status $status:\n${String(Files.readAllBytes(output), UTF_8)}")
 
 object Clang:
+  /** Functions that call themselves at their end need no more stack in other builds, but in those for a debugger they do.
+    * On Linux, the shell decides about the size.
+    */
+  private val largeStack: List[String] =
+    if jez.Platform.isMac then List("-Wl,-stack_size,0x20000000")
+    else if jez.Platform.isWindows then List("-Wl,--stack,536870912")
+    else Nil
+
   /** The clang that came with jez, or else the one on the path. */
   private lazy val usual: String =
     val beside =

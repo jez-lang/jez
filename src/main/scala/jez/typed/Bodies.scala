@@ -340,7 +340,13 @@ private final class Bodies(
   /** Types an expression in a place that needs `expected`. `Unit` accepts any
     * value and drops it, as in Scala.
     */
-  private[typed] def check(expr: syntax.Expr, expected: Type, scope: Scope): Expr =
+  private[typed] def check(expr: syntax.Expr, expected: Type, scope: Scope): Expr = located(expr.span)(checkedAs(expr, expected, scope))
+
+  private def located(span: Span)(typed: Expr): Expr =
+    for notes <- typer.notes do notes.locate(typed, span)
+    typed
+
+  private def checkedAs(expr: syntax.Expr, expected: Type, scope: Scope): Expr =
     val isOpen = expected.known.isInstanceOf[Type.Open]
     expr match
       case _: (syntax.Expr.Lambda | syntax.Expr.ShortLambda) if JsonCode.isOwn(expected, "JsonPath") => jsonPath(expr, scope)
@@ -480,7 +486,7 @@ private final class Bodies(
     * parameters stand for.
     */
   private[typed] def infer(expr: syntax.Expr, hint: Option[Type], scope: Scope): Expr =
-    if typer.hasJoined then inferJoined(joined(expr, scope), hint, scope) else inferJoined(expr, hint, scope)
+    located(expr.span)(if typer.hasJoined then inferJoined(joined(expr, scope), hint, scope) else inferJoined(expr, hint, scope))
 
   /** Puts `orders.Order` and `Config.Item` into one name, if that is what they stand for. */
   private def joined(expr: syntax.Expr, scope: Scope): syntax.Expr =

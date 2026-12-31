@@ -12,7 +12,7 @@ import scala.collection.mutable
   * possible, and a value that is used once is never counted. `LetMutable`
   * locals keep their value until they get another one or go out of scope. So do
   * locals that lead to data with weak references or with an `ending`. Otherwise, the program could
-  * see when the last use was. Names that start with a dot are not from the
+  * see when the last use was. In a function with an `origin`, all locals do, so that a debugger can show them. Names that start with a dot are not from the
   * source, so they don't count for this.
   *
   * A function takes over some of its arguments and only borrows the others.
@@ -231,7 +231,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
 
   /** Whether a local that never changes keeps its value until it goes out of scope. */
   private def isScoped(name: String): Boolean =
-    !name.startsWith(".") && ownership.isObserved(localTypes(name)) && !mutableLocals(name) && !borrowed.contains(name)
+    !name.startsWith(".") && (function.origin.isDefined || ownership.isObserved(localTypes(name))) && !mutableLocals(name) && !borrowed.contains(name)
 
   // Facts
 
@@ -277,6 +277,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
         val result = all(Type.Unit, value)
         result.copy(changed = result.changed + name)
       case Expr.Then(first, second)         => all(facts(second).tpe, first, second)
+      case Expr.At(_, value)                => all(facts(value).tpe, value)
       case Expr.If(condition, yes, no)      => all(facts(yes).tpe, condition, yes, no)
       case Expr.While(condition, body) =>
         val outside = aroundLoop
@@ -573,6 +574,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
           withTemporary(Expr.Local(name))(old => Expr.Then(Expr.Assign(name, replacement), Expr.Drop(old)))
         }
 
+    case Expr.At(place, value) => Expr.At(place, count(value, after, isLast))
     case Expr.Then(first, second) =>
       val counted = count(first, after ++ facts(second).owned)
       Expr.Then(if isCounted(first) then Expr.Drop(counted) else counted, count(second, after, isLast))

@@ -62,12 +62,12 @@ private final class ProgramCancelling(program: Program):
       else if !waiting(function.name) then List(function)
       else
         val outcome = outcomeOf(function.result)
-        val changed = Function(inner(function.name), function.params, Type.Data(outcome), Expr.Make(outcome, 0, List(change(function.body, Ending.Early(outcome)))))
+        val changed = Function(inner(function.name), function.params, Type.Data(outcome), Expr.Make(outcome, 0, List(change(function.body, Ending.Early(outcome)))), function.origin)
         val args = function.params.map(p => Expr.Local(p.name))
         if !roots(function.name) then List(changed)
         // This is where cancelled work ends.
-        else if program.taskRunner.contains(function.name) then List(changed, function.copy(body = Expr.Then(Expr.Call(changed.name, args), Expr.UnitConst)))
-        else List(changed, function.copy(body = change(Expr.Call(function.name, args), Ending.Never)))
+        else if program.taskRunner.contains(function.name) then List(changed, function.copy(body = Expr.Then(Expr.Call(changed.name, args), Expr.UnitConst), origin = None))
+        else List(changed, function.copy(body = change(Expr.Call(function.name, args), Ending.Never), origin = None))
     }
     program.copy(
       functions = functions,

@@ -4,6 +4,8 @@ import java.io.{FileDescriptor, IOException}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{FileSystemException, Files, Path}
 
+import scala.util.Using
+
 import jez.core.Report
 import jez.llvm.ObjectCache
 import jez.lower.BuildMode
@@ -18,6 +20,7 @@ object Main:
     """Usage:
       |  jez new shop                     start a project in the new folder 'shop'
       |  jez run [--release] [-- ...]     compile the project and run it with these arguments
+      |  jez debug [-- ...]               the same in a debugger, which is lldb or gdb
       |  jez build [--release]            write the executable of the project to its folder 'build'
       |  jez check                        look for errors in all files of the project
       |  jez test [name]                  run the tests of the project, or those with this in their name
@@ -31,6 +34,7 @@ object Main:
       |  jez index folder [money]         look for errors in the files of an index
       |
       |  jez run [--release] file.jez ... compile a program and run it with these arguments
+      |  jez debug file.jez ...           the same in a debugger
       |  jez build [--release] file.jez   write the executable to the current folder
       |  jez check file.jez               look for errors in a program
       |  jez test file.jez                run the tests in this file
@@ -50,6 +54,9 @@ object Main:
       |
       |With 'jez build --report', it also says which loops it could make faster, and
       |what kept it from doing so with the others.
+      |
+      |With 'jez build --debug', debuggers know its lines, functions and variables,
+      |also those of an editor. It is slower than others.
       |
       |With 'jez check --services', it shows what each 'inject' creates, and from what.
       |
@@ -112,7 +119,7 @@ object Main:
   private[jez] def command(args: List[String], isServer: Boolean, after: Next => Int): Int =
     // What follows the file, or a '--', belongs to the program.
     val (own, others) = args match
-      case "run" :: rest =>
+      case ("run" | "debug") :: rest =>
         rest.indexWhere(arg => arg == "--" || !arg.startsWith("--")) match
           case -1                       => (args, Nil)
           case at if rest(at) == "--" => (args.take(at + 1), rest.drop(at + 1))
@@ -120,8 +127,10 @@ object Main:
       case _ => (args, Nil)
     val mode = if own.contains("--release") then BuildMode.Release else BuildMode.Development
     given Access = Access(isOffline = own.contains("--offline"), isLocked = own.contains("--locked"), isServer, after)
-    own.filterNot(Set("--release", "--offline", "--locked", "--memory", "--report")) match
+    own.filterNot(Set("--release", "--offline", "--locked", "--memory", "--report", "--debug")) match
       case command if own.contains("--report") && !command.headOption.contains("build") => failure("'--report' only works with 'jez build'")
+      case command if own.contains("--debug") && !command.headOption.contains("build") => failure("'--debug' only works with 'jez build'. 'jez debug' starts a debugger")
+      case _ if own.contains("--debug") && (own.contains("--release") || own.contains("--report")) => failure("'--debug' doesn't work together with '--release' or '--report'")
       case command if own.contains("--memory") && !command.headOption.contains("run") => failure("'--memory' only works with 'jez run'")
       case List("new", folder) if mode == BuildMode.Development  => Project.create(Path.of(folder)).fold(failure, _ => 0)
       case List("add", what)                                     => added(what)
@@ -142,15 +151,17 @@ object Main:
           case Nil   => formatProject(isCheck = rest.nonEmpty)
           case files => format(files.map(Path.of(_)), isCheck = files.length < rest.length)
       case List("run")                                           => withProject((_, source) => run(source, mode, others, own.contains("--memory")))
-      case List("build")                                         => withProject(build(_, _, mode, own.contains("--report")))
+      case List("build")                                         => withProject(build(_, _, mode, own.contains("--report"), own.contains("--debug")))
       case List("check") if mode == BuildMode.Development       => withModules(check)
       case List("test")                                          => testProject("", isSequential = false)
       case List("test", "--sequential")                          => testProject("", isSequential = true)
       case List("test", name)                                    => test(name, isSequential = false)
       case List("test", "--sequential", name)                    => test(name, isSequential = true)
+      case List("debug") if mode == BuildMode.Development        => withProject((project, source) => debug(source, project.executable.getFileName.toString, others))
+      case List("debug", file) if mode == BuildMode.Development  => withSource(file)(debug(_, Path.of(file).getFileName.toString.stripSuffix(".jez") + Platform.programEnd, others))
       case List("run", file)                                     => withSource(file)(run(_, mode, others, own.contains("--memory")))
       case List("build", file) =>
-        withSource(file)(build(_, mode, Path.of(Path.of(file).getFileName.toString.stripSuffix(".jez") + Platform.programEnd).toAbsolutePath, own.contains("--report")))
+        withSource(file)(build(_, mode, Path.of(Path.of(file).getFileName.toString.stripSuffix(".jez") + Platform.programEnd).toAbsolutePath, own.contains("--report"), own.contains("--debug")))
       case List("check", "--services") if mode == BuildMode.Development => withModules { (project, modules) =>
         services(Loader.loadAll(modules.files(withTests = true), project.files.map(_._2).distinct))
       }
@@ -292,16 +303,25 @@ object Main:
     finally if result.isLeft then Files.deleteIfExists(executable): Unit
     result.fold(failure, access.after)
 
+  /** Compiles into a folder that is gone afterwards, and starts a debugger. */
+  private def debug(source: Source, name: String, arguments: List[String]): Int =
+    val folder = Files.createTempDirectory("jez-debug").toRealPath()
+    try
+      val executable = folder.resolve(name)
+      compile(source, BuildMode.Development, executable, debugs = true).flatMap(_ => Debugger.run(executable, arguments, folder)).fold(failure, identity)
+    finally Using.resource(Files.walk(folder))(_.sorted(java.util.Comparator.reverseOrder).forEach(Files.delete(_)))
+
   /** `reports` prints what the compiler did to make the program faster, or why it couldn't. */
-  private def build(source: Source, mode: BuildMode, executable: Path, reports: Boolean): Int =
+  private def build(source: Source, mode: BuildMode, executable: Path, reports: Boolean, debugs: Boolean): Int =
     val report = Option.when(reports)(Report())
-    val status = finished(compile(source, mode, executable, report = report))
+    val status = finished(compile(source, mode, executable, report = report, debugs = debugs))
+    if debugs then Debugger.install(): Unit
     if status == 0 then for one <- report; line <- one.lines do println(line)
     status
 
-  private def build(project: Project, source: Source, mode: BuildMode, reports: Boolean): Int =
+  private def build(project: Project, source: Source, mode: BuildMode, reports: Boolean, debugs: Boolean): Int =
     Files.createDirectories(project.executable.getParent)
-    build(source, mode, project.executable, reports)
+    build(source, mode, project.executable, reports, debugs)
 
   /** Checks all files, and then the program for what only shows when everything is known. */
   private def check(project: Project, modules: Modules): Int =
@@ -353,8 +373,8 @@ object Main:
 
   private def finished(result: Either[String, Unit]): Int = result.fold(failure, _ => 0)
 
-  private def compile(source: Source, mode: BuildMode, executable: Path, checkMemory: Boolean = false, report: Option[Report] = None): Either[String, Unit] =
-    safely(Compiler(checkMemory = checkMemory, report = report).compile(source.name, source.text, mode, executable, source.packages, source.path))
+  private def compile(source: Source, mode: BuildMode, executable: Path, checkMemory: Boolean = false, report: Option[Report] = None, debugs: Boolean = false): Either[String, Unit] =
+    safely(Compiler(checkMemory = checkMemory, report = report, debugs = debugs).compile(source.name, source.text, mode, executable, source.packages, source.path))
 
   private def safely(action: => Either[String, Unit]): Either[String, Unit] =
     try action

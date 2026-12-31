@@ -8,6 +8,7 @@ In the folder of a [project](/jez/start/projects/) and all folders inside it, th
 | Command | In a project | With a file |
 | --- | --- | --- |
 | `jez run` | Compiles the program and runs it. What follows a `--` are [its arguments](/jez/language/functions/#arguments-and-errors-of-a-program): `jez run -- fast` | `jez run fib.jez fast` |
+| `jez debug` | Runs the program in a [debugger](#debugging) | `jez debug fib.jez fast` |
 | `jez build` | Writes the executable to `build/shop` | Writes `fib` to the current folder |
 | `jez check` | Looks for errors in all files, also in those that the program doesn't use, and in [what only shows later](#what-check-finds) | Only in this program |
 | `jez check --services` | Shows what each call of [`inject`](/jez/language/services/) creates | The same |
@@ -106,6 +107,53 @@ They differ in what happens to whole numbers:
 | `toInt` or `toLong` doesn't fit | The program stops | Gives the same result as Scala |
 
 Dividing a whole number by zero, or using an index that doesn't exist, stops the program in both.
+
+## Debugging
+
+`jez debug` compiles the program and starts lldb with it, or gdb if there is no lldb:
+
+```sh
+jez debug fib.jez
+```
+
+On macOS, lldb comes with `xcode-select --install`, and asks for a password before it runs a program for the first time. On Linux, install the package `lldb`, version 17 or newer. gdb shows lines, functions and numbers, but not the content of texts, collections and enums.
+
+These commands of lldb are enough for most problems:
+
+| Command | What it does |
+| --- | --- |
+| `b shop.jez:12` | Stops whenever the program gets to line 12 |
+| `run` | Starts the program |
+| `n`, `s`, `finish` | Go to the next line, into the function that is called, or out of the current one. Steps go over the library |
+| `c` | Goes on until the next stop |
+| `bt` | Shows which functions are active, and with which arguments |
+| `up`, `down` | Look at the function that called this one, and back |
+| `v`, `v people` | Show all variables, or one |
+
+Values look as in the source:
+
+```text
+(Map[String, Int]) people = Map("a" -> 1, "b" -> 2)
+(Shape) shape = Circle(Point(1, 2.0), 3.0)
+```
+
+If the program stops because of a mistake, such as an index that doesn't exist, the debugger goes to the line where that happened, with all variables still there.
+
+Other debuggers and editors need a build with `jez build --debug`. In VS Code, the extension CodeLLDB can run it with this in `.vscode/launch.json`:
+
+```json
+{
+  "type": "lldb",
+  "request": "launch",
+  "name": "shop",
+  "program": "${workspaceFolder}/build/shop",
+  "initCommands": ["command script import ~/Library/Caches/jez/debugger/jez_lldb.py"]
+}
+```
+
+`jez build --debug` writes this file for lldb, which shows the values. On Linux it is `~/.cache/jez/debugger/jez_lldb.py`.
+
+A program for a debugger does each step as it is written, and a variable keeps its value to the end of its block. So it is much slower, copies collections that other builds change in place, and needs more memory for functions that call themselves.
 
 ## Why is this loop slow?
 

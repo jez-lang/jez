@@ -88,6 +88,7 @@ private final class FunctionExits(quickTypes: QuickTypes, function: Function, ou
           continue(value, result)(Next(found => Expr.LetMutable(name, found, continue(body, result)(next))))
         case Expr.Then(first, second) =>
           continue(first, result)(Next(found => Expr.Then(found, continue(second, result)(next))))
+        case Expr.At(place, value) => continue(spread(place, value), result)(next)
         case Expr.If(condition, yes, no) =>
           continue(condition, result)(Next { test =>
             if !returns(yes) && !returns(no) then next.use(Expr.If(test, yes, no))
@@ -97,6 +98,12 @@ private final class FunctionExits(quickTypes: QuickTypes, function: Function, ou
           })
         case original @ Expr.While(condition, body) => loop(original, condition, body, result)(next)
         case other                       => inOrder(other, result)(next)
+
+  /** Gives the parts of an expression that can return the place of the whole one. */
+  private def spread(place: Place, expr: Expr): Expr = expr match
+    case Expr.Local(_) | Expr.Field(_, _, _) | _: Expr.Global | _: Expr.At => expr
+    case _ if returns(expr)                                             => expr.mapParts(spread(place, _))
+    case _                                                              => Expr.At(place, expr)
 
   /** Whether an expression names a value whose name comes from the source, and can return after that. */
   private def isVariable(expr: Expr): Boolean = expr match

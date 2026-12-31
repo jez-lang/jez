@@ -32,6 +32,7 @@ private final class Parting(program: Program, isObserved: Type => Boolean):
     def made(expr: Expr): List[String] = expr match
       case Expr.Let(_, value, body)   => made(value) ++ made(body)
       case Expr.Then(first, second)   => made(first) ++ made(second)
+      case Expr.At(_, value)          => made(value)
       case Expr.Make(name, _, fields) => name :: fields.flatMap(made)
       case _                          => Nil
 

@@ -20,6 +20,7 @@ private[core] final class QuickTypes(program: Program):
     case Expr.Let(_, _, body)         => of(body, locals)
     case Expr.LetMutable(_, _, body)  => of(body, locals)
     case Expr.Then(_, second)         => of(second, locals)
+    case Expr.At(_, value)            => of(value, locals)
     case Expr.If(_, yes, no)          => of(yes, locals).orElse(of(no, locals))
     case Expr.Binary(op, left, right) => if op.isComparison then Some(Type.Bool) else of(left, locals).orElse(of(right, locals))
     case Expr.Checked(_, left, right, _) => of(left, locals).orElse(of(right, locals))

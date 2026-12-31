@@ -18,10 +18,10 @@ trait ProgramChecks extends munit.FunSuite:
   /** Development builds also check that the program frees all its data, and
     * report on the standard error if it doesn't.
     */
-  private def compiler(mode: BuildMode, options: List[String], without: Set[Pass]): Compiler =
-    Compiler(checkMemory = mode == BuildMode.Development, options = options, without = without, verifies = true)
+  private def compiler(mode: BuildMode, options: List[String], without: Set[Pass], debugs: Boolean): Compiler =
+    Compiler(checkMemory = mode == BuildMode.Development, options = options, without = without, verifies = true, debugs = debugs)
 
-  protected def run(source: String, mode: BuildMode, packages: Packages = NativePackages.all, options: List[String] = Nil, environment: Map[String, String] = Map.empty, arguments: List[String] = Nil, input: Array[Byte] = Array.empty, without: Set[Pass] = Pass.leftOut)(
+  protected def run(source: String, mode: BuildMode, packages: Packages = NativePackages.all, options: List[String] = Nil, environment: Map[String, String] = Map.empty, arguments: List[String] = Nil, input: Array[Byte] = Array.empty, without: Set[Pass] = Pass.leftOut, debugs: Boolean = ProgramChecks.debugs)(
       using munit.Location
   ): Outcome =
     val folder = Files.createTempDirectory("jez-test")
@@ -30,15 +30,14 @@ trait ProgramChecks extends munit.FunSuite:
     val errors = folder.resolve("errors")
     val inputFile = Files.write(folder.resolve("input"), input)
     try
-      compiler(mode, options, without).compile("test.jez", source, mode, executable, packages).left.foreach(problems => fail("\n" + problems))
+      compiler(mode, options, without, debugs).compile("test.jez", source, mode, executable, packages).left.foreach(problems => fail("\n" + problems))
       val builder = ProcessBuilder((executable.toString :: arguments)*).directory(folder.toFile).redirectInput(inputFile.toFile).redirectOutput(output.toFile).redirectError(errors.toFile)
       environment.foreach(builder.environment.put(_, _))
       val status = builder.start().waitFor()
       Outcome(status, Files.readString(output), Files.readString(errors))
     finally
       // The program can have written files too.
-      Files.list(folder).forEach(Files.delete(_))
-      Files.delete(folder)
+      scala.util.Using.resource(Files.walk(folder))(_.sorted(java.util.Comparator.reverseOrder).forEach(Files.delete(_)))
 
   protected def lines(expected: Seq[String]): String = expected.map(_ + "\n").mkString
 
@@ -59,3 +58,7 @@ trait ProgramChecks extends munit.FunSuite:
         val outcome = run(source, mode)
         assertEquals(outcome.copy(output = outcome.output.replaceAll("@[0-9a-f]{8}", "@#")), Outcome(0, lines(expected), ""), mode)
     }
+
+private object ProgramChecks:
+  /** With `JEZ_TEST_DEBUG=on`, all suites test builds for debuggers. */
+  val debugs: Boolean = sys.env.get("JEZ_TEST_DEBUG").contains("on")

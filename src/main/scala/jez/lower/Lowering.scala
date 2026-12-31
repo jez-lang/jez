@@ -31,10 +31,10 @@ object Lowering:
 
   /** `sources` serve to say where a program stopped. Fails if the
     * program needs endlessly many copies of a generic definition, or if a
-    * generic definition compares or prints functions.
+    * generic definition compares or prints functions. With `notes`, the tree says what comes from where, for a debugger.
     */
-  def lower(program: Program, mode: BuildMode, sources: Sources, without: Set[Pass] = Set.empty, report: Option[Report] = None): Either[String, core.Program] =
-    attempt(program, mode, sources, without, report)(_.program(program.main, program.others)).map { lowered =>
+  def lower(program: Program, mode: BuildMode, sources: Sources, without: Set[Pass] = Set.empty, report: Option[Report] = None, notes: Option[Notes] = None): Either[String, core.Program] =
+    attempt(program, mode, sources, without, report, notes)(_.program(program.main, program.others)).map { lowered =>
       val natives = Library.nativesIn(program.imported)
       lowered.copy(parts = () => NativeCode.of(natives))
     }
@@ -46,8 +46,8 @@ object Lowering:
       lowering.decisions.toList.map(_._2)
     }
 
-  private def attempt[A](program: Program, mode: BuildMode, sources: Sources, without: Set[Pass] = Set.empty, report: Option[Report] = None)(run: Lowering => A): Either[String, A] =
-    try Right(run(Lowering(mode, sources, Library.standard.stopsWith(program.imported), without, report)))
+  private def attempt[A](program: Program, mode: BuildMode, sources: Sources, without: Set[Pass] = Set.empty, report: Option[Report] = None, notes: Option[Notes] = None)(run: Lowering => A): Either[String, A] =
+    try Right(run(Lowering(mode, sources, Library.standard.stopsWith(program.imported), without, report, notes)))
     catch
       case unsupported: Unsupported => Left(s"${sources.main}: ${unsupported.getMessage}")
       case mistake: Mistake         => Left(sources.render(mistake.error))
@@ -246,7 +246,7 @@ object Lowering:
 /** Something that a function value uses from the code around it. */
 private final case class Use(name: String, tpe: Type, isInLibrary: Boolean)
 
-private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, without: Set[Pass], report: Option[Report] = None):
+private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, without: Set[Pass], report: Option[Report] = None, notes: Option[Notes] = None):
   import Lowering.{Chain, Isolated, Isolation, KnownFunction, Mistake, Runtime, Source, Step, Unsupported, answerName, largestType, placeParam}
 
   private val library = Library.standard
@@ -356,7 +356,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     for (name, answer) <- answers do decisions(name) = answer(found)
     for report <- report; note <- chainNotes; (place, text) <- note(found) do report.add(place, text)
     val used = decided(written, entry :: all ++ globals.map(_.start) ++ taskRunner)
-    core.Program(used, entry, dataTypes.layouts, dataTypes.arrays.toList, externals, globals, taskRunner)
+    // This can add layouts, so it comes first.
+    val described = this.described()
+    core.Program(used, entry, dataTypes.layouts, dataTypes.arrays.toList, externals, globals, taskRunner, sourceTypes = described)
 
   /** Puts in what `later` has asked for. Only the functions that something still uses stay. */
   private def decided(functions: List[core.Function], roots: List[String]): List[core.Function] =
@@ -430,11 +432,74 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
         knownFunctions = Map.empty
         knownChain = None
         chainPlace = None
-        make
+        variables.clear()
+        withOrigin(make)
       }
     name
 
-  /** The same for a function that looks at every case of a function type or a trait. */
+  // For a debugger
+
+  /** The variables of the current function that somebody wrote. */
+  private val variables = mutable.LinkedHashMap.empty[String, core.SourceVariable]
+  private val sourceTypes = mutable.LinkedHashMap.empty[String, core.SourceType]
+  private val undescribed = mutable.Queue.empty[Type]
+  private val asked = mutable.Set.empty[String]
+
+  private def placeOf(span: Span): core.Place =
+    val (file, line, column) = sources.position(span)
+    core.Place(file, line, column)
+
+  private def withOrigin(function: core.Function): core.Function =
+    def firstPlace(expr: Core): Option[core.Place] = expr match
+      case Core.At(place, _) => Some(place)
+      case other             => other.parts.iterator.map(firstPlace).collectFirst { case Some(place) => place }
+    val place = if notes.isEmpty || isInLibrary then None else firstPlace(function.body)
+    place.fold(function)(place => function.copy(origin = Some(core.Origin(place, variables.toMap))))
+
+  /** Remembers a variable for a debugger, if it comes from the source. */
+  private def notice(variable: Variable, name: String): Unit =
+    for notes <- notes if !isInLibrary && (variable.name == "this" || notes.definitions.containsKey(variable)) do
+      variables(name) = core.SourceVariable(variable.name, sourceType(variable.tpe))
+
+  /** The key of a type, which `described` then looks at. */
+  private def sourceType(tpe: Type): String =
+    val found = actual(tpe)
+    val key = keyOf(found)
+    if asked.add(key) then undescribed.enqueue(found)
+    key
+
+  private def described(): Map[String, core.SourceType] =
+    while undescribed.nonEmpty do
+      val tpe = undescribed.dequeue()
+      sourceTypes(keyOf(tpe)) = describe(tpe)
+    sourceTypes.toMap
+
+  private def describe(tpe: Type): core.SourceType =
+    import core.SourceType
+    val found = coreType(tpe)
+    def named(parameters: List[Parameter], args: Map[TypeParam, Type]) = parameters.map(one => one.name -> sourceType(one.variable.tpe.replace(args)))
+    tpe match
+      case Type.String                                    => SourceType.Text(tpe.show)
+      case Type.Data(DataType.Array, List(element))       => SourceType.Array(tpe.show, sourceType(element))
+      case Type.Data(definition, args) if definition.isTransparent =>
+        SourceType.Wrapper(tpe.show, definition.cases.head.parameters.head.name, sourceType(definition.cases.head.fieldTypes(args).head))
+      case data @ Type.Data(definition, args) if !(definition eq DataType.Columns) =>
+        val types = definition.typeParams.zip(args).toMap
+        val (kind, cases) = definition.kind match
+          case DataKind.Trait => SourceType.Kind.Trait -> behind(data).toList.map(one => SourceType.Case("", List("" -> sourceType(one))))
+          case DataKind.Class =>
+            SourceType.Kind.Class -> List(SourceType.Case("", storedFields(definition).map(field => field.name -> (if field.isWeak then sourceType(Type.Unit) else sourceType(field.tpe.get.replace(types))))))
+          case DataKind.Enum => SourceType.Kind.Enum -> definition.cases.map(one => SourceType.Case(one.name, named(one.parameters, types)))
+          case _             => SourceType.Kind.Record -> definition.cases.map(one => SourceType.Case("", named(one.parameters, types)))
+        SourceType.Data(tpe.show, layoutOf(data), kind, cases)
+      case _ if found.isNumber || found == core.Type.Bool => SourceType.Number(tpe.show, found)
+      case _                                              => SourceType.Other(tpe.show, found)
+
+  /** Says for a debugger where a value comes from. `written` is the expression in the source. */
+  private def placed(written: Expr, value: Core): Core =
+    (for notes <- notes if !isInLibrary; span <- notes.placeOf(written) yield Core.At(placeOf(span), value)).getOrElse(value)
+
+  /** The same for functions that look at every case of a function type or a trait. */
   private def requestOver(name: String)(make: => core.Function): String =
     if !overCases.contains(name) then
       overCases(name) = { () =>
@@ -491,7 +556,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
           chainPlace = usedAt
           val params = through.fold(Nil)(_.params) ++ all.filter(p => through.isEmpty || !function.self.contains(p)).flatMap(p => inside.get(p).fold(List(core.Param(nameFor(p), coreType(p.tpe), p.isLent)))(_.fields)) ++ outside(function).map(p => core.Param(nameFor(p), coreType(p.tpe)))
           val place = if stops.canStop(function) then List(placeOfCall) else Nil
-          core.Function(name, params ++ place, coreType(function.result), expr(body))
+          core.Function(name, params ++ place, coreType(function.result), placed(body, expr(body)))
         }
 
   private def placeOfCall: core.Param = core.Param(placeParam, core.Type.Text)
@@ -715,6 +780,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       s"${variable.name}.$named"
     })
     if variable.mutable then mutableNames += name
+    if notes.isDefined then notice(variable, name)
     name
 
   /** The variables that a lambda uses from the code around it. */
@@ -830,7 +896,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
   private def expr(tree: Expr): Core =
     val around = loopPlace
     loopPlace = placeOfLoop(tree)
-    try lowered(tree)
+    try
+      tree match
+        // Only what runs code of its own needs a place.
+        case _: (Expr.Call | Expr.CallValue | Expr.Create | Expr.Print | Expr.PassUp | Expr.Arithmetic | Expr.ChangeElement | Expr.ChangeObject | Expr.Assign) if notes.isDefined => placed(tree, lowered(tree))
+        case _ => lowered(tree)
     finally loopPlace = around
 
   private def lowered(tree: Expr): Core = tree match
@@ -956,7 +1026,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       val again = repeatable(statements, result)
       repeated ++= again
       val parts = statements.filter { case Statement.Define(variable, _) => !again.contains(variable); case _ => true }.map(statement) // in the order of the source
-      val made = parts.foldRight(expr(result))(_(_))
+      val made = parts.foldRight(placed(result, expr(result)))(_(_))
       repeated --= again.keys
       made
 
@@ -971,10 +1041,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       expr(if actual(tpe).isDecimal then thenBranch else elseBranch)
     case Expr.If(Expr.Builtin(Operation.IsFloat(tpe), _, _), thenBranch, elseBranch) =>
       expr(if actual(tpe) == Type.Float then thenBranch else elseBranch)
-    case Expr.If(condition, thenBranch, elseBranch) => Core.If(expr(condition), expr(thenBranch), expr(elseBranch))
+    case Expr.If(condition, thenBranch, elseBranch) => Core.If(placed(condition, expr(condition)), placed(thenBranch, expr(thenBranch)), placed(elseBranch, expr(elseBranch)))
     case pass: Expr.PassUp                          => passUp(pass)
     case Expr.Match(value, cases)                   => once(expr(value))(matching(_, cases))
-    case Expr.While(condition, body)                => loop(expr(condition), expr(body))
+    case Expr.While(condition, body)                => loop(placed(condition, expr(condition)), expr(body))
     case Expr.Print(pieces, endsLine)               => print(pieces, endsLine)
     case Expr.Invalid                               => throw IllegalArgumentException("a program with errors can't be lowered")
 
@@ -1047,6 +1117,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       // Another name for a row, or for a record in it. `needsWhole` has found that only its fields are used.
       rows(variable) = (place, columns)
       identity
+    // A debugger shows each name, and where its value comes from.
+    case Statement.Define(variable, value) if notes.isDefined && !isInLibrary =>
+      names -= variable
+      val initial = placed(value, expr(value))
+      bindLast(variable, initial, _)
     case Statement.Define(variable, value) =>
       expr(value) match
         // Another name for something that has one. Counting a second reference would be useless.
@@ -1058,7 +1133,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
           names -= variable
           bind(variable, initial, _)
     case Statement.Run(value) =>
-      val first = expr(value)
+      val first = placed(value, expr(value))
       Core.Then(first, _)
     case Statement.TakeApart(pattern, value) =>
       val whole = expr(value)
@@ -2572,7 +2647,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       knownFunctions = outerFunctions
       names ++= outerNames
       val params = lambda.params.map(p => core.Param(nameFor(p), coreType(p.tpe)))
-      core.Function(current, fields ++ params, coreType(lambda.body.tpe), expr(lambda.body))
+      core.Function(current, fields ++ params, coreType(lambda.body.tpe), placed(lambda.body, expr(lambda.body)))
     }
     val uses = captured(lambda).flatMap { variable =>
       outerFunctions.get(variable).fold(List(Use(variable.name, actual(variable.tpe), isInLibrary)))(_.uses)
