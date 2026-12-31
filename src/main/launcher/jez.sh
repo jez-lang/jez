@@ -29,5 +29,5 @@ fi
 if [ "$1" = lsp ]; then level=4; else level=1; fi
 
 # Java keeps what it has loaded in 'jez.jsa', so that the next start is faster. Older ones can't do that.
-exec "$java" -XX:+IgnoreUnrecognizedVMOptions -XX:+AutoCreateSharedArchive "-XX:SharedArchiveFile=$archive/jez.jsa" \
+exec "$java" -XX:+IgnoreUnrecognizedVMOptions -XX:+AutoCreateSharedArchive "-XX:SharedArchiveFile=$archive/jez.jsa" "-Djez.archive=$archive/jez.jsa" \
   -Xlog:disable -XX:TieredStopAtLevel=$level -XX:+UseSerialGC -cp "$library/*" jez.Main "$@"

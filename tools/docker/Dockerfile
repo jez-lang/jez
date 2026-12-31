@@ -20,6 +20,8 @@ RUN mv "/opt/jez-${VERSION}" /opt/jez && ln -s /opt/jez/bin/jez /usr/local/bin/j
 
 # The C code that programs share is compiled already, so that the first program doesn't take longer. Anybody can add to it.
 ENV JEZ_CACHE=/var/cache/jez
+# A container is mostly gone after one command, so no compiler has to wait for the next one.
+ENV JEZ_SERVER=off
 COPY hello.jez /tmp/hello.jez
 RUN mkdir -p "$JEZ_CACHE" && cd /tmp && jez run hello.jez && jez run --release hello.jez && rm -rf /tmp/hello* && chmod -R a+rwX "$JEZ_CACHE"
 

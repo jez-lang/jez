@@ -33,6 +33,7 @@ And these work everywhere:
 | `jez tree fib.jez` | Prints the syntax tree |
 | `jez lsp` | Answers the questions of an [editor](/jez/start/editors/#other-editors) |
 | `jez index folder` | Looks for mistakes in the files of an [index](/jez/start/packages/#publish-a-package) |
+| `jez stop` | End the compilers that [wait in the background](#the-compiler-in-the-background) |
 | `jez version`, `jez help` | Print the version, and the list of commands |
 
 ## Options
@@ -72,8 +73,15 @@ jobs:
 | Variable | Meaning |
 | --- | --- |
 | `JEZ_CACHE` | The folder for compiled C code and packages, instead of `~/Library/Caches/jez` or `~/.cache/jez` |
+| `JEZ_SERVER` | With `off`, no compiler [waits in the background](#the-compiler-in-the-background) |
 | `JEZ_INDEX` | The Git address of another [index](/jez/start/packages/#publish-a-package) |
 | `DATABASE_URL` | The database for `jez sql` |
+
+## The compiler in the background
+
+On macOS and Linux, the first `jez run`, `build`, `check` or `test` in a folder starts a compiler that waits in the background. It has checked the library already, so the next commands there are much faster: `jez check` of a small program takes 0.07 instead of 0.3 seconds on an Apple M4 Pro. Programs still run in your terminal, and are the same as without it.
+
+It ends after ten minutes without work, and at most three wait at the same time, with about 250 MB of memory each. Another folder or other variables in the environment need another one. `jez stop` ends all of them. With `JEZ_SERVER=off`, or where the variable `CI` is set as on most build servers, none starts.
 
 ## What check finds
 

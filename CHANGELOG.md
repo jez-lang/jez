@@ -14,6 +14,7 @@
   - `vl ys = xs.map(f)` with a quick `f` keeps no collection if what follows only reads a few elements or goes through it up to three times, such as for `ys.sum`. That is up to 2.5 times as fast.
   - Constant texts next to each other are joined by the compiler.
   - Sorting by two or three keys, such as `people.sorted(p => (p.age, p.name))`, is 3 to 6 times as fast if the first one is a number or a text.
+- The next command in the same folder is much faster on macOS and Linux, because a compiler [waits in the background](https://jez-lang.github.io/jez/reference/commands/#the-compiler-in-the-background) for ten minutes: `jez check` of a small program takes 0.07 instead of 0.3 seconds, and `jez build` 0.12 instead of 0.38. `jez stop` ends it, and with `JEZ_SERVER=off` in the environment none starts.
 - jez builds a large program that hasn't changed since the last time in less than half the time, such as for another `jez run` or `jez test`.
 
 ## 0.8.0

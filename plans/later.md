@@ -47,7 +47,8 @@ What is still open from finished plans and reviews, whose results are in the [ch
 
 ## 6. Compiler and tools
 
-- **Compiling only what changed:** an unchanged program already skips `clang`. For a large one that changed, such as `benchmarks/datasets.jez`, `clang` takes 1.8 of 3.0 seconds, and only 0.2 without its optimizations (`-O0`). For a small one, nearly all of the 0.7 seconds is jez itself, which starts and checks its library. A server that keeps the checked library, as the editor does, could save much of that.
+- **The compiler in the background on Windows:** there it would keep the files of jez open, so that an update can't replace them. It needs a way to end it first.
+- **Compiling only what changed:** an unchanged program already skips `clang`. For a large one that changed, such as `benchmarks/datasets.jez`, `clang` takes 1.8 of 3.0 seconds, and only 0.2 without its optimizations (`-O0`).
 - **A build for debuggers,** with steps through the source, local variables and usable stack traces.
 - **Tests of concurrent programs that can be repeated:** a clock for tests, control over the order of tasks, and random inputs that get smaller when a test fails.
 - **Circles of objects:** a development build could name the types that keep each other alive when the program ends.

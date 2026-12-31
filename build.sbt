@@ -12,6 +12,9 @@ scalacOptions ++= Seq(
   "-Wvalue-discard"
 )
 
+// The other one is the server that this one starts.
+Compile / mainClass := Some("jez.Main")
+
 libraryDependencies += "org.scalameta" %% "munit" % "1.3.7" % Test
 
 // The tests check the documentation. sbt repeats a test only when its inputs

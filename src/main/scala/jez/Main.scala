@@ -37,6 +37,7 @@ object Main:
       |  jez format [--check] [file.jez]  write the files of the project, or this one, in the style of jez
       |  jez lsp                          answer the questions of an editor
       |  jez tree file.jez                print the syntax tree
+      |  jez stop                         end the compilers that wait in the background
       |  jez version                      print the version of jez
       |  jez help                         print this
       |
@@ -61,7 +62,10 @@ object Main:
       |The database for 'jez sql' is in the variable DATABASE_URL, or in project.jp
       |as 'sql.database = "postgres://..."'.
       |
-      |Tests run at the same time. With 'jez test --sequential', one follows another.""".stripMargin
+      |Tests run at the same time. With 'jez test --sequential', one follows another.
+      |
+      |A compiler waits in the background for ten minutes, so that the next build in
+      |the same folder is faster. With JEZ_SERVER=off in the environment, none does.""".stripMargin
 
   def main(args: Array[String]): Unit =
     // An editor gets the bytes as they are.
@@ -71,12 +75,41 @@ object Main:
     // Trees are walked by recursion, and long functions make deep trees.
     // It stays 1 if the compiler itself fails.
     var status = 1
-    val thread = Thread(null, () => status = (try command(args.toList) catch case broken: BrokenPackage => failure(broken.getMessage)), "jez", 1L << 29)
+    val thread = Thread(null, () => status = (try finish(args.toList) catch case broken: BrokenPackage => failure(broken.getMessage)), "jez", 1L << 29)
     thread.start()
     thread.join()
     sys.exit(status)
 
-  private def command(args: List[String]): Int =
+  /** Lets a server compile if there can be one, and does the rest. */
+  private def finish(args: List[String]): Int = BuildServer.ask(args) match
+    case None => command(args, isServer = false, perform)
+    case Some(answer) =>
+      answer.next.foreach(executableOf(_).toFile.deleteOnExit())
+      for (isError, bytes) <- answer.output do (if isError then System.err else System.out).write(bytes)
+      System.out.flush()
+      answer.next.fold(answer.status)(perform)
+
+  private def executableOf(next: Next): Path = next match
+    case Next.Run(executable, _)            => executable
+    case Next.RunTests(executable, _, _, _) => executable
+
+  /** Runs what the compiler made, and deletes it. */
+  private def perform(next: Next): Int =
+    try
+      next match
+        case Next.Run(executable, arguments) => ProcessBuilder((executable.toString :: arguments)*).inheritIO().start().waitFor()
+        case Next.RunTests(executable, tests, folder, isSequential) =>
+          var failed = 0
+          TestRunner.run(executable, tests, folder, isSequential) { outcome =>
+            if !outcome.isPassed then failed += 1
+            println(TestRunner.show(outcome))
+          }
+          println(s"\n${tests.length - failed} passed, $failed failed")
+          if failed == 0 then 0 else 1
+    finally Files.deleteIfExists(executableOf(next)): Unit
+
+  /** Does all for a command but to run a program that it compiles. `after` gets that, and returns the status. */
+  private[jez] def command(args: List[String], isServer: Boolean, after: Next => Int): Int =
     // What follows the file, or a '--', belongs to the program.
     val (own, others) = args match
       case "run" :: rest =>
@@ -86,7 +119,7 @@ object Main:
           case at                       => (args.take(at + 2), rest.drop(at + 1))
       case _ => (args, Nil)
     val mode = if own.contains("--release") then BuildMode.Release else BuildMode.Development
-    given Access = Access(isOffline = own.contains("--offline"), isLocked = own.contains("--locked"))
+    given Access = Access(isOffline = own.contains("--offline"), isLocked = own.contains("--locked"), isServer, after)
     own.filterNot(Set("--release", "--offline", "--locked", "--memory", "--report")) match
       case command if own.contains("--report") && !command.headOption.contains("build") => failure("'--report' only works with 'jez build'")
       case command if own.contains("--memory") && !command.headOption.contains("run") => failure("'--memory' only works with 'jez run'")
@@ -126,6 +159,9 @@ object Main:
       case List("check", file) if mode == BuildMode.Development =>
         withSource(file)(one => finished(safely(Compiler().check(one.name, one.text, one.packages, one.path))))
       case List("tree", file) if mode == BuildMode.Development => withSource(file)(one => printTree(one.name, one.text))
+      case List("stop")                                          =>
+        BuildServer.stopAll()
+        0
       case List("version" | "--version")                         =>
         println(s"jez ${Option(getClass.getPackage.getImplementationVersion).getOrElse("in development")}")
         0
@@ -138,8 +174,8 @@ object Main:
     Console.err.println(message)
     1
 
-  /** Whether packages can come from the network, and whether `project.lock` can change. */
-  private final case class Access(isOffline: Boolean, isLocked: Boolean):
+  /** Whether packages can come from the network, whether `project.lock` can change, and what happens to a program that has to run. */
+  private final case class Access(isOffline: Boolean, isLocked: Boolean, isServer: Boolean, after: Next => Int):
     def cache: GitCache = GitCache(ObjectCache.folder.getOrElse(Path.of(sys.props("java.io.tmpdir"), "jez")), isOffline)
     def index: String = sys.env.get("JEZ_INDEX").filter(_.nonEmpty).getOrElse(PackageIndex.usual)
 
@@ -243,14 +279,18 @@ object Main:
         catch case e: IOException => failure(s"could not read ${Project.shown(file)}: $e")
   }
 
-  private def run(source: Source, mode: BuildMode, arguments: List[String], checkMemory: Boolean): Int =
-    val executable = Files.createTempFile("jez-run", Platform.programEnd)
-    executable.toFile.deleteOnExit() // also after Ctrl-C
-    try
-      compile(source, mode, executable, checkMemory) match
-        case Left(errors) => failure(errors)
-        case Right(())    => ProcessBuilder((executable.toString :: arguments)*).inheritIO().start().waitFor()
-    finally Files.deleteIfExists(executable): Unit
+  private def run(source: Source, mode: BuildMode, arguments: List[String], checkMemory: Boolean)(using Access): Int =
+    withExecutable("jez-run")(executable => compile(source, mode, executable, checkMemory).map(_ => Next.Run(executable, arguments)))
+
+  /** Compiles into a new file, which stays only if there is something to run. */
+  private def withExecutable(name: String)(action: Path => Either[String, Next])(using access: Access): Int =
+    val executable = Files.createTempFile(name, Platform.programEnd)
+    // Also after Ctrl-C. A server doesn't know when the program is done, so there the command deletes it.
+    if !access.isServer then executable.toFile.deleteOnExit()
+    var result: Either[String, Next] = Left("")
+    try result = action(executable)
+    finally if result.isLeft then Files.deleteIfExists(executable): Unit
+    result.fold(failure, access.after)
 
   /** `reports` prints what the compiler did to make the program faster, or why it couldn't. */
   private def build(source: Source, mode: BuildMode, executable: Path, reports: Boolean): Int =
@@ -301,24 +341,15 @@ object Main:
       runTests(loaded, project.folder, isSequential, test => name.isEmpty || s"${test.fullName}: ${test.text}".contains(name))
   }
 
-  private def runTests(loaded: Loaded, folder: Path, isSequential: Boolean, isChosen: Test => Boolean): Int =
-    val executable = Files.createTempFile("jez-test", Platform.programEnd)
-    executable.toFile.deleteOnExit()
-    try
-      Compiler().compileTests(loaded, executable) match
-        case Left(errors) => failure(errors)
-        case Right(all) =>
-          val chosen = all.zipWithIndex.filter((test, _) => isChosen(test))
-          if chosen.isEmpty then failure(if all.isEmpty then "there are no tests. A test is a function with '@test' before it" else "there is no such test")
-          else
-            var failed = 0
-            TestRunner.run(executable, chosen, folder, isSequential) { outcome =>
-              if !outcome.isPassed then failed += 1
-              println(TestRunner.show(outcome))
-            }
-            println(s"\n${chosen.length - failed} passed, $failed failed")
-            if failed == 0 then 0 else 1
-    finally Files.deleteIfExists(executable): Unit
+  private def runTests(loaded: Loaded, folder: Path, isSequential: Boolean, isChosen: Test => Boolean)(using Access): Int =
+    withExecutable("jez-test") { executable =>
+      Compiler().compileTests(loaded, executable).flatMap { all =>
+        val chosen = all.zipWithIndex.filter((test, _) => isChosen(test))
+        if all.isEmpty then Left("there are no tests. A test is a function with '@test' before it")
+        else if chosen.isEmpty then Left("there is no such test")
+        else Right(Next.RunTests(executable, chosen, folder, isSequential))
+      }
+    }
 
   private def finished(result: Either[String, Unit]): Int = result.fold(failure, _ => 0)
 
