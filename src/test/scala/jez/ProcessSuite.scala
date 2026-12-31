@@ -59,11 +59,11 @@ class ProcessSuite extends WorkerChecks:
     "Err(can't run 'ls': a text for it has a character 0 inside)", "Err(can't run 'ls': a variable can't have the name 'a=b')", "Err(can't run 'no-such-program': No such file or directory)"
   )
 
-  // A program that is killed can't write the file any more.
+  // A program that is killed can't write the file any more. A busy computer can take more than half a second to kill it.
   check(
     "time limits, cancelling and streams that end early",
     """|Folder.temporary(place => {
-       |  vl late = "sleep 0.6; echo x > "
+       |  vl late = "sleep 2; echo x > "
        |  vl files = (0 until 4).toVector.map(i => place.file("$i").path)
        |  vl watch = Stopwatch()
        |  print(sh("$late${files[0]}").run(timeout = 100.milliseconds).mapErr(e => e.message.split("'").last))
@@ -75,8 +75,8 @@ class ProcessSuite extends WorkerChecks:
        |  vl started = sh("$late${files[3]}").start()?
        |  started.kill()
        |  print(started.await())
-       |  print(watch.elapsed < 3.seconds)
-       |  sleep(1.seconds)
+       |  print(watch.elapsed < 4.seconds)
+       |  sleep(2500.milliseconds)
        |  print(files.map(f => File(f).exists))
        |  Ok(())
        |})?""".stripMargin
