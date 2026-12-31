@@ -1808,12 +1808,16 @@ class MtPriorityQueue[T](
     vl isBefore = _isBefore
     vl buckets = _buckets
     vl last = buckets.size - 1
-    // The last bucket whose neighbor in front has only elements that come after the value.
+    // The last bucket whose neighbor in front has only elements that come after the value. That is often
+    // the first bucket, because it is the largest. There can be many if smaller and smaller values come.
     mt low = 0
-    mt high = last
-    while (low < high) {
-      vl middle = (low + high + 1) / 2
-      if (isBefore(value, _get(_get(buckets, middle - 1)._items, 0))) low = middle else high = middle - 1
+    if (last > 0 && isBefore(value, _get(_get(buckets, 0)._items, 0))) {
+      low = 1
+      mt high = last
+      while (low < high) {
+        vl middle = (low + high + 1) / 2
+        if (isBefore(value, _get(_get(buckets, middle - 1)._items, 0))) low = middle else high = middle - 1
+      }
     }
     vl bucket = _get(buckets, low)
     vl size = bucket._items.size

@@ -17,6 +17,7 @@
   - Constant texts next to each other are joined by the compiler.
   - Sorting by two or three keys, such as `people.sorted(p => (p.age, p.name))`, is 3 to 6 times as fast if the first one is a number or a text.
   - `SortedMap` and `SortedSet` with 50,000 numbers find a key nearly twice as fast, `atOrAfter` and `atOrBefore` are 3 to 4 times as fast, and `removed` and `updated` of a key that is there up to 1.4 times. With texts as keys, the gain is up to 10%.
+  - `MtPriorityQueue` is about 5 to 10% faster if elements are added while others are taken out, as in a search for the shortest path.
   - Loops that make and free many small objects are up to 10% faster in programs with a `Future`.
   - Short parallel steps, such as `xs.parallel.map(x => x + 1)`, use fewer threads. They are up to 15% faster and need about half the processor time.
   - In programs with several threads, idle ones help to free arrays with 65,536 elements or more. On an M-series Mac with 14 threads, 4 million small objects take 1.9 ms instead of 13 ms.
