@@ -14,6 +14,7 @@
   - `vl ys = xs.map(f)` with a quick `f` keeps no collection if what follows only reads a few elements or goes through it up to three times, such as for `ys.sum`. That is up to 2.5 times as fast.
   - Constant texts next to each other are joined by the compiler.
   - Sorting by two or three keys, such as `people.sorted(p => (p.age, p.name))`, is 3 to 6 times as fast if the first one is a number or a text.
+  - Loops that make and free many small objects are up to 10% faster in programs with a `Future`.
 - The next command in the same folder is much faster on macOS and Linux, because a compiler [waits in the background](https://jez-lang.github.io/jez/reference/commands/#the-compiler-in-the-background) for ten minutes: `jez check` of a small program takes 0.07 instead of 0.3 seconds, and `jez build` 0.12 instead of 0.38. `jez stop` ends it, and with `JEZ_SERVER=off` in the environment none starts.
 - `jez debug` starts a program in lldb or gdb, with steps through the source and stack traces. lldb also shows all variables as jez writes them, and stops where a mistake ends the program. `jez build --debug` makes such a program for the debugger of an editor. [How to use it](https://jez-lang.github.io/jez/reference/commands/#debugging)
 - `jez run --memory` names the types and fields that keep objects alive in a circle, such as `Node.parent -> Node.children -> Node`, and not only the number of objects. [What to do about them](https://jez-lang.github.io/jez/language/memory/#objects-that-refer-to-each-other)

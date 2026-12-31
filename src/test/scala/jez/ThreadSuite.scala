@@ -192,6 +192,21 @@ class ThreadSuite extends munit.FunSuite:
           |    n += shared.use { box => { vl size = box.texts.size; box.texts = Vector[String](); size } }
           |  }""".stripMargin,
         "40000000"
+      ),
+      (
+        "a list that another thread frees one by one",
+        """vl shared = Shared(Chain(None))
+          |  for (i : 0 until 400) {
+          |    vl filling = Future(shared.use { chain => {
+          |      mt first: Node+ = None
+          |      for (x : 0 until 100000) first = Some(Node(x, first))
+          |      chain.first = first
+          |    } })
+          |    filling.await()
+          |    for (k : 0 until 100000) shared.use { chain => chain.first = chain.first.flatMap(one => one.next) }
+          |    if (shared.use(chain => chain.first.isEmpty)) n += 1
+          |  }""".stripMargin,
+        "400"
       )
     )
   do
@@ -199,6 +214,7 @@ class ThreadSuite extends munit.FunSuite:
       val source =
         s"""class Node(vl number: Int, vl next: Node+)
            |class Box(mt texts: Vector[String])
+           |class Chain(mt first: Node+)
            |fn main(): Unit = {
            |  vl numbers = (0 until 200000).toVector
            |  mt n = 0

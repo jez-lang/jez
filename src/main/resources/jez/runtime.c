@@ -278,7 +278,8 @@ void jez_release(void *data) {
 // the cache. But if a program frees a lot, for example a large tree, then such a list
 // goes back and forth through all of the memory, and so would the data that is made
 // next: going through a list was 30 times slower then. So a thread counts what it
-// frees. After 256 KB, it sets the list aside. What it had set aside before goes back
+// frees, and sets a long list aside. In programs with threads, only the first object in
+// every 16 KB counts, which its address tells. What it had set aside before goes back
 // to the blocks of 64 KB where the objects are. Later, the objects of one block are
 // handed out together, in the order of their addresses. A thread that frees and
 // creates objects in turn gets its own list back each time, and needs no block.
@@ -388,6 +389,13 @@ void jez_set_aside(int64_t size_class) {
   mine->freed[size_class] = 0;
   give_back(before, size_class);
 }
+
+#ifdef JEZ_THREADS
+// Called for the first object in every 16 KB, which stands for all of them.
+void jez_count_freed(int64_t size_class) {
+  if (++own->freed[size_class] >= 64) jez_set_aside(size_class);
+}
+#endif
 
 // Whether a list goes back and forth through the memory. The start of the list is
 // enough to know, and is still in the cache.
@@ -558,7 +566,7 @@ void jez_release_sized(void *data, int64_t size) {
     *(void **)data = mine->free_lists[size_class];
     mine->free_lists[size_class] = data;
 #ifdef JEZ_THREADS
-    if (++mine->freed[size_class] >= 65536 / size_class) jez_set_aside(size_class);
+    if (((uintptr_t)data & 16383) < (uintptr_t)size_class * 16) jez_count_freed(size_class);
 #endif
     return;
   }

@@ -19,7 +19,7 @@
 #include <unistd.h>
 
 // What each thread has for itself. The compiler's code uses the fields up to
-// `freed`, so `Emitter.scala` has to know their order. The others are explained
+// `dead_end`, so `Emitter.scala` has to know their order. The others are explained
 // below, where they are used.
 //
 // The gaps make programs up to 80% faster. Without them, clang reads two of the
@@ -27,7 +27,7 @@
 typedef struct {
   void *free_lists[17];
   void **dead_start, *gap_1, **dead_top, *gap_2, **dead_end;
-  int32_t freed[17];  // how many objects came into each list since `jez_set_aside`
+  int32_t freed[17];  // how many times 16 KB came into each list since `jez_set_aside`
   char *chunk;  // where the next block starts
   size_t chunk_left;
   char *block[17];  // what is left of a new block for each size class
