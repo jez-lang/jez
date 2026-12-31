@@ -6193,23 +6193,34 @@ class _Part[R](mt _items: Array[R])
 // seems to take 'least' nanoseconds or more, all threads take parts of that until
 // none is left. The caller works too, so this never only waits for others. Without
 // 'isSafe', it does everything.
+// For little work, only some of the threads take parts: more of them would mostly wait
+// for the memory, and waking them takes time too. The first elements can be quicker than
+// the others, so the caller calls the rest of the threads once a part takes long.
 // 'canWait' says whether 'work' can, so that something can end it in the middle.
 // There are no results if it waits for something that never comes.
 fn _inParallel[A](size: Int, isSafe: Bool, least: Long, canWait: Bool, make: () => A, work: (A, Int, Int) => Unit): Array[A] = {
   vl first = make()
   vl threads = if (isSafe && size > 1) _parallel_threads() else 1
   mt next = 0
+  mt some = threads
   if (threads > 1 && least >= 0L) {
     vl start = _parallel_clock()
     mt step = 1
+    mt before = 0L
     mt isShort = true
     while (next < size && isShort) {
       vl end = if (size - next < step) size else next + step
       work(first, next, end)
       next = end
-      if (step < 16) step *= 2
       vl time = _parallel_clock() - start
-      isShort = time < 30000L || time / next.toLong * (size - next).toLong < least
+      // Reading the clock takes longer than a few short steps.
+      if (step < 16 || step < 4096 && time - before < 1000L) step *= 2
+      before = time
+      vl rest = time / next.toLong * (size - next).toLong
+      isShort = time < 30000L || rest < least
+      // One thread for every 0.15 ms, but at least 8.
+      vl enough = rest / 150000L
+      some = if (enough >= threads.toLong || threads <= 8) threads else if (enough < 8L) 8 else enough.toInt
     }
   }
   vl left = size - next
@@ -6224,10 +6235,17 @@ fn _inParallel[A](size: Int, isSafe: Bool, least: Long, canWait: Bool, make: () 
     vl results = Array.fill(count, none)
     vl state = Array.fill(4, 0L)
     vl counts = Array.fill(2, 0L)
-    vl helpers = Array.tabulate((if (count < threads) count else threads) - 1) { i =>
-      Future._begin(_workOnParts(next, left, results, state, counts, make, work))
+    vl most = (if (count < threads) count else threads) - 1
+    mt helpers = _room[Future[Unit]](most)
+    mt goesOn = true
+    while (goesOn) {
+      vl wanted = if (some - 1 < most) some - 1 else most
+      while (helpers.size < wanted) _push(helpers, Future._begin(_workOnParts(next, left, results, state, counts, make, work)))
+      vl start = if (wanted < most) _parallel_clock() else 0L
+      goesOn = _workOnPart(next, left, results, state, counts, make, work)
+      // Twice as long as the parts may take for this number of threads
+      if (wanted < most && _parallel_clock() - start > some.toLong * 300000L / count.toLong) some = threads
     }
-    _workOnParts(next, left, results, state, counts, make, work)
     vl isStuck = _parallel_wait(state, canWait) == 3
     mt all = _room[A](count + 1)
     if (!isStuck) {
@@ -6256,23 +6274,27 @@ fn _sumOfParts[T](parts: Array[_Part[T]]): T = {
 }
 
 fn _workOnParts[A](start: Int, size: Int, results: Array[A], state: Array[Long], counts: Array[Long], make: () => A, work: (A, Int, Int) => Unit): Unit = {
-  vl count = results.size
-  vl least = size / count
-  vl larger = size % count
   mt goesOn = true
-  while (goesOn) {
-    // Whoever has taken a part has to do it, so being cancelled only counts before that.
-    _parallel_check()
-    vl part = _parallel_next(counts)
-    if (part < count) {
-      vl from = start + part * least + (if (part < larger) part else larger)
-      vl result = make()
-      work(result, from, from + least + (if (part < larger) 1 else 0))
-      _set(results, part, result)
-      if (_parallel_end(counts) == count) _future_finish(state)
-    }
-    else goesOn = false
+  while (goesOn) goesOn = _workOnPart(start, size, results, state, counts, make, work)
+}
+
+// Takes one part and does it. Gives 'false' if none is left.
+fn _workOnPart[A](start: Int, size: Int, results: Array[A], state: Array[Long], counts: Array[Long], make: () => A, work: (A, Int, Int) => Unit): Bool = {
+  // Whoever has taken a part has to do it, so being cancelled only counts before that.
+  _parallel_check()
+  vl count = results.size
+  vl part = _parallel_next(counts)
+  if (part < count) {
+    vl least = size / count
+    vl larger = size % count
+    vl from = start + part * least + (if (part < larger) part else larger)
+    vl result = make()
+    work(result, from, from + least + (if (part < larger) 1 else 0))
+    _set(results, part, result)
+    if (_parallel_end(counts) == count) _future_finish(state)
+    true
   }
+  else false
 }
 
 // Puts the results together. This empties the parts.
