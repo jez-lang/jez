@@ -43,7 +43,7 @@ And these work everywhere:
 | --- | --- | --- |
 | `--release` | `run`, `build` | Makes a [release build](#development-and-release-builds) |
 | `--report` | `build` | Says [why a loop is slow](#why-is-this-loop-slow) |
-| `--memory` | `run` | Tells how many objects were [never freed](/jez/language/memory/#objects-that-refer-to-each-other) |
+| `--memory` | `run` | Tells how many objects were [never freed](/jez/language/memory/#objects-that-refer-to-each-other), and which fields keep them alive |
 | `--check` | `format` | Changes nothing, and ends with the status 1 if a file isn't in the style |
 | `--sequential` | `test` | Runs one test after the other |
 | `--locked` | all with packages | Stops if [`project.lock`](/jez/start/packages/#the-lock-file) would have to change |

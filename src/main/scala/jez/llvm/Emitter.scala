@@ -24,7 +24,7 @@ object Emitter:
     val debug = Option.when(debugs)(DebugInfo(program, layouts))
     def emitter = FunctionEmitter(program, layouts, texts, checkMemory, threads, places, debug)
     val functions = program.functions.map(f => emitter.emit(f))
-    val counting = List(ownAccess(threads), references(threads), freeLists(threads), emitter.freeing) ++ Option.when(!threads.isOne)(emitter.sharing)
+    val counting = List(ownAccess(threads), references(threads), freeLists(threads), emitter.freeing) ++ Option.when(!threads.isOne)(emitter.sharing) ++ Option.when(checkMemory)(emitter.visiting)
     val externals = program.externals.map { external =>
       def shown(tpe: Type) = if tpe == Type.Bool then "i1 zeroext" else layouts.typeName(tpe)
       val result = external.result match
@@ -39,7 +39,7 @@ object Emitter:
         else ""
       s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})$attributes\n"
     }
-    val all = (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, emitter, threads), texts.definitions, externals.mkString, declarations, metadata) ++ places.map(_.definitions) ++ debug.map(_.definitions)).mkString("\n")
+    val all = (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, emitter, threads, checkMemory), texts.definitions, externals.mkString, declarations, metadata) ++ places.map(_.definitions) ++ debug.map(_.definitions)).mkString("\n")
     sanitizer.fold(all) { name =>
       all.linesIterator.map(line => if line.startsWith("define ") then
         // Attributes come before the mark for a debugger.
@@ -98,10 +98,10 @@ object Emitter:
     * entry function becomes the exit status, of which Unix keeps only the
     * lowest 8 bits. The globals get their values first, and give them up at the end.
     */
-  private def entryPoint(program: Program, layouts: Layouts, emitter: FunctionEmitter, threads: Threads): String =
+  private def entryPoint(program: Program, layouts: Layouts, emitter: FunctionEmitter, threads: Threads, checkMemory: Boolean): String =
     val entry = symbol(program.entry)
     val before = emitter.starting
-    val after = emitter.ending
+    val after = emitter.ending + (if checkMemory then "  call void @jez_look_for_circles(ptr @jez_shown_cases, ptr @jez_visit)\n" else "")
     val body =
       if program.functions.exists(f => f.name == program.entry && f.result == Type.Unit) then
         s"""  %result = call {} $entry()
@@ -1498,6 +1498,39 @@ private final class FunctionEmitter(program: Program, layouts: Layouts, texts: T
        |  store ptr %place, ptr %top_place
        |  br label %loop
        |done:
+       |  ret void
+       |}
+       |""".stripMargin
+
+  /** `jez_visit`, which calls `use` with each reference in an object and the index of its field, and what messages call the objects. */
+  def visiting: String =
+    val cases = boxedCases.filter((layout, index, _) => layout.cases(index).exists(program.isCounted))
+    val arrays = program.arrays.filter(program.isCounted)
+    for (layout, caseIndex, number) <- cases do
+      startBlock(s"case$number")
+      for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if program.isCounted(tpe) do
+        eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void %use(i32 $index, ptr $reference)"))
+      line("br label %next")
+    for element <- arrays do
+      val number = layouts.arrayNumber(element)
+      startBlock(s"case$number")
+      eachElement(element, number)(reference => line(s"call void %use(i32 0, ptr $reference)"))
+      line("br label %next")
+    val numbers = cases.map(_._3) ++ arrays.map(layouts.arrayNumber)
+    // One line for each number, from 1 on.
+    val names = program.layouts.filter(_.boxed).flatMap { layout =>
+      val found = program.shownCases.getOrElse(layout.name, Nil)
+      layout.cases.indices.map(index => found.lift(index).fold("")((name, fields) => (name :: fields).mkString("\t")))
+    }.mkString("", "\n", "\n\u0000")
+    s"""@jez_shown_cases = internal constant [${names.getBytes(UTF_8).length} x i8] c"${Emitter.escaped(names)}"
+       |declare void @jez_look_for_circles(ptr, ptr)
+       |
+       |define internal void @jez_visit(ptr %data, ptr %use) {
+       |entry:
+       |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
+       |  %number = load i32, ptr %position
+       |  switch i32 %number, label %next [ ${numbers.map(number => s"i32 $number, label %case$number").mkString(" ")} ]
+       |${out}next:
        |  ret void
        |}
        |""".stripMargin

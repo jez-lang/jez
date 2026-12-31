@@ -207,8 +207,43 @@ void out_of_memory(void) { jez_stop("out of memory", 13); }
 static _Atomic int64_t live_objects = 0;
 static _Atomic int64_t allocated_bytes = 0;
 
+// The compiler's code: calls `use` with each reference in an object, and the index of its field.
+typedef void Visit(void *data, void (*use)(int32_t field, void *data));
+
+static void show_circles(void);
+static Visit *visit = NULL;
+static const char *shown_cases;
+
+// Called at the end of the program, when only what refers to itself can be left.
+void jez_look_for_circles(const char *names, Visit *visits) {
+  shown_cases = names;
+  visit = visits;
+}
+
 __attribute__((destructor)) static void report_live_objects(void) {
-  if (live_objects != 0) fprintf(stderr, "%lld objects not freed\n", (long long)live_objects);
+  if (live_objects == 0) return;
+  fprintf(stderr, "%lld objects not freed\n", (long long)live_objects);
+  if (visit != NULL) show_circles();
+}
+
+// All objects that were ever made. Their memory isn't used again, so it still tells which of them are left.
+static pthread_mutex_t made_lock = PTHREAD_MUTEX_INITIALIZER;
+static void **made = NULL;
+static int64_t made_count = 0, made_room = 0;
+
+static void remember(void *data) {
+#ifndef JEZ_FINDS_LATE_READS
+  pthread_mutex_lock(&made_lock);
+  if (made_count == made_room) {
+    made_room = made_room == 0 ? 1024 : made_room * 2;
+    made = realloc(made, (size_t)made_room * sizeof *made);
+    if (made == NULL) out_of_memory();
+  }
+  made[made_count++] = data;
+  pthread_mutex_unlock(&made_lock);
+#else
+  (void)data;
+#endif
 }
 #endif
 
@@ -220,6 +255,7 @@ void *jez_allocate(int64_t size) {
   if (data == NULL) out_of_memory();
 #ifdef JEZ_CHECK_MEMORY
   live_objects++;
+  remember(data);
 #endif
   return data;
 }
@@ -1175,3 +1211,280 @@ void jez_view_split(const Text *text, int32_t start, int32_t end, const Text *se
 void jez_handle_drop(int64_t at) {
   if (at != 0) ((Handle *)(intptr_t)at)->end((void *)(intptr_t)at);
 }
+
+#ifdef JEZ_CHECK_MEMORY
+
+// What is left at the end of a program refers to itself in a circle, or a circle refers to it.
+// This finds the groups of objects in which each one leads to all others, with Tarjan's
+// algorithm. It then shows one of the shortest circles of each group, and counts equal ones.
+
+typedef struct {
+  int64_t to;
+  int32_t field;
+} Edge;
+
+typedef struct {
+  char *data;
+  int64_t made;        // how many objects were made before
+  int64_t first_edge;  // up to the first one of the next object
+  int64_t next_edge;   // while the search is at this object
+  int64_t order, lowest, group;
+  int64_t before;       // where a search came from
+  int32_t field;        // and through which field
+} Left;
+
+typedef struct {
+  char *text;
+  int64_t count;
+} Circle;
+
+static Left *left;
+static int64_t left_count = 0;
+static Edge *edges = NULL;
+static int64_t edge_count = 0, edge_room = 0;
+
+static void *room_for(int64_t count, size_t size) {
+  void *room = calloc((size_t)count + 1, size);
+  if (room == NULL) out_of_memory();
+  return room;
+}
+
+static int32_t number_of(int64_t at) { return ((Array *)left[at].data)->number; }
+
+static int by_address(const void *a, const void *b) {
+  uintptr_t x = (uintptr_t)((const Left *)a)->data, y = (uintptr_t)((const Left *)b)->data;
+  return (x > y) - (x < y);
+}
+
+// Texts of the program itself and cases without fields aren't among the objects.
+static void add_edge(int32_t field, void *data) {
+  int64_t start = 0, end = left_count;
+  while (start < end) {
+    int64_t middle = start + (end - start) / 2;
+    if ((uintptr_t)left[middle].data < (uintptr_t)data) start = middle + 1;
+    else end = middle;
+  }
+  if (start == left_count || left[start].data != (char *)data) return;
+  if (edge_count == edge_room) {
+    edge_room = edge_room == 0 ? 1024 : edge_room * 2;
+    edges = realloc(edges, (size_t)edge_room * sizeof *edges);
+    if (edges == NULL) out_of_memory();
+  }
+  edges[edge_count++] = (Edge){start, field};
+}
+
+// Gives all objects of a group the same number, from 1 on. Returns the number of groups.
+static int64_t find_groups(void) {
+  int64_t *path = room_for(left_count, sizeof *path), *open = room_for(left_count, sizeof *open);
+  int64_t open_count = 0, order = 0, groups = 0;
+  for (int64_t start = 0; start < left_count; start++) {
+    if (left[start].order != 0) continue;
+    int64_t depth = 0;
+    path[depth++] = start;
+    while (depth > 0) {
+      int64_t at = path[depth - 1];
+      Left *one = &left[at];
+      if (one->order == 0) {
+        one->order = one->lowest = ++order;
+        one->next_edge = one->first_edge;
+        open[open_count++] = at;
+      }
+      if (one->next_edge < left[at + 1].first_edge) {
+        int64_t to = edges[one->next_edge++].to;
+        if (left[to].order == 0) path[depth++] = to;
+        else if (left[to].group == 0 && left[to].order < one->lowest) one->lowest = left[to].order;
+        continue;
+      }
+      depth--;
+      if (depth > 0 && one->lowest < left[path[depth - 1]].lowest) left[path[depth - 1]].lowest = one->lowest;
+      if (one->lowest != one->order) continue;
+      groups++;
+      int64_t last;
+      do {
+        last = open[--open_count];
+        left[last].group = groups;
+      } while (last != at);
+    }
+  }
+  free(path);
+  free(open);
+  return groups;
+}
+
+// Whether to show the types of the library too, for a circle without any others.
+static bool shows_library = false;
+
+// The line of `shown_cases` for an object. It is empty for what isn't shown, such as arrays.
+static const char *shown_as(const char **lines, int64_t line_count, int64_t at) {
+  int32_t number = number_of(at);
+  if (number < 1 || number > line_count) return "";
+  const char *line = lines[number - 1];
+  if (*line != '*') return line;
+  return shows_library ? line + 1 : "";
+}
+
+static void add_part(char **text, size_t *length, size_t *room, const char *part, size_t size) {
+  if (*room - *length <= size) {
+    *room = (*length + size + 1) * 2;
+    *text = realloc(*text, *room);
+    if (*text == NULL) out_of_memory();
+  }
+  memcpy(*text + *length, part, size);
+  *length += size;
+  (*text)[*length] = 0;
+}
+
+// Compares the same circle from two starts, so that equal circles are always shown from the same one.
+static bool starts_earlier(const int64_t *circle, const int32_t *fields, int64_t size, int64_t a, int64_t b) {
+  for (int64_t i = 0; i < size; i++) {
+    int64_t x = (a + i) % size, y = (b + i) % size;
+    if (number_of(circle[x]) != number_of(circle[y])) return number_of(circle[x]) < number_of(circle[y]);
+    if (fields[x] != fields[y]) return fields[x] < fields[y];
+  }
+  return false;
+}
+
+#define MOST_STEPS 12
+
+// One of the shortest circles through an object, such as `Parent.child -> Child.parent -> Parent`, or NULL.
+static char *circle_through(int64_t start, int64_t *waiting, const char **lines, int64_t line_count) {
+  int64_t first = 0, count = 0, last = -1;
+  int32_t last_field = 0;
+  waiting[count++] = start;
+  left[start].before = start;
+  while (first < count && last < 0) {
+    int64_t at = waiting[first++];
+    for (int64_t i = left[at].first_edge; i < left[at + 1].first_edge; i++) {
+      int64_t to = edges[i].to;
+      if (to == start) {
+        last = at;
+        last_field = edges[i].field;
+        break;
+      }
+      if (left[to].group != left[start].group || left[to].before >= 0) continue;
+      left[to].before = at;
+      left[to].field = edges[i].field;
+      waiting[count++] = to;
+    }
+  }
+  if (last < 0) return NULL;
+  int64_t size = 1;
+  for (int64_t at = last; at != start; at = left[at].before) size++;
+  int64_t *circle = room_for(size, sizeof *circle);
+  int32_t *fields = room_for(size, sizeof *fields);
+  int32_t field = last_field;
+  int64_t at = last;
+  for (int64_t i = size - 1; i >= 0; i--) {
+    circle[i] = at;
+    fields[i] = field;
+    field = left[at].field;
+    at = left[at].before;
+  }
+  // A long circle mostly has the same few types again and again, so comparing all its starts would take too long.
+  // It starts with a type, if there is one, and not with a function.
+  int64_t best = -1;
+  bool is_best_function = false;
+  for (int64_t i = 0; i < size && i < 1000; i++) {
+    const char *name = shown_as(lines, line_count, circle[i]);
+    if (*name == 0) continue;
+    bool is_function = strncmp(name, "a function ", 11) == 0;
+    if (best >= 0 && is_function && !is_best_function) continue;
+    if (best < 0 || is_function != is_best_function || starts_earlier(circle, fields, size < 1000 ? size : 1000, i, best)) {
+      best = i;
+      is_best_function = is_function;
+    }
+  }
+  char *text = NULL;
+  size_t length = 0, room = 0;
+  const char *first_name = NULL;
+  size_t first_size = 0;
+  int64_t steps = 0;
+  size_t step = 0, step_size = 0;  // where the last one is in the text
+  for (int64_t i = 0; best >= 0 && i < size; i++) {
+    const char *name = shown_as(lines, line_count, circle[(best + i) % size]);
+    if (*name == 0) continue;
+    if (steps == MOST_STEPS) {
+      add_part(&text, &length, &room, "... -> ", 7);
+      break;
+    }
+    size_t name_size = strcspn(name, "\t\n");
+    if (first_name == NULL) {
+      first_name = name;
+      first_size = name_size;
+    }
+    size_t before = length;
+    add_part(&text, &length, &room, name, name_size);
+    const char *part = name + name_size;
+    for (int32_t skipped = fields[(best + i) % size]; skipped > 0 && *part == '\t'; skipped--) part += 1 + strcspn(part + 1, "\t\n");
+    if (*part == '\t') {
+      add_part(&text, &length, &room, ".", 1);
+      add_part(&text, &length, &room, part + 1, strcspn(part + 1, "\t\n"));
+    }
+    add_part(&text, &length, &room, " -> ", 4);
+    if (length - before == step_size && memcmp(text + step, text + before, step_size) == 0) {
+      length = before;  // such as the next object of a linked list
+      continue;
+    }
+    step = before;
+    step_size = length - before;
+    steps++;
+  }
+  if (first_name != NULL) add_part(&text, &length, &room, first_name, first_size);
+  free(circle);
+  free(fields);
+  return text;
+}
+
+static int by_text(const void *a, const void *b) { return strcmp(((const Circle *)a)->text, ((const Circle *)b)->text); }
+
+static void show_circles(void) {
+  left = room_for(made_count, sizeof *left);
+  // 0xDD stands in what was freed.
+  for (int64_t i = 0; i < made_count; i++)
+    if (((Array *)made[i])->number != (int32_t)0xDDDDDDDD) left[left_count++] = (Left){.data = made[i], .made = i};
+  if (left_count == 0) return;
+  qsort(left, (size_t)left_count, sizeof *left, by_address);
+  for (int64_t i = 0; i < left_count; i++) {
+    left[i].before = -1;
+    left[i].first_edge = edge_count;
+    visit(left[i].data, add_edge);
+  }
+  left[left_count].first_edge = edge_count;
+
+  int64_t line_count = 0;
+  for (const char *c = shown_cases; *c != 0; c++) line_count += *c == '\n';
+  const char **lines = room_for(line_count, sizeof *lines);
+  const char *line = shown_cases;
+  for (int64_t i = 0; i < line_count; i++) {
+    lines[i] = line;
+    line += strcspn(line, "\n") + 1;
+    if (*lines[i] == '\n') lines[i] = "";
+  }
+
+  int64_t groups = find_groups(), found = 0;
+  Circle *circles = room_for(groups, sizeof *circles);
+  bool *is_done = room_for(groups, sizeof *is_done);
+  int64_t *waiting = room_for(left_count, sizeof *waiting);
+  // From the oldest object on, so that a program shows the same each time.
+  int64_t *by_age = room_for(made_count, sizeof *by_age);
+  for (int64_t i = 0; i < left_count; i++) by_age[left[i].made] = i + 1;
+  for (int round = 0; round < 2; round++) {
+    shows_library = round == 1;
+    for (int64_t i = 0; i < made_count; i++) {
+      int64_t at = by_age[i] - 1;
+      // The circle has to go through an object with a name.
+      if (at < 0 || is_done[left[at].group - 1] || *shown_as(lines, line_count, at) == 0) continue;
+      is_done[left[at].group - 1] = true;
+      char *text = circle_through(at, waiting, lines, line_count);
+      if (text != NULL) circles[found++] = (Circle){text, 1};
+    }
+  }
+  qsort(circles, (size_t)found, sizeof *circles, by_text);
+  for (int64_t i = 0, next; i < found; i = next) {
+    for (next = i + 1; next < found && strcmp(circles[i].text, circles[next].text) == 0;) next++;
+    fprintf(stderr, "  %s", circles[i].text);
+    if (next - i > 1) fprintf(stderr, " (%lld times)", (long long)(next - i));
+    fprintf(stderr, "\n");
+  }
+}
+#endif

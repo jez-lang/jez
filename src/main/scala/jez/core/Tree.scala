@@ -19,7 +19,9 @@ final case class Program(
     /** More files in C that it needs, for `Clang.link`. */
     parts: () => Map[String, Array[Byte]] = Program.noParts,
     /** The types of the variables that a debugger shows. */
-    sourceTypes: Map[String, SourceType] = Map.empty
+    sourceTypes: Map[String, SourceType] = Map.empty,
+    /** What the cases of layouts are called in the source, with the names of their fields. For messages about data that is never freed. */
+    shownCases: Map[String, List[(String, List[String])]] = Map.empty
 ):
 
   private val layoutsByName = layouts.map(l => l.name -> l).toMap

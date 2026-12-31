@@ -50,7 +50,7 @@ object Main:
       |folders below it.
       |
       |With 'jez run --memory', the program says at its end how many objects it never
-      |freed, which are those that refer to each other in a circle.
+      |freed, and which types and fields keep each other alive in a circle.
       |
       |With 'jez build --report', it also says which loops it could make faster, and
       |what kept it from doing so with the others.

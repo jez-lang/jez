@@ -358,7 +358,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     val used = decided(written, entry :: all ++ globals.map(_.start) ++ taskRunner)
     // This can add layouts, so it comes first.
     val described = this.described()
-    core.Program(used, entry, dataTypes.layouts, dataTypes.arrays.toList, externals, globals, taskRunner, sourceTypes = described)
+    core.Program(used, entry, dataTypes.layouts, dataTypes.arrays.toList, externals, globals, taskRunner, sourceTypes = described, shownCases = shownCases)
 
   /** Puts in what `later` has asked for. Only the functions that something still uses stay. */
   private def decided(functions: List[core.Function], roots: List[String]): List[core.Function] =
@@ -637,8 +637,30 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     case function: Type.Function          => core.Type.Data(layoutOf(function))
     case _: Type.Param | _: Type.Open | _: Type.Same | _: Type.Measured | Type.Unknown => throw IllegalArgumentException(s"the type $tpe is not known")
 
+  /** What the layouts of data in the source stand for. */
+  private val dataOfLayouts = mutable.LinkedHashMap.empty[String, Type.Data]
+
+  /** What a message calls the cases of all layouts, and their fields. A `*` marks what belongs to the library. */
+  private def shownCases: Map[String, List[(String, List[String])]] =
+    val ofData = dataOfLayouts.toList.map { (layout, data) =>
+      val definition = data.definition
+      val body = if definition.isRecord then storedFields(definition).map(_.name) else Nil
+      layout -> (definition.kind match
+        case _ if definition eq DataType.Columns => Nil
+        case DataKind.Trait                      => Nil
+        case _ if definition.isLibrary           => List.fill(definition.cases.length max 1)(s"*${data.show}" -> Nil)
+        case DataKind.Class                      => List(data.show -> storedFields(definition).map(_.name))
+        case DataKind.Enum                       => definition.cases.map(one => one.fullName -> one.parameters.map(_.name))
+        case _                                   => definition.cases.map(one => data.show -> (one.parameters.map(_.name) ++ body)))
+    }
+    val ofFunctions = lambdasBehind.toList.map { (layout, functions) =>
+      layout -> functions.toList.map(name => s"${if ofProgram(name) then "" else "*"}a function in ${name.split(" \\(lambda ").head}" -> Nil)
+    }
+    (ofData ++ ofFunctions).toMap
+
   private def layoutOf(data: Type.Data): String =
     shown(List(data), data.definition.name)
+    dataOfLayouts(keyOf(data)) = data
     data.definition.kind match
       case _ if data.definition eq DataType.Columns =>
         // On the heap, there is only one reference to count for all of them, which makes threads wait less for each other.

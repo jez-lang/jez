@@ -16,7 +16,7 @@ class PassSuite extends ProgramChecks:
     for mode <- BuildMode.values; without <- choices do
       val found = run(source, mode, without = without)
       // A program that stops doesn't free what it has.
-      val message = if error.isEmpty then found.errors else found.errors.linesIterator.filterNot(_.endsWith(" objects not freed")).map(_ + "\n").mkString
+      val message = if error.isEmpty then found.errors else found.errors.linesIterator.filterNot(line => line.endsWith(" objects not freed") || line.startsWith("  ")).map(_ + "\n").mkString
       assertEquals(found.copy(errors = message), outcome, s"$mode without $without")
   }
 
@@ -291,8 +291,88 @@ class PassSuite extends ProgramChecks:
          |  print(button.count)
          |}""".stripMargin
     // The function value is a part of the button.
-    assertEquals(run(left(""), BuildMode.Development), Outcome(0, "0\n", "3 objects not freed\n"))
-    assertEquals(run(left("weak"), BuildMode.Development), Outcome(0, "0\n", "1 objects not freed\n"))
+    assertEquals(run(left(""), BuildMode.Development), Outcome(0, "0\n", "3 objects not freed\n  Button.action -> Button\n  Child.parent -> Parent.child -> Child\n"))
+    assertEquals(run(left("weak"), BuildMode.Development), Outcome(0, "0\n", "1 objects not freed\n  Button.action -> Button\n"))
+  }
+
+  test("the types in circles of objects") {
+    val source =
+      """class Node(vl name: String) {
+        |  mt parent: Node+ = None
+        |  mt children: List[Node] = Nil
+        |  fn add(child: Node): Unit = {
+        |    children = child :: children
+        |    child.parent = Some(this)
+        |  }
+        |}
+        |class Ring { mt next: Ring+ = None }
+        |class Pair[T](vl value: T) { mt others: Vector[Pair[T]] = Vector() }
+        |class Holder { mt tree: Tree = Tree.Leaf }
+        |enum Tree {
+        |  case Leaf
+        |  case Branch(size: Int, owner: Holder)
+        |}
+        |trait Shape
+        |class Room extends Shape { mt inside: Shape+ = None }
+        |class Items { mt list: List[Cell] = Nil }
+        |class Cell { vl state: Shared[Items] = Shared(Items()) }
+        |class Page(vl a: String, vl b: String, vl c: Int, vl d: Int) {
+        |  mt run: (() => Unit)+ = None
+        |  mt stop: (() => Unit)+ = None
+        |  fn start(x: Int, y: Int, s: String): Unit = {
+        |    run = Some(() => print("$a $b $c $x $y $s"))
+        |    stop = Some(() => print(d))
+        |  }
+        |}
+        |fn root(): Node = Node("root")
+        |fn main(): Unit = {
+        |  for (i : 1 to 3) {
+        |    vl root = Node("root")
+        |    for (j : 1 to i) root.add(Node("child$j"))
+        |  }
+        |  vl first = Ring()
+        |  mt last = first
+        |  for (i : 1 to 100000) {
+        |    vl next = Ring()
+        |    last.next = Some(next)
+        |    last = next
+        |  }
+        |  last.next = Some(first)
+        |  vl pair = Pair((1, "x"))
+        |  pair.others = Vector(pair, Pair((2, "y")))
+        |  vl holder = Holder()
+        |  holder.tree = Tree.Branch(1, holder)
+        |  vl room = Room()
+        |  room.inside = Some(room)
+        |  vl cell = Cell()
+        |  cell.state.use(items => items.list = List(cell))
+        |  Page("a", "b", 1, 2).start(1, 2, "x")
+        |  root().add(Node("b"))
+        |}""".stripMargin
+    val shown = run(source, BuildMode.Development).errors.linesIterator.toList
+    assertEquals(shown.tail, List(
+      "Holder.tree -> Holder",
+      "Items.list -> Cell.state -> Items",
+      "Node.parent -> Node.children -> Node (4 times)",
+      "Page.run -> a function in Page.start -> Page",
+      "Pair[(Int, String)].others -> Pair[(Int, String)]",
+      "Ring.next -> Ring",
+      "Room.inside -> Room"
+    ).map("  " + _))
+  }
+
+  test("a program that stops because of a mistake shows no circles") {
+    val source =
+      """class Ring { mt next: Ring+ = None }
+        |fn main(): Unit = {
+        |  vl ring = Ring()
+        |  ring.next = Some(ring)
+        |  stopping(ring)
+        |}
+        |fn stopping(ring: Ring): Unit = print(Vector(1)[if (ring.next == None) 0 else 1])""".stripMargin
+    val outcome = run(source, BuildMode.Development)
+    assertEquals(outcome.status, 1)
+    assert(outcome.errors.endsWith(" objects not freed\n"), outcome.errors)
   }
 
   private def program(body: Expr, result: Type = Type.Int64, params: List[Param] = Nil): Program =

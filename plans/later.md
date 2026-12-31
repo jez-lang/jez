@@ -52,7 +52,6 @@ What is still open from finished plans and reviews, whose results are in the [ch
 - **Compiling only what changed:** an unchanged program already skips `clang`. For a large one that changed, such as `benchmarks/datasets.jez`, `clang` takes 1.8 of 3.0 seconds, and only 0.2 without its optimizations (`-O0`).
 - **More for debuggers:** the extensions for editors could start one with a click, and gdb could show values of texts, collections and enums as lldb does. The live tests in `DebugSuite` only run where lldb may start programs, so not on a Mac without the mode for developers.
 - **Tests of concurrent programs that can be repeated:** a clock for tests, control over the order of tasks, and random inputs that get smaller when a test fails.
-- **Circles of objects:** a development build could name the types that keep each other alive when the program ends.
 - **Checked promises about speed,** such as functions that never allocate or wait.
 - **x86-64:** compare the levels of optimization, LLVM 23, and newer instructions. All of this was only measured on ARM.
 - **Counting references in programs with threads:** data that surely stays with one worker could be counted as in a program without threads, which would save 8% to 24% in such loops. This needs a proof through fields, calls and `Share`, and a mistake would free memory too early. Measure first with a program that has a `Future` next to a loop of its own.

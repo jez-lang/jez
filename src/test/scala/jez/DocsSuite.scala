@@ -65,7 +65,7 @@ class DocsSuite extends Databases:
     */
   private def checkRun(source: String, status: Int, expected: String, packages: Packages): Unit =
     def withoutHashes(text: String) = text.replaceAll("@[0-9a-f]{8}", "@#")
-    def withoutLeaks(errors: String) = if status == 0 then errors else errors.replaceAll("(?m)^\\d+ objects not freed\n", "")
+    def withoutLeaks(errors: String) = if status == 0 then errors else errors.replaceAll("(?m)^\\d+ objects not freed\n(  .*\n)*", "")
     for mode <- BuildMode.values do
       val outcome = run(source, mode, packages)
       assertEquals((outcome.status, withoutHashes(outcome.output + withoutLeaks(outcome.errors))), (status, withoutHashes(expected)), mode)

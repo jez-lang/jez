@@ -108,6 +108,15 @@ A `weak` field has an optional type, and is `None` once the object is gone. Here
 
 An object lives at least until the end of the block of every variable that holds it, so a `weak` field can't become `None` before that.
 
-`jez run --memory file.jez` tells how many objects a program never freed, such as `2 objects not freed`. If it says nothing, there are no such circles. The functions of a class can be part of one too: a function value that an object keeps, and that uses this object.
+`jez run --memory file.jez` tells how many objects a program never freed, and which fields keep them alive. If it says nothing, there are no such circles. Without `weak`, it says this about the program above:
+
+```text
+3 objects not freed
+  Node.parent -> Node.children -> Node
+```
+
+One of the fields in a line has to be `weak`. Objects that lead to each other in several ways get only one line, so run the program again after the change. Lists and other types of the library are left out. The number also counts what the objects in a circle refer to.
+
+The functions of a class can be part of a circle too: a function value that an object keeps, and that uses this object. The line is then `Button.action -> Button`, or `Button.action -> a function in Button.listen -> Button`.
 
 The type of a `weak` field is a class, or a trait that only classes extend.
