@@ -573,6 +573,50 @@ void jez_release_sized(void *data, int64_t size) {
   jez_release(data);
 }
 
+#ifdef JEZ_THREADS
+// Weak references to data that several threads can use. They all refer to one link, which
+// has the address of the data until that is freed. The lowest bit of the address is a lock,
+// which a thread holds only for a few instructions.
+typedef struct {
+  _Atomic int32_t references;
+  int32_t number;
+  _Atomic uintptr_t target;
+} Link;
+
+// Takes the lock and returns the address, or 0 without the lock if the data is gone.
+static uintptr_t lock_link(Link *link) {
+  for (int32_t tries = 1;; tries++) {
+    uintptr_t target = atomic_load_explicit(&link->target, memory_order_relaxed);
+    if (target == 0) return 0;
+    if ((target & 1) == 0 && atomic_compare_exchange_weak_explicit(&link->target, &target, target | 1, memory_order_acquire, memory_order_relaxed)) return target;
+    if (tries % 64 == 0) sched_yield();
+  }
+}
+
+// Returns a new reference to the data, or 1 if nothing else refers to it any more. The
+// data can't be freed in here, because `jez_link_end` waits for the lock.
+void *jez_link_take(Link *link) {
+  uintptr_t target = lock_link(link);
+  if (target == 0) return (void *)1;
+  _Atomic int32_t *references = (_Atomic int32_t *)target;
+  int32_t seen = atomic_load_explicit(references, memory_order_relaxed);
+  // Whoever gives up the last reference leaves 0 and then `Threads.dead` behind.
+  bool is_alive = true;
+  while (true) {
+    is_alive = seen != 0 && seen != INT32_MIN / 2 - 1;
+    if (!is_alive || seen < INT32_MIN / 2) break;
+    if (atomic_compare_exchange_weak_explicit(references, &seen, seen - 1, memory_order_relaxed, memory_order_relaxed)) break;
+  }
+  atomic_store_explicit(&link->target, target, memory_order_release);
+  return is_alive ? (void *)target : (void *)1;
+}
+
+// Tells the weak references that the data is freed now.
+void jez_link_end(Link *link) {
+  if (lock_link(link) != 0) atomic_store_explicit(&link->target, 0, memory_order_release);
+}
+#endif
+
 // The number of references to new data. It is below 0 for data that several
 // threads can use. JEZ_ALL_SHARED treats all data like that, for tests.
 #ifdef JEZ_ALL_SHARED

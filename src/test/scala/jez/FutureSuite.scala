@@ -20,6 +20,12 @@ class FutureSuite extends WorkerChecks:
       |class Dot() extends Shape { fn area: Int = 0 }
       |class Parent(vl name: String)
       |class Child(vl name: String, start: Parent+) { weak vl parent: Parent+ = start }
+      |class Loose(vl name: String) { weak mt parent: Parent+ = None }
+      |class Leaf(start: Account) { weak vl account: Account+ = Some(start) }
+      |trait Place { fn name: String }
+      |class Town(vl name: String, vl streets: Vector[String]) extends Place
+      |class House(vl number: Int, town: Place) { weak vl place: Place+ = Some(town) }
+      |class Node(vl id: Int, around: Node+) { weak vl parent: Node+ = around; vl children: Shared[Vector[Node]] = Shared(Vector[Node]()) }
       |class Account(mt sum: Int) { fn later: Future[Int] = Future { sum } }
       |class Safe(vl sum: Int) { fn later: Future[Int] = Future { sum * 2 } }
       |vl numbers = Array(1, 2)
@@ -278,7 +284,7 @@ class FutureSuite extends WorkerChecks:
   test("awaiting a cancelled one stops the program") {
     val body = "vl f = Future { sleep(1.minutes); 1 }\nf.cancel()\nprint(f.await())"
     for outcome <- runWith(program(body), BuildMode.Release, List(1, 8)) do
-      assertEquals(outcome, Outcome(1, "", "test.jez:32:7: this Future was cancelled, so it has no result\n"))
+      assertEquals(outcome, Outcome(1, "", "test.jez:38:7: this Future was cancelled, so it has no result\n"))
   }
 
   test("work that can't be left early") {
@@ -332,8 +338,8 @@ class FutureSuite extends WorkerChecks:
   testRejected("through a type parameter", "print(started(Box(1)).await().n)")("a Future can't use 'x', because 'n' of Box can change")
   testRejected("the object around it", "print(Account(1).later.await())")("a Future can't use 'this', because 'sum' of Account can change")
   testRejected("a generator", "vl r = Random(5)\nprint(Future { r.int(1 to 6) }.await())")("a Future can't use 'r', because Random can change")
-  testRejected("a weak reference", "vl c = Child(\"c\", None)\nprint(Future { c.name }.await())")("a Future can't use 'c', because 'parent' of Child is a weak reference")
-  testRejected("what weak references point to", "vl p = Parent(\"p\")\nvl c = Child(\"c\", Some(p))\nprint(Future { p.name }.await())\nprint(c.name)")("a Future can't use 'p', because there are weak references to Parent")
+  testRejected("a weak reference that can change", "vl c = Loose(\"c\")\nprint(Future { c.name }.await())")("a Future can't use 'c', because 'parent' of Loose can change")
+  testRejected("a weak reference to what can change", "vl a = Leaf(Account(1))\nprint(Future { a.account.map(x => x.sum) }.await())")("a Future can't use 'a', because 'sum' of Account can change")
   testRejected("a result that changes", "print(Future { Array(1) }.await().size)")("a Future can't give back Array[Int], because the content of Array[Int] can change")
   testRejected("a local value that changes", "mt n = 1\nvl f = Future { n = 2; n }\nprint(f.await())")("a function can't change 'n', because it is defined outside it")
   testRejected("one that nothing uses", "Future { 1 }\nprint(1)")("nothing uses this Future")
@@ -406,6 +412,87 @@ class FutureSuite extends WorkerChecks:
       |})
       |print(all.map(f => f.await()).sum)"""
   )("20000")
+
+  testFuture(
+    "weak references in several threads",
+    """vl p = Parent("p")
+      |vl children = Vector(Child("a", Some(p)), Child("b", Some(p)), Child("c", None))
+      |vl all = (1 to 20).map(i => Future {
+      |  mt sum = 0
+      |  for (j: 1 to 500, c: children) {
+      |    sum += c.parent.map(x => x.name.size).getOrElse(0)
+      |    vl own = Child("own", Some(p))
+      |    sum += own.parent.map(x => x.name.size).getOrElse(0)
+      |  }
+      |  sum
+      |})
+      |print(all.map(f => f.await()).sum)
+      |print(p.name)
+      |vl town = Town("Gdynia", Vector("Long", "Short"))
+      |vl house = House(3, town)
+      |print(Future { house.place.map(x => x.name) }.await())
+      |print(town.streets.size)"""
+  )("50000", "p", "Some(Gdynia)", "2")
+
+  testFuture(
+    "data that ends while others ask for it",
+    """fn round(i: Int): Int = {
+      |  // Only the first Future keeps the parent alive, so the others find it or nothing.
+      |  vl (first, child) = { vl p = Parent("p$i"); (Future { mt n = 0; for (k: 1 to i % 40) n += k; p.name.size + n - n }, Child("c", Some(p))) }
+      |  vl others = (1 to 3).map(k => Future {
+      |    mt wrong = 0
+      |    mt isGone = false
+      |    for (j: 1 to 60) child.parent match {
+      |      case Some(found) => if (isGone || found.name != "p$i") wrong += 1
+      |      case None        => isGone = true
+      |    }
+      |    wrong
+      |  })
+      |  first.await() * 0 + others.map(f => f.await()).sum
+      |}
+      |print((1 to 1500).map(i => round(i)).sum)
+      |vl left = { vl p = Parent("short"); Child("c", Some(p)) }
+      |print(Future { left.parent.map(x => x.name) }.await())"""
+  )("0", "None")
+
+  test("others that ask for data never read it after its end") {
+    val body =
+      """vl wrong = (1 to 1500).map(i => {
+        |  vl (first, child) = { vl p = Parent("p$i"); (Future { p.name.size }, Child("c", Some(p))) }
+        |  vl others = (1 to 3).map(k => Future { mt bad = 0; for (j: 1 to 60) if (!child.parent.forall(p => p.name == "p$i")) bad += 1; bad })
+        |  first.await() * 0 + others.map(f => f.await()).sum
+        |})
+        |print(wrong.sum)"""
+    for outcome <- runWith(program(body), BuildMode.Release, List(2, 8), List("-fsanitize=address", "-DJEZ_FINDS_LATE_READS")) do assertEquals(outcome, Outcome(0, "0\n", ""))
+  }
+
+  testFuture(
+    "links that several threads make at once",
+    """vl all = (1 to 300).map(i => {
+      |  vl p = Parent("p$i")
+      |  vl made = (1 to 4).map(k => Future { vl c = Child("c$k", Some(p)); (c, c.parent.map(x => x.name.size).getOrElse(-1000)) })
+      |  vl found = made.map(f => f.await())
+      |  found.map(x => x[1]).sum / 4 - p.name.size + found.count(x => x[0].parent.exists(y => y.name == p.name)) - 4
+      |})
+      |print(all.sum)"""
+  )("0")
+
+  testFuture(
+    "a tree with parents that several threads grow",
+    """vl root = Node(0, None)
+      |fn grow(node: Node, depth: Int): Unit = if (depth > 0) {
+      |  vl work = (1 to 3).map(i => Future {
+      |    vl child = Node(node.id * 3 + i, Some(node))
+      |    node.children.use { all => vl more = all.append(child); () }
+      |    grow(child, depth - 1)
+      |    child
+      |  })
+      |  vl made = work.map(f => f.await()).toVector
+      |  print(made.forall(c => c.parent.map(x => x.id) == Some(node.id)))
+      |}
+      |grow(root, 1)
+      |print(root.id)"""
+  )("true", "0")
 
   test("many Futures count to a million") {
     val body =

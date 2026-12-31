@@ -9,11 +9,12 @@ import jez.typed.{DataType, Type}
   * type, this looks at all that can be behind them: `behind` gives the types that
   * extend a trait, and `usesBehind` what the function values with a layout use.
   */
-private final class Sharing(
+private final case class Sharing(
     behind: Type.Data => Seq[Type],
     usesBehind: String => Seq[List[Use]],
     layoutOf: Type.Function => String,
-    isObserved: Type.Data => Boolean
+    isObserved: Type.Data => Boolean,
+    allowsWeak: Boolean = false
 ):
 
   /** Says why that isn't possible, or returns nothing if it is. */
@@ -37,10 +38,10 @@ private final class Sharing(
           case data @ Type.Data(definition, args) if definition.isClass =>
             def fieldTypes = definition.fields.filter(_.isStored).flatMap(_.tpe).map(_.replace(definition.typeParams.zip(args).toMap))
             definition.fields.filter(_.isStored).collectFirst {
-              case field if field.isWeak                            => s"'${field.name}' of ${tpe.show} is a weak reference"
+              case field if field.isWeak && !allowsWeak                            => s"'${field.name}' of ${tpe.show} is a weak reference"
               case field if field.mutable && !definition.isLibrary => s"'${field.name}' of ${tpe.show} can change"
               case field if field.mutable                           => s"${tpe.show} can change"
-            }.orElse(Option.when(isObserved(data))(s"there are weak references to ${tpe.show}"))
+            }.orElse(Option.when(!allowsWeak && isObserved(data))(s"there are weak references to ${tpe.show}"))
               .orElse(if definition.isLibrary then fieldTypes.iterator.flatMap(find(_, true)).nextOption() else first(fieldTypes))
           // A Lazy holds a factory closure. Its captures need not have the
           // element type, even when every element is an immutable number.

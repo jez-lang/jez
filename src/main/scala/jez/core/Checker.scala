@@ -277,7 +277,7 @@ object Checker:
         }
       case Expr.WeakToNothing(layout) => Some(Type.Weak(layout))
       case Expr.Exists(place) =>
-        weakAt(place, locals): Unit
+        layoutAt(place, locals): Unit
         Some(Type.Bool)
       case Expr.Strong(place) => weakAt(place, locals)
 

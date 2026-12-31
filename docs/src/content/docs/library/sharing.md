@@ -25,7 +25,7 @@ vl size = Future { counts.size }
           ^
 ```
 
-This goes for arrays, `Mt` collections, objects with an `mt` field, and everything that holds one of them. It also goes for the result, and for objects with `weak` fields or that `weak` fields refer to. For a function or a trait, the compiler looks at everything in the program that can be behind it.
+This goes for arrays, `Mt` collections, objects with an `mt` field, and everything that holds one of them. It also goes for the result. For a function or a trait, the compiler looks at everything in the program that can be behind it.
 
 Inside the `Future`, changeable data is fine:
 
@@ -43,6 +43,31 @@ print(counts.await()["a"])
 ```
 
 An `mt` variable keeps the value that it has when the `Future` starts.
+
+A [`weak vl`](/jez/language/memory/#objects-that-refer-to-each-other) field can be used too. It becomes `None` once no thread uses the object any more, which can happen between two reads. So read it once, and work with what it gave:
+
+```jez
+class Shop(vl name: String)
+class Order(vl id: Int, from: Shop) { weak vl shop: Shop+ = Some(from) }
+
+fn main(): Unit = {
+  vl shop = Shop("Corner")
+  vl order = Order(7, shop)
+  vl label = Future {
+    order.shop match {
+      case Some(found) => "${order.id} from ${found.name}"
+      case None        => "${order.id}"
+    }
+  }
+  print(label.await())
+  print(shop.name)
+}
+```
+
+```text title="Output"
+7 from Corner
+Corner
+```
 
 Lines from several `Future`s never mix, but their order can differ each time.
 

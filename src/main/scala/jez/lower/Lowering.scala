@@ -797,8 +797,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       val List(some, none) = DataType.Option.cases: @unchecked
       val nothing = Core.Make(option, none.index, Nil)
       val choices = weakCases(data, layout).zipWithIndex.map { (tpe, index) =>
-        val link = Core.Field(place, index + 1, 0)
-        Core.If(Core.Exists(link), Core.Make(option, some.index, List(asTrait(tpe, data, Core.Strong(link)))), nothing)
+        once(Core.Strong(Core.Field(place, index + 1, 0))) { found =>
+          Core.If(Core.Exists(found), Core.Make(option, some.index, List(asTrait(tpe, data, found))), nothing)
+        }
       }
       core.Function(name, params, core.Type.Data(option), choosing(place, nothing +: choices, name, params))
     }
@@ -821,7 +822,9 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       at(read) { link =>
         val option = layoutOf(dataOf(tpe))
         val List(some, none) = DataType.Option.cases: @unchecked
-        Core.If(Core.Exists(link), Core.Make(option, some.index, List(Core.Strong(link))), Core.Make(option, none.index, Nil))
+        once(Core.Strong(link)) { found =>
+          Core.If(Core.Exists(found), Core.Make(option, some.index, List(found)), Core.Make(option, none.index, Nil))
+        }
       }
 
   /** What a field holds for a value of the type `tpe`. */
@@ -2647,7 +2650,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     * data that something else changes at the same time.
     */
   private def checkIsolation(answers: Answers): Unit =
-    import answers.{needs, sharing}
+    import answers.{needs, acrossThreads as sharing}
     val waits = externals.filter(_.effects(Effect.Waits)).map(_.name).toSet
     for (tpe, span) <- spread; element <- elementTypes(tpe); reason <- sharing.problem(Use("", element, isInLibrary = false)) do
       throw Mistake(SourceError(s"'parallel' can't work with ${element.show}, because $reason", span))
@@ -2666,6 +2669,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
   private final class Answers(functions: List[core.Function]):
     lazy val needs = Needs(functions, Map.empty, Map.empty)
     val sharing = Sharing(behind, layout => usesBehind.getOrElse(layout, Vector.empty), layoutOf, data => dataTypes.isObserved(keyOf(data)))
+
+    /** The same for work that the program itself gives to other threads. It has to expect that weak references end at any
+      * time. When the compiler does that on its own, nobody may notice.
+      */
+    val acrossThreads = sharing.copy(allowsWeak = true)
     val effects = Effects(functions, externals)
     private lazy val written = functions.map(_.name).toSet ++ answers.map(_._1)
     private lazy val pure = externals.filter(one => one.stops || one.effects(Effect.Local)).map(_.name).toSet

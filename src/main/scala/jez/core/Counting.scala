@@ -453,6 +453,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
     case Expr.Global(_, _) => if isCounted(expr) then Expr.Keep(expr) else expr
     case Expr.TextConst(_) | Expr.WeakToNothing(_) => Expr.Keep(expr)
     case Expr.WeakTo(place) => finishing(place, after, expr)
+    case Expr.Strong(place) => finishing(place, after, expr)
 
     case element @ Expr.Element(place, index) =>
       val read = Expr.Element(place, count(index, after ++ facts(place).owned))(element.isSteady)
@@ -494,7 +495,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
     case Expr.StopAtIndex(message, index, size)  => two(index, size, after)(Expr.StopAtIndex(message, _, _))
 
     case Expr.Field(_, _, _) | Expr.Load(_, _, _) | Expr.CaseOf(_) | Expr.Same(_, _) | Expr.WriteIdentity(_) | Expr.Share(_) | Expr.Length(_) |
-        Expr.ByteLength(_) | Expr.IsOnly(_) | Expr.AddressOf(_) | Expr.Exists(_) | Expr.Strong(_) =>
+        Expr.ByteLength(_) | Expr.IsOnly(_) | Expr.AddressOf(_) | Expr.Exists(_) =>
       val finished = facts(expr).owned -- after
       val read =
         if isCounted(expr) then

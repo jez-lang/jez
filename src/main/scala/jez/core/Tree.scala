@@ -282,11 +282,13 @@ enum Expr:
   /** A weak reference to nothing. */
   case WeakToNothing(layout: String)
 
-  /** Whether the data that the weak reference at `place` refers to still exists. */
-  case Exists(place: Expr)
-
-  /** The data that the weak reference at `place` refers to, which must still exist. This is not a place. */
+  /** A new reference to the data that the weak reference at `place` refers to. If that is freed already, the result must only
+    * be used by `Exists`. Both are one step, because another thread could free the data in between.
+    */
   case Strong(place: Expr)
+
+  /** Whether the result of `Strong` at `place` is data. */
+  case Exists(place: Expr)
 
   /** The bits of a `Float64`, as an `Int64`. */
   case Bits(value: Expr)

@@ -42,5 +42,8 @@ object Threads:
   /** A count below this one belongs to such data. */
   private[llvm] val lastConstant = Int.MinValue / 2
 
+  /** What data that several threads used has as its count once nothing refers to it any more. So a weak reference can't bring it back. */
+  private[llvm] val dead = lastConstant - 1
+
   /** Whether the data of a thread is read through a register, as `runtime.c` explains. */
   private[llvm] val hasSlots: Boolean = jez.Platform.isMac && sys.props("os.arch") == "aarch64"

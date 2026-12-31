@@ -169,6 +169,8 @@ object Emitter:
       "declare void @jez_release(ptr)",
       "declare noalias nonnull ptr @jez_refill(i64) cold",
       "declare void @jez_grow_dead() cold",
+      "declare nonnull ptr @jez_link_take(ptr)",
+      "declare void @jez_link_end(ptr)",
       "declare void @jez_return(ptr, i64)",
       "declare void @jez_count_freed(i64) cold",
       "declare ptr @jez_sort_freed(ptr returned) cold",
@@ -178,6 +180,9 @@ object Emitter:
 
   /** Whether the processor can halve the numbers in a vector, as ARM does. */
   private[llvm] val hasNarrowing = sys.props("os.arch") == "aarch64"
+
+  /** What `Expr.Strong` gives if the data is freed. It counts as a case without fields, so nothing counts its references. */
+  private[llvm] val nothing = "inttoptr (i64 1 to ptr)"
 
   /** Objects of up to 256 bytes have a size class for every 16 bytes. `runtime.c` relies on this. */
   private[llvm] val largestClass = 16
@@ -248,8 +253,8 @@ object Emitter:
     ).mkString("\n") + (if threads.isOne then "" else sharedReferences)
 
   /** Counts references to data that several threads use. The count goes down
-    * from -1, so that its sign never changes. Whoever gives up the last
-    * reference leaves -1 behind, which tells `jez_free` where the memory belongs.
+    * from -1. Whoever gives up the last reference leaves `Threads.dead` behind.
+    * That is below 0 too, which tells `jez_free` where the memory belongs.
     */
   private val sharedReferences: String =
     s"""
@@ -273,7 +278,7 @@ object Emitter:
        |  %was_last = icmp eq i32 %old, -1
        |  br i1 %was_last, label %dead, label %done
        |dead:
-       |  store i32 -1, ptr %data
+       |  store atomic i32 ${Threads.dead}, ptr %data monotonic, align 4
        |  ret i1 true
        |done:
        |  ret i1 false
@@ -1003,13 +1008,9 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
 
     case Expr.WeakTo(place)    => weakTo(expr(place, locals))
     case Expr.WeakToNothing(layout) => Value("@jez_link_to_nothing", Type.Weak(layout))
+    case Expr.Strong(place) => strong(expr(place, locals))
     case Expr.Exists(place) =>
-      val target = register(Type.Text, s"load ptr, ptr ${linkTarget(expr(place, locals).text)}")
-      register(Type.Bool, s"icmp ne ptr ${target.text}, null")
-    case Expr.Strong(place) =>
-      val link = expr(place, locals)
-      val Type.Weak(layout) = link.tpe: @unchecked
-      register(Type.Data(layout), s"load ptr, ptr ${linkTarget(link.text)}")
+      register(Type.Bool, s"icmp ne ptr ${expr(place, locals).text}, ${Emitter.nothing}")
 
     case Expr.NewArray(element, capacity, isFull) =>
       val room = expr(capacity, locals)
@@ -1255,21 +1256,70 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
     val tpe = Type.Weak(layout.name)
     val id = freshId()
     val place = linkAddress(data.text, layout, 0)
-    val found = register(tpe, s"load ptr, ptr $place")
+    val found = register(tpe, if threads.isOne then s"load ptr, ptr $place" else s"load atomic ptr, ptr $place acquire, align 8")
     val before = currentBlock
     line(s"%unlinked$id = icmp eq ptr ${found.text}, null")
     line(s"br i1 %unlinked$id, label %link$id, label %linked$id")
     startBlock(s"link$id")
     val made = allocate(linkSize)
-    line(s"store i32 ${threads.oneReference}, ptr $made")
+    // Other threads can use the link of data that they can use.
+    val references =
+      if threads.isOne then "1"
+      else
+        val isShared = register(Type.Bool, s"icmp slt ${countOf(data.text).typed}, 0")
+        register(Type.Int32, s"select ${isShared.typed}, i32 -1, i32 1").text
+    line(s"store i32 $references, ptr $made")
     line(s"store i32 ${layouts.linkNumber}, ptr ${register(tpe, s"getelementptr inbounds %jez_link, ptr $made, i32 0, i32 1").text}")
     line(s"store ptr ${data.text}, ptr ${linkTarget(made)}")
-    line(s"store ptr $made, ptr $place")
-    line(s"br label %linked$id")
+    val others =
+      if threads.isOne then
+        line(s"store ptr $made, ptr $place")
+        line(s"br label %linked$id")
+        s"[ $made, %link$id ]"
+      else
+        // Another thread can have made one in the meantime.
+        line(s"%tried$id = cmpxchg ptr $place, ptr null, ptr $made acq_rel acquire, align 8")
+        line(s"%is_first$id = extractvalue { ptr, i1 } %tried$id, 1")
+        line(s"br i1 %is_first$id, label %linked$id, label %late$id")
+        startBlock(s"late$id")
+        line(s"%earlier$id = extractvalue { ptr, i1 } %tried$id, 0")
+        release(made, linkSize)
+        line(s"br label %linked$id")
+        s"[ $made, %link$id ], [ %earlier$id, %late$id ]"
     startBlock(s"linked$id")
-    val link = register(tpe, s"phi ptr [ ${found.text}, %$before ], [ $made, %link$id ]")
+    val link = register(tpe, s"phi ptr [ ${found.text}, %$before ], $others")
     line(s"call void @jez_keep(ptr ${link.text})")
     link
+
+  /** Returns a new reference to what a weak one refers to, or `nothing`. */
+  private def strong(link: Value): Value =
+    val Type.Weak(layout) = link.tpe: @unchecked
+    val tpe = Type.Data(layout)
+    val id = freshId()
+    if threads.isOne then
+      val target = register(tpe, s"load ptr, ptr ${linkTarget(link.text)}")
+      line(s"%is_gone$id = icmp eq ptr ${target.text}, null")
+      val found = register(tpe, s"select i1 %is_gone$id, ptr ${Emitter.nothing}, ptr ${target.text}")
+      line(s"call void @jez_keep(ptr ${found.text})")
+      found
+    else
+      // Most fields without a parent need no lock.
+      val target = register(tpe, s"load atomic ptr, ptr ${linkTarget(link.text)} monotonic, align 8")
+      line(s"%is_gone$id = icmp eq ptr ${target.text}, null")
+      val before = currentBlock
+      line(s"br i1 %is_gone$id, label %found$id, label %look$id")
+      startBlock(s"look$id")
+      val isOwn = register(Type.Bool, s"icmp sgt ${countOf(link.text).typed}, 0")
+      line(s"br ${isOwn.typed}, label %own$id, label %shared$id")
+      startBlock(s"own$id")
+      line(s"call void @jez_keep(ptr ${target.text})")
+      val own = currentBlock
+      line(s"br label %found$id")
+      startBlock(s"shared$id")
+      line(s"%taken$id = call ptr @jez_link_take(ptr ${link.text})")
+      line(s"br label %found$id")
+      startBlock(s"found$id")
+      register(tpe, s"phi ptr [ ${Emitter.nothing}, %$before ], [ ${target.text}, %$own ], [ %taken$id, %shared$id ]")
 
   /** Calls the `ending` of an object that is about to be freed, while it still holds its fields. */
   private def end(data: String, layout: Layout, caseIndex: Int): Unit =
@@ -1283,7 +1333,17 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
       line(s"%unlinked$id = icmp eq ptr $link, null")
       line(s"br i1 %unlinked$id, label %freed$id, label %unlink$id")
       startBlock(s"unlink$id")
-      line(s"store ptr null, ptr ${linkTarget(link)}")
+      if threads.isOne then line(s"store ptr null, ptr ${linkTarget(link)}")
+      else
+        val isOwn = register(Type.Bool, s"icmp sgt ${countOf(link).typed}, 0")
+        line(s"br ${isOwn.typed}, label %own$id, label %shared$id")
+        startBlock(s"own$id")
+        line(s"store ptr null, ptr ${linkTarget(link)}")
+        line(s"br label %ended$id")
+        startBlock(s"shared$id")
+        line(s"call void @jez_link_end(ptr $link)")
+        line(s"br label %ended$id")
+        startBlock(s"ended$id")
       line(s"call void $giveUp(ptr $link)")
       line(s"br label %freed$id")
       startBlock(s"freed$id")
@@ -1466,19 +1526,24 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
     * keeps dead ones, which is empty at this time.
     */
   def sharing: String =
-    val withReferences = boxedCases.filter((layout, index, _) => !layout.isGuarded && layout.cases(index).exists(program.isCounted))
+    val withReferences = boxedCases.filter((layout, index, _) => layout.isObserved || !layout.isGuarded && layout.cases(index).exists(program.isCounted))
     val arrays = program.arrays.filter(program.isCounted)
     for (layout, caseIndex, number) <- withReferences do
       startBlock(s"case$number")
-      for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if program.isCounted(tpe) do
+      for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if !layout.isGuarded && program.isCounted(tpe) do
         eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void @jez_mark(ptr $reference)"))
+      // Who has the data can make weak references, and who has one of these can get the data.
+      if layout.isObserved then markIfAny(s"link$number", linkAddress("%data", layout, caseIndex))
       line("br label %next")
     for element <- arrays do
       val number = layouts.arrayNumber(element)
       startBlock(s"case$number")
       eachElement(element, number)(reference => line(s"call void @jez_mark(ptr $reference)"))
       line("br label %next")
-    val numbers = withReferences.map(_._3) ++ arrays.map(layouts.arrayNumber)
+    startBlock(s"case${layouts.linkNumber}")
+    markIfAny("target", linkTarget("%data"))
+    line("br label %next")
+    val numbers = withReferences.map(_._3) ++ arrays.map(layouts.arrayNumber) :+ layouts.linkNumber
     s"""define internal void @jez_share(ptr %first) noinline {
        |entry:
        |${Emitter.ownData(threads)}
@@ -1504,6 +1569,16 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
        |  ret void
        |}
        |""".stripMargin
+
+  /** Marks what the address at `place` leads to, unless it is null. */
+  private def markIfAny(name: String, place: String): Unit =
+    val found = register(Type.Text, s"load ptr, ptr $place").text
+    line(s"%no_$name = icmp eq ptr $found, null")
+    line(s"br i1 %no_$name, label %marked_$name, label %mark_$name")
+    startBlock(s"mark_$name")
+    line(s"call void @jez_mark(ptr $found)")
+    line(s"br label %marked_$name")
+    startBlock(s"marked_$name")
 
   /** `jez_visit`, which calls `use` with each reference in an object and the index of its field, and what messages call the objects. */
   def visiting: String =
@@ -1543,6 +1618,7 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
     * With a loop instead of the call at the end, clang would make programs up to 20% slower.
     */
   def freeing: String =
+    // The count is read like this because `jez_link_take` can still look at it.
     val cases = boxedCases
     for (layout, caseIndex, number) <- cases do
       startBlock(s"case$number")
@@ -1581,7 +1657,7 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
        |  %freed = phi i32 [ 0, %entry ], [ %more, %pop ], [ 0, %aside ]
        |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
        |  %number = load i32, ptr %position
-       |${if threads.isOne then "" else "  %references = load i32, ptr %data\n  %was_shared = icmp slt i32 %references, 0"}
+       |${if threads.isOne then "" else "  %references = load atomic i32, ptr %data monotonic, align 4\n  %was_shared = icmp slt i32 %references, 0"}
        |  switch i32 %number, label %impossible [ ${numbers.map(number => s"i32 $number, label %case$number").mkString(" ")} ]
        |impossible:
        |  unreachable

@@ -55,7 +55,6 @@ What is still open from finished plans and reviews, whose results are in the [ch
 - **x86-64:** compare the levels of optimization, LLVM 23, and newer instructions. All of this was only measured on ARM.
 - **Counting references in programs with threads:** such programs are up to 16% slower in loops with many small objects, and 0% to 5% in most others. The check for shared data takes only a small part of that, so a proof that data stays with one worker isn't worth its risk. Most of the rest is finding the memory of the worker. A register of its own for that, as Go has, would make `benchmarks/trees.jez` 8% faster but hardly any other.
 - **Freeing what parallel steps make:** one thread frees everything. For 4 million small objects, making them takes 2.8 ms with 14 threads, and freeing them 12.5 ms. Several threads could free a long array together. Freeing it in blocks, or without the atomic operation for a last reference, didn't help.
-- **Weak references in a `Future`:** it rejects data with them, because another thread could free the object at the same moment.
 
 ## 7. Library
 

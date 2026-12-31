@@ -122,7 +122,7 @@ private final class Effects(functions: List[core.Function], externals: List[core
         case Core.Put(place, _, _)        => !isOwn(place)
         case Core.Take(place, _)          => !isOwn(place)
         case Core.Resize(place, _)        => !isOwn(place)
-        case _: (Core.Store | Core.AppendTo | Core.Share | Core.Exists) => true
+        case _: (Core.Store | Core.AppendTo | Core.Share | Core.Strong) => true
         case _ => false
       ) || expr.parts.exists(look)
     look(function.body)
