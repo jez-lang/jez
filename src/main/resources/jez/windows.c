@@ -691,6 +691,7 @@ __attribute__((unused)) static long processor_count(void) { return (long)GetActi
 #define pthread_mutex_init(lock, unused) (InitializeSRWLock(lock), 0)
 #define pthread_mutex_destroy(lock) ((void)(lock))
 #define pthread_mutex_lock(lock) AcquireSRWLockExclusive(lock)
+#define pthread_mutex_trylock(lock) (TryAcquireSRWLockExclusive(lock) ? 0 : EBUSY)
 #define pthread_mutex_unlock(lock) ReleaseSRWLockExclusive(lock)
 #define pthread_cond_init(changed, unused) ((void)(unused), InitializeConditionVariable(changed))
 #define pthread_cond_destroy(changed) ((void)(changed))
