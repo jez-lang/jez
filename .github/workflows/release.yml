@@ -1,7 +1,7 @@
 name: Release
 
 # A tag such as v0.3.0 makes a release. It goes to the stores that the repository's variable STORES names,
-# for example "vscode openvsx jetbrains homebrew packages docker". tools/RELEASE.md tells what each of them needs.
+# for example "vscode openvsx jetbrains homebrew packages docker website". tools/RELEASE.md tells what each of them needs.
 on:
   push:
     tags: ["v*"]
@@ -129,6 +129,20 @@ jobs:
           git push
         env:
           SHA256: ${{ needs.release.outputs.sha256 }}
+
+  # The website looks for the newest release after each push, so an empty commit is enough.
+  website:
+    needs: release
+    if: contains(vars.STORES, 'website')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: jez-lang/landing-page
+          ssh-key: ${{ secrets.WEBSITE_KEY }}
+      - run: |
+          git -c user.name=jez -c user.email=jez@users.noreply.github.com commit --allow-empty -m "jez ${GITHUB_REF_NAME#v} is released"
+          git push
 
   packages:
     needs: release

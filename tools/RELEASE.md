@@ -18,7 +18,7 @@ The release has the archive for all systems, and packages for Debian, Ubuntu and
 
 ## The stores
 
-`.github/workflows/release.yml` only uses the stores that the variable `STORES` names, in **Settings | Secrets and variables | Actions | Variables** of the repository. With all of them it is `vscode openvsx jetbrains homebrew packages docker`. Each needs this once:
+`.github/workflows/release.yml` only uses the stores that the variable `STORES` names, in **Settings | Secrets and variables | Actions | Variables** of the repository. With all of them it is `vscode openvsx jetbrains homebrew packages docker website`. Each needs this once:
 
 | Store | What to do before adding it to `STORES` |
 | --- | --- |
@@ -28,6 +28,7 @@ The release has the archive for all systems, and packages for Debian, Ubuntu and
 | `homebrew` | Create the repository `jez-lang/homebrew-tap` with a file in it. Make a key with `ssh-keygen -t ed25519 -N "" -f tap-key`. Add `tap-key.pub` there under **Settings \| Deploy keys** with write access, and save the text of `tap-key` as the secret `HOMEBREW_KEY` here. Then delete both files. Then `brew install jez-lang/tap/jez` works. |
 | `packages`, for apt and dnf | See [below](#apt-and-dnf). |
 | `docker`, for the image `ghcr.io/jez-lang/jez` | Start the workflow **Docker** under **Actions** with the tag of the newest release. Then make the package public: in the organization under **Packages \| jez \| Package settings \| Change visibility**. |
+| `website`, for its downloads and playground | Make a key with `ssh-keygen -t ed25519 -N "" -f website-key`. Add `website-key.pub` to `jez-lang/landing-page` under **Settings \| Deploy keys** with write access, and save the text of `website-key` as the secret `WEBSITE_KEY` here. Then delete both files. |
 
 ## apt and dnf
 
