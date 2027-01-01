@@ -234,6 +234,60 @@ fn main(): Unit = {
 }
 ```
 
-Each `sendMetrics` has all that has been counted since the metric was created, so a program calls it every few seconds, and a lost request only delays the numbers. It is an error if the collector doesn't take all of them.
+Each `sendMetrics` has all that has been counted since the metric was created, so a lost request only delays the numbers. It is an error if the collector doesn't take all of them.
+
+## Send on a timer
+
+`start` gives a sender, which sends spans and metrics by itself. `add` gives it a span and never waits for the network. Every 10 seconds, or as `every` says, it sends the waiting spans and all metrics, and it sends spans earlier once 512 of them wait. Here, a server of the program stands in for the collector:
+
+```jez
+import jez.http.*
+import jez.telemetry.*
+import jez.time.*
+
+fn main(): Result[Unit, Error] = {
+  vl server = Server(port = 0)
+  server.post("/v1/traces") { () =>
+    print("spans arrive")
+    Response.ofText("{}")
+  }
+  server.post("/v1/metrics") { () =>
+    print("metrics arrive")
+    Response.ofText("{}")
+  }
+  vl address = server.open()?
+  vl running = Future { server.run() }
+
+  vl metrics = Metrics()
+  vl orders = metrics.counter("orders_total", "Orders")
+  vl collector = Otlp("shop", "http://$address")
+  using(collector.start(metrics = Some(metrics), every = 5.seconds)) { sender =>
+    for (n : 1 to 3) {
+      vl span = Span.start("order")
+      orders.increment()
+      sender.add(span.finish())
+    }
+    print("orders are done")
+  }
+  server.stop()
+  running.await()
+}
+```
+
+```text title="Output"
+orders are done
+spans arrive
+metrics arrive
+```
+
+`stop()` sends what is left once and ends the sender, and `using` calls it. Without it, the last spans can be missing when the program ends. `flush()` sends now, and gives a `Result`.
+
+The sender never stops the program because the collector has a problem:
+
+- If there is no connection, no answer in time, or the status 429, 502, 503 or 504, the spans wait for the next time. After other errors, they are dropped.
+- Up to 10000 spans wait, or as many as `most` says. More are dropped. `dropped` counts all spans that were dropped.
+- `failed` gets each error. Without it, the sender writes the first one on the error output.
+
+A collector can get the same spans twice if its answer is lost. The limit of each request is the `timeout` of the `Otlp`, so `stop()` can take a few times as long if the collector doesn't answer.
 
 The API has everything about [`jez.telemetry`](/jez/api/jez.telemetry/).

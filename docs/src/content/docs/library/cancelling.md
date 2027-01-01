@@ -167,7 +167,7 @@ Err(the lock is broken)
 - If `@open` gives an error, neither the block nor `@close` runs. If the block and `@close` both give an error, that of the block counts.
 - A trait can have them too. Then `using` also works in functions for any type with that trait.
 
-Files, connections and other things of the library close when nothing refers to them any more. `using` closes them earlier. It works with `Connection`, `Listener`, `HttpConnection`, `WebSocket`, `Server`, `Database`, `AsyncLog`, `JsonWriter`, `Channel`, `Topic` and `Process`, which `using` asks to end.
+Files, connections and other things of the library close when nothing refers to them any more. `using` closes them earlier. It works with `Connection`, `Listener`, `HttpConnection`, `WebSocket`, `Server`, `Database`, `AsyncLog`, `OtlpSender`, `JsonWriter`, `Channel`, `Topic` and `Process`, which `using` asks to end.
 
 ## What cancelling doesn't do
 

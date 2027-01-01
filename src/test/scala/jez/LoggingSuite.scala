@@ -297,7 +297,7 @@ class LoggingSuite extends WorkerChecks:
 
   private def testStops(name: String, body: String)(message: String)(using munit.Location): Unit =
     test(name) {
-      val source = "import jez.telemetry.*\nfn main(): Unit = {\n  vl m = Metrics()\n" + body + "\n  print(\"went on\")\n}"
+      val source = "import jez.telemetry.*\nimport jez.time.*\nfn main(): Unit = {\n  vl m = Metrics()\n" + body + "\n  print(\"went on\")\n}"
       for mode <- BuildMode.values; outcome <- runWith(source, mode, List(1)) do
         assertEquals(outcome.status, 1, outcome.toString)
         assertEquals(outcome.output, "")
@@ -427,3 +427,148 @@ class LoggingSuite extends WorkerChecks:
         mode.toString
       )
   }
+
+  // A collector that keeps the names of the spans that it takes. 'answer' is the status for the next requests.
+  private val sending =
+    """import jez.http.*
+      |import jez.json.*
+      |import jez.telemetry.*
+      |import jez.time.*
+      |record Named(name: String)
+      |record Part(spans: Vector[Named])
+      |record Service(scopeSpans: Vector[Part])
+      |record Sent(resourceSpans: Vector[Service])
+      |fn span(name: String): FinishedSpan = Span.start(name).finish()
+      |fn waitFor(isThere: => Bool): Unit = while (!isThere) sleep(1.milliseconds)
+      |fn main(): Result[Unit, Error] = {
+      |  vl server = Server(port = 0)
+      |  vl taken = Shared(MtVector[String]())
+      |  vl largest = Shared(Array.fill(1, 0))
+      |  vl counted = Shared(Array.fill(1, 0))
+      |  vl answer = Shared(Array.fill(1, 200))
+      |  server.post("/v1/traces") { request =>
+      |    vl names = Json.read[Sent](request.text.getOrElse("")) match {
+      |      case Ok(sent) => sent.resourceSpans[0].scopeSpans[0].spans.map(one => one.name)
+      |      case Err(e)   => Vector[String]()
+      |    }
+      |    largest.use(most => if (names.size > most[0]) most[0] = names.size)
+      |    vl status = answer.use(a => a[0])
+      |    if (status != 200) Response(status)
+      |    else {
+      |      taken.use(all => for (name : names) all.add(name))
+      |      Response.ofText(if (names.contains("half")) "{\"partialSuccess\":{\"rejectedSpans\":\"1\",\"errorMessage\":\"no room\"}}" else "{}")
+      |    }
+      |  }
+      |  server.post("/v1/metrics") { request =>
+      |    counted.use(c => c[0] += 1)
+      |    Response.ofText("{}")
+      |  }
+      |  vl address = server.open()?
+      |  vl running = Future { server.run() }
+      |  vl otlp = Otlp("shop", "http://$address")
+      |  vl metrics = Metrics()
+      |  metrics.increment("jobs")
+      |  vl errors = Shared(MtVector[String]())
+      |  vl sender = otlp.start(metrics = Some(metrics), every = 1.hours, most = 3, failed = e => errors.use(all => all.add(e.message)))
+      |  for (n : 1 to 5) sender.add(span("s$n"))
+      |  sender.add(Span.start("unsampled", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00").finish())
+      |  print(sender.dropped)
+      |  print(sender.flush())
+      |  print("${taken.use(all => all.toVector)} ${counted.use(c => c[0])}")
+      |  // After an error that can go away, the spans wait, and the metrics are sent all the same.
+      |  answer.use(a => a[0] = 503)
+      |  sender.add(span("s4"))
+      |  print(sender.flush().mapErr(e => e.message))
+      |  print("${sender.dropped} ${counted.use(c => c[0])}")
+      |  answer.use(a => a[0] = 200)
+      |  sender.add(span("s5"))
+      |  print(sender.flush())
+      |  print(taken.use(all => all.toVector))
+      |  answer.use(a => a[0] = 400)
+      |  sender.add(span("refused"))
+      |  print(sender.flush().mapErr(e => e.message))
+      |  answer.use(a => a[0] = 200)
+      |  sender.add(span("half"))
+      |  print(sender.flush().mapErr(e => e.message))
+      |  sender.add(span("last"))
+      |  sender.stop()
+      |  sender.stop()
+      |  sender.add(span("late"))
+      |  print("${sender.dropped} ${sender.flush()}")
+      |  print(taken.use(all => all.toVector))
+      |  print(errors.use(all => all.toVector))
+      |
+      |  // A full request doesn't wait for the interval.
+      |  taken.use(all => all.clear())
+      |  vl big = otlp.start(every = 1.hours)
+      |  for (n : 1 to 512) big.add(span("$n"))
+      |  waitFor(taken.use(all => all.size) == 512)
+      |  for (n : 513 to 1800) big.add(span("$n"))
+      |  big.stop()
+      |  vl names = taken.use(all => all.toVector)
+      |  print("${names.size} ${names.toSet.size} ${largest.use(most => most[0])} ${big.dropped}")
+      |
+      |  taken.use(all => all.clear())
+      |  vl before = counted.use(c => c[0])
+      |  // The worker goes on after the time limit of the block that has started it.
+      |  vl timed = within(20.milliseconds) { Ok(otlp.start(metrics = Some(metrics), every = 5.milliseconds)) }?
+      |  sleep(30.milliseconds)
+      |  timed.add(span("timed"))
+      |  waitFor(taken.use(all => all.size) == 1 && counted.use(c => c[0]) >= before + 3)
+      |  print(taken.use(all => all.toVector))
+      |  timed.stop()
+      |
+      |  using(otlp.start(every = 1.hours)) { one => one.add(span("used")) }
+      |  print(taken.use(all => all.toVector))
+      |
+      |  // One that nothing refers to any more ends too.
+      |  otlp.start(every = 1.hours).add(span("forgotten"))
+      |
+      |  vl nobody = Otlp("shop", "http://127.0.0.1:1").start(every = 5.milliseconds)
+      |  nobody.add(span("kept"))
+      |  print(nobody.flush().isErr)
+      |  sleep(20.milliseconds)
+      |  print(nobody.dropped)
+      |  nobody.stop()
+      |  print(nobody.dropped)
+      |  server.stop()
+      |  running.await()?
+      |  Ok(())
+      |}""".stripMargin
+  private val sent = List(
+    "2",
+    "Ok(())",
+    "Vector(s1, s2, s3) 1",
+    "Err(POST /v1/traces: 503 Service Unavailable)",
+    "2 2",
+    "Ok(())",
+    "Vector(s1, s2, s3, s4, s5)",
+    "Err(POST /v1/traces: 400 Bad Request)",
+    "Err(the collector has rejected 1 spans: no room)",
+    "5 Ok(())",
+    "Vector(s1, s2, s3, s4, s5, half, last)",
+    "Vector(POST /v1/traces: 503 Service Unavailable, POST /v1/traces: 400 Bad Request, the collector has rejected 1 spans: no room)",
+    "1800 1800 512 0",
+    "Vector(timed)",
+    "Vector(timed, used)",
+    "true",
+    "0",
+    "1"
+  )
+
+  private def assertSent(outcome: Outcome, hint: String): Unit =
+    assertEquals((outcome.status, outcome.output), (0, lines(sent)), s"$hint: ${outcome.errors}")
+    // Only the first error of the sender without its own 'failed' is written.
+    assertEquals(outcome.errors.linesIterator.size, 1, outcome.errors)
+    assert(outcome.errors.startsWith("spans or metrics can't be sent, and later errors aren't shown: "), outcome.errors)
+
+  test("a sender") {
+    for mode <- BuildMode.values; outcome <- runWith(sending, mode, List(1, 4)) do assertSent(outcome, mode.toString)
+  }
+
+  test("no races in a sender") {
+    for outcome <- runWith(sending, BuildMode.Release, List(4), List("-fsanitize=thread")) do assertSent(outcome, "thread")
+  }
+
+  testStops("a sender without an interval", "Otlp(\"a\").start(every = 0.seconds)")("the interval of a sender has to be longer than 0, not PT0S")
+  testStops("a sender without room", "Otlp(\"a\").start(most = 0)")("a sender needs room for at least 1 span, not 0")

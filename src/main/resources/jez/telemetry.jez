@@ -1,5 +1,6 @@
 // The package 'jez.telemetry': how long the parts of a request take, also across several programs, and metrics.
 
+import jez.collections.MtDeque
 import jez.http.*
 import jez.json.*
 import jez.random.Random
@@ -120,36 +121,219 @@ class Otlp(vl service: String, vl address: String = "http://127.0.0.1:4318", vl 
   // another program doesn't sample are left out.
   fn send(spans: Vector[FinishedSpan]): Result[Unit, Error] = {
     vl sampled = spans.filter(done => done.span.isSampled)
-    if (sampled.isEmpty) Ok(())
-    else {
-      vl resource = _OtlpResource(_otlpAttributes(_justOne(("service.name", service))))
-      vl body = _OtlpRequest(_justOne(_OtlpService(resource, _justOne(_OtlpSpans(_OtlpScope("jez.telemetry"), sampled.map(done => _otlpSpan(done)))))))
-      vl answer = _client.post("/v1/traces", body)?
-      // Nobody has taken the spans after a redirect either.
-      if (!answer.isSuccess) Err(HttpError(answer.status, "the collector answered with the status ${answer.status}", Some(answer)))
-      else answer.json[_OtlpAnswer]()?.partialSuccess match {
-        case Some(part) if part.rejectedSpans != "0" => Err(TelemetryError("the collector has rejected ${part.rejectedSpans} spans: ${part.errorMessage}"))
-        case _                                       => Ok(())
-      }
-    }
+    if (sampled.isEmpty) Ok(()) else _sendSpans(sampled).mapErr(failure => failure.error)
   }
 
   // Sends what all metrics have counted so far, in one request. It is an error if the collector doesn't take all
   // of it.
-  fn sendMetrics(metrics: Metrics): Result[Unit, Error] = {
+  fn sendMetrics(metrics: Metrics): Result[Unit, Error] = _sendSnapshot(metrics).mapErr(failure => failure.error)
+
+  // Sends spans and metrics by itself until 'stop'. 'add' gives it the spans, which it sends with the 'metrics'
+  // after each 'every', and earlier once 512 of them wait. At most 'most' spans wait, and more are dropped. Each
+  // error goes to 'failed', which by default writes the first one on the error output. An 'every' that isn't longer
+  // than 0, or a 'most' below 1, stops the program.
+  fn start(metrics: Metrics+ = None, every: Duration = 10.seconds, most: Int = 10000, failed: Error => Unit = _firstFailure): OtlpSender = {
+    if (!(every > Duration.zero)) _stop("the interval of a sender has to be longer than 0, not $every")
+    if (most < 1) _stop("a sender needs room for at least 1 span, not $most")
+    vl sending = _Sending(this, metrics, every, most, failed, Shared._create(_Waiting()), Channel._create[Bool](1), Channel._create[Bool](2))
+    OtlpSender(sending, Future._create({ sending.run() }))
+  }
+
+  fn _sendSpans(spans: Vector[FinishedSpan]): Result[Unit, _OtlpFailure] = {
+    vl resource = _OtlpResource(_otlpAttributes(_justOne(("service.name", service))))
+    vl body = _OtlpRequest(_justOne(_OtlpService(resource, _justOne(_OtlpSpans(_OtlpScope("jez.telemetry"), spans.map(done => _otlpSpan(done)))))))
+    vl all = spans.size.toLong
+    _client.post("/v1/traces", body) match {
+      case Err(e) => Err(_OtlpFailure(e, _canGoAway(e.status), all))
+      // Nobody has taken the spans after a redirect either.
+      case Ok(answer) if !answer.isSuccess => Err(_OtlpFailure(HttpError(answer.status, "the collector answered with the status ${answer.status}", Some(answer)), false, all))
+      case Ok(answer) => answer.json[_OtlpAnswer]() match {
+        case Err(e) => Err(_OtlpFailure(e, false, all))
+        case Ok(found) => found.partialSuccess match {
+          case Some(part) if part.rejectedSpans != "0" => Err(_OtlpFailure(TelemetryError("the collector has rejected ${part.rejectedSpans} spans: ${part.errorMessage}"), false, part.rejectedSpans.toLong.getOrElse(all)))
+          case _                                       => Ok(())
+        }
+      }
+    }
+  }
+
+  fn _sendSnapshot(metrics: Metrics): Result[Unit, _OtlpFailure] = {
     vl now = _nanosNow().toString
     vl found = metrics._snapshot().filter(one => !one[1].isEmpty).map(one => _otlpMetric(one[0], one[1], now))
     if (found.isEmpty) Ok(())
     else {
       vl resource = _OtlpResource(_otlpAttributes(_justOne(("service.name", service))))
       vl body = _OtlpMetricRequest(_justOne(_OtlpMetricService(resource, _justOne(_OtlpMetricList(_OtlpScope("jez.telemetry"), found)))))
-      vl answer = _client.post("/v1/metrics", body)?
-      if (!answer.isSuccess) Err(HttpError(answer.status, "the collector answered with the status ${answer.status}", Some(answer)))
-      else answer.json[_OtlpMetricAnswer]()?.partialSuccess match {
-        case Some(part) if part.rejectedDataPoints != "0" => Err(TelemetryError("the collector has rejected ${part.rejectedDataPoints} data points: ${part.errorMessage}"))
-        case _                                            => Ok(())
+      _client.post("/v1/metrics", body) match {
+        case Err(e)                          => Err(_OtlpFailure(e, _canGoAway(e.status), 0L))
+        case Ok(answer) if !answer.isSuccess => Err(_OtlpFailure(HttpError(answer.status, "the collector answered with the status ${answer.status}", Some(answer)), false, 0L))
+        case Ok(answer) => answer.json[_OtlpMetricAnswer]() match {
+          case Err(e) => Err(_OtlpFailure(e, false, 0L))
+          case Ok(accepted) => accepted.partialSuccess match {
+            case Some(part) if part.rejectedDataPoints != "0" => Err(_OtlpFailure(TelemetryError("the collector has rejected ${part.rejectedDataPoints} data points: ${part.errorMessage}"), false, 0L))
+            case _                                            => Ok(())
+          }
+        }
       }
     }
+  }
+}
+
+// Why a request to the collector has failed, whether it can work later, and how many spans are lost if it isn't
+// sent again.
+private record _OtlpFailure(error: Error, canGoAway: Bool, lost: Long)
+
+// Without a connection, the status is 0.
+private fn _canGoAway(status: Int): Bool = status == 0 || status == 429 || status == 502 || status == 503 || status == 504
+
+private fn _firstFailure: Error => Unit = {
+  vl isSaid = Shared._create(Array.fill(1, false))
+  error => {
+    vl isFirst = isSaid.use(said => {
+      vl isNew = !said[0]
+      said[0] = true
+      isNew
+    })
+    if (isFirst) _print_error("spans or metrics can't be sent, and later errors aren't shown: ${error.message}")
+  }
+}
+
+// How many spans a request of a sender has at most.
+private vl _batch = 512
+
+// What the 'Future's of a sender change. 'isWoken' says that there is a value for the worker in 'wake'.
+private class _Waiting {
+  vl spans = MtDeque[FinishedSpan]()
+  mt dropped = 0L
+  mt isWoken = false
+  mt isStopped = false
+
+  // Removes the first ones, of which some are lost.
+  fn remove(count: Int, lost: Long): Unit = {
+    for (i : 0 until count) spans.removeHead()
+    dropped += lost
+  }
+}
+
+// The part of an 'OtlpSender' that its worker uses too. The worker doesn't refer to the sender itself, so it ends
+// once nothing else does. Whoever sends has put a value into 'turn', so that only one sends at a time.
+private class _Sending(vl otlp: Otlp, vl metrics: Metrics+, vl every: Duration, vl most: Int, vl failed: Error => Unit, vl state: Shared[_Waiting], vl turn: Channel[Bool], vl wake: Channel[Bool]) {
+  // The work of the worker. 'next' counts from the start, so slow requests don't add up.
+  fn run(): Unit = {
+    vl watch = Stopwatch()
+    mt next = every
+    // After an error, a full request waits for the interval too.
+    mt isFailing = false
+    while (!isStopped) {
+      vl left = next - watch.elapsed
+      if (left > Duration.zero && (isFailing || waiting < _batch)) {
+        within(left) { Ok(wake.receive()) } match {
+          case Ok(_)  => state.use(s => s.isWoken = false)
+          case Err(_) => ()
+        }
+      }
+      vl isDue = watch.elapsed >= next
+      if (!isStopped && (isDue || !isFailing && waiting >= _batch)) {
+        vl failures = send(withMetrics = isDue, endsWhenStopped = true)
+        isFailing = failures.exists(failure => failure.canGoAway)
+        report(failures)
+        if (isDue) {
+          next = next + every
+          if (next <= watch.elapsed) next = watch.elapsed + every
+        }
+      }
+    }
+    vl failures = send(withMetrics = true, endsWhenStopped = false)
+    // Nothing sends them later.
+    state.use(s => s.remove(s.spans.size, s.spans.size.toLong))
+    report(failures)
+  }
+
+  fn isStopped: Bool = state.use(s => s.isStopped)
+  fn waiting: Int = state.use(s => s.spans.size)
+
+  fn report(failures: Vector[_OtlpFailure]): Unit = for (failure : failures) failed(failure.error)
+
+  // Sends once nobody else does, and gives what has failed.
+  fn send(withMetrics: Bool, endsWhenStopped: Bool): Vector[_OtlpFailure] = {
+    turn.send(true)
+    using((), _ => { vl _ = turn.receive() }, _ => _sendNow(withMetrics, endsWhenStopped))
+  }
+
+  // Spans stay until the collector has answered. Only this removes them, so the first ones are still the same then.
+  fn _sendNow(withMetrics: Bool, endsWhenStopped: Bool): Vector[_OtlpFailure] = {
+    vl failures = MtVector[_OtlpFailure]()
+    // Those that come in the meantime don't make this go on forever.
+    mt left = waiting
+    while (left > 0) {
+      vl spans = state.use(s => {
+        vl count = if (endsWhenStopped && s.isStopped) 0 else if (s.spans.size < _batch) s.spans.size else _batch
+        (0 until count).toVector.map(i => s.spans[i])
+      })
+      if (spans.isEmpty) left = 0
+      else {
+        left -= spans.size
+        otlp._sendSpans(spans) match {
+          case Ok(_) => state.use(s => s.remove(spans.size, 0L))
+          case Err(failure) => {
+            failures.add(failure)
+            if (failure.canGoAway) left = 0
+            else state.use(s => s.remove(spans.size, failure.lost))
+          }
+        }
+      }
+    }
+    if (withMetrics && !(endsWhenStopped && isStopped)) for (found : metrics) otlp._sendSnapshot(found) match {
+      case Ok(_)        => ()
+      case Err(failure) => failures.add(failure)
+    }
+    failures.toVector
+  }
+}
+
+// Sends spans and metrics to a collector by itself. 'Otlp.start' makes it, and 'stop' ends it.
+class OtlpSender(vl _sending: _Sending, vl _worker: Future[Unit]) {
+  // Puts a span with the waiting ones, without waiting for the network. Spans of a trace that another program
+  // doesn't sample are left out. It is dropped if too many wait already, or after 'stop'.
+  fn add(span: FinishedSpan): Unit = if (span.span.isSampled) {
+    vl most = _sending.most
+    vl shouldWake = _sending.state.use(s => {
+      if (s.isStopped || s.spans.size >= most) {
+        s.dropped += 1L
+        false
+      } else {
+        s.spans.add(span)
+        vl isFull = s.spans.size == _batch && !s.isWoken
+        if (isFull) s.isWoken = true
+        isFull
+      }
+    })
+    // The value goes in also if the caller is cancelled here, or no other one would ever follow it.
+    if (shouldWake) using((), _ => _sending.wake.send(true), _ => ())
+  }
+
+  // How many spans were dropped or not taken by the collector.
+  fn dropped: Long = _sending.state.use(s => s.dropped)
+
+  // Sends the waiting spans and the metrics now, and waits for that. It gives the first error, which goes to
+  // 'failed' too.
+  fn flush(): Result[Unit, Error] = {
+    vl failures = _sending.send(withMetrics = true, endsWhenStopped = false)
+    _sending.report(failures)
+    if (failures.isEmpty) Ok(()) else Err(failures[0].error)
+  }
+
+  // Sends what is left once, and ends. Spans that can't be sent then are dropped. Without it, the last spans can be
+  // missing when the program ends.
+  @close
+  fn stop(): Unit = {
+    vl isFirst = _sending.state.use(s => {
+      vl isNew = !s.isStopped
+      s.isStopped = true
+      isNew
+    })
+    if (isFirst) _sending.wake.send(true)
+    _worker.await()
   }
 }
 
