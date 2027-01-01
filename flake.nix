@@ -6,8 +6,8 @@
   outputs = { self, nixpkgs }:
     let
       # The newest release. `python3 tools/flake.py` changes both.
-      version = "0.8.0";
-      sha256 = "8dd16ffa69f81b048b949097aa0d118b660e1e082170a228a56a82f8abc68acc";
+      version = "0.9.0";
+      sha256 = "0237a4bbafb817ee3d9304173949e13b061aa4d5f22be8a0233421dd1c1dd315";
 
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       each = make: nixpkgs.lib.genAttrs systems (system: make nixpkgs.legacyPackages.${system});
