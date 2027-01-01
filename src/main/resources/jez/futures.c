@@ -67,6 +67,12 @@ typedef struct {
   int64_t deadline;
 } Task;
 
+// Work that has to start on a certain worker.
+typedef struct Placed {
+  Task task;
+  struct Placed *next;
+} Placed;
+
 // Lies at the upper end of its own stack.
 struct Fiber {
   void *position;  // of the stack, while it doesn't run
@@ -100,6 +106,8 @@ struct Worker {
   int64_t capacity, first;
   _Atomic int64_t count;
   Fiber *ready, *last_ready;  // fibers that can go on
+  Placed *placed, **last_placed;  // work that only this worker starts
+  _Atomic bool has_placed;    // also read without the lock
   bool is_called;             // there is new work somewhere
   bool has_poll;
   _Atomic bool is_in_poll;  // Only the thread itself sets it back, without the lock.
@@ -110,7 +118,11 @@ struct Worker {
 #endif
   bool has_files;           // for the poll, with `poll_lock`
 
+  _Atomic int64_t load;     // how many fibers it has, also those in `placed`
+  _Atomic bool is_running;  // one of them
+
   // Only for the thread itself.
+  bool spreads;  // the next work that it starts
   Fiber *current;
   Fiber *finished;
   void *position;  // of the thread's own stack, while a fiber runs
@@ -390,6 +402,7 @@ static Fiber *new_fiber(Worker *worker, Task work) {
   *fiber = (Fiber){.position = saved, .worker = worker, .stack = stack, .older = worker->newest, .task = work.task, .state = work.state, .deadline = work.deadline, .place = -1};
   if (worker->newest != NULL) worker->newest->newer = fiber;
   worker->newest = fiber;
+  worker->load++;
 #ifdef JEZ_FINDS_RACES
   fiber->race_fiber = __tsan_create_fiber(0);
 #endif
@@ -400,6 +413,7 @@ static void reuse_stack(Worker *worker, Fiber *fiber) {
   if (fiber->older != NULL) fiber->older->newer = fiber->newer;
   if (fiber->newer != NULL) fiber->newer->older = fiber->older;
   else worker->newest = fiber->older;
+  worker->load--;
 #ifdef JEZ_FINDS_RACES
   __tsan_destroy_fiber(fiber->race_fiber);
 #endif
@@ -418,7 +432,9 @@ static void run(Worker *worker, Fiber *fiber) {
 #ifdef JEZ_FINDS_RACES
   __tsan_switch_to_fiber(fiber->race_fiber, 0);
 #endif
+  worker->is_running = true;
   jez_switch(&worker->position, fiber->position);
+  worker->is_running = false;
   worker->current = NULL;
   if (worker->finished != NULL) {
     reuse_stack(worker, worker->finished);
@@ -1035,6 +1051,48 @@ static void call_idle(void) {
   if (worker != NULL) call_worker(worker);
 }
 
+// A fiber stays on its worker, so a connection that lives for long would stay with whoever was the fastest to take it,
+// and that is often the same one. So new connections go to the worker with the fewest fibers. It has to have nothing
+// to do at the moment, because a route can calculate for long. The one that this runs on soon waits for the next
+// connection, so it counts as free. Returns false if there is none. Then the first worker
+// that is done with something takes the work, as for any other.
+static bool place(Task task) {
+  Worker *best = NULL;
+  // The first one only runs `main`.
+  for (int i = 1; i < pool.count; i++) {
+    Worker *worker = &pool.workers[i];
+    bool is_free = worker == own->worker || !worker->is_running;
+    if (is_free && (best == NULL || worker->load < best->load)) best = worker;
+  }
+  if (best == NULL) return false;
+  Placed *placed = malloc(sizeof *placed);
+  if (placed == NULL) out_of_memory();
+  *placed = (Placed){task, NULL};
+  best->load++;
+  pthread_mutex_lock(&best->lock);
+  if (best->placed == NULL) best->last_placed = &best->placed;
+  *best->last_placed = placed;
+  best->last_placed = &placed->next;
+  best->has_placed = true;
+  best->is_called = true;
+  ring(best);
+  pthread_mutex_unlock(&best->lock);
+  return true;
+}
+
+static Task pop_placed(Worker *worker) {
+  if (!worker->has_placed) return (Task){NULL, NULL, 0};
+  pthread_mutex_lock(&worker->lock);
+  Placed *placed = worker->placed;
+  worker->placed = placed->next;
+  worker->has_placed = worker->placed != NULL;
+  pthread_mutex_unlock(&worker->lock);
+  Task task = placed->task;
+  free(placed);
+  worker->load--;  // `new_fiber` counts it again.
+  return task;
+}
+
 #ifdef JEZ_SIMULATES
 static int64_t count_ready(Worker *worker) {
   int64_t count = 0;
@@ -1313,16 +1371,21 @@ static void *work(void *data) {
     }
     if (ready != NULL) {
       run(worker, ready);
+      // Otherwise, a worker that always has something to do would never start it.
+      Task placed = pop_placed(worker);
+      if (placed.task != NULL) run(worker, new_fiber(worker, placed));
       continue;
     }
-    Task task = pop_task(worker, true);
+    Task task = pop_placed(worker);
+    if (task.task == NULL) task = pop_task(worker, true);
     if (task.task == NULL) task = steal(worker);
     if (task.task == NULL) help_free();
     // Work often comes in short intervals, and sleeping takes longer than looking again.
     for (int i = 0; task.task == NULL && i < 50 && worker->sleeping_count == 0; i++) {
       sched_yield();
       help_free();
-      task = steal(worker);
+      task = pop_placed(worker);
+      if (task.task == NULL) task = steal(worker);
     }
     if (task.task == NULL) {
       set_idle(worker, true);
@@ -1485,6 +1548,9 @@ void jez_future_start(void *task, Array *state) {
   if (pool.workers == NULL) start_workers();
   pool.counts += ACTIVE + 1;
   Worker *worker = own->worker;
+  bool spreads = worker->spreads && !IS_SIMULATED;
+  worker->spreads = false;
+  if (spreads && place((Task){task, state, deadline_of(worker->current)})) return;
   pthread_mutex_lock(&worker->lock);
   if (worker->count == worker->capacity) {
     int64_t capacity = worker->capacity == 0 ? 64 : worker->capacity * 2;

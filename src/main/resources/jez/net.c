@@ -400,6 +400,14 @@ int32_t jez_net_wait(int64_t id, bool writes, int64_t seconds, int32_t nanosecon
   return result;
 }
 
+// The next `Future` of this thread is for a connection, and goes to the worker that has the fewest.
+void jez_net_spread(void) {
+#ifdef JEZ_THREADS
+  if (pool.workers == NULL) start_workers();
+  own->worker->spreads = true;
+#endif
+}
+
 // Names of hosts
 
 static void look_up(void *data) {

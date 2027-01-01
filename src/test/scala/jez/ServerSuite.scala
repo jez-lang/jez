@@ -373,6 +373,53 @@ class ServerSuite extends WorkerChecks:
     for outcome <- runWith(source, BuildMode.Release, List(4), List("-fsanitize=thread")) do assertEquals(outcome, expected)
   }
 
+  test("connections spread over all workers") {
+    // Each answer keeps its worker busy, so at most one of the connections of a worker can work at a time.
+    val source =
+      """|import jez.http.*
+         |import jez.net.*
+         |import jez.time.*
+         |
+         |class Count {
+         |  mt now = 0
+         |  mt most = 0
+         |}
+         |
+         |fn main(): Result[Unit, Error] = {
+         |  vl count = Shared(Count())
+         |  vl server = Server(port = 0)
+         |  server.get("/") { () => "ok" }
+         |  server.get("/work") { () =>
+         |    count.use { c =>
+         |      c.now += 1
+         |      if (c.now > c.most) c.most = c.now
+         |    }
+         |    vl watch = Stopwatch()
+         |    while (watch.elapsed < 150.milliseconds) ()
+         |    count.use { c => c.now -= 1 }
+         |    "done"
+         |  }
+         |  vl address = server.open()?
+         |  vl work = Future { server.run() }
+         |  vl all = MtVector[Connection]()
+         |  for (i : 1 to 8) {
+         |    vl one = Connection.open(address.host, address.port)?
+         |    one.write("GET / HTTP/1.1\r\nHost: a\r\n\r\n")?
+         |    one.readBytes(1000)?
+         |    all.add(one)
+         |  }
+         |  for (one : all) one.write("GET /work HTTP/1.1\r\nHost: a\r\n\r\n")?
+         |  for (one : all) one.readBytes(1000)?
+         |  print(count.use(c => c.most))
+         |  server.stop()
+         |  work.await()?
+         |  Ok(())
+         |}
+         |""".stripMargin
+    for outcome <- runWith(source, BuildMode.Release, List(1, 2, 4, 4, 4)).zip(List(1, 2, 4, 4, 4)) do assertEquals(outcome._1, Outcome(0, s"${outcome._2}\n", ""))
+    for outcome <- runWith(source, BuildMode.Release, List(4), List("-fsanitize=thread")) do assertEquals(outcome, Outcome(0, "4\n", ""))
+  }
+
   test("nothing leaks, wherever the work is cancelled") {
     val source = talk.replace("until 20", "until 2") +
       """|fn main(): Result[Unit, Error] = {

@@ -234,6 +234,7 @@ class Listener(vl _socket: _Socket, vl timeout: Duration) {
       case Err(_) => isOpen = false
       case Ok(connection) =>
         vl id = connection._socket._id
+        _net_spread()
         vl future = Future._create({
           work(connection)
           _keep(connection)
@@ -365,6 +366,7 @@ private fn _net_addresses(id: Long): Int = _native
 private fn _net_open(names: Long, index: Int, listens: Bool): Long = _native
 private fn _net_connected(id: Long): Int = _native
 private fn _net_accept(id: Long): Long = _native
+fn _net_spread(): Unit = _native
 private fn _net_is_full(error: Int): Bool = _native
 private fn _net_read(id: Long, most: Int): Int = _native
 fn _net_read_into(id: Long, to: Array[Byte], from: Int): Int = _native
