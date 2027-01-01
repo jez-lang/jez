@@ -55,7 +55,7 @@ object Typer:
   /** Also writes down where everything is. */
   private[jez] def checkAll(files: List[ProgramFile], notes: Option[Notes]): Either[List[SourceError], Program] =
     var all = List.empty[Typer]
-    checked(files, _.main(), typers => all = typers, notes).flatMap((main, imported, errors) => main.map(Program(_, imported, promising = promisingIn(all))).toRight(errors))
+    checked(files, _.main(), typers => all = typers, notes).flatMap((main, imported, errors) => main.map(Program(_, imported, promising = promisingIn(all), values = all.flatMap(_.allValues))).toRight(errors))
 
   private def promisingIn(typers: List[Typer]): List[Signature] = typers.headOption.fold(Nil)(_.shared.promising.toList)
 
@@ -317,6 +317,9 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
   private var ownUnits = Map.empty[String, OwnUnit]
   private var ownFunctions = Map.empty[String, Signature]
   private var ownValues = Map.empty[String, FileValue]
+
+  /** Also those in objects. */
+  private def allValues: List[FileValue] = ownValues.values.toList ++ ownTypes.values.flatMap(_.values.values)
   private var extensions = List.empty[ExtensionSource]
   private var ownExtensions = Map.empty[String, List[Signature]]
 

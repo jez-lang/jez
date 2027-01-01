@@ -4,6 +4,7 @@
 
 ## Next
 
+- `jez repl` runs code line by line and keeps the values, without running anything twice. It works with the code and the packages of a project, too. [How it works](https://jez-lang.github.io/jez/start/repl/)
 - `jez.http` and `Listener.serve` spread connections evenly over the processor cores. With many connections to a route that calculates something, a server answers 2 to 5 times as many requests as before, measured on an Apple M4 Pro. Routes that do almost nothing pay for it: with 64 or 512 connections, most answer 7 to 17% fewer requests and need about twice the processor time for each, but the slowest 1% of the answers come sooner with 512 connections. [Numbers](https://github.com/jez-lang/jez/blob/main/benchmarks/web/README.md)
 - `jez.telemetry` can send on a timer: `Otlp.start` gives a sender that takes spans with `add`, sends them and the metrics every few seconds, and keeps them while the collector can't be reached. [How it works](https://jez-lang.github.io/jez/library/telemetry/#send-on-a-timer)
 - Every value has `pipe` and `tap`: `line.trim.pipe(parse)?.tap(order => print(order)).pipe(limit(_, 10))` writes steps in the order in which they happen. [How they work](https://jez-lang.github.io/jez/language/more-functions/#one-step-after-another)

@@ -12,6 +12,13 @@ object Parser:
     try Right(Parser(Lexer.tokens(source, start), start).sourceFile())
     catch case failure: SyntaxFailure => Left(failure.error)
 
+  /** The statements in an entry of `jez repl`, which can also have expressions outside of functions. The places are those
+    * of the whole statements, with parentheses around them.
+    */
+  def parseEntry(source: String): Either[SourceError, List[(Statement, Span)]] =
+    try Right(Parser(Lexer.tokens(source, 0), 0).entry())
+    catch case failure: SyntaxFailure => Left(failure.error)
+
   /** Returns a tree also if there are errors. Then it goes by how lines are
     * indented, and an expression that is missing becomes a name without letters.
     */
@@ -232,6 +239,21 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
     val statements = definitions(Place.File)
     node(start)(SourceFile(statements))
 
+  def entry(): List[(Statement, Span)] =
+    val result = List.newBuilder[(Statement, Span)]
+    skipSemicolons()
+    while kind != TokenKind.End do
+      val from = current.span.start
+      val statement = kind match
+        case Symbol("@") | Keyword("vl" | "mt" | "fn" | "type" | "record" | "class" | "trait" | "enum" | "object" | "extension" | "import" | "private" | "override" | "infix" | "weak") =>
+          member(Place.File, readAnnotations())
+        case Identifier("unit") if startsUnit => member(Place.File)
+        case _                                => blockStatement()
+      result += statement -> Span(from, previousEnd)
+      if isSymbol("}") then unexpected("the end of the line")
+      endStatement()
+    result.result()
+
   /** Reads definitions up to the closing brace, or to the end of a file. */
   private def definitions(place: Place): List[Statement] =
     val result = List.newBuilder[Statement]
@@ -333,7 +355,8 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
         advance()
         val unitName = name("a name for the unit")
         advance()
-        node(start)(Definition.Unit(modifiers, unitName, expr()))
+        val size = expr()
+        node(start)(Definition.Unit(modifiers, unitName, size))
       case Keyword("case") if peek(1) == Keyword("class") =>
         fail("jez has no 'case class'. Use 'record'", keyword)
       case _ if place == Place.InClass && modifiers.isEmpty =>

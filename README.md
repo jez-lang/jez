@@ -36,7 +36,7 @@ fn main(): Result[Unit, Error] = {
 }
 ```
 
-Try it in the [playground](https://jez-lang.github.io/jez/playground/), which runs programs in the browser without installing anything.
+Try it in the [playground](https://jez-lang.github.io/jez/playground/), which runs programs in the browser without installing anything. With jez installed, `jez repl` runs code [line by line](https://jez-lang.github.io/jez/start/repl/).
 
 jez is still being built. [What works today](https://jez-lang.github.io/jez/start/status/) has the whole list, and the compiler reports everything that can't run yet.
 

@@ -31,6 +31,7 @@ And these work everywhere:
 
 | Command | What it does |
 | --- | --- |
+| `jez repl` | Runs code [line by line](/jez/start/repl/), and keeps what it defines |
 | `jez tree fib.jez` | Prints the syntax tree |
 | `jez lsp` | Answers the questions of an [editor](/jez/start/editors/#other-editors) |
 | `jez index folder` | Looks for mistakes in the files of an [index](/jez/start/packages/#publish-a-package) |

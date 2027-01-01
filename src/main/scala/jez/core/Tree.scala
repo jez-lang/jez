@@ -21,7 +21,9 @@ final case class Program(
     /** The types of the variables that a debugger shows. */
     sourceTypes: Map[String, SourceType] = Map.empty,
     /** What the cases of layouts are called in the source, with the names of their fields. For messages about data that is never freed. */
-    shownCases: Map[String, List[(String, List[String])]] = Map.empty
+    shownCases: Map[String, List[(String, List[String])]] = Map.empty,
+    /** What `jez repl` needs to keep the values of the globals for the next program. */
+    session: Option[Session] = None
 ):
 
   private val layoutsByName = layouts.map(l => l.name -> l).toMap
@@ -38,6 +40,20 @@ final case class Program(
 
 object Program:
   private val noParts: () => Map[String, Array[Byte]] = () => Map.empty
+
+/** How a program of `jez repl` goes on from the one before it. The names are those of globals, and of layouts.
+  *
+  * @param code the globals that are only there because other data came from their code. Nothing reads them.
+  * @param loaded the globals that get their values from the program before
+  * @param cases what each case stands for, in the layouts that get theirs from all over the program
+  * @param refused data that can't be kept, besides the one with an `ending`
+  */
+final case class Session(
+    code: Set[String],
+    loaded: Set[String] = Set.empty,
+    cases: Map[String, List[String]] = Map.empty,
+    refused: Set[String] = Set.empty
+)
 
 /** A value that the whole program can read and that never changes. It is the
   * result of the function `start`, which must only read globals before this one.

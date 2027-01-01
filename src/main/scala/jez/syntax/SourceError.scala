@@ -16,23 +16,40 @@ final class Lines(source: String):
       case missing             => -missing - 2 // the last line that starts before the offset
     (line + 1, offset - starts(line) + 1)
 
+  /** The offset of the first character in a line. */
+  def startOf(line: Int): Int = starts(line - 1)
+
 /** Something in a source file that is not valid jez. */
 final case class SourceError(message: String, span: Span):
 
   /** Shows the message with its position and the line it is on. */
   def render(file: String, source: String): String =
+    val (line, column) = Lines(source).position(span.start.min(source.length))
+    s"$file:$line:$column: ${shown(source)}"
+
+  /** The message and the line, without the position. */
+  def shown(source: String): String =
     val start = span.start.min(source.length)
     val lineStart = source.lastIndexOf('\n', start - 1) + 1
     val lineEnd = source.indexOf('\n', start) match
       case -1  => source.length
       case end => end
-    val (lineNumber, column) = Lines(source).position(start)
+    val (_, column) = Lines(source).position(start)
     val line = source.substring(lineStart, lineEnd).stripSuffix("\r")
     val padding = line.take(column - 1).map(c => if c == '\t' then '\t' else ' ')
-    s"$file:$lineNumber:$column: $message\n$line\n$padding^"
+    s"$message\n$line\n$padding^"
+
+/** A part of a text that the compiler has put together, from the line `first` on. It is what stands from the line `line`
+  * on in `text`, which messages call `name`.
+  */
+final case class Section(first: Int, name: String, text: String, line: Int)
+
+object Section:
+  /** From this line on, nobody has written the text. */
+  def none(first: Int): Section = Section(first, "", "", 0)
 
 /** A file's text. `start` is the offset of its first character among all files of the program. */
-final case class Source(name: String, text: String, start: Int):
+final case class Source(name: String, text: String, start: Int, sections: List[Section] = Nil):
   /** The first offset for the next file. The one in between belongs to the end of this file. */
   def next: Int = start + text.length + 1
   def holds(span: Span): Boolean = start <= span.start && span.start < next
@@ -57,11 +74,20 @@ final class Sources(files: List[Source]):
   def position(span: Span): (String, Int, Int) =
     val file = fileAt(span.start)
     val (line, column) = lines(file).position(span.start - file.start)
-    (file.name, line, column)
+    sectionAt(file, line).fold((file.name, line, column))(section => (section.name, line - section.first + section.line, column))
+
+  private def sectionAt(file: Source, line: Int): Option[Section] = file.sections.findLast(_.first <= line).filter(_.line > 0)
 
   def render(error: SourceError): String =
     val file = fileAt(error.span.start)
-    error.copy(message = jez.Dependencies.shown(error.message), span = Span(error.span.start - file.start, error.span.end - file.start)).render(file.name, file.text)
+    val shown = error.copy(message = jez.Dependencies.shown(error.message), span = Span(error.span.start - file.start, error.span.end - file.start))
+    val (line, _) = lines(file).position(shown.span.start)
+    sectionAt(file, line) match
+      case None => shown.render(file.name, file.text)
+      case Some(section) =>
+        // The columns are the same there.
+        val start = Lines(section.text).startOf(line - section.first + section.line) + lines(file).position(shown.span.start)._2 - 1
+        shown.copy(span = Span(start, start)).render(section.name, section.text)
 
 /** Unwinds the lexer or parser to its entry point. */
 private[syntax] final class SyntaxFailure(val error: SourceError) extends Exception(error.message, null, false, false)

@@ -4,7 +4,7 @@ import scala.annotation.unused
 import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 
-import jez.syntax.{Annotation, Expr, Import, ImportSelector, Node, Parser, Source, SourceError, SourceFile, Sources, Span, TextPiece}
+import jez.syntax.{Annotation, Expr, Import, ImportSelector, Node, Parser, Section, Source, SourceError, SourceFile, Sources, Span, TextPiece}
 import jez.typed.{Library, ProgramFile, TypeImport, UnreadFile}
 
 /** Where a program finds its other files. */
@@ -36,14 +36,14 @@ final case class Loaded(sources: Sources, all: List[ProgramFile], errors: List[S
   */
 object Loader:
   /** `path` is the package of the main file. */
-  def load(name: String, text: String, packages: Packages, path: List[String] = Nil): Loaded = Loader(packages).load(name, text, path)
+  def load(name: String, text: String, packages: Packages, path: List[String] = Nil, sections: List[Section] = Nil): Loaded = Loader(packages).load(name, text, path, sections)
 
   /** Loads all files of these packages, whether something needs them or not. */
   def loadAll(packages: Packages, paths: List[List[String]]): Loaded = Loader(packages).loadAll(paths)
 
   /** The same for an editor, with trees also for files with errors. */
   def recoverAll(packages: Packages, paths: List[List[String]]): Loaded = Loader(packages, recovers = true).loadAll(paths)
-  def recover(name: String, text: String, packages: Packages): Loaded = Loader(packages, recovers = true).load(name, text, Nil)
+  def recover(name: String, text: String, packages: Packages): Loaded = Loader(packages, recovers = true).load(name, text, Nil, Nil)
 
   /** Every name in a file, whatever it stands for. */
   private def mentions(file: SourceFile): Set[String] =
@@ -120,8 +120,8 @@ private final class Loader(packages: Packages, recovers: Boolean = false):
   private val opened = mutable.Map.empty[List[String], List[File]]
   private val errors = ListBuffer.empty[SourceError]
 
-  private def open(name: String, text: String, path: List[String]): File =
-    val source = Source(name, text, sources.lastOption.fold(0)(_.next))
+  private def open(name: String, text: String, path: List[String], sections: List[Section] = Nil): File =
+    val source = Source(name, text, sources.lastOption.fold(0)(_.next), sections)
     sources += source
     File(source, path)
 
@@ -144,8 +144,8 @@ private final class Loader(packages: Packages, recovers: Boolean = false):
   private def filesIn(path: List[String]): List[File] =
     opened.getOrElseUpdate(path, packages.files(path).map(open(_, _, path)))
 
-  private def load(name: String, text: String, path: List[String]): Loaded =
-    val main = open(name, text, path)
+  private def load(name: String, text: String, path: List[String], sections: List[Section]): Loaded =
+    val main = open(name, text, path, sections)
     opened(path) = main :: packages.files(path).filter(_._1 != name).map(open(_, _, path))
     loaded(List(main))
 

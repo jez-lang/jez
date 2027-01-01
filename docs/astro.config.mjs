@@ -37,6 +37,7 @@ export default defineConfig({
             'index',
             'playground',
             'start/first-program',
+            'start/repl',
             'start/tour',
             'start/from-scala',
             'start/editors',

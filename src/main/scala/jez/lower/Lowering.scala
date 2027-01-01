@@ -31,10 +31,10 @@ object Lowering:
 
   /** `sources` serve to say where a program stopped. Fails if the
     * program needs endlessly many copies of a generic definition, or if a
-    * generic definition compares or prints functions. With `notes`, the tree says what comes from where, for a debugger.
+    * generic definition compares or prints functions. With `notes`, the tree says what comes from where, for a debugger. With a `session`, it has all values of the program.
     */
-  def lower(program: Program, mode: BuildMode, sources: Sources, without: Set[Pass] = Set.empty, report: Option[Report] = None, notes: Option[Notes] = None): Either[String, core.Program] =
-    attempt(program, mode, sources, without, report, notes)(_.program(program.main, program.others)).map { lowered =>
+  def lower(program: Program, mode: BuildMode, sources: Sources, without: Set[Pass] = Set.empty, report: Option[Report] = None, notes: Option[Notes] = None, session: Option[core.Session] = None): Either[String, core.Program] =
+    attempt(program, mode, sources, without, report, notes, session)(_.program(program.main, program.others, if session.isDefined then program.values else Nil)).map { lowered =>
       val natives = Library.nativesIn(program.imported)
       lowered.copy(parts = () => NativeCode.of(natives))
     }
@@ -56,11 +56,14 @@ object Lowering:
       lowering.decisions.toList.map(_._2)
     }
 
-  private def attempt[A](program: Program, mode: BuildMode, sources: Sources, without: Set[Pass] = Set.empty, report: Option[Report] = None, notes: Option[Notes] = None)(run: Lowering => A): Either[String, A] =
-    try Right(run(Lowering(mode, sources, Library.standard.stopsWith(program.imported), without, report, notes)))
+  private def attempt[A](program: Program, mode: BuildMode, sources: Sources, without: Set[Pass] = Set.empty, report: Option[Report] = None, notes: Option[Notes] = None, session: Option[core.Session] = None)(run: Lowering => A): Either[String, A] =
+    try Right(run(Lowering(mode, sources, Library.standard.stopsWith(program.imported), without, report, notes, session)))
     catch
       case unsupported: Unsupported => Left(s"${sources.main}: ${unsupported.getMessage}")
       case mistake: Mistake         => Left(sources.render(mistake.error))
+
+  /** What follows the name of a trait in that of the data for weak references to it. */
+  private val weakMark = " (weak)"
 
   /** The functions in `runtime.c` that programs call. */
   private object Runtime:
@@ -256,7 +259,7 @@ object Lowering:
 /** Something that a function value uses from the code around it. */
 private final case class Use(name: String, tpe: Type, isInLibrary: Boolean)
 
-private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, without: Set[Pass], report: Option[Report] = None, notes: Option[Notes] = None):
+private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, without: Set[Pass], report: Option[Report] = None, notes: Option[Notes] = None, session: Option[core.Session] = None):
   import Lowering.{Chain, Isolated, Isolation, KnownFunction, Mistake, Runtime, Source, Step, Unsupported, answerName, largestType, placeParam}
 
   private val library = Library.standard
@@ -317,6 +320,12 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
   private var current = ""
   private var lambdas = 0
 
+  /** In a session, names can't depend on what else the program has. So each function counts its own. */
+  private val countedIn = mutable.Map.empty[String, Int].withDefaultValue(0)
+  private def nextIn(function: String): Int =
+    countedIn(function) += 1
+    countedIn(function)
+
   /** Whether that function belongs to the library, where whole numbers always wrap around. */
   private var isInLibrary = false
 
@@ -349,15 +358,16 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
   private val names = mutable.Map.empty[Variable, String]
   private var named = 0
   /** Tells functions inside functions with the same name apart. */
-  private val localNumbers = mutable.Map.empty[Signature, Int]
+  private val localNumbers = mutable.Map.empty[Signature, String]
 
   /** What functions inside functions use from the code around them. */
   private val capturedBy = mutable.Map.empty[Signature, List[Variable]]
   private val mutableNames = mutable.Set.empty[String]
 
-  def program(main: Signature, others: List[(Signature, List[Type])] = Nil): core.Program =
+  def program(main: Signature, others: List[(Signature, List[Type])] = Nil, values: List[FileValue] = Nil): core.Program =
     val entry = request(main, Nil)
     val all = others.map((function, types) => request(function, types))
+    for value <- values; tpe <- value.tpe do fileValue(value, tpe): Unit
     // Going over the cases can ask for functions, and those can add cases.
     var finished = List.empty[core.Function]
     var before = -1
@@ -374,7 +384,13 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     val used = decided(written, entry :: all ++ globals.map(_.start) ++ taskRunner)
     // This can add layouts, so it comes first.
     val described = this.described()
-    core.Program(used, entry, dataTypes.layouts, dataTypes.arrays.toList, externals, globals, taskRunner, sourceTypes = described, shownCases = shownCases)
+    core.Program(used, entry, dataTypes.layouts, dataTypes.arrays.toList, externals, globals, taskRunner, sourceTypes = described, shownCases = shownCases, session = session.map(withCases))
+
+  private def withCases(session: core.Session): core.Session =
+    val ofTraits = typesBehind.map((layout, types) => layout -> types.map(keyOf).toList)
+    val weak = weakTraits.map(layout => layout -> ("nothing" :: typesBehind.getOrElse(layout.stripSuffix(Lowering.weakMark), Vector.empty).map(keyOf).toList))
+    val channels = dataOfLayouts.collect { case (layout, data) if data.definition.isChannel => layout }
+    session.copy(cases = (ofTraits ++ weak ++ lambdasBehind.map((layout, functions) => layout -> functions.toList)).toMap, refused = channels.toSet)
 
   def brokenPromises(program: core.Program): List[SourceError] =
     val promises = core.Promises(program)
@@ -637,7 +653,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case Place.Method(owner)    => s"${uniqueName(owner)}."
       case Place.Extended(extension) => s"${prefix(function.origin)}(${keyOf(extension.target)})."
       case Place.Companion(owner) => s"${uniqueName(owner)}.object."
-      case Place.Local(_)         => s"(${localNumbers.getOrElseUpdate(function, localNumbers.size)})."
+      case Place.Local(_)         => s"(${localNumbers.getOrElseUpdate(function, if session.isEmpty then s"${localNumbers.size}" else s"$current ${nextIn(s"$current ()")}")})."
     (if function.isLibrary && function.owner.isEmpty then "jez." else "") + place + function.name + shown(typeArgs, function.name)
 
   /** A program can define a type with the name of one in the library, or two with the same name in different files. */
@@ -757,7 +773,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
 
   /** Data for a weak reference to any type behind a trait. The first case refers to nothing, and then there is one for each type. */
   private def weakLayout(data: Type.Data, span: Span): String =
-    val name = dataTypes.addOpen(s"${keyOf(data)} (weak)")
+    val name = dataTypes.addOpen(keyOf(data) + Lowering.weakMark)
     if weakTraits.add(name) then
       dataTypes.addCase(name, Nil): Unit
       weakSpans(name) = span
@@ -2725,7 +2741,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
   /** The function that a lambda stands for. */
   private def functionOf(lambda: Expr.Lambda): KnownFunction =
     val tpe = actual(lambda.tpe).asInstanceOf[Type.Function]
-    lambdas += 1
+    lambdas = if session.isEmpty then lambdas + 1 else nextIn(current)
     // A known function is known inside the lambda too, which then needs the values that the function uses.
     val outerFunctions = knownFunctions.view.filterKeys(captured(lambda).toSet).toMap
     // Two variables can have one name here, if they are the same value.

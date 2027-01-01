@@ -2,7 +2,7 @@ package jez
 
 import java.nio.file.Path
 
-import jez.core.{Cancelling, Checker, Counting, Exits, Inlining, Leftovers, Loops, Pass, Program, Report, Unpacking, Views}
+import jez.core.{Cancelling, Checker, Counting, Exits, Inlining, Leftovers, Loops, Pass, Program, Report, Session, Unpacking, Views}
 import jez.llvm.{Clang, Emitter, MathCode, Threads, ZoneCode}
 import jez.lower.{BuildMode, Lowering}
 import jez.syntax.SourceError
@@ -64,6 +64,21 @@ final class Compiler(
       lowered <- if tests.isEmpty then Right(None) else Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut).map(Some(_))
       _ <- lowered.fold(Right(()))(compile(_, executable, if tests.exists(_.isSimulated) then List("-DJEZ_SIMULATES") else Nil, splits = true))
     yield tests
+
+  /** Makes the program for an entry of `jez repl` and the ones before it. It gets the values with the names in `saved`
+    * from the last program, all but the `code`, which it only has because other data came from there.
+    */
+  private[jez] def compileEntry(loaded: Loaded, program: jez.typed.Program, code: Set[String], saved: Set[String], executable: Path): Either[String, Program] =
+    for
+      lowered <- Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut, session = Some(Session(code)))
+      known = lowered.session.map(_.copy(loaded = lowered.globals.filter(!_.isOwn).map(_.name).filter(name => saved(name) && !code(name)).toSet))
+      result = lowered.copy(session = known)
+      _ <- compile(result, executable, Nil, splits = true)
+    yield result
+
+  /** Finds what is wrong with an entry that only defines something. */
+  private[jez] def checkEntry(loaded: Loaded, program: jez.typed.Program): Either[String, Unit] =
+    Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut).map(_ => ())
 
   private def shown(errors: List[SourceError], loaded: Loaded): String = errors.map(loaded.sources.render).mkString("\n\n")
 

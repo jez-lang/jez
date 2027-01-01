@@ -1,0 +1,83 @@
+---
+title: The REPL
+description: Run jez code line by line with jez repl, and keep what each line defines.
+---
+
+`jez repl` runs what you type at once, and keeps it for the next lines:
+
+```text title="jez repl"
+1> vl prices = Map("tea" -> 3, "cake" -> 5)
+prices: Map[String, Int] = Map(tea -> 3, cake -> 5)
+2> prices["tea"] + prices["cake"]
+it: Int = 8
+3> fn discount(total: Int): Int = {
+ |   total - total / 10
+ | }
+defined discount
+4> discount(it * 10)
+it: Int = 72
+5> record Order(name: String, count: Int)
+defined Order
+6> vl orders = MtVector(Order("tea", 2))
+orders: MtVector[Order] = MtVector(Order(tea, 2))
+7> orders.add(Order("cake", 1))
+8> orders.map(one => prices[one.name] * one.count).sum
+it: Int = 11
+```
+
+An entry is an expression, a `vl` or `mt`, a definition or an import, or several of them. `it` is the last result. An entry that isn't complete goes on in the next line, and an empty line ends it.
+
+Nothing runs twice. Each entry is compiled to a small program for your computer, and the next one takes over its values. So a file is only written once, and `orders` above is still the same object. An entry takes about a quarter of a second.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `:type 1 + 2` | Prints the type of an expression, without running it |
+| `:names` | Prints what the entries have defined |
+| `:reset` | Forgets all of it |
+| `:help` | Prints the commands |
+| `:quit`, or Ctrl-D | Ends the REPL |
+
+The arrow keys go through the line and through earlier ones. Ctrl-C ends an entry that runs for too long, and the REPL goes on.
+
+## Change something
+
+A new definition replaces the one with the same name, and functions that use it call the new one. If one of them no longer fits, the REPL says so and keeps the old definition. Then both have to change in the same entry.
+
+Variables keep their values. Only if their type is another one now, they are gone:
+
+```text title="jez repl"
+1> record User(name: String)
+defined User
+2> vl ann = User("Ann"); vl name = ann.name
+ann: User = User(Ann)
+name: String = Ann
+3> record User(name: String, age: Int)
+defined User
+4> name
+it: String = Ann
+ann is gone, because its type has changed
+```
+
+An entry that stops the program changes nothing, also not the data that it had changed before that.
+
+## Use a project
+
+In the folder of a [project](/jez/start/projects/), entries can use its code and its packages. The code of the folder `src` needs no import, and the rest does:
+
+```text
+1> import tools.cleaned
+2> cleaned(" tea ")
+it: String = tea
+```
+
+Outside of a project, they can import from the folders below the current one.
+
+With input from a file, as in `jez repl < entries.txt`, there are only the results. The status is 1 if an entry had a mistake.
+
+## What can't stay
+
+- A running `Future`, a `Channel`, a server, an open file and everything else that ends with its program. The REPL says so for a variable with one. Use it inside of a single entry, with `{ … }` around several lines.
+- Definitions can't use an `mt` of another entry. They can use a `vl`, also one with data that changes, such as a `MtVector`.
+- `vl n = None` needs a type, as everywhere: `vl n: Int+ = None`.

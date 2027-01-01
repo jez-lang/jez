@@ -67,10 +67,14 @@ static void put_whole(uint64_t rest, bool is_negative) {
 void jez_write_int64(int64_t value) { put_whole(value < 0 ? -(uint64_t)value : (uint64_t)value, value < 0); }
 void jez_write_uint64(int64_t value) { put_whole((uint64_t)value, false); }
 
+// Gives an object in a program of `jez repl` the same number as in the one before.
+static int64_t (*identity_of)(const void *) = NULL;
+
 // Writes a hash of an object's address. Objects start at a multiple of 16, and
 // each step can be undone, so two objects within 64 GB never get the same hash.
 void jez_write_identity(const void *data) {
-  uint32_t hash = (uint32_t)((uintptr_t)data >> 4);
+  uintptr_t address = identity_of != NULL ? (uintptr_t)identity_of(data) : (uintptr_t)data;
+  uint32_t hash = (uint32_t)(address >> 4);
   hash = (hash ^ hash >> 16) * 0x45d9f3bu;
   hash = (hash ^ hash >> 16) * 0x45d9f3bu;
   char text[9];

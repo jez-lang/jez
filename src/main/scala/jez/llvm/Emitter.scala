@@ -41,7 +41,7 @@ object Emitter:
         else ""
       s"declare $result @${external.name}(${external.params.map(shown).mkString(", ")})$attributes\n"
     }
-    val all = (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, emitter, threads, checkMemory), texts.definitions, externals.mkString, declarations, metadata) ++ places.map(_.definitions) ++ debug.map(_.definitions)).mkString("\n")
+    val all = (List(layouts.definitions) ++ functions ++ counting ++ List(entryPoint(program, layouts, emitter, threads, checkMemory), texts.definitions, externals.mkString, declarations, metadata) ++ places.map(_.definitions) ++ debug.map(_.definitions) ++ program.session.map(KeptData.definitions(program, _, layouts))).mkString("\n")
     sanitizer.fold(all) { name =>
       all.linesIterator.map(line => if line.startsWith("define ") then
         // Attributes come before the mark for a debugger.
@@ -610,17 +610,28 @@ private final class Layouts(program: Program, threads: Threads):
   def choiceOf(layout: Layout): String =
     if layout.boxed then s"""["box",${firstNumbers(layout.name)}]"""
     else
-      val shape = inPlace(layout)
-      shape.choice match
-        case Choice.One        => """["one"]"""
-        case Choice.Index(tpe) => s"""["index",${starts(members(shape).map(sizeOf))(indexPosition(shape))},${sizeOf(tpe)._1}]"""
-        case Choice.ByValue(full, spare) =>
-          val (at, _) = spare.path.foldLeft((0, layout)) { case ((sofar, inside), position) =>
-            val found = inPlace(inside)
-            val next = members(found)(position)
-            (sofar + starts(members(found).map(sizeOf))(position), next match { case Type.Data(name) => program.layout(name).get; case _ => inside })
-          }
-          s"""["value",$full,$at,${spare.whole.fold(0)(sizeOf(_)._1)},${spare.used}]"""
+      val (name, numbers) = choiceIn(layout)
+      (s"\"$name\"" :: numbers).mkString("[", ",", "]")
+
+  /** The same for data in place, as the kind of the choice and the numbers that belong to it. */
+  def choiceIn(layout: Layout): (String, List[Int]) =
+    val shape = inPlace(layout)
+    shape.choice match
+      case Choice.One        => ("one", Nil)
+      case Choice.Index(tpe) => ("index", List(starts(members(shape).map(sizeOf))(indexPosition(shape)), sizeOf(tpe)._1))
+      case Choice.ByValue(full, spare) =>
+        val (at, _) = spare.path.foldLeft((0, layout)) { case ((sofar, inside), position) =>
+          val found = inPlace(inside)
+          val next = members(found)(position)
+          (sofar + starts(members(found).map(sizeOf))(position), next match { case Type.Data(name) => program.layout(name).get; case _ => inside })
+        }
+        ("value", List(full, at, spare.whole.fold(0)(sizeOf(_)._1), spare.used))
+
+  /** Where the address of the link is in observed data, in bytes. */
+  def linkOffset(layout: Layout, caseIndex: Int): Int =
+    val fields = layout.cases(caseIndex).map(sizeOf) :+ (8, 8)
+    val positions = fields.indices.map(boxPosition(layout, caseIndex, _))
+    starts((4, 4) :: (4, 4) :: fields.zip(positions).sortBy(_._2).map(_._1))(positions.last)
 
   /** The bytes that a case takes on the heap. */
   def boxSize(layout: Layout, caseIndex: Int): Int =
@@ -798,7 +809,12 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
 
   /** Gives the globals their values. Those that each thread has for itself get one when a thread first reads them. */
   def starting: String = part {
-    for global <- program.globals if !ownGlobals.contains(global.name) do
+    for session <- program.session do
+      line(s"call void @jez_keep_load(${KeptData.arguments(threads)})")
+      if !threads.isOne then
+        for global <- program.globals if session.loaded(global.name) do
+          eachReference(register(global.tpe, s"load ${typeName(global.tpe)}, ptr ${Emitter.global(global.name)}"))(reference => line(s"call void @jez_share(ptr $reference)"))
+    for global <- program.globals if !ownGlobals.contains(global.name) && !program.session.exists(one => one.loaded(global.name) || one.code(global.name)) do
       val value = expr(Expr.Call(global.start, Nil), Map.empty)
       line(s"store ${value.typed}, ptr ${Emitter.global(global.name)}")
       if !threads.isOne then eachReference(value)(reference => line(s"call void @jez_share(ptr $reference)"))
@@ -806,6 +822,7 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
 
   /** Gives up what the globals hold. */
   def ending: String = part {
+    if program.session.isDefined then line("call void @jez_keep_save(i32 %status)")
     for global <- program.globals.reverse if program.isCounted(global.tpe) && !ownGlobals.contains(global.name) do
       expr(Expr.Drop(Expr.Global(global.name, global.tpe)), Map.empty)
   }
@@ -1053,6 +1070,8 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
       val references = countOf(expr(place, locals).text)
       register(Type.Bool, s"icmp eq ${references.typed}, 1")
 
+    // Another program will have the object at another address.
+    case Expr.AddressOf(place) if program.session.isDefined => register(Type.Int64, s"call i64 @jez_keep_identity(ptr ${expr(place, locals).text})")
     case Expr.AddressOf(place) => register(Type.Int64, s"ptrtoint ptr ${expr(place, locals).text} to i64")
     case Expr.Return(_, _) => throw IllegalArgumentException("a function must end at its end")
     case Expr.Take(_, _) | Expr.Put(_, _, _) => throw IllegalArgumentException("references are not counted yet")

@@ -38,6 +38,7 @@ object Main:
       |  jez build [--release] file.jez   write the executable to the current folder
       |  jez check file.jez               look for errors in a program
       |  jez test file.jez                run the tests in this file
+      |  jez repl                         run code line by line, and keep what it defines
       |  jez format [--check] [file.jez]  write the files of the project, or this one, in the style of jez
       |  jez lsp                          answer the questions of an editor
       |  jez tree file.jez                print the syntax tree
@@ -170,17 +171,30 @@ object Main:
         withSource(file)(one => services(Loader.load(one.name, one.text, one.packages, one.path)))
       case List("check", file) if mode == BuildMode.Development =>
         withSource(file)(one => finished(safely(Compiler().check(one.name, one.text, one.packages, one.path))))
+      case List("repl") if mode == BuildMode.Development && !isServer => startRepl()
       case List("tree", file) if mode == BuildMode.Development => withSource(file)(one => printTree(one.name, one.text))
       case List("stop")                                          =>
         BuildServer.stopAll()
         0
       case List("version" | "--version")                         =>
-        println(s"jez ${Option(getClass.getPackage.getImplementationVersion).getOrElse("in development")}")
+        println(s"jez $version")
         0
       case List("help" | "--help" | "-h")                        =>
         println(usage)
         0
       case _                                                     => failure(usage)
+
+  private def version: String = Option(getClass.getPackage.getImplementationVersion).getOrElse("in development")
+
+  /** The entries can use the packages of the project here, or those in this folder. */
+  private def startRepl()(using Access): Int =
+    val found: Either[String, Packages] = Project.around(Path.of("")) match
+      case None         =>
+        // Other programs in the same folder have nothing to do with this.
+        val inFolder = Packages.in(List(Path.of("")))
+        Right(path => if path.isEmpty then Nil else inFolder.files(path))
+      case Some(folder) => Project.read(folder).flatMap(resolved(_)).map(_.files(withTests = false))
+    found.fold(failure, jez.repl.Repl.run(version, _))
 
   private def failure(message: String): Int =
     Console.err.println(message)
