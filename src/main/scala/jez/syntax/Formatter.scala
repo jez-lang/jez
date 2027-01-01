@@ -155,6 +155,7 @@ private final class Formatter(source: String, tree: SourceFile):
       case one: Annotation                  => annotationEnds += one.span.end
       case one: MatchCase                   => cases(one.span.start) = one
       case one @ Expr.If(_, thenBranch, Some(elseBranch)) => find("else", thenBranch.span.end, elseBranch.span.start).foreach(ifOf(_) = one.span.start)
+      case one @ Expr.For(_, _, body, Some(orElse)) => find("else", body.span.end, orElse.span.start).foreach(ifOf(_) = one.span.start)
       case _                                => ()
     val bodies = part match
       case one: Definition.Function => one.body.toList
@@ -166,7 +167,7 @@ private final class Formatter(source: String, tree: SourceFile):
       case one: Expr.If             => one.thenBranch :: one.elseBranch.toList
       case one: Expr.While          => List(one.body)
       case one: Expr.Repeat         => List(one.body)
-      case one: Expr.For            => List(one.body)
+      case one: Expr.For            => one.body :: one.orElse.toList
       case one: MatchCase           => List(one.body)
       case one: Argument            => List(one.value)
       case _                        => Nil

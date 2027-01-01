@@ -2,6 +2,10 @@
 
 [tools/RELEASE.md](tools/RELEASE.md) tells how to publish a version. The editors have [their](editors/vscode/CHANGELOG.md) [own](editors/zed/CHANGELOG.md) [lists](editors/intellij/CHANGELOG.md).
 
+## Next
+
+- `for (x : xs while x < 3) { … }` ends the loop with the first element that doesn't fit, and `else { … }` after a `for` runs if there was no round. [How it works](https://jez-lang.github.io/jez/language/loops/#ending-a-loop-early)
+
 ## 0.9.0
 
 - `apt install jez` on Debian and Ubuntu and `dnf install jez` on Fedora, from a signed repository of jez, so that new versions come with the updates of the system. [How to set it up](https://jez-lang.github.io/jez/start/first-program/#debian-and-ubuntu)

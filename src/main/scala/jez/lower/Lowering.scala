@@ -1598,7 +1598,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
         val isSome = Core.Binary(BinaryOp.Equal, Core.CaseOf(current), Core.Int32Const(0))
         val value = nameTemporary()
         val round = Core.Let(value, Core.Field(current, 0, 0), Core.Then(Core.Assign(name, none), body(Core.Local(value))))
-        Core.LetMutable(name, none, loop(and(Core.Then(Core.Assign(name, values), isSome)), round))
+        // Taking another value can change something, such as a channel, so the condition of the loop comes first.
+        Core.LetMutable(name, none, loop(both(and(Core.BoolConst(true)), Core.Then(Core.Assign(name, values), isSome)), round))
       case Type.Data(DataType.MtList, args) =>
         val name = nameTemporary()
         val next = Core.Local(name)

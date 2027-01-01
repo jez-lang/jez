@@ -85,6 +85,9 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
   /** True in a bound of `between`, unless brackets or a block inside it have begun. */
   private var isInBound = false
 
+  /** Whether an `else` after this belongs to an `if` around it, and not to a loop. */
+  private var isInThen = false
+
   /** How many `_` the current expression has that no `ShortLambda` holds yet. */
   private var placeholders = 0
 
@@ -186,13 +189,15 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
   private def here: Int = current.span.start
 
   private def withLines[T](ignored: Boolean)(body: => T): T =
-    val saved = (ignoreLines, isInBound)
+    val saved = (ignoreLines, isInBound, isInThen)
     ignoreLines = ignored
     isInBound = false
+    isInThen = false
     try body
     finally
       ignoreLines = saved._1
       isInBound = saved._2
+      isInThen = saved._3
 
   /** Runs `body` and returns to the current state if it fails. */
   private def attempt[T](body: => T): Either[SyntaxFailure, T] =
@@ -905,7 +910,9 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
     val start = here
     advance()
     val test = inParentheses("if")(expr())
-    val thenBranch = expr()
+    val saved = isInThen
+    isInThen = true
+    val thenBranch = try expr() finally isInThen = saved
     val elseBranch = if accept(Keyword("else")) then Some(expr()) else None
     node(start)(Expr.If(test, thenBranch, elseBranch))
 
@@ -922,7 +929,12 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
     val sources = inParentheses("for")(forSources())
     val yields = sameLine && accept(Keyword("yield"))
     val loopBody = closedExpr()
-    node(start)(Expr.For(sources, yields, loopBody))
+    val orElse = Option.when(!isInThen && isKeyword("else")) {
+      if yields then fail("a loop with 'yield' has no 'else', because it gives an empty collection then", current.span)
+      advance()
+      closedExpr()
+    }
+    node(start)(Expr.For(sources, yields, loopBody, orElse))
 
   private def forSources(): List[ForSource] =
     val result = List.newBuilder[ForSource]
@@ -949,8 +961,12 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
     expect(":", "after the loop variable")
     val values = condition()
     if isSymbol(":") then fail("a loop variable can't have a written type, because ':' means \"in\" here", current.span)
-    val filters = List.newBuilder[Expr]
-    while accept(Keyword("if")) do filters += condition()
+    val filters = List.newBuilder[Filter]
+    while isKeyword("if") || isKeyword("while") do
+      val filterStart = here
+      val ends = isKeyword("while")
+      advance()
+      filters += node(filterStart)(Filter(condition(), ends))
     node(start)(ForSource(target, values, filters.result()))
 
   /** Reads operators that bind at least as tightly as `minimum`. */

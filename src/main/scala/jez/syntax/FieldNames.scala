@@ -26,7 +26,9 @@ object FieldNames:
       case MatchCase(pattern, condition, body) =>
         on(condition, pattern.names)
         on(body, pattern.names)
-      case Expr.For(all, _, body)           => on(body, sources(all))
+      case Expr.For(all, _, body, orElse) =>
+        on(body, sources(all))
+        on(orElse)
       case Expr.Comprehension(body, all)    => on(body, sources(all))
       // What a block defines hides the names from outside everywhere in it.
       case Expr.Block(statements) =>

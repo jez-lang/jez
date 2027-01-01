@@ -37,7 +37,7 @@ Much of jez reads like Scala 3 with braces. These are the differences that matte
 | Exceptions, `try` and `throw` | [`Result` and `?`](/jez/language/errors/#results). A mistake in the program, such as a wrong index, ends it |
 | `implicit`, `given` and `using` parameters | [Traits as requirements](/jez/language/generics/#requirements), and [`inject`](/jez/language/services/) for the parts of a program |
 | Classes that extend classes | [Traits](/jez/language/traits/), also with finished methods |
-| `return`, `break` and `continue` | The last expression, `takeWhile`, `find`, or a function of its own |
+| `return`, `break` and `continue` | The last expression, `for (x : xs while …)`, `find`, or a function of its own |
 | Lambdas that change a variable outside | `foldLeft`, a loop, or [a `Shared`](/jez/library/sharing/) |
 | Several lists of parameters | [`add(5, _)`](/jez/language/functions/#leaving-out-arguments) |
 | A garbage collector | [Counted references](/jez/language/memory/). Objects that refer to each other in a circle need `weak` |

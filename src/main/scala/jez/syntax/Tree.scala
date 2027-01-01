@@ -225,7 +225,8 @@ enum Expr extends Statement:
   case While(condition: Expr, body: Expr)(using val span: Span)
   /** `repeat(3) print("a")`. */
   case Repeat(count: Expr, body: Expr)(using val span: Span)
-  case For(sources: List[ForSource], yields: Boolean, body: Expr)(using val span: Span)
+  /** `orElse` runs if `body` never did. */
+  case For(sources: List[ForSource], yields: Boolean, body: Expr, orElse: Option[Expr])(using val span: Span)
 
   /** `x * 2 for x : xs`, which fills a collection as in `Set(x * 2 for x : xs)`. Its argument has `spread`. */
   case Comprehension(body: Expr, sources: List[ForSource])(using val span: Span)
@@ -250,7 +251,10 @@ final case class Argument(name: Option[String], value: Expr, spread: Boolean)(us
 final case class LambdaParam(name: Option[String], tpe: Option[Type])(using val span: Span) extends Node
 
 /** `target : values`, with the `if` filters that follow it. */
-final case class ForSource(target: Pattern, values: Expr, filters: List[Expr])(using val span: Span) extends Node
+final case class ForSource(target: Pattern, values: Expr, filters: List[Filter])(using val span: Span) extends Node
+
+/** `if condition` leaves out an element of a loop. With `ends`, it is `while condition`, which ends the loop. */
+final case class Filter(condition: Expr, ends: Boolean)(using val span: Span) extends Node
 
 final case class MatchCase(pattern: Pattern, condition: Option[Expr], body: Expr)(using val span: Span) extends Node
 

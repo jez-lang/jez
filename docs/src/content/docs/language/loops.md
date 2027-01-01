@@ -45,6 +45,65 @@ fn main(): Unit = for (Point(x, y) : Array(Point(1, 2), Point(3, 4))) print(x * 
 12
 ```
 
+### Ending a loop early
+
+`while` after the values ends the loop with the first element that doesn't fit. `if` only leaves elements out.
+
+```jez
+vl xs = Vector(2, 4, 7, 8)
+for (x : xs while x % 2 == 0) printil("$x ")
+print()
+for (x : xs if x % 2 == 0) printil("$x ")
+print()
+```
+
+```text title="Output"
+2 4 
+2 4 8 
+```
+
+The condition can also look at a variable from outside that the body changes. Put it in front of the loop, because the names inside the body are new in each round:
+
+```jez
+vl prices = Vector(30, 50, 40, 10)
+mt spent = 0
+for (price : prices while spent + price <= 100) spent += price
+print(spent)
+```
+
+```text title="Output"
+80
+```
+
+- The loop takes no more elements after that, so it also ends for an endless `Lazy` and reads no further in a stream.
+- Several conditions are checked from left to right: in `x : xs if a while b`, an element that `a` leaves out can't end the loop.
+- With several sources, `while` ends the loop over the one in front of it. In `x : xs, y : ys while y < x`, the next `x` still follows.
+- It also works with `yield` and in comprehensions, but not for optionals and results, which have at most one round.
+- `for (x : xs) while (…) …`, with the `while` behind the parentheses, is a loop inside the loop.
+
+### When there was no round
+
+`else` after the body runs if the body never did: because there are no elements, or because the conditions let none through.
+
+```jez
+fn show(names: Vector[String]): Unit =
+  for (name : names if !name.isEmpty) print("Hello, $name")
+  else print("Nobody is here")
+
+fn main(): Unit = {
+  show(Vector("Ann", "Bob"))
+  show(Vector(""))
+}
+```
+
+```text title="Output"
+Hello, Ann
+Hello, Bob
+Nobody is here
+```
+
+In Python, `else` after a loop means something else, that no `break` ended it. After `if (a) for (…) b else c` without braces, the `else` belongs to the `if`. A loop with `yield` has no `else`.
+
 ### Two values at once
 
 `enumerate` gives each element with its index. `zip` goes through two collections together and ends with the shorter one. Pairs need no parentheses in front of the `:`.
@@ -216,4 +275,4 @@ true
 
 ## What is left out
 
-There is no three-part `for` as in C, and no `break`, `continue` or early `return`.
+There is no three-part `for` as in C, and no `break`, `continue` or early `return`. [`while` in a `for`](#ending-a-loop-early) ends it early, and an `if` around the rest of the body skips it.

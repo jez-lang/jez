@@ -2110,12 +2110,23 @@ private final class Bodies(
       case _                                    => ends(expr, None)
 
   private def forLoop(loop: syntax.Expr.For, hint: Option[Type], scope: Scope): Expr =
+    loop.orElse match
+      case None => forLoop(loop, hint, scope, identity)
+      case Some(orElse) =>
+        val hasRun = Variable("hasRun", Type.Bool, mutable = true)
+        val all = forLoop(loop, hint, scope, body => Expr.Block(List(Statement.Run(Expr.Assign(hasRun, Expr.Bool(true)))), body))
+        val other = check(orElse, Type.Unit, scope)
+        if isUnknown(all) || isUnknown(other) then Expr.Invalid
+        else Expr.Block(List(Statement.Define(hasRun, Expr.Bool(false)), Statement.Run(all)), Expr.If(Expr.Read(hasRun), Expr.UnitValue, other))
+
+  /** `inRound` adds to the body what a loop without `yield` does in each round. */
+  private def forLoop(loop: syntax.Expr.For, hint: Option[Type], scope: Scope, inRound: Expr => Expr): Expr =
     val first = loop.sources.head
     val source = values(first.values, scope)
     source.tpe.known match
-      case Type.Data(definition @ (DataType.Option | DataType.Result), args) => return overOne(loop, source, definition, args, hint, scope)
+      case Type.Data(definition @ (DataType.Option | DataType.Result), args) => return overOne(loop, source, definition, args, hint, scope, inRound)
       case _                                                                 => ()
-    if !loop.yields then loops(loop.sources, Some(source), scope)(check(loop.body, Type.Unit, _))
+    if !loop.yields then loops(loop.sources, Some(source), scope)(inner => inRound(check(loop.body, Type.Unit, inner)))
     else
       val neededElement = hint.flatMap(tpe => if tpe.known == Type.String then Some(Type.Char) else elementOf(tpe)).filter(!_.known.isInstanceOf[Type.Open])
       val (setup, through, collected) = collecting(loop.sources, source, loop.body, neededElement, loop.span, scope)
@@ -2187,13 +2198,18 @@ private final class Bodies(
       if errors.count == errorsBefore && element.get.known != Type.Unknown && Coverage.missing(List(pattern), element.get).isDefined then
         errors.report("this pattern doesn't fit every value", source.target.span)
       // In the library, `if _while(...)` ends the loop as soon as the condition is false.
-      val (ends, otherFilters) = source.filters.partitionMap {
-        case syntax.Expr.Call(syntax.Expr.Name("_while"), List(condition)) if typer.isLibrary => Left(condition.value)
-        case filter                                                                          => Right(filter)
+      val (ends, otherFilters) = source.filters.partitionMap { filter =>
+        filter.condition match
+          case syntax.Expr.Call(syntax.Expr.Name("_while"), List(condition)) if typer.isLibrary => Left(condition.value)
+          case _                                                                               => Right(filter)
       }
-      val filters = otherFilters.map(check(_, Type.Bool, inner))
+      // A `while` in the source. The loop looks at this before it takes another element.
+      val hasMore = Option.when(otherFilters.exists(_.ends))(Variable("hasMore", Type.Bool, mutable = true))
+      val filters = otherFilters.map(filter => (check(filter.condition, Type.Bool, inner), filter.ends))
       val rest = loops(others, None, inner)(body)
-      val filtered = filters.foldRight(rest)((filter, body) => Expr.If(filter, body, Expr.UnitValue))
+      val filtered = filters.foldRight(rest) { case ((filter, ends), body) =>
+        Expr.If(filter, body, if ends then Expr.Assign(hasMore.get, Expr.Bool(false)) else Expr.UnitValue)
+      }
       val (variable, complete) = pattern match
         case Pattern.Bind(variable, Pattern.Anything) => (variable, filtered)
         case Pattern.Anything                         => (Variable("_", element.get, mutable = false), filtered)
@@ -2202,16 +2218,17 @@ private final class Bodies(
           (variable, Expr.Block(List(Statement.TakeApart(pattern, Expr.Read(variable))), filtered))
       if isUnknown(values) || element.get.known == Type.Unknown then Expr.Invalid
       else
-        val goesOn = ends.headOption.map(check(_, Type.Bool, scope))
-        values.tpe.known match
+        val goesOn = (ends.map(check(_, Type.Bool, scope)) ++ hasMore.map(Expr.Read(_))).reduceOption(Expr.Both(_, _))
+        val more = hasMore.toList.map(Statement.Define(_, Expr.Bool(true)))
+        val (before, loop) = values.tpe.known match
           case Type.Data(DataType.Channel, _) =>
             val (setup, channel) = named(values)
-            val loop = Expr.ForEach(variable, callMethod(channel, "receive", Nil, source.values.span), complete, goesOn)(Some(source.target.span))
-            if setup.isEmpty then loop else Expr.Block(setup, loop)
-          case _ => Expr.ForEach(variable, values, complete, goesOn)(Some(source.target.span))
+            (setup ++ more, Expr.ForEach(variable, callMethod(channel, "receive", Nil, source.values.span), complete, goesOn)(Some(source.target.span)))
+          case _ => (more, Expr.ForEach(variable, values, complete, goesOn)(Some(source.target.span)))
+        if before.isEmpty then loop else Expr.Block(before, loop)
 
   /** A loop over values that can be missing, or over results. It ends with the first one that is `None` or an error. */
-  private def overOne(loop: syntax.Expr.For, first: Expr, definition: DataType, args: List[Type], hint: Option[Type], scope: Scope): Expr =
+  private def overOne(loop: syntax.Expr.For, first: Expr, definition: DataType, args: List[Type], hint: Option[Type], scope: Scope, inRound: Expr => Expr): Expr =
     val isOption = definition eq DataType.Option
     val List(some, other) = definition.cases: @unchecked
     val needed = hint.map(_.known).collect { case Type.Data(`definition`, args) => args.map(_.known) }
@@ -2226,7 +2243,7 @@ private final class Bodies(
         if value.tpe.known == Type.Unit then errors.report("this has no value to collect", loop.body.span)
         result = neededElement.getOrElse(value.tpe) :: (if isOption then Nil else List(error))
         if isUnknown(value) then Expr.Invalid else Expr.Create(some, result, List(Argument(some.parameters.head, value)))
-      case Nil => check(loop.body, Type.Unit, scope)
+      case Nil => inRound(check(loop.body, Type.Unit, scope))
       case source :: others =>
         val value = known.getOrElse(infer(source.values, None, scope))
         val (element, failure) = value.tpe.known match
@@ -2243,9 +2260,11 @@ private final class Bodies(
         val (pattern, inner) = patternScope(source.target, element, mutable = false, scope)
         if errors.count == errorsBefore && element.known != Type.Unknown && Coverage.missing(List(pattern), element).isDefined then
           errors.report("this pattern doesn't fit every value", source.target.span)
-        for filter <- source.filters.headOption if !isOption do
-          errors.report("a loop over results can't have an 'if', because nothing says which error to give", filter.span)
-        val guard = source.filters.map(check(_, Type.Bool, inner)).reduceOption(Expr.Both(_, _))
+        for filter <- source.filters.find(_.ends) do
+          errors.report(s"a loop over ${first.tpe.show} can't have a 'while', because it has at most one round${if isOption then ". Use 'if'" else ""}", filter.span)
+        for filter <- source.filters.find(!_.ends) if !isOption do
+          errors.report("a loop over results can't have an 'if', because nothing says which error to give", filter.condition.span)
+        val guard = source.filters.map(filter => check(filter.condition, Type.Bool, inner)).reduceOption(Expr.Both(_, _))
         val rest = steps(others, None, inner)
         if isUnknown(rest) || element.known == Type.Unknown then Expr.Invalid
         else

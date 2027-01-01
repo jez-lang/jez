@@ -238,15 +238,19 @@ class ParserSuite extends munit.FunSuite:
   testExpr("a + 1 in xs", Infix(Infix(a, "+", int(1)), "in", xs))
   testExpr(
     "x(a for a : xs if b for b : a)",
-    Call(x, List(Argument(None, Comprehension(a, List(ForSource(Pattern.Bind("a"), xs, List(b)), ForSource(Pattern.Bind("b"), a, Nil))), spread = true)))
+    Call(x, List(Argument(None, Comprehension(a, List(ForSource(Pattern.Bind("a"), xs, List(Filter(b, ends = false))), ForSource(Pattern.Bind("b"), a, Nil))), spread = true)))
   )
   testExpr("while (a) x -= 1", While(a, Assign(x, Some("-"), int(1))))
   testExpr(
     "for (a : xs if a < 1 if a > 0, b : a) yield b",
-    For(List(ForSource(Pattern.Bind("a"), xs, List(Infix(a, "<", int(1)), Infix(a, ">", int(0)))), ForSource(Pattern.Bind("b"), a, Nil)), true, b)
+    For(List(ForSource(Pattern.Bind("a"), xs, List(Filter(Infix(a, "<", int(1)), ends = false), Filter(Infix(a, ">", int(0)), ends = false))), ForSource(Pattern.Bind("b"), a, Nil)), true, b, None)
   )
-  testExpr("for ((a, _) : xs) {}", For(List(ForSource(Pattern.Tuple(List(Pattern.Bind("a"), Pattern.Wildcard())), xs, Nil)), false, Block(Nil)))
-  testExpr("for (a : xs) {}", For(List(ForSource(Pattern.Bind("a"), xs, Nil)), false, Block(Nil)))
+  testExpr("for ((a, _) : xs) {}", For(List(ForSource(Pattern.Tuple(List(Pattern.Bind("a"), Pattern.Wildcard())), xs, Nil)), false, Block(Nil), None))
+  testExpr("for (a : xs) {}", For(List(ForSource(Pattern.Bind("a"), xs, Nil)), false, Block(Nil), None))
+  private val round = ForSource(Pattern.Bind("a"), xs, Nil)
+  testExpr("for (a : xs while b if x) a else b", For(List(round.copy(filters = List(Filter(b, ends = true), Filter(x, ends = false)))(using round.span)), false, a, Some(b)))
+  testExpr("if (x) for (a : xs) a else b", If(x, For(List(round), false, a, None), Some(b)))
+  testExpr("if (x) { for (a : xs) a else b }", If(x, Block(List(For(List(round), false, a, Some(b)))), None))
   testExpr(
     "x match {\n case a if a > 0 => a\n b\n case _ =>\n}",
     Match(

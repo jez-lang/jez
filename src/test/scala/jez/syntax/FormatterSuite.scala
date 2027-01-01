@@ -77,6 +77,31 @@ class FormatterSuite extends munit.FunSuite:
     )
   }
 
+  test("'while' and 'else' of a loop") {
+    check(
+      """fn main(): Unit = {
+        |  for (x : xs   while x<3   if x>0) {
+        |      print(x)
+        |  }
+        |     else {
+        |   print("none")
+        |  }
+        |  for (x : xs) print(x)   else   print("none")
+        |}
+        |""".stripMargin,
+      """fn main(): Unit = {
+        |  for (x : xs while x < 3 if x > 0) {
+        |    print(x)
+        |  }
+        |  else {
+        |    print("none")
+        |  }
+        |  for (x : xs) print(x) else print("none")
+        |}
+        |""".stripMargin
+    )
+  }
+
   test("lines, comments and indentation") {
     check(
       """

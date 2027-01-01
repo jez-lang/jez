@@ -213,12 +213,15 @@ module.exports = grammar({
     )),
     while: $ => prec.right(LEVEL.EXPRESSION, seq('while', '(', field('condition', $._expression), ')', field('body', $._expression))),
     repeat: $ => prec.right(LEVEL.EXPRESSION, seq('repeat', '(', field('count', $._expression), ')', field('body', $._expression))),
+    // In 'if (a) for (…) b else c', the 'else' really belongs to the 'if'. Colors don't depend on it.
     for: $ => prec.right(LEVEL.EXPRESSION, seq(
       'for', '(', comma($.source), ')', optional('yield'), field('body', $._expression),
+      optional(seq('else', field('else', $._expression))),
     )),
     // `i, x : xs` takes pairs apart.
-    source: $ => seq(field('name', $._target), repeat(seq(',', field('name', $._target))), ':', field('values', $._operand), repeat($.guard)),
+    source: $ => seq(field('name', $._target), repeat(seq(',', field('name', $._target))), ':', field('values', $._operand), repeat(choice($.guard, $.ending))),
     guard: $ => seq('if', $._operand),
+    ending: $ => seq('while', $._operand),
 
     match: $ => prec.left(LEVEL.EXPRESSION, seq(field('value', choice($._operand, $.match)), 'match', $.cases)),
     cases: $ => seq('{', repeat1($.case), '}'),
