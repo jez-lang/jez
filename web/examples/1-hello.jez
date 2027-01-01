@@ -1,0 +1,8 @@
+// Hello
+fn greet(name: String, times: Int = 1): Unit =
+  for (i : 1 to times) print("Hello $name, number $i")
+
+fn main(): Unit = {
+  greet("world")
+  greet("jez", times = 2)
+}

@@ -13,6 +13,24 @@ Links between pages start with `/jez/`, as in `/jez/language/basics/`, because G
 
 `../editors/vscode/syntaxes/jez.tmLanguage.json` is the grammar that colors jez code. The extension for VS Code uses it too.
 
+## The playground
+
+`/jez/playground/` runs programs in the browser, and samples have a "Run" button. Both need the files that this writes, which aren't in Git. Without them, the samples have no buttons:
+
+```
+node web/build.mjs docs/public/playground   # in the folder above
+node web/test.mjs docs/public/playground    # runs all samples and `web/examples` as the playground does
+```
+
+It needs `clang` and `wasm-ld`, a part of LLVM (`lld` on Ubuntu). The one that comes with Rust works too, and `WASM_LD` can name another.
+
+- The compiler becomes JavaScript with Scala.js. `web/build.sbt` lists its files: all up to Core, without what reads files or starts programs. Code there can't use classes of Java that Scala.js doesn't have.
+- `web/src/JavaScript.scala` turns Core into JavaScript, as `Emitter.scala` turns it into machine code.
+- The runtime in C becomes WebAssembly, with a small C library in `web/libc`. `web/page/runtime.js` has what a page lacks, above all waiting: it is `futures.c` for one thread, with generators.
+- `web/page/sample.js` decides which samples have a button. The test fails if one of them needs a file or the network.
+
+A new function in C that `futures.c` or `input.c` has for the system may need a version in `runtime.js`. The test then says "there is no function …".
+
 ## The API
 
 The pages in `src/content/docs/api` are made from the comments in the library and in `packages`, and aren't in Git. A comment belongs to the declaration directly below it. If a blank line follows, it is a note for those who change the code, and doesn't get to the pages.

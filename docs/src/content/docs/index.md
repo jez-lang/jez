@@ -47,6 +47,7 @@ rooibos: 6.50
 
 | You want to … | Go to |
 | --- | --- |
+| try jez without installing it | [Playground](/jez/playground/) |
 | install jez and run something | [Your first program](/jez/start/first-program/) |
 | see the language in ten minutes | [A tour of jez](/jez/start/tour/) |
 | know what differs from Scala | [Coming from Scala](/jez/start/from-scala/) |

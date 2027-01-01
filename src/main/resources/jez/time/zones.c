@@ -34,6 +34,9 @@ Text *jez_text_cut(const Text *text, int32_t start, int32_t end);
 __asm__(".const_data\n.globl _jez_zones\n_jez_zones:\n.incbin \"source/zones.bin\"\n.globl _jez_zones_end\n_jez_zones_end:\n.byte 0\n.text\n");
 #elif defined _WIN32
 __asm__(".section .rdata,\"dr\"\n.globl jez_zones\njez_zones:\n.incbin \"source/zones.bin\"\n.globl jez_zones_end\njez_zones_end:\n.byte 0\n.text\n");
+#elif defined __wasm__
+__asm__(".section .rodata.jez_zones,\"\",@\n.globl jez_zones\n.type jez_zones,@object\njez_zones:\n.incbin \"source/zones.bin\"\n"
+        ".globl jez_zones_end\n.type jez_zones_end,@object\njez_zones_end:\n.byte 0\n.size jez_zones_end, 1\n.size jez_zones, jez_zones_end-jez_zones\n");
 #else
 __asm__(".section .rodata\n.globl jez_zones\njez_zones:\n.incbin \"source/zones.bin\"\n.globl jez_zones_end\njez_zones_end:\n.byte 0\n.text\n");
 #endif

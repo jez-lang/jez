@@ -139,6 +139,12 @@ jobs:
       # The pages about the library are made from its source.
       - run: sbt "Test/runMain jez.ApiSite"
         working-directory: .
+      # The playground: the compiler as JavaScript, and the runtime as WebAssembly.
+      - run: command -v wasm-ld || ls /usr/bin/wasm-ld-* || (sudo apt-get update && sudo apt-get install -y clang lld)
+      - run: node web/build.mjs docs/public/playground
+        working-directory: .
+      - run: node web/test.mjs docs/public/playground
+        working-directory: .
       - run: npm ci
       - run: npm run build
       - uses: actions/upload-pages-artifact@v5

@@ -1,0 +1,19 @@
+// Records, enums and match
+enum Shape {
+  case Circle(radius: Double)
+  case Rectangle(width: Double, height: Double)
+}
+
+fn area(shape: Shape): Double = shape match {
+  case Circle(r)       => 3.14159 * r * r
+  case Rectangle(w, h) => w * h
+}
+
+record Item(name: String, shape: Shape)
+
+fn main(): Unit = {
+  vl items = List(Item("coin", Circle(1.0)), Item("card", Rectangle(8.5, 5.4)))
+  for (item : items) print("${item.name}: ${area(item.shape)}")
+  vl largest = items.sorted(item => area(item.shape), reverse = true)[0]
+  print(largest)
+}

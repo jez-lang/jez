@@ -1,0 +1,177 @@
+/* The playground, and the samples of the documentation that can run. The colors are those of the site. */
+
+.jez-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-top: 0.5rem;
+  font-size: var(--sl-text-sm);
+}
+
+.jez-bar button,
+.jez-bar select,
+.jez-input button,
+.jez-input input {
+  padding: 0.3rem 0.9rem;
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.3rem;
+  background: var(--sl-color-bg-nav);
+  color: var(--sl-color-white);
+  font: inherit;
+  cursor: pointer;
+}
+
+.jez-bar button:hover:not(:disabled),
+.jez-input button:hover {
+  border-color: var(--sl-color-text-accent);
+}
+
+.jez-bar button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.jez-bar .jez-main {
+  border-color: transparent;
+  background: var(--sl-color-text-accent);
+  color: var(--sl-color-text-invert);
+  font-weight: 600;
+}
+
+.jez-session {
+  margin-top: 0.5rem;
+  font-size: var(--sl-text-sm);
+}
+
+.jez-status {
+  min-height: 1.6em;
+  margin: 0;
+  color: var(--sl-color-gray-2);
+}
+
+.jez-output {
+  overflow: auto;
+  max-height: 24rem;
+  margin: 0.25rem 0 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--sl-color-gray-5);
+  background: var(--sl-color-bg-nav);
+  color: var(--sl-color-white);
+  font-family: var(--__sl-font-mono);
+  font-size: var(--sl-text-code);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.jez-error {
+  color: var(--sl-color-red-high);
+}
+
+.jez-position {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.jez-input {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.jez-input[hidden] {
+  display: none;
+}
+
+.jez-input input {
+  flex: 1 1 12rem;
+  cursor: text;
+}
+
+.jez-bar a {
+  color: var(--sl-color-text-accent);
+}
+
+/* The field has the text, and the colors lie behind it. Both must have the same size and lines. */
+.jez-editor {
+  display: grid;
+  height: 26rem;
+  min-height: 10rem;
+  overflow: hidden;
+  border: 1px solid var(--sl-color-gray-5);
+  background: var(--sl-color-bg-nav);
+  resize: vertical;
+}
+
+.jez-editor:focus-within {
+  border-color: var(--sl-color-text-accent);
+}
+
+.jez-editor > * {
+  grid-area: 1 / 1;
+  overflow: auto;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--__sl-font-mono);
+  font-size: var(--sl-text-code);
+  font-variant-ligatures: none;
+  line-height: 1.6;
+  letter-spacing: normal;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.jez-editor pre {
+  overflow: hidden;
+  background: none;
+  color: var(--sl-color-white);
+}
+
+.jez-editor textarea {
+  outline: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--sl-color-white);
+  resize: none;
+}
+
+.jez-editor textarea::selection {
+  background: color-mix(in srgb, var(--sl-color-text-accent) 35%, transparent);
+  color: transparent;
+}
+
+.jez-comment {
+  color: var(--sl-color-gray-3);
+  font-style: italic;
+}
+
+.jez-keyword {
+  color: var(--sl-color-purple-high);
+}
+
+.jez-type {
+  color: var(--sl-color-blue-high);
+}
+
+.jez-text {
+  color: var(--sl-color-green-high);
+}
+
+.jez-number,
+.jez-annotation {
+  color: var(--sl-color-orange-high);
+}

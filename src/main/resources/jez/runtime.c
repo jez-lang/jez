@@ -729,7 +729,7 @@ Text *jez_end_text(void) {
   return text;
 }
 
-#ifdef JEZ_THREADS
+#if defined JEZ_THREADS || defined JEZ_WEB
 // The parts of a line are put together first, so that lines of several threads don't mix.
 
 void jez_begin_line(void) { jez_begin_text(); }
@@ -894,11 +894,42 @@ Text *jez_text_join_character(Text *a, int32_t c) {
   return add_bytes(a, bytes, (int32_t)length, 1);
 }
 
-
 Text *text_of(const char *bytes, int64_t length) {
   Text *text = new_text(length, count_characters(bytes, (size_t)length));
   if (length > 0) memcpy(text->bytes, bytes, (size_t)length);
   return text;
+}
+
+char *copy_of(const Text *text) {
+  char *copy = malloc((size_t)text->length + 1);
+  if (copy == NULL) out_of_memory();
+  memcpy(copy, text->bytes, (size_t)text->length);
+  copy[text->length] = 0;
+  return copy;
+}
+
+bool is_utf8(const unsigned char *b, int32_t length) {
+  int32_t i = 0;
+  while (i < length) {
+    // Most texts have long parts of plain characters, whose highest bit is 0.
+    uint64_t next[2];
+    while (length - i >= (int32_t)sizeof next && (memcpy(next, b + i, sizeof next), ((next[0] | next[1]) & 0x8080808080808080) == 0)) i += (int32_t)sizeof next;
+    if (i == length) break;
+    if (b[i] < 0x80) {
+      i++;
+      continue;
+    }
+    int32_t more = b[i] >= 0xC2 && b[i] < 0xE0 ? 1 : (b[i] & 0xF0) == 0xE0 ? 2 : b[i] >= 0xF0 && b[i] < 0xF5 ? 3 : 0;
+    if (more == 0 || length - i <= more) return false;
+    for (int32_t j = 1; j <= more; j++)
+      if ((b[i + j] & 0xC0) != 0x80) return false;
+    // No longer forms of small numbers, no halves of pairs, and nothing above 10FFFF.
+    if ((b[i] == 0xE0 && b[i + 1] < 0xA0) || (b[i] == 0xED && b[i + 1] > 0x9F) || (b[i] == 0xF0 && b[i + 1] < 0x90) ||
+        (b[i] == 0xF4 && b[i + 1] > 0x8F))
+      return false;
+    i += more + 1;
+  }
+  return true;
 }
 
 // Different for every run of a program, so that nobody can prepare many texts with the same hash.

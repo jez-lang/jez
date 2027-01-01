@@ -251,11 +251,20 @@ private final class Lexer(source: String, base: Int, recovery: Option[Recovery])
     offset += 1
     val parts = join(pieces.result())
     val broken = parts.exists {
-      case TextPart.Characters(value) => value.codePoints.anyMatch(isHalfCharacter(_))
+      case TextPart.Characters(value) => hasHalfCharacter(value)
       case _                          => false
     }
     if broken then fail("a '\\u' code in this string is only half of a character", place(start, offset))
     Text(parts)
+
+  private def hasHalfCharacter(text: String): Boolean =
+    var index = 0
+    var isFound = false
+    while !isFound && index < text.length do
+      val codePoint = text.codePointAt(index)
+      isFound = isHalfCharacter(codePoint)
+      index += java.lang.Character.charCount(codePoint)
+    isFound
 
   private def isHalfCharacter(codePoint: Int): Boolean =
     codePoint >= java.lang.Character.MIN_SURROGATE && codePoint <= java.lang.Character.MAX_SURROGATE

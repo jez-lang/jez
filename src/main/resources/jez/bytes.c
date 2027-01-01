@@ -117,3 +117,5 @@ double jez_bits_double(int64_t bits) {
   memcpy(&value, &bits, sizeof value);
   return value;
 }
+
+bool jez_starts_with_zero(const Text *text) { return text->length > 0 && text->bytes[0] == 0; }

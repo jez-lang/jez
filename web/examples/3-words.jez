@@ -1,0 +1,6 @@
+// Collections
+fn main(): Unit = {
+  vl text = "the cat and the dog and the bird"
+  vl counts = text.split(" ").groupBy(word => word).map((word, all) => (word, all.size))
+  for ((word, count) : counts.toVector.sorted((word, count) => (-count, word))) print("$count $word")
+}

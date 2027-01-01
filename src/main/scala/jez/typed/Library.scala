@@ -1,11 +1,6 @@
 package jez.typed
 
-import java.nio.charset.StandardCharsets.UTF_8
-
-import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
-import scala.jdk.CollectionConverters.*
-import scala.util.Using
 
 import jez.syntax.{Import, Lines, Parser, Source, SourceError, Sources, Span}
 import jez.typed.Typer.LibraryFile
@@ -171,9 +166,7 @@ object Library:
     * so the tests can have packages of their own.
     */
   private lazy val packageFiles: Map[List[String], List[String]] =
-    val lists = getClass.getClassLoader.getResources("jez/packages.txt").asScala.toList
-    val lines = lists.flatMap(list => String(Using.resource(list.openStream())(_.readAllBytes()), UTF_8).linesIterator)
-    lines.map(_.trim).filter(_.nonEmpty).distinct.sorted.map { line =>
+    LibraryFiles.packageLists.flatMap(_.linesIterator).map(_.trim).filter(_.nonEmpty).distinct.sorted.map { line =>
       val Array(path, file) = line.split(" +"): @unchecked
       path.split('.').toList -> file
     }.groupMap(_._1)(_._2)
@@ -243,11 +236,14 @@ object Library:
 
   /** Shows a place in the library as `file:line:column`. */
   def place(span: Span): String =
-    val source = synchronized(sources.findLast(_.start <= span.start)).get
-    val (line, column) = linesOf.getOrElseUpdate(source, Lines(source.text)).position(span.start - source.start)
+    val (source, lines) = synchronized {
+      val found = sources.findLast(_.start <= span.start).get
+      (found, linesOf.getOrElseUpdate(found, Lines(found.text)))
+    }
+    val (line, column) = lines.position(span.start - source.start)
     s"${source.name}:$line:$column"
 
-  private val linesOf = TrieMap.empty[Source, Lines]
+  private val linesOf = mutable.Map.empty[Source, Lines]
 
   /** The files that have been read so far. */
   private[jez] def readSources: List[Source] = synchronized(sources.toList)
@@ -263,6 +259,6 @@ object Library:
   private[jez] def packageFilesWithTexts: List[(List[String], String, String)] =
     ((Nil, "library.jez") :: packageFiles.toList.flatMap((path, files) => files.map(path -> _))).map((path, file) => (path, file, textOf(file)))
 
-  private def textOf(file: String): String = String(Using.resource(getClass.getResourceAsStream(s"/jez/$file"))(_.readAllBytes()), UTF_8)
+  private def textOf(file: String): String = LibraryFiles.text(file)
 
   lazy val standard: Library = synchronized(Library(Typer.library(List(parse("library.jez", textOf("library.jez"), Nil)), Nil, fail).head))

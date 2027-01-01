@@ -13,6 +13,7 @@ editors/zed/extension.wasm
 
 docs/node_modules/
 docs/dist/
+docs/public/playground/
 docs/.astro/
 docs/src/content/docs/api/
 editors/vscode/node_modules/

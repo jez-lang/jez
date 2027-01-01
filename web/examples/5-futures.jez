@@ -1,0 +1,15 @@
+// Work at the same time
+import jez.time.*
+
+fn cook(dish: String, time: Duration): String = {
+  print("$dish: started")
+  sleep(time)
+  print("$dish: ready")
+  dish
+}
+
+fn main(): Unit = {
+  vl soup = Future { cook("soup", 900.milliseconds) }
+  vl salad = Future { cook("salad", 300.milliseconds) }
+  print("We eat ${salad.await()} and ${soup.await()}")
+}

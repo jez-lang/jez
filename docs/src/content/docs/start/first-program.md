@@ -3,6 +3,8 @@ title: Your first program
 description: Install the compiler, then compile and run a jez program.
 ---
 
+To try jez first, use the [playground](/jez/playground/), which needs nothing but a browser.
+
 ## What you need
 
 - macOS, Linux with glibc, or Windows 10 or 11 for a [preview](#windows)

@@ -1,0 +1,10 @@
+// Errors as values
+fn half(text: String): Result[Int, String] = {
+  vl number = text.toInt.toResult("'$text' is no number")?
+  if (number % 2 == 0) Ok(number / 2) else Err("$number is odd")
+}
+
+fn main(): Unit = for (text : List("42", "7", "cat")) half(text) match {
+  case Ok(result) => print("half of $text is $result")
+  case Err(why)   => print("sorry, $why")
+}

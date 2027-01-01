@@ -25,11 +25,17 @@ export default defineConfig({
       editLink: { baseUrl: 'https://github.com/jez-lang/jez/edit/main/docs/' },
       expressiveCode: { shiki: { langs: [grammar] } },
       plugins: [linksValidator()],
+      // `node web/build.mjs docs/public/playground` makes these. Without them, the samples have no buttons.
+      head: [
+        { tag: 'link', attrs: { rel: 'stylesheet', href: '/jez/playground/playground.css' } },
+        { tag: 'script', attrs: { type: 'module', src: '/jez/playground/samples.js' } },
+      ],
       sidebar: [
         {
           label: 'Start here',
           items: [
             'index',
+            'playground',
             'start/first-program',
             'start/tour',
             'start/from-scala',

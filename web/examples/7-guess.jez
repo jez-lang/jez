@@ -1,0 +1,13 @@
+// A game with input
+import jez.random.Random
+
+fn play(secret: Int, tries: Int): Unit = input("Your guess from 1 to 100: ") match {
+  case None       => print("It was $secret")
+  case Some(line) => line.toInt match {
+    case Some(guess) if guess == secret => print("Yes, after $tries tries")
+    case Some(guess)                    => { print(if (guess < secret) "More" else "Less"); play(secret, tries + 1) }
+    case None                           => { print("That is no number"); play(secret, tries) }
+  }
+}
+
+fn main(): Unit = play(Random.int(1 to 100), 1)

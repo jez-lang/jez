@@ -9,38 +9,6 @@
 #include <sys/stat.h>
 #endif
 
-char *copy_of(const Text *text) {
-  char *copy = malloc((size_t)text->length + 1);
-  if (copy == NULL) out_of_memory();
-  memcpy(copy, text->bytes, (size_t)text->length);
-  copy[text->length] = 0;
-  return copy;
-}
-
-bool is_utf8(const unsigned char *b, int32_t length) {
-  int32_t i = 0;
-  while (i < length) {
-    // Most texts have long parts of plain characters, whose highest bit is 0.
-    uint64_t next[2];
-    while (length - i >= (int32_t)sizeof next && (memcpy(next, b + i, sizeof next), ((next[0] | next[1]) & 0x8080808080808080) == 0)) i += (int32_t)sizeof next;
-    if (i == length) break;
-    if (b[i] < 0x80) {
-      i++;
-      continue;
-    }
-    int32_t more = b[i] >= 0xC2 && b[i] < 0xE0 ? 1 : (b[i] & 0xF0) == 0xE0 ? 2 : b[i] >= 0xF0 && b[i] < 0xF5 ? 3 : 0;
-    if (more == 0 || length - i <= more) return false;
-    for (int32_t j = 1; j <= more; j++)
-      if ((b[i + j] & 0xC0) != 0x80) return false;
-    // No longer forms of small numbers, no halves of pairs, and nothing above 10FFFF.
-    if ((b[i] == 0xE0 && b[i + 1] < 0xA0) || (b[i] == 0xED && b[i + 1] > 0x9F) || (b[i] == 0xF0 && b[i + 1] < 0x90) ||
-        (b[i] == 0xF4 && b[i + 1] > 0x8F))
-      return false;
-    i += more + 1;
-  }
-  return true;
-}
-
 // The number of the output that a path names, or -1. Linux would open the file behind it once more, with a place of its
 // own, so that what the program prints and what it writes there would replace each other.
 static int output_of(const char *name) {
@@ -492,8 +460,6 @@ static void do_write_texts(void *data) {
     if (fwrite(texts[i]->bytes, 1, (size_t)texts[i]->length, file) < (size_t)texts[i]->length) writing->error = errno;
   if (fclose(file) != 0 && writing->error == 0) writing->error = errno;
 }
-
-bool jez_starts_with_zero(const Text *text) { return text->length > 0 && text->bytes[0] == 0; }
 
 // Adds texts to the end of a file.
 Text *jez_file_write_texts(const Text *path, const Array *texts) {

@@ -78,11 +78,11 @@ private object Bodies:
   val openFunctions = Set("input", "using")
   /** The closest number with 16 bits. */
   private def asHalf(value: BigDecimal): Double =
-    val near = java.lang.Float.floatToFloat16(value.toFloat)
+    val near = jez.Half.bitsOf(value.toFloat)
     // Rounding to a `Float` first can end at a neighbour.
-    val choices = List(near.toInt, near - 1, near + 1).map(bits => java.lang.Float.float16ToFloat(bits.toShort).toDouble)
+    val choices = List(near.toInt, near - 1, near + 1).map(bits => jez.Half.valueOf(bits.toShort).toDouble)
     val closest = choices.filter(one => !one.isNaN && !one.isInfinite).minByOption(one => (BigDecimal(one) - value).abs)
-    if java.lang.Float.float16ToFloat(near).isInfinite then Double.PositiveInfinity else closest.getOrElse(0.0)
+    if jez.Half.valueOf(near).isInfinite then Double.PositiveInfinity else closest.getOrElse(0.0)
 
 
   /** Stands for a function that gets a line of `then`. No source can have this name. */

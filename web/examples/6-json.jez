@@ -1,0 +1,16 @@
+// JSON
+import jez.json.*
+
+record Order(id: Int, customer: String, items: Vector[String], note: String+ = None)
+
+fn main(): Unit = {
+  vl text = """{"id": 7, "customer": "Ann", "items": ["tea", "cake"]}"""
+  Json.read[Order](text) match {
+    case Ok(order)  => {
+      print(order)
+      print(order.copy(note = Some("no sugar")).toJson)
+    }
+    case Err(error) => print(error)
+  }
+  print(Json.read[Order]("""{"id": "seven"}"""))
+}

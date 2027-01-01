@@ -1,0 +1,21 @@
+---
+title: Playground
+description: Write and run jez programs in the browser.
+tableOfContents: false
+editUrl: false
+---
+
+import Playground from '../../components/Playground.astro';
+
+<Playground />
+
+<p id="jez-keys">Ctrl+Enter or ⌘+Enter runs the program. Tab indents, and after Escape it leaves the editor.</p>
+
+Programs run on your computer, in this page, and nothing is sent anywhere. That sets some limits:
+
+- There are no files, network, processes or databases, and no [packages](/jez/packages/overview/) beyond the standard library.
+- Everything runs on one core, and more slowly than a real build. Don't measure the speed here.
+- Functions can call each other about 5,000 levels deep. A function that only calls itself at its end has no limit.
+- Programs are checked as in a development build, so a number that gets too big stops them.
+
+**Copy link** makes a link that has the whole program in it. To run programs without these limits, [install jez](/jez/start/first-program/).
