@@ -873,7 +873,7 @@ static void do_forget(void *data) {
 #ifdef _WIN32
   // A scanner for viruses can still read a new file. Until it is done, the file stays, and so does its folder.
   struct stat about;
-  for (int i = 0; i < 20 && lstat(work->name, &about) == 0; i++) {
+  for (int i = 0; i < 100 && lstat(work->name, &about) == 0; i++) {
     Sleep(20);
     if (unlink(work->name) != 0) delete_folder(AT_FDCWD, work->name);
   }

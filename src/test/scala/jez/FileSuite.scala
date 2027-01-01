@@ -172,7 +172,11 @@ class FileSuite extends ProgramChecks:
        |  long.cancel()
        |  sleep(200.milliseconds)
        |  print(within(20.milliseconds) { File.temporary(f => { kept.use(k => k.add(f.path)); sleep(1.minutes); Ok(1) }) }.isErr)
-       |  print(kept.use(k => k.toVector).map(p => File(p).exists || Folder(p).exists))
+       |  fn left(): Vector[Bool] = kept.use(k => k.toVector).map(p => File(p).exists || Folder(p).exists)
+       |  // On Windows, a scanner for viruses can hold a new file for a while.
+       |  vl waiting = Stopwatch()
+       |  while (left().exists(x => x) && waiting.elapsed < 5.seconds) sleep(20.milliseconds)
+       |  print(left())
        |}""".stripMargin
   )(_ => ())("ok 1", "ok abc", "can't read '/no/such': No such file or directory", "true", "Vector(false, false, false, false, false)")(_ => ())
 
