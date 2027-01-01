@@ -1,0 +1,47 @@
+// The API of the web benchmark, as 'run.py' describes it. Usage: server PORT
+
+import jez.http.*
+import jez.json.*
+
+record User(id: Int, name: String, email: String, age: Int, active: Bool)
+record NewUser(name: String, email: String, age: Int, active: Bool)
+
+class Store {
+  mt users = MtMap[Int, User]()
+  mt posted = 0
+}
+
+// POST writes to the 1000 ids after the first users in turn, so the store stays this small.
+private vl count = 10000
+private vl slots = 1000
+
+@path("/users")
+class Users(store: Shared[Store]) extends Controller {
+  @get("/{id}")
+  fn find(id: Int): User+ = store.use { s => s.users.get(id) }
+
+  @get
+  fn list(limit: Int = 20): Vector[User] =
+    store.use { s => (1 to (if (limit > 100) 100 else limit)).toVector.map(id => s.users[id]) }
+
+  @post
+  fn create(user: NewUser): Created[User] = {
+    vl made = store.use { s =>
+      vl id = count + 1 + s.posted % slots
+      s.posted = (s.posted + 1) % slots
+      vl one = User(id, user.name, user.email, user.age, user.active)
+      s.users[id] = one
+      one
+    }
+    Created(made)
+  }
+}
+
+fn main(args: Array[String]): Result[Unit, Error] = {
+  vl store = Shared(Store())
+  store.use { s => for (id : 1 to count) s.users[id] = User(id, "User $id", "user$id@example.com", 20 + id % 50, id % 3 == 0) }
+  vl server = Server(port = args[0].toInt.getOrElse(8080))
+  server.add(Users(store))
+  server.get("/health") { () => "ok" }
+  server.run()
+}
