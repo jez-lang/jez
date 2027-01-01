@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Measures jez. Needs sbt, clang, and for the first form javac and java.
+"""Measures jez. Needs sbt, clang, and for the first form javac, java, rustc and go.
 
-run.py [NAME...]    compares programs with the same ones in Java, or all without names
+run.py [NAME...]    compares programs with the same ones in Rust, Go and Java, or all without names
 run.py --kernels    compares one loop: C, written by hand, a chain in one loop, one without
                     that step of the compiler, and a lazy one
 run.py --builds     how long the compiler takes, and how large its programs are
@@ -10,13 +10,16 @@ Every program runs 40 rounds and says how long each took, without printing. The 
 round shows a cold start. For the others, the second half counts, when the JVM is warmed
 up. What is left of the whole time is for starting and ending the program. The versions
 take turns, so that a computer that gets warm or busy slows down all of them, and each
-run has to print the same results. With --raw FILE, all samples go to a file.
+run has to print the same results. With --raw FILE, all samples go to a file. Without
+rustc or go, that language is left out. With --quick, each version runs once instead of
+five times, to see that all works.
 """
 
 import argparse
 import json
 import os
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
@@ -90,6 +93,8 @@ def surroundings():
         "system": platform.platform(),
         "clang": first("clang", "--version"),
         "java": first("java", "-version"),
+        "rust": first("rustc", "--version"),
+        "go": first("go", "version"),
         "commit": first("git", "-C", ROOT, "describe", "--always", "--dirty"),
     }
 
@@ -107,6 +112,14 @@ class Compiler:
         return os.path.join(folder, os.path.basename(source).removesuffix(".jez"))
 
 
+def number(text):
+    """The languages write numbers such as 1000000.0 differently."""
+    try:
+        return int(text)
+    except ValueError:
+        return float(text)
+
+
 def measure(command):
     before = os.times()
     start = time.perf_counter()
@@ -118,14 +131,14 @@ def measure(command):
         "rounds": rounds,
         "around": wall - sum(rounds),
         "processor": after.children_user - before.children_user + after.children_system - before.children_system,
-        "results": [line for line in lines if not line.startswith("times ")],
+        "results": [number(line) for line in lines if not line.startswith("times ")],
     }
 
 
-def compare(versions, name):
+def compare(versions, name, repeats=REPEATS):
     """Runs all versions in turns. Returns the samples of each."""
     found = {version: [] for version in versions}
-    for turn in range(REPEATS):
+    for turn in range(repeats):
         order = list(versions.items())
         for version, command in order if turn % 2 == 0 else reversed(order):
             found[version].append(measure(command))
@@ -153,18 +166,51 @@ def row(name, runs, reference):
 HEADER = f"{'':24}{'round':>12}{'spread':>7}{'first':>13}{'start':>12}{'processor':>11}{'speed':>10}"
 
 
-def against_java(compiler, folder, names):
+# What the Go programs share. A program can leave some of it unused.
+GO_PARTS = ["rounds.go", "queue.go", "sortedmap.go", "linkedmap.go"]
+
+
+def rust(name, folder):
+    program = os.path.join(folder, f"{name}-rust")
+    # As Cargo builds a release.
+    subprocess.run(["rustc", "--edition", "2024", "-C", "opt-level=3", "-C", "strip=debuginfo", "-o", program, f"{name}.rs"],
+                   cwd=os.path.join(HERE, "rust"), check=True)
+    return program
+
+
+def go(name, folder):
+    program = os.path.join(folder, f"{name}-go")
+    subprocess.run(["go", "build", "-o", program, f"{name}.go", *GO_PARTS], cwd=os.path.join(HERE, "go"), check=True)
+    return program
+
+
+def against_others(compiler, folder, names, repeats):
     sources = [os.path.join(HERE, f"{PROGRAMS[name]}.java") for name in names]
     subprocess.run(["javac", "-d", folder, os.path.join(HERE, "Rounds.java"), *sources], check=True)
+    natives = {language: build for language, tool, build in [("Rust", "rustc", rust), ("Go", "go", go)] if shutil.which(tool)}
     print(HEADER)
     samples = {}
     for name in names:
-        program = compiler.build(os.path.join(HERE, f"{name}.jez"), folder, "--release")
-        samples[name] = compare({"jez": [program], "Java": ["java", "-cp", folder, PROGRAMS[name]]}, name)
+        versions = {"jez": [compiler.build(os.path.join(HERE, f"{name}.jez"), folder, "--release")]}
+        versions |= {language: [build(name, folder)] for language, build in natives.items()}
+        samples[name] = compare({**versions, "Java": ["java", "-cp", folder, PROGRAMS[name]]}, name, repeats)
         java = steady(samples[name]["Java"])[0]
         for version, runs in samples[name].items():
             row(f"{name}, {version}", runs, java)
+        sys.stdout.flush()
+    overview(samples)
     return samples
+
+
+def overview(samples):
+    """The rounds in milliseconds as a table in Markdown, and how many times as long as jez the others take."""
+    languages = list(next(iter(samples.values())))
+    print("\n| | " + " | ".join(languages) + " |\n|---|" + "---:|" * len(languages))
+    times = {name: [steady(runs)[0] for runs in found.values()] for name, found in samples.items()}
+    for name, found in times.items():
+        print(f"| {name} | " + " | ".join(f"{one:.2f}" for one in found) + " |")
+    means = [statistics.geometric_mean(found[i] / found[0] for found in times.values()) for i in range(len(languages))]
+    print("| **geometric mean, jez = 1** | " + " | ".join(f"{mean:.2f}" for mean in means) + " |")
 
 
 def kernels(compiler, folder):
@@ -211,6 +257,7 @@ def main():
     parser.add_argument("names", nargs="*", choices=[*PROGRAMS, []], metavar="NAME")
     parser.add_argument("--kernels", action="store_true")
     parser.add_argument("--builds", action="store_true")
+    parser.add_argument("--quick", action="store_true")
     parser.add_argument("--raw", metavar="FILE")
     options = parser.parse_args()
     around = surroundings()
@@ -222,7 +269,7 @@ def main():
         elif options.builds:
             samples = builds(compiler, folder)
         else:
-            samples = against_java(compiler, folder, options.names or list(PROGRAMS))
+            samples = against_others(compiler, folder, options.names or list(PROGRAMS), 1 if options.quick else REPEATS)
     if options.raw:
         with open(options.raw, "w") as file:
             json.dump({"surroundings": around, "samples": samples}, file)

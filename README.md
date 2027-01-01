@@ -148,7 +148,7 @@ The documentation is at https://jez-lang.github.io/jez/, with a [playground](htt
 
 ## Speed
 
-`benchmarks` has the same programs in jez and Java. `python3 benchmarks/run.py` compares them. Each round is timed on its own, without printing, and both languages count once they are warm. `--kernels` compares a chain of steps with C, and `--builds` times the compiler. `python3 benchmarks/math/run.py` compares ways to calculate the functions of `jez.math`, and `benchmarks/math/results.csv` has the numbers behind the current choice. `python3 benchmarks/web/run.py` compares a small [web API](benchmarks/web) in jez, Java and Node: requests per second, latency and memory.
+[benchmarks](benchmarks/README.md) has the same 32 programs in jez, Rust, Go and Java. On an Apple M4 Pro, Rust takes 1.27 times as long as jez on average, Java 1.66 and Go 1.76 times. Rust is faster in 10 of them, and much of the rest depends on its memory allocator, so read the notes there. `python3 benchmarks/run.py` compares them. Each round is timed on its own, without printing, and all languages count once they are warm. `--kernels` compares a chain of steps with C, and `--builds` times the compiler. `python3 benchmarks/math/run.py` compares ways to calculate the functions of `jez.math`, and `benchmarks/math/results.csv` has the numbers behind the current choice. `python3 benchmarks/web/run.py` compares a small [web API](benchmarks/web/README.md) in jez, Rust, Go, Java and Node: requests per second, latency and memory.
 
 ## How the compiler works
 

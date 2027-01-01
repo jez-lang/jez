@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Measures a small web API in jez, Java and Node. Needs sbt, clang, javac, jlink, java and node.
+"""Measures a small web API in jez, Rust, Go, Java and Node. Needs sbt, clang, cargo, go, javac, jlink, java and node.
 
-run.py          requests per second, latency, processor time and memory; about 4 minutes
+run.py          requests per second, latency, processor time and memory; about 6 minutes
 run.py --quick  each scenario once and shorter, to see that all works; the numbers are rough
 
-The servers are server.jez, Server.java and server.js, and load.c makes the requests: each
+The servers are server.jez, rust/src/main.rs, server.go, Server.java and server.js, and load.c makes the requests: each
 connection sends the next one when the answer to the last one is there. All servers have to
 give the same answers before anything is measured. Each scenario runs on one server after
 the other, and the order turns around each time. A number is the median of the turns. With
@@ -252,6 +252,11 @@ def prepare(folder, jez, java_options):
     else:
         installed = os.path.join(folder, "compiler")
         program = programs.Compiler(installed).build(os.path.join(folder, "server.jez"), folder, "--release")
+    cargo = os.path.join(folder, "cargo")
+    subprocess.run(["cargo", "build", "--release", "--locked", "--quiet", "--target-dir", cargo], cwd=os.path.join(HERE, "rust"), check=True)
+    rust = os.path.join(cargo, "release", "server")
+    go = os.path.join(folder, "server-go")
+    subprocess.run(["go", "build", "-o", go, "server.go"], cwd=HERE, check=True)
     classes = os.path.join(folder, "classes")
     subprocess.run(["javac", "-d", classes, os.path.join(HERE, "Server.java")], check=True)
     runtime = os.path.join(folder, "runtime")
@@ -261,6 +266,8 @@ def prepare(folder, jez, java_options):
     script = os.path.join(HERE, "server.js")
     servers = [
         Server("jez", [program]),
+        Server("Rust", [rust]),
+        Server("Go", [go]),
         # Without 'nodelay', answers wait 40 ms for the other side. With only 200 idle
         # connections, as the default is, the server would close some of 512.
         Server("Java", ["java", "-Dsun.net.httpserver.nodelay=true", "-Dsun.net.httpserver.maxIdleConnections=10000",
@@ -269,6 +276,8 @@ def prepare(folder, jez, java_options):
     ]
     shipped = {
         "jez": size(libraries(program)),
+        "Rust": size(libraries(rust)),
+        "Go": size(libraries(go)),
         "Java": size(tree(runtime) + tree(classes)),
         "Node": size([*libraries(node), script]),
     }
