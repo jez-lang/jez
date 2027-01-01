@@ -44,6 +44,36 @@ class MtDequeSuite extends ProgramChecks:
   )
 
   testBody(
+    "texts around the end of the memory",
+    """vl q = MtDeque[String]()
+      |for (i : 0 until 6) q.add("a$i")
+      |for (i : 0 until 5) q.removeHead()
+      |// These go on at the start of the memory, and then it has to grow.
+      |for (i : 0 until 5) q.add("b$i")
+      |print(q)
+      |for (i : 0 until 20) q.add("c$i")
+      |print("${q.size} ${q.head} ${q[1]} ${q[5]} ${q[6]} ${q.last}")
+      |for (i : 0 until 24) q.removeHead()
+      |for (i : 0 until 3) q.addFirst("d$i")
+      |print(q)
+      |q.clear()
+      |for (i : 0 until 3) q.addFirst("e$i")
+      |print("$q ${q.size}")
+      |vl few = MtDeque[Vector[String]](limit = 3)
+      |for (i : 0 until 8) few.add(Vector("f$i"))
+      |print("$few ${few[0]} ${few[-1]}")
+      |for (i : 0 until 4) few.addFirst(Vector("g$i"))
+      |print(few)""".stripMargin
+  )(
+    "MtDeque(a5, b0, b1, b2, b3, b4)",
+    "26 a5 b0 b4 c0 c19",
+    "MtDeque(d2, d1, d0, c18, c19)",
+    "MtDeque(e2, e1, e0) 3",
+    "MtDeque(Vector(f5), Vector(f6), Vector(f7)) Vector(f5) Vector(f7)",
+    "MtDeque(Vector(g3), Vector(g2), Vector(g1))"
+  )
+
+  testBody(
     "bounded deques",
     """vl q = MtDeque[String](limit = 2)
       |q.add("a")

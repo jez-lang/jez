@@ -3,7 +3,7 @@ title: The REPL
 description: Run jez code line by line with jez repl, and keep what each line defines.
 ---
 
-`jez repl` runs what you type at once, and keeps it for the next lines:
+`jez repl` runs what you type at once, and keeps it for the next lines. To try it without installing jez, there is a [REPL in the browser](/jez/browser-repl/).
 
 ```text title="jez repl"
 1> vl prices = Map("tea" -> 3, "cake" -> 5)
@@ -26,6 +26,17 @@ it: Int = 11
 ```
 
 An entry is an expression, a `vl` or `mt`, a definition or an import, or several of them. `it` is the last result. An entry that isn't complete goes on in the next line, and an empty line ends it.
+
+An entry that starts with a dot goes on with the last value, whether it is `it` or a variable:
+
+```text title="jez repl"
+1> vl names = Vector("Cat", "Ann", "Bob")
+names: Vector[String] = Vector(Cat, Ann, Bob)
+2> .sorted
+it: Vector[String] = Vector(Ann, Bob, Cat)
+3> .map(name => name.size).sum
+it: Int = 9
+```
 
 Nothing runs twice. Each entry is compiled to a small program for your computer, and the next one takes over its values. So a file is only written once, and `orders` above is still the same object. An entry takes about a quarter of a second.
 

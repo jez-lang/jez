@@ -35,6 +35,53 @@ class BitSetSuite extends ProgramChecks:
   )
 
   testBody(
+    "sets that others still use",
+    """mt b = BitSet.from(List[Int]())
+      |print("$b ${b.size} ${BitSet.from(List(0))} ${BitSet.from(List(500, 1)).size}")
+      |vl versions = MtVector[BitSet]()
+      |for (n : List(5, 5, 64, 0, 200)) {
+      |  b = b.append(n)
+      |  versions.add(b)
+      |}
+      |for (n : List(5, 6, 200, 1000, 0, 64, 64)) {
+      |  b = b.removed(n)
+      |  versions.add(b)
+      |}
+      |for (one : versions) print("$one ${one.size}")
+      |mt own = BitSet()
+      |for (n : 0 until 1000) own = own.append(n * 3)
+      |for (n : 0 until 1000) if (n % 2 == 0) own = own.removed(n * 3)
+      |print("${own.size} ${own.head} ${own.last} ${own.toVector.sum}")
+      |vl big = BitSet.from(List(1, 70, 300))
+      |print("${big.diff(BitSet.from(List(300)))} ${big.diff(big)} ${BitSet.from(List(1)).diff(big)} ${big.diff(BitSet())} $big")
+      |print("${big.diff(BitSet.from(List(300))) == BitSet.from(List(1, 70))}")""".stripMargin
+  )(
+    "BitSet() 0 BitSet(0) 2",
+    "BitSet(5) 1",
+    "BitSet(5) 1",
+    "BitSet(5, 64) 2",
+    "BitSet(0, 5, 64) 3",
+    "BitSet(0, 5, 64, 200) 4",
+    "BitSet(0, 64, 200) 3",
+    "BitSet(0, 64, 200) 3",
+    "BitSet(0, 64) 2",
+    "BitSet(0, 64) 2",
+    "BitSet(64) 1",
+    "BitSet() 0",
+    "BitSet() 0",
+    "500 3 2997 750000",
+    "BitSet(1, 70) BitSet() BitSet() BitSet(1, 70, 300) BitSet(1, 70, 300)",
+    "true"
+  )
+
+  for (name, code) <- List("append" -> "BitSet().append(-1)", "from" -> "BitSet.from(List(3, -1, 70))") do
+    test(s"no negative numbers: $name") {
+      val outcome = run(program(s"print($code)"), BuildMode.Development)
+      assertEquals(outcome.status, 1)
+      assert(outcome.errors.contains("a BitSet can't hold -1, because it is negative"), outcome.errors)
+    }
+
+  testBody(
     "combine and use as a collection",
     """vl a = BitSet.from(1 to 5)
       |vl b = BitSet.from(List(4, 5, 200))

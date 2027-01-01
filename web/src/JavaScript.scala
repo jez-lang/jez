@@ -470,7 +470,7 @@ private final class JavaScript(program: Program):
         loaded(s"(I32[${data.text}>>2]===1)", Type.Bool, data)
       case Expr.AddressOf(place) =>
         val data = expr(place, locals)
-        made(s"BigInt(${data.text})", Type.Int64, data)
+        if program.session.isDefined then doing(s"${external("jez_keep_identity")}(${data.text})", Type.Int64) else made(s"BigInt(${data.text})", Type.Int64, data)
       case Expr.Length(place) =>
         val data = address(place, locals)
         loaded(s"I32[${data.text}+${if data.tpe == Type.Text then capacityPlace else lengthPlace}>>2]", Type.Int32, data)
@@ -488,6 +488,11 @@ private final class JavaScript(program: Program):
         val List(at, stored, array) = addresses(List(index, value, place), locals): @unchecked
         val List(where, written) = List(at, stored).map(bound): @unchecked
         line(write(written.tpe, elementAt(array.text, written.tpe, where), headerSize, written.text))
+        unit
+      case Expr.Vacate(place, index) =>
+        val List(at, array) = addresses(List(index, place), locals): @unchecked
+        val Type.Array(element) = array.tpe: @unchecked
+        if program.isCounted(element) then line(write(element, elementAt(array.text, element, bound(at)), headerSize, blank(element)))
         unit
       case Expr.MatchingBytes(place, index, byte) =>
         val List(array, at, wanted) = many(List(place, index, byte), locals): @unchecked
@@ -576,6 +581,14 @@ private final class JavaScript(program: Program):
 
     /** An index as a number of JavaScript. */
     private def number(index: Value): String = if index.tpe == Type.Int64 then s"Number(${index.text})" else index.text
+
+  /** A value without references. */
+  private def blank(tpe: Type): String = tpe match
+    case Type.Int64 => "0n"
+    case Type.Bool  => "false"
+    case Type.Data(_) if isInPlace(tpe) => ("0" :: dataOf(tpe).layout.cases.headOption.getOrElse(Nil).map(blank)).mkString("[", ",", "]")
+    case _ if program.isCounted(tpe)    => nothing
+    case _                              => "0"
 
   private def decimal(value: Double): String =
     if value.isNaN then "NaN"
@@ -726,13 +739,38 @@ private final class JavaScript(program: Program):
        |}
        |""".stripMargin
 
+  /** The values that `jez repl` keeps lie at the places `K` while `keep.c` reads and writes them. */
+  private val kept = program.session.map { session =>
+    KeptTable(program, session, new DataPlaces:
+      def sizeOf(tpe: Type): Int = JavaScript.this.sizeOf(tpe)._1
+      def offsets(layout: Layout, caseIndex: Int): List[Int] = shape(layout.name).offsets(caseIndex)
+      def boxSize(layout: Layout, caseIndex: Int): Int = shape(layout.name).boxSizes(caseIndex)
+      def linkOffset(layout: Layout, caseIndex: Int): Int = shape(layout.name).boxSizes(caseIndex) - 4
+      def firstNumber(layout: Layout): Int = shape(layout.name).firstNumber
+      def choiceIn(layout: Layout): (String, List[Int]) = if layout.cases.length > 1 then ("index", List(0, 4)) else ("one", Nil)
+      def arrayNumber(element: Type): Int = JavaScript.this.arrayNumber(element)
+      def linkNumber: Int = JavaScript.this.linkNumber
+    )
+  }
+
+  private def loading: String = kept.zip(program.session).fold("") { (table, session) =>
+    val largest = program.layouts.map(layout => sizeOf(Type.Data(layout.name))._1).maxOption.getOrElse(0)
+    val loaded = table.globals.zipWithIndex.collect { case (global, index) if session.loaded(global.name) => s"${globals(global.name)}=${read(global.tpe, s"K[$index]", 0)};\n" }
+    s"K=R.keepLoad([${table.numbers.mkString(",")}],${quoted(table.names)},[${table.globals.map(global => sizeOf(global.tpe)._1).mkString(",")}],${program.layouts.length},$largest);\n${loaded.mkString}"
+  }
+
+  private def saving: String = kept.zip(program.session).fold("") { (table, session) =>
+    table.globals.zipWithIndex.collect { case (global, index) if !session.code(global.name) => write(global.tpe, s"K[$index]", 0, globals(global.name)) + "\n" }.mkString + "R.keepSave(status);\n"
+  }
+
   def all: String =
     val bodies = program.functions.map(Body(_).code).mkString
     val free = freeing
     val kinds = program.layouts.map(helpers).mkString
     def call(name: String, args: String) = if waiting(name) then s"(yield* ${functions(name)._2}($args))" else s"${functions(name)._2}($args)"
-    val starts = program.globals.map(global => s"${globals(global.name)}=${call(global.start, "")};\n").mkString
-    val ends = program.globals.reverse.filter(global => program.isCounted(global.tpe)).map(global => s"${counting("drop", global.tpe, globals(global.name))};\n").mkString
+    def isNew(global: Global) = !program.session.exists(one => one.loaded(global.name) || one.code(global.name))
+    val starts = loading + program.globals.filter(isNew).map(global => s"${globals(global.name)}=${call(global.start, "")};\n").mkString
+    val ends = saving + program.globals.reverse.filter(global => program.isCounted(global.tpe) && !program.session.exists(_.code(global.name))).map(global => s"${counting("drop", global.tpe, globals(global.name))};\n").mkString
     val result = if functions(program.entry)._1.result == Type.Unit then s"${call(program.entry, "")};return 0;" else s"return Number(asInt(32,${call(program.entry, "")}));"
     val imported = JavaScript.fromRuntime.mkString("const {", ",", "}=R;\n")
     val constants = texts.map((text, name) => s"const $name=text(${quoted(text)});\n").mkString
@@ -740,7 +778,7 @@ private final class JavaScript(program: Program):
     s""""use strict";
        |let I8,U8,I16,U16,I32,F32,F64,I64;
        |R.onMemory((b)=>{I8=new Int8Array(b);U8=new Uint8Array(b);I16=new Int16Array(b);U16=new Uint16Array(b);I32=new Int32Array(b);F32=new Float32Array(b);F64=new Float64Array(b);I64=new BigInt64Array(b);});
-       |$imported$called$constants${globals.values.toList.sorted.map(name => s"let $name;\n").mkString}const linkToNothing=allocate(16);I32[linkToNothing>>2]=1;I32[linkToNothing+4>>2]=$linkNumber;I32[linkToNothing+8>>2]=0;
+       |$imported$called$constants${globals.values.toList.sorted.map(name => s"let $name;\n").mkString}${if kept.isDefined then "let K;\n" else ""}const linkToNothing=allocate(16);I32[linkToNothing>>2]=1;I32[linkToNothing+4>>2]=$linkNumber;I32[linkToNothing+8>>2]=0;
        |const dead=[];
        |function keep(p){if(!(p&1))I32[p>>2]++;return p;}
        |function drop(p){if(!(p&1)&&--I32[p>>2]===0)free(p);}
@@ -751,7 +789,7 @@ private final class JavaScript(program: Program):
        |start:function*(){
        |$starts},
        |main:function*(){$result},
-       |end(){
+       |end(status){
        |$ends},
        |drop,
        |runTask:${program.taskRunner.fold("null")(name => s"function*(task){${call(name, "task")};}")},

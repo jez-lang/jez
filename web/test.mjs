@@ -2,7 +2,7 @@
 //
 // The folder is the one that `web/build.mjs` has filled. Each sample must print what its page says. Samples that need
 // files, a network, a database or other packages only have to say so. `DocsSuite` checks the same samples as programs
-// for a computer.
+// for a computer. The entries of the page about the REPL and of `web/repl.txt` run as on the page with the REPL.
 
 import { globSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -47,6 +47,46 @@ function samples() {
   });
 }
 
+/** Entries and what the REPL says about them, as on the page about it: `1> entry`, ` | its next line` and the output. */
+function transcripts() {
+  const page = readFileSync(join(dirname(web), 'docs/src/content/docs/start/repl.md'), 'utf8');
+  const texts = [...blocksOf(page).filter((block) => block.title === 'jez repl').map((block) => [`repl.md:${block.line}`, block.code]), ['repl.txt', readFileSync(join(web, 'repl.txt'), 'utf8')]];
+  return texts.filter(([name]) => name.includes(wanted)).map(([name, text]) => {
+    const entries = [];
+    for (const line of text.trimEnd().split('\n')) {
+      const [, start] = line.match(/^\d+> (.*)$/) ?? [];
+      if (start !== undefined) entries.push({ text: start, expected: '' });
+      else if (line.startsWith(' | ')) entries.at(-1).text += `\n${line.slice(3)}`;
+      else entries.at(-1).expected += `${line}\n`;
+    }
+    return { name, entries };
+  });
+}
+
+/** Returns what is wrong with an entry, or nothing. */
+async function tryEntries(entries, compiler, run, wasm) {
+  const repl = compiler.repl();
+  for (const { text, expected } of entries) {
+    const output = [];
+    const decoder = new TextDecoder();
+    const say = (answer) => output.push(...answer.said.map((one) => `${one.text}\n`));
+    let answer = repl.enter(text);
+    say(answer);
+    while (answer.code !== null) {
+      let kept;
+      const status = await run(wasm, answer.code, {
+        values: answer.values, keep: (found) => { kept = found; }, line: async () => null, write: (stream, bytes) => output.push(decoder.decode(bytes)),
+      });
+      answer = repl.ended(status, kept.notes, kept.values);
+      say(answer);
+    }
+    // Objects have another number in each version of the compiler.
+    const numberless = (shown) => shown.replaceAll(/@[0-9a-f]{8}\b/g, '@');
+    if (numberless(output.join('')) !== numberless(expected)) return `after '${text}', the REPL says:\n${output.join('')}instead of:\n${expected}`;
+  }
+  return '';
+}
+
 /** Returns what is wrong, 'left out' or nothing. */
 function judge(sample, { problem, status, output, leaked }) {
   const plain = (text) => text.replaceAll(/@[0-9a-f]{8}/g, '@#').replaceAll('main.jez:', 'test.jez:');
@@ -66,7 +106,7 @@ function judge(sample, { problem, status, output, leaked }) {
 }
 
 async function main() {
-  const all = [...examples(), ...samples()];
+  const all = [...transcripts(), ...examples(), ...samples()];
   let buttons = 0;
   let [next, failed, leftOut] = [0, 0, 0];
   const slow = [];
@@ -80,7 +120,7 @@ async function main() {
         worker.terminate();
         begin();
       }, LIMIT);
-      worker.postMessage(sample.source);
+      worker.postMessage({ source: sample.source, entries: sample.entries });
     };
     const report = (problem) => {
       if (sample.hasButton) buttons++;
@@ -96,7 +136,7 @@ async function main() {
         clearTimeout(timer);
         if (result !== 'ready') {
           slow.push([result.compiling + result.running, `${sample.name} ${Math.round(result.compiling)} + ${Math.round(result.running)} ms`]);
-          report(judge(sample, result));
+          report(result.wrong ?? judge(sample, result));
         }
         give();
       });
@@ -120,8 +160,12 @@ async function work() {
   const compiler = await import(pathToFileURL(join(built, 'compiler.js')));
   compiler.start(JSON.parse(readFileSync(join(built, 'library.json'), 'utf8')));
   const wasm = new WebAssembly.Module(readFileSync(join(built, 'runtime.wasm')));
-  parentPort.on('message', async (source) => {
+  parentPort.on('message', async ({ source, entries }) => {
     const start = performance.now();
+    if (entries !== undefined) {
+      const wrong = await tryEntries(entries, compiler, run, wasm).catch((error) => `the REPL fails: ${error.stack}`);
+      return parentPort.postMessage({ wrong, compiling: 0, running: performance.now() - start });
+    }
     let result;
     try {
       result = compiler.compile(source);

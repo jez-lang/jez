@@ -6,7 +6,7 @@ import scala.collection.mutable
 
 import jez.{Dependencies, GitCache, Loaded, Loader, Modules, PackageIndex, Packages, Project}
 import jez.llvm.ObjectCache
-import jez.syntax.{Definition, Import, Names, Parser, SourceError}
+import jez.syntax.{Import, Names, SourceError}
 import jez.typed.{Annotations, Library, Notes}
 
 /** The files that an editor shows, and the projects around them. */
@@ -71,7 +71,7 @@ final class Workspace:
     val end = text.indexWhere(!isPart(_), offset) match
       case -1  => text.length
       case end => end
-    val marked = text.substring(0, offset) + Workspace.marker + text.substring(end)
+    val marked = text.substring(0, offset) + Exports.marker + text.substring(end)
     if start < text.length && start < offset && text(start).isDigit then Nil
     else withText(file, marked) {
       val loaded = load(file)
@@ -80,12 +80,12 @@ final class Workspace:
         case Some(source) =>
           val at = source.start + offset
           val statements = loaded.all.find(_.source.contains(source)).fold(Nil)(_.tree.statements)
-          statements.collectFirst { case one: Import if one.span.start <= at && at <= one.span.end + Workspace.marker.length => one } match
+          statements.collectFirst { case one: Import if one.span.start <= at && at <= one.span.end + Exports.marker.length => one } match
             case Some(_) => imported(file, marked.substring(marked.lastIndexOf('\n', offset - 1) + 1, offset))
             case None =>
-              val found = Analysis(loaded, Some(Notes.Marker(Workspace.marker, at))).notes.candidates
+              val found = Analysis(loaded, Some(Notes.Marker(Exports.marker, at))).notes.candidates
               // An annotation that still has nothing behind it could be any of them.
-              def isAnnotation = Names.in(marked, 0).exists(one => one.isAnnotation && one.name.endsWith(Workspace.marker))
+              def isAnnotation = Names.in(marked, 0).exists(one => one.isAnnotation && one.name.endsWith(Exports.marker))
               if found.isEmpty && isAnnotation then Annotations.candidates() else found
     }
 
@@ -113,29 +113,9 @@ final class Workspace:
         def in(folder: Path, start: List[String]) = Project.files(folder).map((other, path) => (start ++ path) -> definitions(read(other)))
         in(project.source, Nil) ++ packages.flatMap((name, folder) => in(folder, List(name)))
       case None          => Nil
-    Workspace.library ++ own.groupMap(_._1)(_._2).view.mapValues(_.flatten).toMap
+    Exports.library ++ own.groupMap(_._1)(_._2).view.mapValues(_.flatten).toMap
 
-  private def definitions(text: String): List[Notes.Candidate] = Workspace.definitions(text)
+  private def definitions(text: String): List[Notes.Candidate] = Exports.definitions(text)
 
 object Workspace:
-  /** Letters that no program has. */
-  val marker = "\ua66e\ua66e"
-
   def isSame(name: String, file: Path): Boolean = Path.of(name).toAbsolutePath.normalize == file.toAbsolutePath.normalize
-
-  private lazy val library: Map[List[String], List[Notes.Candidate]] =
-    Library.packageTexts.map((path, texts) => path -> texts.flatMap(definitions))
-
-  private def definitions(text: String): List[Notes.Candidate] =
-    import Notes.{Candidate, Kind}
-    val tree = Parser.recover(text).tree
-    val names = tree.definitions.filter((name, isPrivate) => !isPrivate && !name.startsWith("_")).keySet
-    val own = tree.statements.flatMap {
-      case Definition.Function(_, name, _, _, _, _, _) if names(name) => List(Candidate(name, Kind.Function, ""))
-      case Definition.Value(_, _, target, _, _)                       => target.names.filter(names).map(Candidate(_, Kind.Value, ""))
-      case Definition.Unit(_, name, _) if names(name)                 => List(Candidate(name, Kind.Value, ""))
-      case _                                                          => Nil
-    }
-    val types = (names -- own.map(_.name)).toList.map(Candidate(_, Kind.Type, ""))
-    val methods = tree.extensionMethods.collect { case (name, false) if !name.startsWith("_") && name.head.isLetter => Candidate(name, Kind.Method, "") }
-    own ++ types ++ methods

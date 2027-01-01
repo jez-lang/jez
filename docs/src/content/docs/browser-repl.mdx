@@ -1,0 +1,16 @@
+---
+title: REPL in the browser
+description: Run jez code line by line in the browser, and keep what each line defines.
+tableOfContents: false
+editUrl: false
+---
+
+import Repl from '../../components/Repl.astro';
+
+<Repl />
+
+<p id="jez-keys">Enter runs an entry, and Shift+Enter begins a new line. The arrow keys bring back earlier entries. Tab completes names, and after Escape it leaves the field. Ctrl+C stops a program, and Ctrl+L clears the output.</p>
+
+An entry is an expression, a `vl` or `mt`, a definition or an import. Try `vl prices = Vector(3, 1, 2)`, then `.sorted`, then `it.sum`. `:help` prints what else there is.
+
+It works like [`jez repl`](/jez/start/repl/) on your computer: nothing runs twice, and a result stays the same object in the next entry. Everything runs in this page, and nothing is sent anywhere. So it has the same limits as the [playground](/jez/playground/), without files, network and packages. What you have defined is gone when you leave the page.

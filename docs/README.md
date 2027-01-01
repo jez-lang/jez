@@ -29,6 +29,8 @@ It needs `clang` and `wasm-ld`, a part of LLVM (`lld` on Ubuntu). The one that c
 - The runtime in C becomes WebAssembly, with a small C library in `web/libc`. `web/page/runtime.js` has what a page lacks, above all waiting: it is `futures.c` for one thread, with generators.
 - `web/page/sample.js` decides which samples have a button. The test fails if one of them needs a file or the network.
 
+`/jez/browser-repl/` is `jez repl` in a page. `web/src/Repl.scala` has the same `Session` as on a computer, and `keep.c` writes the values of each entry into memory instead of a file. One worker compiles the entries and another runs them, so that the page can end a program without losing what is defined. `web/repl.txt` has more entries for the test.
+
 A new function in C that `futures.c` or `input.c` has for the system may need a version in `runtime.js`. The test then says "there is no function …".
 
 ## The API

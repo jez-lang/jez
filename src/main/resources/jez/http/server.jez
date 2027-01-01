@@ -275,7 +275,7 @@ private fn _answerAll(connection: Connection, site: _Site, state: Shared[_Server
       two._begin()
       two._run(http._rest, r => site._answer(r), r => site._isStreamed(r))
     }
-    if (!isTwo) _answerRest(http, connection, site, state, limits)
+    if (!isTwo) { if (!_net_hurries() || !_goOnElsewhere(http, connection, site, state, limits)) _answerRest(http, connection, site, state, limits) }
     else _forget(connection, state)
   }
 }
@@ -285,11 +285,24 @@ private fn _forget(connection: Connection, state: Shared[_ServerState]): Unit = 
   ()
 }
 
+// Lets other work answer the rest of the requests, also the one whose first bytes are here. Returns whether that is so.
+private fn _goOnElsewhere(http: HttpConnection, connection: Connection, site: _Site, state: Shared[_ServerState], limits: HttpLimits): Bool = {
+  vl remote = http._remote
+  vl rest = http._rest
+  _startWork(connection, state, () => {
+    vl next = HttpConnection(connection, limits)
+    next._remote = remote
+    next._resume(rest, _noBody)
+    _answerRest(next, connection, site, state, limits)
+  })
+}
+
 // Answers the requests that are still to come, until the connection ends or other work goes on with it.
 private fn _answerRest(http: HttpConnection, connection: Connection, site: _Site, state: Shared[_ServerState], limits: HttpLimits): Unit = {
   mt goesOn = true
   mt isSocket = false
   mt hasMoved = false
+  http._canMove = true
   while (goesOn) http._readRequest(r => site._isStreamed(r)) match {
     case Ok(Some(request)) =>
       // A request that comes after 'stop' gets no answer, also if it was there without waiting.
@@ -304,15 +317,12 @@ private fn _answerRest(http: HttpConnection, connection: Connection, site: _Site
         case None    => goesOn = http.write(response).isOk && http.isOpen && connection._rest()
       }
       if (goesOn && _net_moves() && http._rest.isEmpty) {
-        vl remote = http._remote
-        hasMoved = _startWork(connection, state, () => {
-          vl next = HttpConnection(connection, limits)
-          next._remote = remote
-          _answerRest(next, connection, site, state, limits)
-        })
+        hasMoved = _goOnElsewhere(http, connection, site, state, limits)
         goesOn = !hasMoved
       }
-    case Ok(None) => goesOn = false
+    case Ok(None) =>
+      if (http._hasToMove) hasMoved = _goOnElsewhere(http, connection, site, state, limits)
+      goesOn = false
     case Err(e) =>
       http.reject(e)
       goesOn = false

@@ -27,7 +27,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Packages of others](/jez/start/packages/) | From Git and folders, with a lock file, and from an index | The [index](https://github.com/jez-lang/index) includes `arrow`, `avro`, `compression`, `duckdb`, `grpc`, `kafka`, `mysql`, `parquet`, `postgres`, `protobuf`, `pubsub`, `redis`, `s3` and `sqlite` |
 | [Tests](/jez/start/tests/) | `@test`, `check`, `given`, `when`, `then`, random inputs, `@simulated` for time and tasks | |
 | [Playground](/jez/playground/) | Programs in the browser, with everything but files, network, processes, databases and packages | |
-| [REPL](/jez/start/repl/) | `jez repl` runs entries one by one and keeps their values | |
+| [REPL](/jez/start/repl/) | `jez repl` runs entries one by one and keeps their values, and so does the [one in the browser](/jez/browser-repl/) | |
 | [Editors](/jez/start/editors/) | `jez lsp` with extensions for VS Code, Zed and IntelliJ IDEA, `jez format` | The one for Zed isn't in its store yet |
 | [Memory](/jez/language/memory/) | Reference counting, changes in place, `weak` fields, `@noAllocation` and `@noWaiting` | |
 | [Arrays](/jez/library/arrays/) | All of it | |

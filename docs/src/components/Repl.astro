@@ -1,0 +1,21 @@
+---
+// The elements of the REPL. `web/build.mjs` makes its scripts, as for the playground.
+const base = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/playground`;
+---
+
+<div class="not-content jez-repl">
+  <div data-jez="log" class="jez-output" tabindex="0" role="log" aria-label="Entries and results"></div>
+  <form data-jez="entry" class="jez-entry">
+    <span data-jez="prompt" class="jez-prompt" aria-hidden="true"></span>
+    <div class="jez-field">
+      <pre data-jez="colors" aria-hidden="true"></pre>
+      <textarea data-jez="field" rows="1" aria-label="Entry" aria-describedby="jez-keys" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" readonly></textarea>
+    </div>
+    <button type="submit" data-jez="run">Run</button>
+    <button type="button" data-jez="reset" disabled>Reset</button>
+  </form>
+  <p data-jez="names" class="jez-names" role="status"></p>
+  <p data-jez="status" class="jez-status" role="status"></p>
+  <noscript>The REPL needs JavaScript.</noscript>
+</div>
+<script is:inline type="module" src={`${base}/repl.js`}></script>

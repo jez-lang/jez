@@ -175,3 +175,131 @@
 .jez-annotation {
   color: var(--sl-color-orange-high);
 }
+
+/* The REPL. Its field grows with the text, and the colors lie behind it as in the editor. */
+.jez-repl {
+  font-size: var(--sl-text-sm);
+}
+
+.jez-repl .jez-output {
+  height: 24rem;
+  max-height: none;
+  margin: 0;
+  resize: vertical;
+}
+
+.jez-entered {
+  display: flex;
+}
+
+.jez-entered code {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+}
+
+.jez-prompt {
+  flex: none;
+  color: var(--sl-color-gray-3);
+  font-family: var(--__sl-font-mono);
+  font-size: var(--sl-text-code);
+  line-height: 1.6;
+  white-space: pre;
+}
+
+.jez-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.jez-entry .jez-prompt {
+  padding: 0.3rem 0;
+}
+
+.jez-entry button {
+  flex: none;
+  padding: 0.3rem 0.9rem;
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.3rem;
+  background: var(--sl-color-bg-nav);
+  color: var(--sl-color-white);
+  font: inherit;
+  cursor: pointer;
+}
+
+.jez-entry button:hover:not(:disabled) {
+  border-color: var(--sl-color-text-accent);
+}
+
+.jez-entry button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.jez-field {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.3rem;
+  background: var(--sl-color-bg-nav);
+}
+
+.jez-field:focus-within {
+  border-color: var(--sl-color-text-accent);
+}
+
+.jez-busy .jez-field {
+  opacity: 0.6;
+}
+
+.jez-field > * {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0.3rem 0.6rem;
+  overflow: hidden;
+  border: 0;
+  font-family: var(--__sl-font-mono);
+  font-size: var(--sl-text-code);
+  font-variant-ligatures: none;
+  line-height: 1.6;
+  letter-spacing: normal;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.jez-field pre {
+  background: none;
+  color: var(--sl-color-white);
+}
+
+.jez-field textarea {
+  overflow-x: auto;
+  outline: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--sl-color-white);
+  resize: none;
+  scrollbar-width: none;
+}
+
+.jez-field textarea::selection {
+  background: color-mix(in srgb, var(--sl-color-text-accent) 35%, transparent);
+  color: transparent;
+}
+
+.jez-names {
+  max-height: 8rem;
+  margin: 0.25rem 0 0;
+  overflow: auto;
+  color: var(--sl-color-gray-2);
+  font-family: var(--__sl-font-mono);
+  white-space: pre-wrap;
+}

@@ -26,7 +26,7 @@ const runtime = [
   'native/jez.h', 'native/jez-json.h',
   'characters.c', 'rapidhash.c', 'decimals.c', 'runtime.c', 'exact.c', 'tests.c', 'futures.c', 'bytes.c', 'json.c', 'json/tools.c',
   'deflate.c', 'yaml/parser.c', 'yaml/convert.c', 'yaml/write.c', 'yaml/yaml.c', 'hocon/parser.c', 'hocon/resolver.c',
-  'hocon/write.c', 'hocon/hocon.c', 'input.c', 'csv.c', 'math.c', 'random.c', 'time/clock.c', 'http/messages.c', 'http/two.c', 'http/sockets.c',
+  'hocon/write.c', 'hocon/hocon.c', 'input.c', 'csv.c', 'math.c', 'random.c', 'time/clock.c', 'keep.c', 'http/messages.c', 'http/two.c', 'http/sockets.c',
 ];
 
 function works(command) {
@@ -102,7 +102,7 @@ function buildCompiler() {
   const newest = made.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
   // Browsers don't know modules of CommonJS.
   const code = readFileSync(newest, 'utf8').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n');
-  writeFileSync(join(target, 'compiler.js'), `// The compiler of jez. The code of others in it: https://github.com/jez-lang/jez/blob/main/THIRD-PARTY.md\nconst exports = {};\n${code}\nexport const { start, compile } = exports;\n`);
+  writeFileSync(join(target, 'compiler.js'), `// The compiler of jez. The code of others in it: https://github.com/jez-lang/jez/blob/main/THIRD-PARTY.md\nconst exports = {};\n${code}\nexport const { start, compile, repl } = exports;\n`);
 }
 
 /** The first line of each example is a comment with its title. */

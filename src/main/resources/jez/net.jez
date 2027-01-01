@@ -368,6 +368,7 @@ private fn _net_connected(id: Long): Int = _native
 private fn _net_accept(id: Long): Long = _native
 fn _net_spread(): Unit = _native
 fn _net_moves(): Bool = _native
+fn _net_hurries(): Bool = _native
 private fn _net_is_full(error: Int): Bool = _native
 private fn _net_read(id: Long, most: Int): Int = _native
 fn _net_read_into(id: Long, to: Array[Byte], from: Int): Int = _native

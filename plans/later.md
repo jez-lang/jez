@@ -41,7 +41,6 @@ What is still open from finished plans and reviews, whose results are in the [ch
 - **More for debuggers:** the extensions for editors could start one with a click, and gdb could show values of texts, collections and enums as lldb does. The live tests in `DebugSuite` only run where lldb may start programs, so not on a Mac without the mode for developers.
 - **More for repeatable tests:** a network between simulated tasks that loses and delays messages, random values of quantities and of types with rules of their own, and a list of the switches between tasks when a test fails.
 - **x86-64:** compare the levels of optimization, LLVM 23, and newer instructions. All of this was only measured on ARM.
-- **More for the REPL:** leading dots as in `.map(…)` in the next line, and a REPL on the website, which needs its own way to keep values in JavaScript.
 - **Counting references in programs with threads:** such programs are up to 9% slower in loops with many small objects, and 0% to 5% in most others. Other kinds of atomic access, and calls that save the registers, brought nothing. Most of the rest is finding the memory of the worker. A register of its own for that, as Go has, would make `benchmarks/trees.jez` 8% faster but hardly any other.
 
 ## 5. Library
@@ -49,7 +48,7 @@ What is still open from finished plans and reviews, whose results are in the [ch
 - **A shared description of records and enums** for all formats, and a supported interface for packages with C from others.
 - **One form of a query** for both checking and running it.
 - **Moving work that wakes up to another core:** new connections of `jez.http` go to the worker with the fewest, but a `Future` that has waited goes on where it was. With many requests, connections also change their worker between two answers if one has clearly more of them than another. But that only counts connections, not how much work each of them brings.
-- **When short answers become long ones:** with many short answers, only a few workers have connections. If a route then starts to calculate for milliseconds, the requests that wait on these workers are late once, until their connections move. In a test with 64 connections and 3 ms for each answer, the slowest 1% took 108 instead of 26 ms in the first half second. Waiting connections without a stack of their own could go to any free worker.
+- **When short answers become long ones:** if a route suddenly starts to calculate for milliseconds, connections move to free workers at once, and the slowest 1% of the answers take about as long as with connections on all workers. Only a request whose connection waits behind a running answer is still late. Waiting connections without a stack of their own could go to any free worker.
 - **Unicode:** normal forms, and steps through what a reader sees as one character.
 
 ## 6. Windows
@@ -57,7 +56,7 @@ What is still open from finished plans and reviews, whose results are in the [ch
 jez for Windows works, with an installer, Scoop, threads, the network and packages. `clang` with MinGW-w64 compiles, because the one of Visual Studio lacks most functions that the runtime uses. The branch `windows` runs the tests too, for trying something. On a Mac, llvm-mingw and `-Dos.name=Windows` make programs for Windows.
 
 - **ARM.** Its rules for calls and its `jez_switch` are separate work.
-- **The console.** What somebody types comes from `ReadConsoleW`. No test covers that, so it needs a look by hand.
+- **The console.** `tools/windows-repl.c` types into `jez repl` in a console of Windows. `input` in a program has no such test, so it needs a look by hand.
 - **IntelliJ and Zed.** Only the extension for VS Code has been tried on Windows.
 - **`kafka`.** It compiles, and says when librdkafka is missing. Nothing has tested it with the library and a broker.
 - **https.** OpenSSL 3 is usually missing, so jez takes the one of Git for Windows too. SChannel would need no installation, but is a second implementation of `tls.c`. Decide this with what users say.

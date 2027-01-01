@@ -3,7 +3,7 @@ package jez
 import java.nio.file.{Files, Path}
 
 import jez.llvm.Threads
-import jez.repl.{Colors, History, Input, LineEditor, Session, Terminal}
+import jez.repl.{Colors, Computer, History, Input, LineEditor, Session, Terminal}
 
 class ReplSuite extends munit.FunSuite:
 
@@ -19,7 +19,7 @@ class ReplSuite extends munit.FunSuite:
       found ++= Files.readString(output)
       status
     def add(line: String): Unit = found.append(line).append('\n'): Unit
-    val session = Session(Compiler(checkMemory = true, threads = threads, options = options, verifies = true), packages, folder, add, add, start)
+    val session = Session(Computer(Compiler(checkMemory = true, threads = threads, options = options, verifies = true), folder, start), packages, add, add)
     try
       entries.toList.map { entry =>
         found.clear()
@@ -169,6 +169,19 @@ class ReplSuite extends munit.FunSuite:
     "work"  -> "entry 3:1:1: 'work' is not defined\nwork\n^"
   )
 
+  check("lines that start with a dot")(
+    ".size"                       -> "entry 1:1:1: expected an expression, found '.'\n.size\n^",
+    "vl xs = Vector(3, 1, 2)"     -> "xs: Vector[Int] = Vector(3, 1, 2)",
+    ".sorted"                     -> "it: Vector[Int] = Vector(1, 2, 3)",
+    "  .map(x => {\n    x * 2\n  })" -> "it: Vector[Int] = Vector(2, 4, 6)",
+    "vl n = it.size"              -> "n: Int = 3",
+    "print(n)"                    -> "3",
+    ".toString"                   -> "it: String = 3",
+    ".nope"                       -> "entry 8:1:1: String has no member 'nope'\nit.nope\n^",
+    "vl o = 1; o + 1; vl p = \"p\"" -> "o: Int = 1\nit: Int = 2\np: String = p",
+    ".size"                       -> "it: Int = 1"
+  )
+
   test("random values stay") {
     val List(_, first, second) = results(List("import jez.random.Random", "vl n = Random.int(0 until 1000000000)", "n")): @unchecked
     assertEquals(second.stripPrefix("it: Int = "), first.stripPrefix("n: Int = "))
@@ -177,7 +190,7 @@ class ReplSuite extends munit.FunSuite:
   test("the page about it") {
     val page = Files.readString(Path.of("docs/src/content/docs/start/repl.md"))
     val blocks = page.split("```text title=\"jez repl\"\n").toList.tail.map(_.split("\n```").head)
-    assertEquals(blocks.length, 2)
+    assertEquals(blocks.length, 3)
     for block <- blocks do
       val parts = block.split("(?m)^\\d+> ").toList.tail.map { part =>
         val (more, output) = part.stripSuffix("\n").linesIterator.toList.tail.span(_.startsWith(" | "))
@@ -188,7 +201,7 @@ class ReplSuite extends munit.FunSuite:
 
   test("the tab key") {
     val folder = Files.createTempDirectory("jez-repl-test")
-    val session = Session(Compiler(), Packages.none, folder, _ => (), message => fail(message), _.start().waitFor())
+    val session = Session(Computer(Compiler(), folder, _.start().waitFor()), Packages.none, _ => (), message => fail(message))
     val exports = Map(List("jez", "time") -> List("Duration", "Date"), List("jez", "http") -> List("Server"))
     /** The names for the place of the `|`, without what is there already. */
     def after(text: String): List[String] = session.completed(text.replace("|", ""), text.indexOf('|'), exports) match

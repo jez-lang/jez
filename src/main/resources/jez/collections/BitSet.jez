@@ -52,22 +52,38 @@ record BitSet(_words: Array[Long] = _room[Long](0), _count: Int = 0) extends _Co
   // version doesn't keep them.
 
   // The same with this number too. Stops the program if it is negative.
-  fn append(number: Int): BitSet =
-    if (contains(number)) this
-    else {
-      vl count = _count + 1
-      BitSet(_withBit(_owned(_words), number), count)
+  fn append(number: Int): BitSet = {
+    vl count = _count
+    vl words = _words
+    if (number >= 0 && number / 64 < words.size) {
+      vl old = _get(words, number / 64)
+      vl added = 1 - _bitIn(old, number)
+      // Without asking whether the number is there, because processors guess that badly.
+      if (_isOnly(words)) {
+        _set(words, number / 64, old | _bitOf(number))
+        BitSet(words, count + added)
+      }
+      else _withNumber(words, count, number)
     }
+    else _withNumber(words, count, number)
+  }
 
   // The same without this number.
-  fn removed(number: Int): BitSet =
-    if (!contains(number)) this
-    else {
-      vl count = _count - 1
-      vl words = _owned(_words)
-      _set(words, number / 64, _get(words, number / 64) ^ _bitOf(number))
-      BitSet(_withoutZeros(words), count)
+  fn removed(number: Int): BitSet = {
+    vl count = _count
+    vl words = _words
+    if (number >= 0 && number / 64 < words.size) {
+      vl old = _get(words, number / 64)
+      vl gone = _bitIn(old, number)
+      if (_isOnly(words)) {
+        vl rest = old & ~_bitOf(number)
+        _set(words, number / 64, rest)
+        BitSet(if (rest == 0L) _withoutZeros(words) else words, count - gone)
+      }
+      else _withoutNumber(words, count, number)
     }
+    else BitSet(words, count)
+  }
 
   // The numbers that are in at least one of the two.
   fn +(other: BitSet): BitSet =
@@ -85,12 +101,7 @@ record BitSet(_words: Array[Long] = _room[Long](0), _count: Int = 0) extends _Co
   }
 
   // Without the numbers of the other one.
-  fn diff(other: BitSet): BitSet = {
-    vl words = _owned(_words)
-    vl size = if (words.size < other._words.size) words.size else other._words.size
-    for (i : 0 until size) _set(words, i, _get(words, i) & ~_get(other._words, i))
-    _bitSetOf(_withoutZeros(words))
-  }
+  fn diff(other: BitSet): BitSet = _bitSetOf(_withoutZeros(_withoutAll(_words, other._words)))
 
   // Whether the other one has all numbers of this set.
   fn isSubsetOf(other: BitSet): Bool = {
@@ -113,14 +124,36 @@ record BitSet(_words: Array[Long] = _room[Long](0), _count: Int = 0) extends _Co
   object {
     // Makes one from numbers, of which none can be negative.
     fn from(numbers: _Items[Int]): BitSet = {
-      mt words = _room[Long](0)
-      for (number : numbers._array) words = _withBit(words, number)
+      vl all = numbers._array
+      mt largest = -1
+      mt smallest = 0
+      for (number : all) {
+        if (number > largest) largest = number
+        if (number < smallest) smallest = number
+      }
+      if (smallest < 0) _stop("a BitSet can't hold $smallest, because it is negative")
+      vl words = Array.fill(if (largest < 0) 0 else largest / 64 + 1, 0L)
+      // Numbers often come in order, and then many of them are in the same word.
+      mt at = 0
+      mt word = 0L
+      for (number : all) {
+        if (number / 64 != at) {
+          _set(words, at, _get(words, at) | word)
+          at = number / 64
+          word = 0L
+        }
+        word = word | _bitOf(number)
+      }
+      if (words.size > 0) _set(words, at, _get(words, at) | word)
       _bitSetOf(words)
     }
   }
 }
 
 private fn _bitOf(number: Int): Long = 1L << (number % 64)
+
+// 1 if the number is in this word, or else 0.
+private fn _bitIn(word: Long, number: Int): Int = (word >>> (number % 64)).toInt & 1
 
 // Changes the words, so nothing else can refer to them.
 private fn _withBit(words: Array[Long], number: Int): Array[Long] = {
@@ -129,6 +162,31 @@ private fn _withBit(words: Array[Long], number: Int): Array[Long] = {
   while (result.size <= number / 64) _push(result, 0L)
   _set(result, number / 64, _get(result, number / 64) | _bitOf(number))
   result
+}
+
+private fn _withNumber(words: Array[Long], count: Int, number: Int): BitSet =
+  if (number >= 0 && number / 64 < words.size && _bitIn(_get(words, number / 64), number) == 1) BitSet(words, count)
+  else BitSet(_withBit(_owned(words), number), count + 1)
+
+// The number has a word.
+private fn _withoutNumber(words: Array[Long], count: Int, number: Int): BitSet =
+  if (_bitIn(_get(words, number / 64), number) == 0) BitSet(words, count)
+  else {
+    vl copy = _roomyCopy(words)
+    _set(copy, number / 64, _get(copy, number / 64) & ~_bitOf(number))
+    BitSet(_withoutZeros(copy), count - 1)
+  }
+
+// The bits that the others don't have. This is a function of its own because it
+// has to take over the words. Elsewhere, '_isOnly' wouldn't see that the set of
+// the caller still needs them.
+private fn _withoutAll(words: Array[Long], others: Array[Long]): Array[Long] = {
+  vl size = if (words.size < others.size) words.size else others.size
+  if (_isOnly(words)) {
+    for (i : 0 until size) _set(words, i, _get(words, i) & ~_get(others, i))
+    words
+  }
+  else Array.tabulate(words.size) { i => if (i < size) _get(words, i) & ~_get(others, i) else _get(words, i) }
 }
 
 private fn _withoutZeros(words: Array[Long]): Array[Long] = {

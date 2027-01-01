@@ -39,8 +39,8 @@ class BrokenCodeSuite extends munit.FunSuite:
         jez.typed.Descriptions.of(one.what, one.tpe): Unit
       analysis.withoutType(name): Unit
       Fixes(workspace, Path.of(name), analysis, source).all: Unit
-      val marked = text.patch(offset, Workspace.marker, 0)
-      Analysis(Loader.recover(name, marked, Packages.none), Some(Notes.Marker(Workspace.marker, offset))).notes.candidates: Unit
+      val marked = text.patch(offset, Exports.marker, 0)
+      Analysis(Loader.recover(name, marked, Packages.none), Some(Notes.Marker(Exports.marker, offset))).notes.candidates: Unit
       analysis.references.find(one => one.isSame && !Names.isName(source.text.substring(one.place.start - source.start, one.place.end - source.start))).map(one => s"$name: no name at ${one.place}")
     catch
       case NonFatal(error)           => Some(s"$name: $error at ${error.getStackTrace.take(6).mkString(" ")}\n${text.take(1500)}")

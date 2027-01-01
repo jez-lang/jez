@@ -12,6 +12,30 @@ class MtDisjointSetSuite extends ProgramChecks:
     testProgram(name, program(body))(expected*)
 
   testBody(
+    "long chains",
+    """vl d = MtDisjointSet[Int]()
+      |// Equal groups join in pairs, which makes the longest ways to a root.
+      |mt step = 1
+      |while (step < 4096) {
+      |  for (i : 0 until 4096 / (2 * step)) d.union(i * 2 * step, i * 2 * step + step)
+      |  step *= 2
+      |}
+      |print("${d.size} ${d.groupCount} ${d.groupSize(4095)}")
+      |print((0 until 4096).forall(i => d.connected(i, 4095 - i) && d.representative(i) == d.representative(0)))
+      |d.add(5000)
+      |print("${d.connected(4095, 5000)} ${d.union(5000, 4095)} ${d.groupSize(5000)} ${d.union(0, 5000)}")
+      |d.clear()
+      |print("$d ${d.groupCount}")
+      |print("${d.union(1, 2)} ${d.groups}")""".stripMargin
+  )(
+    "4096 1 4096",
+    "true",
+    "false true 4097 false",
+    "MtDisjointSet() 0",
+    "true Vector(Vector(1, 2))"
+  )
+
+  testBody(
     "empty and unknown elements",
     """vl d = MtDisjointSet[String]()
       |print("$d ${d.size} ${d.groupCount} ${d.isEmpty} ${d.groups}")

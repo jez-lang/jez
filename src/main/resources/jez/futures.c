@@ -126,6 +126,7 @@ struct Worker {
   // Only for the thread itself.
   int64_t began;  // when it let the current fiber go on, if `gathering.is_on`
   bool spreads;  // the next work that it starts
+  bool moves;    // That work is for a connection that leaves this worker.
   Fiber *current;
   Fiber *finished;
   void *position;  // of the thread's own stack, while a fiber runs
@@ -176,6 +177,7 @@ static struct {
   _Atomic int count;         // the workers from 1 to this one, or 0 for all
   _Atomic bool is_long;      // A fiber has run for long since the last look.
   _Atomic int64_t looks_at;  // the time of the next look
+  _Atomic int64_t hurries_until;  // All workers have got connections again, and the few from before have too many requests.
   bool always_moves;         // for tests
   pthread_mutex_t lock;      // for the rest
   int64_t since, spent, answers;  // when this part began, and what the workers had then
@@ -1092,10 +1094,13 @@ static void call_idle(void) {
 static bool place(Task task) {
   Worker *best = NULL;
   int few = gathering.count;
+  // A connection that leaves a crowded worker must not stay there only because the others have something to do now.
+  bool takes_any = few != 0 || own->worker->moves || (gathering.hurries_until != 0 && clock_steady() < gathering.hurries_until);
+  own->worker->moves = false;
   // The first one only runs `main`. If only a few have connections, nothing there takes long.
   for (int i = 1; i < (few == 0 ? pool.count : few + 1); i++) {
     Worker *worker = &pool.workers[i];
-    bool is_free = few != 0 || worker == own->worker || !worker->is_running;
+    bool is_free = takes_any || worker == own->worker || !worker->is_running;
     if (is_free && (best == NULL || worker->load < best->load)) best = worker;
   }
   if (best == NULL) return false;
@@ -1132,7 +1137,10 @@ static void gather(int64_t now) {
   if (atomic_exchange(&gathering.is_long, false)) {
     if (count < all) gathering.pause = gathering.pause == 0 ? 10000000000 : gathering.pause < 3600000000000 ? gathering.pause * 2 : gathering.pause;
     gathering.pauses_until = now + (gathering.pause == 0 ? 1000000000 : gathering.pause);
-    if (count < all) use_workers(all);
+    if (count < all) {
+      use_workers(all);
+      gathering.hurries_until = now + 1000000000;
+    }
     gathering.looks = gathering.before = 0;
   }
   // The first look of a part is when the connections have moved. After a break, a new part begins.
@@ -1193,7 +1201,7 @@ end:
 // A server calls this after each answer. Returns whether the rest of the connection's work belongs on another worker.
 static bool should_move(Worker *worker) {
   if (IS_SIMULATED || worker == NULL || worker == &pool.workers[0] || pool.count <= 2) return false;
-  if (gathering.always_moves) return true;
+  if (gathering.always_moves) return worker->moves = true;
   if (!gathering.is_on) gathering.is_on = true;
   atomic_fetch_add_explicit(&worker->answers, 1, memory_order_relaxed);
   int64_t now = clock_steady();
@@ -1205,11 +1213,28 @@ static bool should_move(Worker *worker) {
   if (now >= gathering.looks_at) gather(now);
   if (!gathering.has_moved) return false;
   int count = gathering.count == 0 ? pool.count - 1 : gathering.count;
-  if (worker - pool.workers > count) return true;
+  if (worker - pool.workers > count) return worker->moves = true;
   int64_t least = INT64_MAX;
   for (int i = 1; i <= count; i++)
     if (pool.workers[i].load < least) least = pool.workers[i].load;
-  return worker->load > least + least / 4 + 1;
+  return worker->moves = worker->load > least + least / 4 + 1;
+}
+
+// A server calls this when a request has arrived. Returns whether it should go to another worker before its answer,
+// because others wait here too. So they only wait for the one that runs now, and not for all before them.
+static bool should_hurry(Worker *worker) {
+  if (IS_SIMULATED || worker == NULL || worker == &pool.workers[0] || pool.count <= 2) return false;
+  if (gathering.always_moves) return worker->moves = true;
+  int64_t until = gathering.hurries_until;
+  if (until == 0 || (worker->ready == NULL && worker->count == 0 && !worker->has_placed)) return false;
+  if (clock_steady() > until) {
+    atomic_compare_exchange_strong(&gathering.hurries_until, &until, 0);
+    return false;
+  }
+  int64_t least = INT64_MAX;
+  for (int i = 1; i < pool.count; i++)
+    if (pool.workers[i].load < least) least = pool.workers[i].load;
+  return worker->moves = worker->load > least + least / 4 + 1;
 }
 
 static Task pop_placed(Worker *worker) {

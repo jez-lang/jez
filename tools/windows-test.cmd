@@ -1,4 +1,6 @@
 @echo on
+rem The workflow goes on in its own folder after this.
+setlocal
 rem Uses the archive as somebody does who has unpacked it.
 for %%f in (target\jez-*.tar.gz) do set "version=%%~nf"
 set "version=%version:.tar=%"

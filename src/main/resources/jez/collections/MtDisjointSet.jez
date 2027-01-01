@@ -31,17 +31,13 @@ class MtDisjointSet[T]() extends _Collection[T], _Keyed[T], _Changeable {
   }
 
   private fn _disjointRoot(index: Int): Int = {
-    mt root = index
-    while (_get(_parents, root) >= 0) {
-      vl parent = _get(_parents, root)
-      vl grandparent = _get(_parents, parent)
-      if (grandparent >= 0) {
-        _set(_parents, root, grandparent)
-        root = grandparent
-      }
-      else root = parent
-    }
-    root
+    vl parents = _parents
+    // Most roots are at most two steps away. Processors guess badly how many steps it takes, so these are no jumps.
+    vl parent = _get(parents, index)
+    vl near = if (parent < 0) index else parent
+    vl next = _get(parents, near)
+    vl found = if (next < 0) near else next
+    if (_get(parents, found) < 0) found else _farRoot(parents, found, index)
   }
 
   // Puts an element into a group of its own, if it isn't there yet.
@@ -123,4 +119,17 @@ class MtDisjointSet[T]() extends _Collection[T], _Keyed[T], _Changeable {
       result
     }
   }
+}
+
+// The root of an entry that is further away. Afterwards, all entries on the way point to it.
+private fn _farRoot(parents: Array[Int], near: Int, index: Int): Int = {
+  mt root = near
+  while (_get(parents, root) >= 0) root = _get(parents, root)
+  mt at = index
+  while (at != root) {
+    vl next = _get(parents, at)
+    _set(parents, at, root)
+    at = next
+  }
+  root
 }

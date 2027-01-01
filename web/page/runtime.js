@@ -27,6 +27,9 @@ const NEEDS_COMPUTER = /^jez_(file|folder|path|net|socket|process|sql|pg|http_fi
  * `io.write(stream, bytes)` gets what the program writes: 1 is the output, and 2 is for errors. `io.line()` returns
  * a promise of the next line of the input without its end, or of null if there is none. Both others are optional:
  * `io.flush()` is called before nothing happens for a while, and `io.end(count)` with the objects that aren't freed.
+ *
+ * An entry of the REPL has the bytes of the values from before as `io.values`, or null for the first one. At the end,
+ * `io.keep({ notes, values })` gets what `keep.c` has written. `values` is null if the entry didn't get to its end.
  */
 export async function run(wasm, code, io) {
   let memory, c;
@@ -585,6 +588,22 @@ export async function run(wasm, code, io) {
       scratch.setFloat64(0, value);
       return scratch.getBigInt64(0);
     },
+    /** Gives `keep.c` a place for each global, and returns these places. */
+    keepLoad(table, names, sizes, layouts, largest) {
+      const places = sizes.map((size) => c.calloc(1, size + 16));
+      const numbers = (values) => {
+        const at = c.malloc(4 * values.length + 4);
+        new Int32Array(memory.buffer, at, values.length).set(values);
+        return at;
+      };
+      const text = encoder.encode(names);
+      const name = c.malloc(text.length);
+      bytesAt(name, text.length).set(text);
+      const blank = c.calloc(1, largest + 16);
+      c.jez_keep_load(numbers(table), numbers(places), numbers(new Array(layouts).fill(blank)), name, 0);
+      return places;
+    },
+    keepSave: c.jez_keep_save,
     matchingBytes: c.jez_web_matching,
     firstMatch: (bits) => {
       const found = Number(bits);
@@ -596,6 +615,17 @@ export async function run(wasm, code, io) {
 
   const errors = { stack: 'the functions of the program call each other too deeply for the playground', memory: 'the program needs more memory than the playground has' };
 
+  if (io.values !== undefined) {
+    const size = io.values?.length ?? 0;
+    const at = c.malloc(size + 1);
+    bytesAt(at, size).set(io.values ?? []);
+    c.jez_web_keeps(at, size);
+  }
+  const fileOf = (index) => {
+    const at = c.jez_web_file(index);
+    return at === 0 ? null : bytesAt(at, c.jez_web_file_size(index)).slice();
+  };
+
   try {
     program = new Function('R', code)(R);
     let status = 0;
@@ -604,7 +634,7 @@ export async function run(wasm, code, io) {
       yield* program.start();
       status = yield* program.main();
       yield* endWorkers();
-      program.end();
+      program.end(status);
       io.end?.(c.jez_web_used() - used);
     })();
     wake(main);
@@ -648,6 +678,8 @@ export async function run(wasm, code, io) {
     const message = isTooDeep(error) ? errors.stack : error instanceof RangeError ? errors.memory : `this is a mistake in the playground: ${error.stack ?? error}`;
     io.write(2, encoder.encode(`${message}\n`));
     return 1;
+  } finally {
+    if (io.values !== undefined) io.keep({ notes: decoder.decode(fileOf(2) ?? new Uint8Array()), values: fileOf(1) });
   }
 }
 

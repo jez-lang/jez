@@ -36,6 +36,7 @@ export default defineConfig({
           items: [
             'index',
             'playground',
+            'browser-repl',
             'start/first-program',
             'start/repl',
             'start/tour',

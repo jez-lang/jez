@@ -21,8 +21,37 @@ static DWORD WINAPI collect(void *unused) {
   return 0;
 }
 
+// The text without the commands for the cursor and the colors. The console writes only what has changed on its screen, and
+// moves the cursor over the rest, so a move counts as a space.
+static char *plain(LONG from) {
+  static char result[sizeof shown];
+  size_t size = 0;
+  for (LONG i = from; i < length; i++) {
+    unsigned char c = (unsigned char)shown[i];
+    if (c == 27 && shown[i + 1] == '[') {
+      for (i += 2; i < length && (shown[i] < '@' || shown[i] > '~'); i++) {}
+      if (strchr("CGHf", shown[i]) != NULL) result[size++] = ' ';
+    } else if (c == 27 && shown[i + 1] == ']') {
+      // The title of the window
+      while (i < length && shown[i] != 7 && !(shown[i] == 27 && shown[i + 1] == '\\')) i++;
+      if (shown[i] == 27) i++;
+    } else if (c >= ' ') result[size++] = (char)c;
+    else if (size > 0 && result[size - 1] != ' ') result[size++] = ' ';
+  }
+  result[size] = 0;
+  return result;
+}
+
+// Writes everything on lines that the workflow also shows without signing in.
 static void fail(const char *what) {
-  printf("failed: %s\n--- shown:\n%.*s\n", what, (int)length, shown);
+  printf("failed: %s\n", what);
+  for (LONG i = 0; i < length; i++) {
+    unsigned char c = (unsigned char)shown[i];
+    if (i % 70 == 0) printf("%sfailed, shown: ", i == 0 ? "" : "\n");
+    if (c >= ' ' && c < 127) putchar(c);
+    else printf("<%02x>", c);
+  }
+  printf("\n");
   exit(1);
 }
 
@@ -32,8 +61,7 @@ static void type(const char *text, const char *expected) {
   DWORD count;
   if (!WriteFile(keys, text, (DWORD)strlen(text), &count, NULL)) fail("writing the keys");
   for (int i = 0; i < 600; i++) {
-    shown[length] = 0;
-    if (strstr(shown + from, expected) != NULL) return;
+    if (strstr(plain(from), expected) != NULL) return;
     Sleep(100);
   }
   fail(expected);

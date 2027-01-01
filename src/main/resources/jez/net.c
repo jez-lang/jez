@@ -417,6 +417,15 @@ bool jez_net_moves(void) {
 #endif
 }
 
+// It asks this when a request has arrived, but before it reads and answers it.
+bool jez_net_hurries(void) {
+#ifdef JEZ_THREADS
+  return should_hurry(own->worker);
+#else
+  return false;
+#endif
+}
+
 // Names of hosts
 
 static void look_up(void *data) {

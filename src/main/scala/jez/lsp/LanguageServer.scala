@@ -368,7 +368,7 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
         call.span.start < at && (at < call.span.end || at == call.span.end && !isClosed) && parenthesisIn(source, call).exists(_ < at)
       }.minByOption(call => call.span.end - call.span.start).map(_ -> at)
     }
-    val found = if needsValue then workspace.withText(file, text.patch(offset, Workspace.marker, 0))(find(workspace.check(file))) else find(analysisOf(file))
+    val found = if needsValue then workspace.withText(file, text.patch(offset, Exports.marker, 0))(find(workspace.check(file))) else find(analysisOf(file))
     found.fold(Json.Null) { (call, at) =>
       val shown = Descriptions.parameters(call.params, call.types)
       val index = call.args.indexWhere((_, span) => at <= span.end) match

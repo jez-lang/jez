@@ -36,7 +36,7 @@ fn main(): Result[Unit, Error] = {
 }
 ```
 
-Try it in the [playground](https://jez-lang.github.io/jez/playground/), which runs programs in the browser without installing anything. With jez installed, `jez repl` runs code [line by line](https://jez-lang.github.io/jez/start/repl/).
+Try it in the [playground](https://jez-lang.github.io/jez/playground/), which runs programs in the browser without installing anything. There is a [REPL in the browser](https://jez-lang.github.io/jez/browser-repl/), too. With jez installed, `jez repl` runs code [line by line](https://jez-lang.github.io/jez/start/repl/).
 
 jez is still being built. [What works today](https://jez-lang.github.io/jez/start/status/) has the whole list, and the compiler reports everything that can't run yet.
 
@@ -148,7 +148,7 @@ The documentation is at https://jez-lang.github.io/jez/, with a [playground](htt
 
 ## Speed
 
-[benchmarks](benchmarks/README.md) has the same 32 programs in jez, Rust, Go and Java. On an Apple M4 Pro, Rust takes 1.31 times as long as jez on average, Java 1.73 and Go 1.80 times. Rust is faster in 11 of them, and much of the rest depends on its memory allocator, so read the notes there. `python3 benchmarks/run.py` compares them. Each round is timed on its own, without printing, and all languages count once they are warm. `--kernels` compares a chain of steps with C, and `--builds` times the compiler. `python3 benchmarks/math/run.py` compares ways to calculate the functions of `jez.math`, and `benchmarks/math/results.csv` has the numbers behind the current choice. `python3 benchmarks/web/run.py` compares a small [web API](benchmarks/web/README.md) in jez, Rust, Go, Java and Node: requests per second, latency and memory.
+[benchmarks](benchmarks/README.md) has the same 32 programs in jez, Rust, Go and Java. On an Apple M4 Pro, Rust takes 1.35 times as long as jez on average, Java 1.79 and Go 1.88 times. Rust is faster in 8 of them, and much of the rest depends on its memory allocator, so read the notes there. `python3 benchmarks/run.py` compares them. Each round is timed on its own, without printing, and all languages count once they are warm. `--kernels` compares a chain of steps with C, and `--builds` times the compiler. `python3 benchmarks/math/run.py` compares ways to calculate the functions of `jez.math`, and `benchmarks/math/results.csv` has the numbers behind the current choice. `python3 benchmarks/web/run.py` compares a small [web API](benchmarks/web/README.md) in jez, Rust, Go, Java and Node: requests per second, latency and memory.
 
 ## How the compiler works
 

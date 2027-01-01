@@ -29,6 +29,7 @@ int strcasecmp(const char *a, const char *b);
 char *strchr(const char *text, int byte);
 char *strrchr(const char *text, int byte);
 char *strstr(const char *text, const char *part);
+char *strdup(const char *text);
 char *strcpy(char *restrict to, const char *restrict from);
 size_t strspn(const char *text, const char *bytes);
 size_t strcspn(const char *text, const char *bytes);
@@ -53,6 +54,7 @@ int atoi(const char *text);
 long atol(const char *text);
 long long atoll(const char *text);
 char *getenv(const char *name);
+int unsetenv(const char *name);
 void qsort(void *data, size_t count, size_t size, int (*compare)(const void *, const void *));
 
 // <stdio.h>

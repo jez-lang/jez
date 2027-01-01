@@ -14,7 +14,7 @@ Compile / unmanagedSources := {
   val compiler = baseDirectory.value / ".." / "src" / "main" / "scala" / "jez"
   val onlyForFiles = Set("NativePackage.scala", "LibraryFiles.scala")
   val shared = Seq("core", "lower", "typed", "syntax").flatMap(folder => (compiler / folder * "*.scala").get()).filterNot(file => onlyForFiles(file.getName))
-  (shared ++ Seq("Loader.scala", "Half.scala").map(compiler / _) ++ (baseDirectory.value / "src" * "*.scala").get()).map(_.getCanonicalFile)
+  (shared ++ Seq("Loader.scala", "Half.scala", "lsp/Analysis.scala", "lsp/Exports.scala", "repl/Session.scala", "repl/Machine.scala", "repl/Commands.scala", "repl/Colors.scala").map(compiler / _) ++ (baseDirectory.value / "src" * "*.scala").get()).map(_.getCanonicalFile)
 }
 
 scalaJSLinkerConfig ~= { _.withModuleKind(ModuleKind.CommonJSModule).withESFeatures(_.withESVersion(org.scalajs.linker.interface.ESVersion.ES2018)) }

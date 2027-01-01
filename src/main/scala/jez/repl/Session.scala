@@ -3,13 +3,11 @@ package jez.repl
 import java.nio.ByteBuffer
 import java.nio.ByteOrder.nativeOrder
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.nio.file.{Files, Path}
 
-import jez.lsp.{Analysis, Workspace}
+import jez.lsp.{Analysis, Exports}
 import jez.syntax.{Definition, Expr, Import, Lines, Names, Parser, Pattern, Section, SourceError, Span, Statement}
 import jez.typed.{Notes, Program, Typer}
-import jez.{Compiler, Loaded, Loader, Packages, Platform}
+import jez.{Loaded, Loader, Packages}
 
 /** What the entries of `jez repl` have defined so far.
   *
@@ -19,10 +17,10 @@ import jez.{Compiler, Loaded, Loader, Packages, Platform}
   *
   * The code of an entry names the hidden values that its variables had at that time. So `vl x = x + 1` is no problem.
   *
-  * `out` gets what an entry defines, and `failed` what is wrong with it. `folder` is for its files. `start` runs a program.
+  * `out` gets what an entry defines, and `failed` what is wrong with it. `machine` runs it.
   * With `hasColors`, the names and types of results are less bright than the values.
   */
-private[jez] final class Session(compiler: Compiler, packages: Packages, folder: Path, out: String => Unit, failed: String => Unit, start: ProcessBuilder => Int = _.inheritIO().start().waitFor(), hasColors: Boolean = false):
+private[jez] final class Session(machine: Machine, packages: Packages, out: String => Unit, failed: String => Unit, hasColors: Boolean = false):
   import Session.*
 
   private var state = State()
@@ -30,6 +28,9 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
   /** The pairs of a function or trait type and what can be behind it, with the hidden values whose code brought them. */
   private var origins = Map.empty[String, List[String]]
   private var number = 0
+
+  /** The variable that the last entry with a value has given this value. */
+  private var last = Option.empty[String]
 
   /** The number of the next entry. */
   def next: Int = number + 1
@@ -40,10 +41,16 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
   def reset(): Unit =
     state = State()
     origins = Map.empty
-    Files.deleteIfExists(folder.resolve("values")): Unit
+    last = None
+    machine.reset()
+
+  /** An entry that starts with a dot, such as `.map(…)`, goes on with the last value. This puts its name in front. */
+  def continued(text: String): String =
+    last.filter(name => startsWithDot(text) && state.variables.contains(name)).fold(text)(_ + text.stripLeading)
 
   /** Runs an entry. */
-  def enter(text: String): Unit =
+  def enter(entry: String): Unit =
+    val text = continued(entry)
     number += 1
     Parser.parseEntry(text) match
       case Left(error) => failed(rendered(error, text))
@@ -54,7 +61,8 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
       case _ => ()
 
   /** The type of an expression, which doesn't run. */
-  def typeOf(text: String): Unit =
+  def typeOf(entry: String): Unit =
+    val text = continued(entry)
     number += 1
     val found = Parser.parseEntry(text).flatMap(plan(_, text))
     found match
@@ -62,10 +70,12 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
       case Right((planned, added)) =>
         checked(planned, added, Nil).fold(failed, found => for one <- added.shown do out(found.types(one.id)))
 
-  /** The names that could stand before `offset`, which is where someone writes an entry, in their order. The number says
+  /** The names that could stand before `place`, which is where someone writes an entry, in their order. The number says
     * how much of them is there already. `exports` are the names in each package.
     */
-  def completed(text: String, offset: Int, exports: => Map[List[String], List[String]] = Map.empty): (Int, List[String]) =
+  def completed(entry: String, place: Int, exports: => Map[List[String], List[String]] = Map.empty): (Int, List[String]) =
+    val text = continued(entry)
+    val offset = place + text.length - entry.length
     val from = text.lastIndexWhere(!isPart(_), offset - 1) + 1
     val word = text.substring(from, offset)
     val line = text.substring(text.lastIndexOf('\n', offset - 1) + 1, offset)
@@ -77,7 +87,7 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
         exports.keys.filter(one => one.startsWith(path) && one.length > path.length).map(_(path.length)).toList ++ exports.getOrElse(path, Nil)
       // Everything would be too much.
       else if word.isEmpty && !isAfter('.') && !isAfter('@') then Nil
-      else candidates(text.substring(0, offset) + Workspace.marker + text.substring(text.indexWhere(!isPart(_), offset) match { case -1 => text.length; case end => end }))
+      else candidates(text.substring(0, offset) + Exports.marker + text.substring(text.indexWhere(!isPart(_), offset) match { case -1 => text.length; case end => end }))
     (word.length, found.distinct.filter(name => name.startsWith(word) && !name.contains("__")).sorted)
 
   /** What fits in the place of the marker. */
@@ -87,8 +97,8 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
     val piece = Piece(s"$marked /* ${state.variables.keys.mkString(" ")} */", "", marked, 1)
     val source = (if isDefinition then state.copy(definitions = state.definitions :+ Defined(Set.empty, "", piece)) else state.copy(hidden = state.hidden :+ state.hidden("entry__", piece, None))).source(Nil)
     val loaded = Loader.recover("repl", source.text, packages)
-    val at = loaded.sources.all.head.start + source.text.indexOf(Workspace.marker)
-    Analysis(loaded, Some(Notes.Marker(Workspace.marker, at))).notes.candidates.map(one => if Names.isName(one.name) || one.kind == Notes.Kind.Word then one.name else s"`${one.name}`")
+    val at = loaded.sources.all.head.start + source.text.indexOf(Exports.marker)
+    Analysis(loaded, Some(Notes.Marker(Exports.marker, at))).notes.candidates.map(one => if Names.isName(one.name) || one.kind == Notes.Kind.Word then one.name else s"`${one.name}`")
 
   private def rendered(error: SourceError, text: String): String = error.render(s"entry $number", text)
 
@@ -151,7 +161,7 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
       case Right(Checked(found, loaded, program, types, notes)) =>
         if added.hidden.isEmpty then
           // There is nothing to run.
-          compiler.checkEntry(loaded, program) match
+          machine.check(loaded, program) match
             case Left(message) => failed(message)
             case Right(())     =>
               notes.foreach(out)
@@ -161,46 +171,39 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
           // A result without a value has no name.
           val results = added.shown.filter(one => one.isResult && types(one.id) != "Unit")
           val named = results.lastOption.fold(found)(one => found.copy(variables = found.variables + (one.name -> Variable(one.id))))
-          run(named.copy(variables = named.variables.map((name, variable) => name -> added.shown.find(one => one.name == name && variable.id.endsWith(one.id)).fold(variable)(one => variable.copy(tpe = types(one.id))))), added, loaded, program, notes)
+          run(named.copy(variables = named.variables.map((name, variable) => name -> added.shown.find(one => one.name == name && variable.id.endsWith(one.id)).fold(variable)(one => variable.copy(tpe = types(one.id))))), added, results, loaded, program, notes)
 
-  private def run(found: State, added: Added, loaded: Loaded, program: Program, before: List[String]): Unit =
-    val executable = folder.resolve(s"entry${Platform.programEnd}")
-    for name <- List("next", "notes") do Files.deleteIfExists(folder.resolve(name))
+  private def run(found: State, added: Added, results: List[Shown], loaded: Loaded, program: Program, before: List[String]): Unit =
     // The entry can still use a value that it replaces.
     val code = found.hidden.map(_.id).toSet -- found.saved -- added.hidden.map(_.id)
-    compiler.compileEntry(loaded, program, code, found.saved, executable) match
-      case Left(message) => failed(message)
-      case Right(compiled) =>
-        for (layout, names) <- compiled.session.fold(Map.empty)(_.cases); name <- names do
-          val pair = s"$layout\t$name".replace('\n', ' ')
-          if !origins.contains(pair) then origins += pair -> added.hidden.map(_.id)
-        val builder = ProcessBuilder(executable.toString)
-        builder.environment().put("JEZ_REPL", folder.toString)
-        val status = start(builder)
-        val file = folder.resolve("notes")
-        val notes = if Files.exists(file) then Files.readString(file).linesIterator.map(_.split("\t", -1).toList).toList else Nil
-        val lost = notes.collect { case List("lost", id) => id }.toSet
-        if lost.nonEmpty then
-          // The program has seen this before it did anything.
-          val (left, gone) = found.losing(lost, added)
-          // The entry itself can't do without them.
-          if added.hidden.exists(_.uses.exists(lost)) then
-            val (known, names) = state.losing(lost)
-            state = known
-            failed(names.map(name => s"$name is gone, because its type has changed").mkString("\n"))
-          else attempt(left, added, before ++ gone.map(name => s"$name is gone, because its type has changed"))
-        else if status != 0 then failed(s"the entry ended with the status $status, so nothing has changed")
-        else if !Files.exists(folder.resolve("next")) then failed("the entry ended the program, so nothing has changed")
-        else
-          Files.move(folder.resolve("next"), folder.resolve("values"), REPLACE_EXISTING)
-          val (pairs, saved) = contents(folder.resolve("values"))
-          val refused = notes.collect { case List("refused", id, tpe) => id -> s"'${tpe.stripPrefix("jez.")}' ends with its entry" }.toMap
-          before.foreach(out)
-          val live = found.live
-          // Functions and types behind a trait are only there if the code that they come from is.
-          val (left, gone) = found.copy(saved = saved.filter(name => live(name) || name.contains(':')), needed = pairs.flatMap(origins.getOrElse(_, Nil))).losing(refused.keySet)
-          for name <- gone; reason <- found.variables.get(name).flatMap(variable => refused.get(variable.id)) do out(s"$name isn't kept, because $reason")
-          state = left
+    val started = machine.run(loaded, program, code, found.saved) { ended =>
+      for (layout, names) <- ended.cases; name <- names do
+        val pair = s"$layout\t$name".replace('\n', ' ')
+        if !origins.contains(pair) then origins += pair -> added.hidden.map(_.id)
+      val lost = ended.notes.collect { case List("lost", id) => id }.toSet
+      if lost.nonEmpty then
+        // The program has seen this before it did anything.
+        val (left, gone) = found.losing(lost, added)
+        // The entry itself can't do without them.
+        if added.hidden.exists(_.uses.exists(lost)) then
+          val (known, names) = state.losing(lost)
+          state = known
+          failed(names.map(name => s"$name is gone, because its type has changed").mkString("\n"))
+        else attempt(left, added, before ++ gone.map(name => s"$name is gone, because its type has changed"))
+      else if ended.status != 0 then failed(s"the entry ended with the status ${ended.status}, so nothing has changed")
+      else if !ended.hasValues then failed("the entry ended the program, so nothing has changed")
+      else
+        val (pairs, saved) = contents(machine.keep())
+        val refused = ended.notes.collect { case List("refused", id, tpe) => id -> s"'${tpe.stripPrefix("jez.")}' ends with its entry" }.toMap
+        before.foreach(out)
+        val live = found.live
+        // Functions and types behind a trait are only there if the code that they come from is.
+        val (left, gone) = found.copy(saved = saved.filter(name => live(name) || name.contains(':')), needed = pairs.flatMap(origins.getOrElse(_, Nil))).losing(refused.keySet)
+        for name <- gone; reason <- found.variables.get(name).flatMap(variable => refused.get(variable.id)) do out(s"$name isn't kept, because $reason")
+        state = left
+        for one <- added.shown.findLast(one => !one.isResult || results.contains(one)) do last = Some(one.name)
+    }
+    started.left.foreach(failed)
 
   /** Checks the types, and returns the program and the type of each hidden value of the entry. Something from before that
     * doesn't fit the entry goes away, unless the entry has replaced a definition that it needs.
@@ -245,8 +248,7 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
   private final case class Checked(state: State, loaded: Loaded, program: Program, types: Map[String, String], notes: List[String])
 
   /** What the file of values needs, and the names of the values in it. */
-  private def contents(file: Path): (Set[String], Set[String]) =
-    val bytes = Files.readAllBytes(file)
+  private def contents(bytes: Array[Byte]): (Set[String], Set[String]) =
     val numbers = ByteBuffer.wrap(bytes).order(nativeOrder)
     val (shapes, values) = (numbers.getLong(8).toInt, numbers.getLong(16).toInt)
     var at = 40
@@ -261,6 +263,8 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
       case _                       => None).toSet, names.drop(shapes).map(_.takeWhile(_ != '\t')).toSet)
 
 private[jez] object Session:
+  private def startsWithDot(text: String): Boolean = text.stripLeading.startsWith(".")
+
   /** Whether a text stops in the middle of something, so that another line can complete it. */
   def isIncomplete(text: String): Boolean = Parser.parseEntry(text) match
     case Left(SourceError(message, span)) => span.start >= text.stripTrailing.length || message.contains("never closed") && span.end - span.start > 1

@@ -187,6 +187,12 @@ void *calloc(size_t count, size_t size) {
   return data;
 }
 
+char *strdup(const char *text) {
+  size_t size = strlen(text) + 1;
+  char *result = malloc(size);
+  return result == NULL ? NULL : memcpy(result, text, size);
+}
+
 size_t malloc_usable_size(void *data) { return data == NULL ? 0 : size_of_class(((int32_t *)data)[-1]); }
 
 void *realloc(void *data, size_t size) {
@@ -473,7 +479,38 @@ unsigned __int128 __umodti3(unsigned __int128 a, unsigned __int128 b) {
 
 // Output. The page collects the pieces.
 
+// The only files are those of `keep.c`, and they are in memory.
+struct File {
+  const char *name;
+  char *bytes;
+  size_t length, room, at;
+  bool is_there;
+};
+static struct File files[] = {{.name = "./values"}, {.name = "./next"}, {.name = "./notes"}};
+static bool keeps_values;
+#define IS_FILE(file) ((file) >= files && (file) < files + 3)
+
+// From now on, the program is one of 'jez repl', and these are the values from before, if there are any.
+void jez_web_keeps(char *bytes, size_t size) {
+  keeps_values = true;
+  if (size > 0) files[0] = (struct File){.name = files[0].name, .bytes = bytes, .length = size, .room = size, .is_there = true};
+}
+char *jez_web_file(int32_t index) { return files[index].is_there ? files[index].bytes : NULL; }
+size_t jez_web_file_size(int32_t index) { return files[index].length; }
+
+static size_t write_file(FILE *file, const void *data, size_t size) {
+  if (file->length + size > file->room) {
+    file->room = (file->length + size) * 2 + 1024;
+    file->bytes = realloc(file->bytes, file->room);
+    if (file->bytes == NULL) return 0;
+  }
+  memcpy(file->bytes + file->length, data, size);
+  file->length += size;
+  return size;
+}
+
 size_t fwrite(const void *data, size_t size, size_t count, FILE *file) {
+  if (IS_FILE(file)) return size == 0 ? count : write_file(file, data, size * count) / size;
   if (size * count > 0) web_write(file == stdout ? 1 : 2, data, size * count);
   return count;
 }
@@ -487,8 +524,28 @@ int fputc(int byte, FILE *file) {
 }
 
 int fflush(FILE *file) { return (void)file, 0; }
-FILE *fopen(const char *name, const char *mode) { return (void)name, (void)mode, errno = ENOENT, NULL; }
-size_t fread(void *data, size_t size, size_t count, FILE *file) { return (void)data, (void)size, (void)count, (void)file, 0; }
+FILE *fopen(const char *name, const char *mode) {
+  for (struct File *file = files; keeps_values && file < files + 3; file++) {
+    if (strcmp(file->name, name) != 0) continue;
+    file->at = 0;
+    if (mode[0] == 'w') {
+      file->length = 0;
+      file->is_there = true;
+    }
+    // So that an empty one has an address too.
+    if (file->is_there && file->bytes == NULL) file->bytes = malloc(file->room = 1024);
+    if (file->is_there) return file;
+  }
+  return errno = ENOENT, NULL;
+}
+size_t fread(void *data, size_t size, size_t count, FILE *file) {
+  if (!IS_FILE(file) || size == 0) return 0;
+  size_t left = (file->length - file->at) / size;
+  if (count > left) count = left;
+  memcpy(data, file->bytes + file->at, size * count);
+  file->at += size * count;
+  return count;
+}
 char *fgets(char *to, int size, FILE *file) { return (void)to, (void)size, (void)file, NULL; }
 int fclose(FILE *file) { return (void)file, 0; }
 int ferror(FILE *file) { return (void)file, 0; }
@@ -584,7 +641,8 @@ int snprintf(char *to, size_t size, const char *format, ...) {
 }
 
 int fprintf(FILE *file, const char *format, ...) {
-  char text[512];
+  // The names of types in the notes of `keep.c` can be long.
+  char text[4096];
   va_list arguments;
   va_start(arguments, format);
   int result = vsnprintf(text, sizeof text, format, arguments);
@@ -631,9 +689,13 @@ struct tm *gmtime_r(const time_t *time, struct tm *result) {
 
 int getentropy(void *data, size_t size) { return web_random(data, size), 0; }
 
-// The only variable is the time zone of the reader.
+// The only variables are the time zone of the reader, and the folder of `keep.c`.
 char *getenv(const char *name) {
-  static char zone[64];
+  static char zone[64], folder[] = ".";
+  if (strcmp(name, "JEZ_REPL") == 0) return keeps_values ? folder : NULL;
   if (strcmp(name, "TZ") != 0) return NULL;
   return web_zone(zone, sizeof zone) > 0 ? zone : NULL;
 }
+
+// The program doesn't start others.
+int unsetenv(const char *name) { return (void)name, 0; }
