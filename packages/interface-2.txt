@@ -54,6 +54,9 @@ jez: mt _size: Int
 jez: record _Columns[T]()
 jez: record _FileGroup(_bytes: Array[Byte], _start: Int, _ends: Array[Int], _rest: Int, _problem: String)
 jez: record _FileStart(_from: Int, _lines: Long, _width: Int, _places: Array[Int], _problem: String, _note: String = "")
+jez: vl _columns: _Columns[U]
+jez: vl _ends: Array[Int]
+jez: vl _rows: Array[Int]
 jez.http: fn _at(parts: Vector[String], at: Int): _Node
 jez.http: fn _begin(): Unit
 jez.http: fn _create(pairs: (String, String)*): Headers

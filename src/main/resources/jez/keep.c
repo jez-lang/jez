@@ -373,7 +373,8 @@ void jez_keep_save(int32_t status) {
   }
   keep_write(file, keeping.bytes.bytes, keeping.bytes.length);
   if (fclose(file) != 0) keep_fail();
-  // The program ends now, so nobody needs the rest of the memory.
+  free(is_left_out);
+  // The program ends now, so nobody needs the memory in 'keeping'.
 }
 
 // Reading
