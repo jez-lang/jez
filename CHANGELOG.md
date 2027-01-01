@@ -2,11 +2,14 @@
 
 [tools/RELEASE.md](tools/RELEASE.md) tells how to publish a version. The editors have [their](editors/vscode/CHANGELOG.md) [own](editors/zed/CHANGELOG.md) [lists](editors/intellij/CHANGELOG.md).
 
-## Next
+## 0.9.0
 
 - `apt install jez` on Debian and Ubuntu and `dnf install jez` on Fedora, from a signed repository of jez, so that new versions come with the updates of the system. [How to set it up](https://jez-lang.github.io/jez/start/first-program/#debian-and-ubuntu)
 - `uses: jez-lang/setup-jez@v1` installs jez in GitHub Actions, and the image `ghcr.io/jez-lang/jez` has it for Docker, on x86-64 and ARM. [How to use them](https://jez-lang.github.io/jez/reference/commands/#on-a-server)
 - `people.map(name.toUpperCase)` and `people.filter(age > 18 && name.nonEmpty)` work for all collections and for your own functions: where a function with one parameter is needed, the fields of the parameter can stand alone. [How it works](https://jez-lang.github.io/jez/language/functions/#fields-without-a-parameter)
+- `@text amount: Decimal` reads and writes the amount as a text in JSON and other files, `"0.10"`, as many services want it.
+- `words.toCounter` and `pairs.toMultiMap`, with `import jez.collections.*`
+- `nix run github:jez-lang/jez` and `nix profile install github:jez-lang/jez`
 - `fn f() { … }` is short for `fn f(): Unit = { … }`.
 - Faster release builds, measured on an Apple M4 Pro:
   - Collections of numbers: `filter`, alone or with a `map` after it, is up to 9 times as fast if the processor can't guess which elements fit.
@@ -23,7 +26,7 @@
   - Short parallel steps, such as `xs.parallel.map(x => x + 1)`, use fewer threads. They are up to 15% faster and need about half the processor time.
   - In programs with several threads, idle ones help to free arrays with 65,536 elements or more. On an M-series Mac with 14 threads, 4 million small objects take 1.9 ms instead of 13 ms.
 - The next command in the same folder is much faster on macOS and Linux, because a compiler [waits in the background](https://jez-lang.github.io/jez/reference/commands/#the-compiler-in-the-background) for ten minutes: `jez check` of a small program takes 0.07 instead of 0.3 seconds, and `jez build` 0.12 instead of 0.38. `jez stop` ends it, and with `JEZ_SERVER=off` in the environment none starts.
-- `@noAllocation` and `@noWaiting` before a function promise that it never asks for memory or never waits, also in what it calls. The compiler checks that, and tells where a promise breaks. [How they work](https://jez-lang.github.io/jez/language/memory/#functions-that-never-ask-for-memory)
+- `@noAllocation` and `@noWaiting` before a function promise that it never asks for memory or never waits, also in what it calls. Small arrays as in `for (dx : Vector(-1, 0, 1))` are fine for the first one. The compiler checks that, and tells where a promise breaks. [How they work](https://jez-lang.github.io/jez/language/memory/#functions-that-never-ask-for-memory)
 - A `Future`, a `Channel` and other work in several threads can use objects with `weak vl` fields, and objects that weak references refer to. [What to look out for](https://jez-lang.github.io/jez/library/sharing/)
 - Fixed: `parallel.map` and other parallel steps whose results have weak references, or hold something that is closed at its end, could count their references wrongly. That could keep memory, or free it too early.
 - `jez debug` starts a program in lldb or gdb, with steps through the source and stack traces. lldb also shows all variables as jez writes them, and stops where a mistake ends the program. `jez build --debug` makes such a program for the debugger of an editor. [How to use it](https://jez-lang.github.io/jez/reference/commands/#debugging)

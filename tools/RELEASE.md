@@ -3,13 +3,13 @@
 The compiler and the extensions of the editors have the same version. A tag makes a [release](https://github.com/jez-lang/jez/releases) with the files to download, and sends them to the stores that are set up.
 
 ```bash
-python3 tools/version.py 0.8.0   # writes the version into all files
+python3 tools/version.py 0.9.0   # writes the version into all files
 ```
 
 Then write what is new into the four files `CHANGELOG.md` that it names, commit, and wait until CI is green on `main`:
 
 ```bash
-git tag v0.8.0 && git push origin v0.8.0
+git tag v0.9.0 && git push origin v0.9.0
 ```
 
 A published version can't change. If something is wrong with it, publish another one.
@@ -50,6 +50,14 @@ They download jez from GitHub Pages of the repository `jez-lang/packages`. `.git
 
 The branch `gh-pages` has the three newest versions, and only ever one commit.
 
+## Nix
+
+`flake.nix` installs the archive of a release, so it can only name a new one afterwards. Once the release is there, commit what this changes:
+
+```bash
+python3 tools/flake.py
+```
+
 ## Zed
 
 Zed takes extensions from pull requests to [zed-industries/extensions](https://github.com/zed-industries/extensions), also for each new version. In a fork that belongs to a person, not to an organization:
@@ -64,7 +72,7 @@ Add this to `extensions.toml`, run `pnpm sort-extensions`, and open the pull req
 [jez]
 submodule = "extensions/jez"
 path = "editors/zed"
-version = "0.8.0"
+version = "0.9.0"
 ```
 
 For a new version, check out its tag in `extensions/jez`, and change `version`. Zed only takes extensions with certain licenses, and the MPL isn't one of them, so `editors/zed` has the Apache License 2.0.

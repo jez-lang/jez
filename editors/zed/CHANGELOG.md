@@ -1,6 +1,6 @@
 # Changes
 
-## Next
+## 0.9.0
 
 - Reads functions without a result type, such as `fn f() { … }`.
 

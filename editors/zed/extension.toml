@@ -1,6 +1,6 @@
 id = "jez"
 name = "jez"
-version = "0.8.0"
+version = "0.9.0"
 schema_version = 1
 authors = ["The jez authors"]
 description = "Errors, completion, colors and formatting for the jez programming language"

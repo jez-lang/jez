@@ -44,6 +44,15 @@ This also installs Java and `clang`. `dnf` asks once whether to trust the key of
 
 Each of the [releases](https://github.com/jez-lang/jez/releases) also has both packages as files.
 
+### Nix
+
+```sh
+nix run github:jez-lang/jez -- run fib.jez
+nix profile install github:jez-lang/jez
+```
+
+The first line runs a program without installing anything, and the second one installs the `jez` command. Both need [flakes](https://wiki.nixos.org/wiki/Flakes), and bring Java, `clang` and OpenSSL.
+
 ### All other systems with macOS or Linux
 
 ```sh
@@ -52,7 +61,7 @@ curl -fsSL https://github.com/jez-lang/jez/releases/latest/download/install.sh |
 
 This installs jez with a small Java of its own into `~/.local/share/jez`, and needs no administrator. The command is `~/.local/bin/jez`. The same line updates jez later. To remove it, delete both.
 
-The script downloads `jez-….tar.gz` for your system from the [releases](https://github.com/jez-lang/jez/releases), such as `jez-0.8.0-linux-x64.tar.gz`. You can also unpack that one yourself, and put its folder `bin` on your `PATH`. The archive without a system in its name works everywhere, but needs Java 17 or newer.
+The script downloads `jez-….tar.gz` for your system from the [releases](https://github.com/jez-lang/jez/releases), such as `jez-0.9.0-linux-x64.tar.gz`. You can also unpack that one yourself, and put its folder `bin` on your `PATH`. The archive without a system in its name works everywhere, but needs Java 17 or newer.
 
 The first program takes some seconds longer to compile, because jez keeps the compiled C code that programs share. It is in `~/Library/Caches/jez` on macOS and in `~/.cache/jez` on Linux. The variable `JEZ_CACHE` chooses another folder. You can delete it at any time.
 
@@ -86,7 +95,7 @@ The image `ghcr.io/jez-lang/jez` has jez with `clang`, Git and OpenSSL, for x86-
 docker run --rm -v "$PWD:/work" ghcr.io/jez-lang/jez jez run fib.jez
 ```
 
-`latest` is the newest version, and `ghcr.io/jez-lang/jez:0.8.0` always the same one. A finished program needs neither jez nor `clang`, so it can go into a small image:
+`latest` is the newest version, and `ghcr.io/jez-lang/jez:0.9.0` always the same one. A finished program needs neither jez nor `clang`, so it can go into a small image:
 
 ```dockerfile title="Dockerfile"
 FROM ghcr.io/jez-lang/jez AS build

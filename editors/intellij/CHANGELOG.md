@@ -1,5 +1,9 @@
 # Changes
 
+## 0.9.0
+
+- With jez 0.9: completion of fields that stand alone, as in `people.map(name)`, and of `@text`, `@noAllocation` and `@noWaiting`
+
 ## 0.8.0
 
 - On Windows, the plugin finds `jez.exe` and `jez.cmd`
