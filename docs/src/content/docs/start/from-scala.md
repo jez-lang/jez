@@ -27,6 +27,7 @@ Much of jez reads like Scala 3 with braces. These are the differences that matte
 | `ListBuffer`, `ArrayBuffer`, `mutable.Map` | `MtList`, `MtVector`, `MtMap` | What can change starts with `Mt` |
 | `class A[+T]`, `class A[-T]` | `class A[out T]`, `class A[in T]` | [Generics](/jez/language/generics/#in-and-out) |
 | `import a.b.{c as d}`, `import a.*` | `import a.b.c as d`, `import a.*` | |
+| `x.pipe(f)`, `x.tap(f)` from `scala.util.chaining` | The same, without an import | [One step after another](/jez/language/more-functions/#one-step-after-another) |
 | `extension (s: String) def shout: String = …` | `extension (s: String) { fn shout: String = … }` | [Extensions](/jez/language/extensions/) |
 
 ## Missing on purpose
@@ -37,7 +38,7 @@ Much of jez reads like Scala 3 with braces. These are the differences that matte
 | Exceptions, `try` and `throw` | [`Result` and `?`](/jez/language/errors/#results). A mistake in the program, such as a wrong index, ends it |
 | `implicit`, `given` and `using` parameters | [Traits as requirements](/jez/language/generics/#requirements), and [`inject`](/jez/language/services/) for the parts of a program |
 | Classes that extend classes | [Traits](/jez/language/traits/), also with finished methods |
-| `return`, `break` and `continue` | The last expression, `for (x : xs while …)`, `find`, or a function of its own |
+| `return`, `break` and `continue` | The last expression, [`for (x : xs while …)`](/jez/language/loops/#ending-a-loop-early), `find`, or a function of its own |
 | Lambdas that change a variable outside | `foldLeft`, a loop, or [a `Shared`](/jez/library/sharing/) |
 | Several lists of parameters | [`add(5, _)`](/jez/language/functions/#leaving-out-arguments) |
 | A garbage collector | [Counted references](/jez/language/memory/). Objects that refer to each other in a circle need `weak` |
@@ -49,11 +50,15 @@ Much of jez reads like Scala 3 with braces. These are the differences that matte
 | --- | --- |
 | `0 < x < 10`, `x between 1 and 5`, `x in xs`, `x > any(limits)` | [Comparisons](/jez/language/comparisons/) |
 | `Set(x % 3 for x : xs)` | [Comprehensions](/jez/language/loops/#comprehensions) |
+| `for (x : xs) { … } else { … }` | `else` runs [if there was no round](/jez/language/loops/#when-there-was-no-round) |
 | `load(path)?` | [Passes an error on](/jez/language/errors/#results) |
 | `200m / 10s`, `start + 2 weeks` | [Units](/jez/library/units/) and [time](/jez/library/time/) |
 | `text under Json.parse { json => … }` | [There and back](/jez/language/more-functions/#there-and-back) |
 | `people.filter(age > 21)` | Columns by their names in a [Dataset](/jez/library/datasets/), and in [queries](/jez/library/sql/#queries-without-sql) for a database |
 | `using(door) { … }` | [Closes something](/jez/library/cancelling/#cleaning-up), whatever happens |
+| `trades.joinLatest(quotes, …)` | [Time series](/jez/library/time-series/) in a Dataset |
+| `fn keepsTheSize(xs: Vector[Int])` after `@test` | Tests with [random inputs](/jez/start/tests/#random-inputs) |
+| `@noAllocation`, `@noWaiting` | The compiler [checks these promises](/jez/language/memory/#functions-that-never-ask-for-memory) |
 | `xs.lazy`, `xs.parallel` | One element after the other, or all [processor cores](/jez/library/concurrency/#parallel-collections) |
 
 ## The same program

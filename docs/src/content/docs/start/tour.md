@@ -3,7 +3,7 @@ title: A tour of jez
 description: Most of the language in ten minutes, with links to the details.
 ---
 
-Each part of this page is a program of its own. [Your first program](/jez/start/first-program/) tells how to run them.
+Each part of this page is a program of its own. [Your first program](/jez/start/first-program/) tells how to run them, and **Run** below a program does it here, if it needs no files or network.
 
 ## Values and functions
 
@@ -98,7 +98,35 @@ Map(/tea -> 130)
 3. /about
 ```
 
-More: [Collections](/jez/library/collections/), [working with them](/jez/library/collection-methods/), [loops](/jez/language/loops/), [extensions](/jez/language/extensions/)
+Where a function with one parameter is needed, its fields can stand alone, as in `filter(seconds > 10)`. A `for` can end early with `while`, and its `else` runs if there was no round. `pipe` and `tap` give a single value steps too.
+
+```jez
+record Visit(page: String, seconds: Int)
+
+fn minutes(seconds: Int): Int = seconds / 60
+
+fn main(): Unit = {
+  vl visits = Vector(Visit("/tea", 40), Visit("/pots", 5), Visit("/tea", 90), Visit("/about", 12))
+  print(visits.filter(seconds > 10).map(page))
+
+  for (visit : visits while visit.seconds > 10) print("read ${visit.page}")
+  for (visit : visits if visit.seconds > 100) print("long: ${visit.page}")
+  else print("no long visits")
+
+  vl total = visits.map(seconds).sum.tap(s => print("$s seconds")).pipe(minutes)
+  print("$total minutes")
+}
+```
+
+```text title="Output"
+Vector(/tea, /tea, /about)
+read /tea
+no long visits
+147 seconds
+2 minutes
+```
+
+More: [Collections](/jez/library/collections/), [working with them](/jez/library/collection-methods/), [loops](/jez/language/loops/), [one step after another](/jez/language/more-functions/#one-step-after-another), [extensions](/jez/language/extensions/)
 
 ## Errors
 
@@ -281,5 +309,7 @@ ok      shortensNames
 
 1 passed, 0 failed
 ```
+
+A test with parameters, such as `fn keepsTheSize(xs: Vector[Int])`, runs 100 times with [random inputs](/jez/start/tests/#random-inputs). `jez debug` starts a program in a [debugger](/jez/reference/commands/#debugging).
 
 More: [Tests](/jez/start/tests/), [projects](/jez/start/projects/)

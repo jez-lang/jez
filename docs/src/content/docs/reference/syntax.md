@@ -48,6 +48,8 @@ A [type can define](/jez/language/records/#methods-and-operators) `+`, `-`, `*`,
 | `Int => Int`, `x => x + 1` | The type of a function, and a function |
 | `people.map(name)` | [A field without its parameter](/jez/language/functions/#fields-without-a-parameter), short for `people.map(p => p.name)` |
 | `fn f() { … }` | Short for `fn f(): Unit = { … }` |
+| `for (x : xs while x < 3)` | Ends the loop with the [first element that doesn't fit](/jez/language/loops/#ending-a-loop-early) |
+| `for (x : xs) { … } else { … }` | `else` runs [if there was no round](/jez/language/loops/#when-there-was-no-round) |
 | `=> Unit` as the type of a parameter | It is [evaluated when it is used](/jez/language/more-functions/#arguments-that-may-not-be-needed) |
 | `Int*`, `xs*` | [Any number](/jez/language/functions/#any-number-of-arguments) of arguments, and all elements as arguments |
 | `_` | A value that nobody needs, the parameter of a [short lambda](/jez/language/functions/#functions-as-values), or [an argument that comes later](/jez/language/functions/#leaving-out-arguments) |

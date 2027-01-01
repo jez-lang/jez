@@ -107,6 +107,8 @@ The compiler turns `map`, `filter`, `flatMap`, `flatten`, `take`, `drop`, `takeW
 
 If an element can stop the program, for example with a division by zero, another element may now be the first to do that. The program still stops before anything else happens.
 
+A single value can go through steps too, with [`pipe` and `tap`](/jez/language/more-functions/#one-step-after-another).
+
 ## Lazy chains
 
 After `xs.lazy`, each step runs for one element after the other, and only when something needs that element. Use it to stop early, or for steps that print, change something or may fail:

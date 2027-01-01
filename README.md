@@ -36,23 +36,31 @@ fn main(): Result[Unit, Error] = {
 }
 ```
 
+Try it in the [playground](https://jez-lang.github.io/jez/playground/), which runs programs in the browser without installing anything.
+
 jez is still being built. [What works today](https://jez-lang.github.io/jez/start/status/) has the whole list, and the compiler reports everything that can't run yet.
 
 ## What it has
 
 - **Types:** records, enums, classes, traits, generics, `match` that must cover every case, `Result` and optional values instead of exceptions and `null`
+- **Short steps:** `people.filter(age > 18).map(name)` for collections, `line.trim.pipe(parse)?` for single values, and `for (x : xs while x < 3) { … } else { … }`
 - **Numbers:** signed and unsigned from 8 bits, `Decimal` with 38 digits, and checks for overflow in development builds
-- **Collections:** `List`, `Vector`, `Map`, `Set`, sorted and changeable versions, graphs, and `Dataset` for tables that are larger than memory
+- **Collections:** `List`, `Vector`, `Map`, `Set`, sorted and changeable versions, counters, caches, spans and graphs
+- **Tables:** `Dataset` with groups, joins and windows, also for files that are larger than memory, and for [time series](https://jez-lang.github.io/jez/library/time-series/)
+- **Memory:** data is freed after its last use, without a garbage collector. `@noAllocation` and `@noWaiting` let the compiler check that a function never asks for memory or never waits.
 - **Several threads:** `Future`, `Shared`, `Channel`, `xs.parallel` and streams. `Scope`, `within` and `using` end work together, in time and with cleanup. The compiler rejects programs in which two threads could change the same data.
 - **Web:** servers and clients for HTTP/1.1 and HTTP/2, with controllers, https, WebSockets and OpenAPI
 - **Databases:** `jez.sql` with packages for PostgreSQL, SQLite, MySQL and MariaDB, whose queries `jez sql check` compares with the database, and for [DuckDB](packages/duckdb/README.md)
 - **Other services:** packages for [Kafka](packages/kafka/README.md), [Google Cloud Pub/Sub](packages/pubsub/README.md), [Redis](packages/redis/README.md), [gRPC](packages/grpc/README.md) and [S3](packages/s3/README.md)
-- **Logs and traces:** `jez.logging` writes lines of JSON, and `jez.telemetry` sends spans to OpenTelemetry
+- **Logs, traces and metrics:** `jez.logging` writes lines of JSON. `jez.telemetry` has spans, counters, gauges and histograms for OpenTelemetry and Prometheus.
 - **Services:** `@service` and `inject` create the parts of a program and pass them to each other, all decided by the compiler
 - **Formats:** JSON, YAML, HOCON, CSV and binary data, and packages for Avro, Protocol Buffers, Arrow, Parquet and compression
 - **Files and processes:** folders, streams of large files, safe replacing, and other programs with time limits
 - **Time, units, math and random numbers:** `jez.time`, `jez.units` with `200m / 10s`, `jez.math` and `jez.random`
-- **Tools:** projects, packages, tests, a formatter, and a language server for VS Code, Zed, IntelliJ IDEA and other editors
+- **Tests:** also with random inputs, which jez makes simpler until the mistake is easy to see, and with a clock that jumps and many orders of the tasks
+- **Tools:** projects, packages, a formatter, a debugger with `jez debug`, reports on slow loops, and a language server for VS Code, Zed, IntelliJ IDEA and other editors
+
+The [changelog](CHANGELOG.md) lists under "Next" what is here but not in a release yet.
 
 ## Install
 
@@ -69,9 +77,20 @@ sudo apt install jez
 sudo dnf install jez
 ```
 
-From 0.8.0 on, `curl -fsSL https://github.com/jez-lang/jez/releases/latest/download/install.sh | sh` works on any macOS or Linux without Java, and Windows has an installer with everything inside.
+On any other macOS or Linux, without Java:
 
-Everywhere else, download `jez-….tar.gz` from the [releases](https://github.com/jez-lang/jez/releases), unpack it, and put its folder `bin` on your `PATH`. It needs Java 17 or newer and `clang` 15 or newer, on macOS or Linux. For Windows, there is a [preview](https://jez-lang.github.io/jez/start/first-program/#windows). The releases also have the extensions for VS Code and IntelliJ IDEA.
+```sh
+curl -fsSL https://github.com/jez-lang/jez/releases/latest/download/install.sh | sh
+```
+
+| For | |
+| --- | --- |
+| Windows 10 and 11, as a [preview](https://jez-lang.github.io/jez/start/first-program/#windows) | The installer `jez-…-windows-x64-setup.exe` from the [releases](https://github.com/jez-lang/jez/releases), or Scoop |
+| [Nix](https://jez-lang.github.io/jez/start/first-program/#nix) | `nix profile install github:jez-lang/jez` |
+| [Docker](https://jez-lang.github.io/jez/start/first-program/#docker) | The image `ghcr.io/jez-lang/jez` |
+| [GitHub Actions](https://jez-lang.github.io/jez/reference/commands/#on-a-server) | `uses: jez-lang/setup-jez@v1` |
+
+On macOS and Linux, jez needs `clang` 15 or newer, which the packages for `apt`, `dnf` and Nix bring. [Your first program](https://jez-lang.github.io/jez/start/first-program/) has the details of each way.
 
 ## Build
 
@@ -100,6 +119,7 @@ With this in `fib.jez`:
 ```
 jez run fib.jez               # compile and run
 jez build --release fib.jez   # write the executable `fib`
+jez debug fib.jez             # run it in lldb or gdb
 jez tree fib.jez              # print the syntax tree
 ```
 
@@ -114,7 +134,7 @@ jez check --services          # show what `inject` creates
 jez doc                       # write pages about what others can use
 ```
 
-`jez help` lists all commands.
+`jez help` lists all commands. On macOS and Linux, a compiler waits in the background for ten minutes, so the next command in the same folder is faster. `jez stop` ends it.
 
 Without installing it, `sbt "run run fib.jez"` does the same as `jez run fib.jez`.
 
@@ -140,6 +160,8 @@ A source file goes through these steps, joined together in `src/main/scala/jez/C
 - `jez/lower`: turns jez's rules, such as those for overflow, into machine operations, and makes a copy of generic code for each type
 - `jez/core`: the internal program tree, a check that it is well formed, loops without needless index checks, functions that `?` can end, reference counting, new data in the memory of old data, and parts of texts that need no copy
 - `jez/llvm`: LLVM text output and the call to `clang`
+
+For the playground, the same steps up to `jez/core` run in the browser, without those that only help machine code. `web` has what comes after them: JavaScript in place of LLVM, and the C files as WebAssembly. [docs/README.md](docs/README.md#the-playground) says more.
 
 `jez/lsp` is the language server, which uses the same steps up to the types.
 

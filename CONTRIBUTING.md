@@ -2,6 +2,8 @@
 
 Changes are welcome. For a large one, please open an issue first.
 
+[README.md](README.md#how-the-compiler-works) explains the steps of the compiler, and [docs/README.md](docs/README.md) the pages, their samples and the playground.
+
 ## License of your changes
 
 Your changes are licensed like the rest of jez: under the [Mozilla Public License 2.0](LICENSE) with the [runtime exception](RUNTIME-EXCEPTION.md). You keep the copyright. There is no agreement to sign that gives your rights to someone else, so nobody can change the license of your code without asking you.

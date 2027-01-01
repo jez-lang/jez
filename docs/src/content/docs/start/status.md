@@ -10,7 +10,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Basics](/jez/language/basics/) | `vl`, `mt`, values outside functions, blocks, `if`, tuples, names in backticks | |
 | [Numbers](/jez/language/numbers/) | `Int`, `Long`, `ULong`, `Float`, `Double`, and [small ones](/jez/language/numbers/#small-numbers) such as `Byte` and `Half` | |
 | [Comparisons](/jez/language/comparisons/) | `0 < x < 10`, `between`, `in`, `any`, `all`, `none`, `atLeast`, `atMost`, `exactly` | |
-| [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, fields without a parameter such as `people.map(name)`, partly applied functions, functions inside functions, `xs: Int*`, `main` with arguments or a `Result`, parameters that are taken apart | |
+| [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, fields without a parameter such as `people.map(name)`, partly applied functions, `fn f() { … }`, functions inside functions, `xs: Int*`, `main` with arguments or a `Result`, parameters that are taken apart | |
 | [More about functions](/jez/language/more-functions/) | `body: => T`, `infix`, `pipe` and `tap`, `under` and `@inverse`, types inside functions | |
 | [Records](/jez/language/records/) | `copy`, also with paths, values in the body, `==`, methods, operators, companions | |
 | [Enums and match](/jez/language/enums/) | Shared fields, `Color.values`, `match`, also for collections | |
@@ -20,12 +20,12 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Extensions](/jez/language/extensions/) | Methods and traits for types that exist already, also those of the library | |
 | [Services](/jez/language/services/) | `@service` before classes, objects and functions, `inject`, lists of services, `Shared` ones | |
 | [Generics](/jez/language/generics/) | Type parameters, requirements, `Ordered`, `in` and `out`, type aliases | |
-| [Loops](/jez/language/loops/) | `for`, also over pairs with `enumerate` and `zip`, `repeat`, `while`, ranges, `yield`, comprehensions such as `Set(x * 2 for x : xs)` | |
+| [Loops](/jez/language/loops/) | `for`, also over pairs with `enumerate` and `zip`, `repeat`, `while`, also as the end of a `for`, `else` for no round, ranges, `yield`, comprehensions such as `Set(x * 2 for x : xs)` | |
 | [Errors and missing values](/jez/language/errors/) | `User+`, `Result`, `?`, loops over them, their methods, `Error` | |
 | [Files and packages](/jez/language/files-and-packages/) | Imports of definitions, whole packages and what is in types | |
-| [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check`, `test` and `doc`, `jez check --services`, reports on loops with `jez build --report`, [debugging](/jez/reference/commands/#debugging) with `jez debug` | |
+| [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check`, `test` and `doc`, `jez check --services`, `jez run --memory`, a compiler in the background, reports on loops with `jez build --report`, [debugging](/jez/reference/commands/#debugging) with `jez debug` | |
 | [Packages of others](/jez/start/packages/) | From Git and folders, with a lock file, and from an index | The [index](https://github.com/jez-lang/index) includes `arrow`, `avro`, `compression`, `duckdb`, `grpc`, `kafka`, `mysql`, `parquet`, `postgres`, `protobuf`, `pubsub`, `redis`, `s3` and `sqlite` |
-| [Tests](/jez/start/tests/) | `@test`, `check`, `given`, `when`, `then` | |
+| [Tests](/jez/start/tests/) | `@test`, `check`, `given`, `when`, `then`, random inputs, `@simulated` for time and tasks | |
 | [Playground](/jez/playground/) | Programs in the browser, with everything but files, network, processes, databases and packages | |
 | [Editors](/jez/start/editors/) | `jez lsp` with extensions for VS Code, Zed and IntelliJ IDEA, `jez format` | The one for Zed isn't in its store yet |
 | [Memory](/jez/language/memory/) | Reference counting, changes in place, `weak` fields, `@noAllocation` and `@noWaiting` | |
@@ -33,7 +33,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Exact numbers](/jez/library/decimal/) | `Decimal` with 38 digits, `Rounding`, in JSON, YAML, HOCON, CSV and Datasets | |
 | [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods, `Bytes`, `input` | |
 | [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, `SortedMap`, `SortedSet`, methods, `x in xs`, slices, chains of steps as one loop, `xs.lazy` | |
-| [More collections](/jez/library/more-collections/) | `Counter`, `MultiMap`, `BiMap`, `OrderedMap`, `OrderedSet`, `MtDeque`, `MtKeyedQueue`, `MtLruCache`, `MtDisjointSet`, `BitSet`, `PrefixMap` | |
+| [More collections](/jez/library/more-collections/) | `Counter` and `toCounter`, `MultiMap` and `toMultiMap`, `BiMap`, `OrderedMap`, `OrderedSet`, `MtDeque`, `MtKeyedQueue`, `MtLruCache`, `MtDisjointSet`, `BitSet`, `PrefixMap` | |
 | [Spans](/jez/library/spans/) | `Span`, `RangeSet`, `RangeMap`, `IntervalIndex` | |
 | [Graphs](/jez/library/graphs/) | `jez.graph` | |
 | [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, work on all processor cores | |
@@ -49,7 +49,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Binary data](/jez/library/binary/) | `jez.binary`: `ByteWriter`, `ByteReader` | |
 | [Concurrency](/jez/library/concurrency/) | `Future`, `await`, `Scope`, `xs.parallel` | |
 | [Time limits and cleaning up](/jez/library/cancelling/) | `cancel`, `within`, `using`, `@open` and `@close` | |
-| [Sharing data](/jez/library/sharing/) | `Shared`, `Channel`, and a compiler that rejects data races | |
+| [Sharing data](/jez/library/sharing/) | `Shared`, `Channel`, objects with `weak` fields, and a compiler that rejects data races | |
 | [Streams](/jez/library/streams/) | `jez.stream`: `Stream` with steps, several things at once, errors, time limits, and `Topic` for many readers | |
 | [Network](/jez/library/network/) | `jez.net`: connections over TCP, listeners, time limits, TLS | |
 | [HTTP](/jez/library/http/) | `jez.http`: `Server` with functions for paths and controllers with annotations, `Client`, JSON, limits, HTTP/1.1 and HTTP/2, https, steps, files, forms, cookies, gzip, bodies as streams, server-sent events, WebSockets, a clean end, OpenAPI | |

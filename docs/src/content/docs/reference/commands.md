@@ -34,7 +34,7 @@ And these work everywhere:
 | `jez tree fib.jez` | Prints the syntax tree |
 | `jez lsp` | Answers the questions of an [editor](/jez/start/editors/#other-editors) |
 | `jez index folder` | Looks for mistakes in the files of an [index](/jez/start/packages/#publish-a-package) |
-| `jez stop` | End the compilers that [wait in the background](#the-compiler-in-the-background) |
+| `jez stop` | Ends the compilers that [wait in the background](#the-compiler-in-the-background) |
 | `jez version`, `jez help` | Print the version, and the list of commands |
 
 ## Options
@@ -43,6 +43,8 @@ And these work everywhere:
 | --- | --- | --- |
 | `--release` | `run`, `build` | Makes a [release build](#development-and-release-builds) |
 | `--report` | `build` | Says [why a loop is slow](#why-is-this-loop-slow) |
+| `--debug` | `build` | Makes a program for the [debugger of an editor](#debugging) |
+| `--services` | `check` | Shows what each call of [`inject`](/jez/language/services/) creates |
 | `--memory` | `run` | Tells how many objects were [never freed](/jez/language/memory/#objects-that-refer-to-each-other), and which fields keep them alive |
 | `--check` | `format` | Changes nothing, and ends with the status 1 if a file isn't in the style |
 | `--sequential` | `test` | Runs one test after the other |

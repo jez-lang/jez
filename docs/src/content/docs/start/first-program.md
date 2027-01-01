@@ -164,8 +164,8 @@ test.jez:3:3: 'count' can't be changed. Only an 'mt' can
 
 ## What comes next
 
-- [A tour of jez](/jez/start/tour/) shows most of the language in one small program.
+- [A tour of jez](/jez/start/tour/) shows most of the language in ten minutes.
 - [Coming from Scala](/jez/start/from-scala/) lists what is different.
 - [Projects](/jez/start/projects/) are for everything larger than a file.
 - An [editor](/jez/start/editors/) shows errors while you type.
-- [Commands](/jez/reference/commands/) has everything that `jez` can do.
+- [Commands](/jez/reference/commands/) has everything that `jez` can do, such as starting a debugger.

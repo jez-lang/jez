@@ -41,7 +41,7 @@ rooibos: 6.50
 - **Nothing is missing by surprise.** There is no `null` and there are no exceptions. A value that can be missing has the type `Order+`, and what can fail gives a `Result`.
 - **No garbage collector.** Data is freed as soon as nothing uses it, and you write nothing for that.
 - **No data races.** The compiler rejects programs in which two threads could change the same data.
-- **Much is included:** JSON, HTTP servers and clients, SQL, dates, units, tables larger than the memory, tests, a formatter and support for editors.
+- **Much is included:** JSON, HTTP servers and clients, SQL, dates, units, tables larger than the memory, time series, logs and metrics, tests, a formatter, a debugger and support for editors.
 
 ## Where to find what
 
@@ -54,13 +54,18 @@ rooibos: 6.50
 | learn the language step by step | [Basics](/jez/language/basics/), and the pages after it |
 | build something with several files, packages and tests | [Projects](/jez/start/projects/) |
 | write a web server | [HTTP servers](/jez/library/http/), and the [web shop](/jez/language/services/#a-web-shop) |
-| work with tables and files | [Datasets](/jez/library/datasets/) and [JSON](/jez/library/json/) |
+| work with tables and files | [Datasets](/jez/library/datasets/), [time series](/jez/library/time-series/) and [JSON](/jez/library/json/) |
+| run work at the same time | [Concurrency](/jez/library/concurrency/) and [sharing data](/jez/library/sharing/) |
+| watch a running program | [Logs](/jez/library/logging/), and [traces and metrics](/jez/library/telemetry/) |
+| find a mistake or a slow loop | [Tests](/jez/start/tests/), the [debugger](/jez/reference/commands/#debugging) and [reports on loops](/jez/reference/commands/#why-is-this-loop-slow) |
 | connect to Kafka, Redis, S3 and others | [Packages](/jez/packages/overview/) |
 | look up a sign, a word, an annotation or a command | [Signs and words](/jez/reference/syntax/), [annotations](/jez/reference/annotations/) and [commands](/jez/reference/commands/) |
 | look up a function | [The API](/jez/api/jez/) |
 
 ## How to read these pages
 
-jez is still being built. Everything on these pages works today: every change to jez compiles and runs the samples, and compares what they print with the output shown. Only samples that need another system, such as Kafka, are compiled and not run. [What works today](/jez/start/status/) lists all parts, and the few that are decided but still missing.
+jez is still being built. Everything on these pages works today: every change to jez compiles and runs the samples, and compares what they print with the output shown. Only samples that need another system, such as Kafka, are compiled and not run. [What works today](/jez/start/status/) lists all parts, and the few that are decided but still missing. The pages can be ahead of the version that you have installed: [Changes](https://github.com/jez-lang/jez/blob/main/CHANGELOG.md) lists under "Next" what only the next one has.
 
-Short samples leave out `main`. Put their code inside `fn main(): Unit = { ... }` to try them.
+**Run** below a sample runs it in your browser, and **Edit in the playground** opens it in an editor. Tests, and samples that need files, a network, a database or a package, have no button.
+
+Short samples leave out `main`. Put their code inside `fn main(): Unit = { ... }` to try them on your computer. In the playground, they have it already.
