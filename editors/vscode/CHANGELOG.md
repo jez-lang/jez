@@ -1,5 +1,9 @@
 # Changes
 
+## Next
+
+- **Run** and **Debug** above `main` and each test, and F5. This needs jez 0.10.
+
 ## 0.9.0
 
 - With jez 0.9: completion of fields that stand alone, as in `people.map(name)`, and of `@text`, `@noAllocation` and `@noWaiting`

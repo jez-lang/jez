@@ -1,7 +1,7 @@
 {
   "name": "jez",
   "displayName": "jez",
-  "description": "Errors, completion, colors and formatting for the jez programming language",
+  "description": "Errors, completion, colors, formatting and debugging for the jez programming language",
   "version": "0.9.0",
   "publisher": "jez-lang",
   "license": "MPL-2.0",
@@ -17,7 +17,8 @@
   "keywords": [
     "jez",
     "language server",
-    "formatter"
+    "formatter",
+    "debugger"
   ],
   "repository": {
     "type": "git",
@@ -29,7 +30,8 @@
   },
   "categories": [
     "Programming Languages",
-    "Formatters"
+    "Formatters",
+    "Debuggers"
   ],
   "contributes": {
     "languages": [
@@ -59,6 +61,11 @@
           "default": "jez",
           "scope": "machine-overridable",
           "description": "The jez command, which has the language server. If VS Code doesn't find it, write the whole path."
+        },
+        "jez.links": {
+          "type": "boolean",
+          "default": true,
+          "description": "Shows Run and Debug above 'main' and each test."
         }
       }
     },
@@ -73,6 +80,18 @@
       {
         "command": "jez.restart",
         "title": "jez: Restart the language server"
+      },
+      {
+        "command": "jez.run",
+        "title": "jez: Run this file",
+        "icon": "$(play)",
+        "enablement": "resourceLangId == jez"
+      },
+      {
+        "command": "jez.debug",
+        "title": "jez: Debug this file",
+        "icon": "$(debug-alt)",
+        "enablement": "resourceLangId == jez"
       }
     ],
     "semanticTokenScopes": [
@@ -92,6 +111,85 @@
             "variable.other.jez"
           ]
         }
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "jez.run",
+          "when": "resourceLangId == jez",
+          "group": "navigation@1"
+        },
+        {
+          "command": "jez.debug",
+          "when": "resourceLangId == jez",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "breakpoints": [
+      {
+        "language": "jez"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "jez",
+        "label": "jez",
+        "languages": [
+          "jez"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The file with 'main'. Without one, it is the program of the project."
+              },
+              "test": {
+                "type": "string",
+                "description": "The name of a test to debug instead of the program"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "What the program gets as arguments",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The folder in which the program runs"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stops before the program does anything",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "jez",
+            "request": "launch",
+            "name": "jez",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "jez: Debug the project",
+            "description": "Debugs the program of the project",
+            "body": {
+              "type": "jez",
+              "request": "launch",
+              "name": "Debug",
+              "args": []
+            }
+          }
+        ]
       }
     ]
   },

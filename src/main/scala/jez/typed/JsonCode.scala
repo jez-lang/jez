@@ -485,6 +485,10 @@ private[jez] object JsonCode:
   /** The packages of the library whose records are data that others read and write. */
   private val packagesWithData = Set("jez.logging", "jez.telemetry")
 
+  /** What `shapes.jez` defines, which programs can send to others. */
+  private def isShape(definition: DataType): Boolean =
+    definition.origin == path.mkString(".") && Set("TypeShape", "ShapeField", "ShapeCase")(definition.name)
+
   /** Says why a type has no form in JSON, or can't be read from it. Types that aren't known yet have no problem. */
   private[typed] def problem(tpe: Type, reads: Boolean, format: String = "JSON", place: String = ""): Option[String] =
     val seen = mutable.Set.empty[Type]
@@ -517,7 +521,7 @@ private[jez] object JsonCode:
             case Some((keyType, value)) => key(keyType, path).orElse(look(value, within("a value", path)))
             case None                   => look(elementOf(data), within("an element", path))
         else if definition.isTuple then data.args.map(look(_, within("a value", path))).collectFirst { case Some(found) => found }
-        else if definition.isLibrary && !hasOnlyNames(definition) && !(definition eq DataType.Result) && !packagesWithData(definition.origin) then at(path, tpe, s"has no form in $format")
+        else if definition.isLibrary && !hasOnlyNames(definition) && !(definition eq DataType.Result) && !packagesWithData(definition.origin) && !isShape(definition) then at(path, tpe, s"has no form in $format")
         else if definition.isRecord || definition.isEnum then
           val problems =
             for one <- definition.cases.iterator; (field, tpe) <- one.parameters.zip(one.fieldTypes(data.args)) if !field.naming.isSkipped yield

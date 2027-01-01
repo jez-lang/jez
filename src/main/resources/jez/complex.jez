@@ -1,0 +1,326 @@
+// The package 'jez.math.complex': complex numbers, and the fast Fourier transform.
+
+import jez.math.{abs as _abs, atan2 as _atan2, cos as _cos, cospi as _cospi, exp as _exp, hypot as _hypot, log as _log, sin as _sin, sinpi as _sinpi, sqrt as _root}
+
+// A number with a real and an imaginary part. A 'Double' works on the other side of an operator too.
+record Complex(real: Double, imaginary: Double = 0.0) {
+  // The sum of both.
+  fn +(other: Complex): Complex = Complex(real + other.real, imaginary + other.imaginary)
+  // The difference of both.
+  fn -(other: Complex): Complex = Complex(real - other.real, imaginary - other.imaginary)
+  // The product of both.
+  fn *(other: Complex): Complex = Complex(real * other.real - imaginary * other.imaginary, real * other.imaginary + imaginary * other.real)
+  // The quotient of both.
+  fn /(other: Complex): Complex =
+    // The method of Smith, in which squares can't leave the range of a Double.
+    if (_abs(other.real) >= _abs(other.imaginary)) {
+      if (other.imaginary == 0.0) Complex(real / other.real, imaginary / other.real)
+      else {
+        vl ratio = other.imaginary / other.real
+        vl scale = other.real + other.imaginary * ratio
+        Complex((real + imaginary * ratio) / scale, (imaginary - real * ratio) / scale)
+      }
+    }
+    else {
+      vl ratio = other.real / other.imaginary
+      vl scale = other.real * ratio + other.imaginary
+      Complex((real * ratio + imaginary) / scale, (imaginary * ratio - real) / scale)
+    }
+  // The number with the opposite signs.
+  fn -(): Complex = Complex(-real, -imaginary)
+
+  // The distance from 0.
+  fn abs: Double = _hypot(real, imaginary)
+  // The angle from the direction of the real numbers, from -pi to pi.
+  fn phase: Double = _atan2(imaginary, real)
+  // The number with the opposite sign in its imaginary part.
+  fn conjugate: Complex = Complex(real, -imaginary)
+  // 'e' to the power of this number.
+  fn exp: Complex = {
+    vl size = _exp(real)
+    if (imaginary == 0.0) Complex(size, imaginary) else Complex(size * _cos(imaginary), size * _sin(imaginary))
+  }
+  // The natural logarithm, with an imaginary part from -pi to pi.
+  fn log: Complex = Complex(_log(abs), phase)
+  // The square root with a real part that isn't negative.
+  fn sqrt: Complex =
+    if (real == 0.0 && imaginary == 0.0) Complex(0.0, imaginary)
+    else {
+      vl half = _root(0.5 * (abs + _abs(real)))
+      vl other = _abs(imaginary) / (2.0 * half)
+      if (real >= 0.0) Complex(half, if (imaginary < 0.0) -other else other) else Complex(other, if (imaginary < 0.0) -half else half)
+    }
+  // This number to the power of another one.
+  fn pow(exponent: Complex): Complex =
+    if (exponent.real == 0.0 && exponent.imaginary == 0.0) Complex(1.0)
+    else if (real == 0.0 && imaginary == 0.0) Complex(0.0)
+    else (log * exponent).exp
+
+  // Such as '1.0-2.5i'.
+  fn toString: String = "$real${if (imaginary < 0.0 || 1.0 / imaginary < 0.0 || imaginary != imaginary) "" else "+"}${if (imaginary != imaginary) "+" else ""}${imaginary}i"
+  fn _write(name: String): Unit = printil(toString)
+
+  object {
+    // The number with this distance from 0 and this angle.
+    fn polar(size: Double, phase: Double): Complex = Complex(size * _cos(phase), size * _sin(phase))
+  }
+}
+
+// A single number for an operator with a complex one.
+fn _scalar(number: Double): Complex = Complex(number)
+
+// What a transform of a size needs each time: the points on the circle, and how the size splits into small
+// factors. If one of them is a large prime number, 'inner' does the work with a larger size.
+record _Plan(_size: Int, _factors: Array[Int], _cosines: Array[Double], _sines: Array[Double], _inner: _Chirp+)
+record _Chirp(_plan: _Plan, _cosines: Array[Double], _sines: Array[Double], _real: Array[Double], _imaginary: Array[Double])
+
+fn _planOf(size: Int): _Plan = {
+  mt factors = _room[Int](32)
+  mt rest = size
+  while (rest % 4 == 0 && rest > 0) {
+    _push(factors, 4)
+    rest = rest / 4
+  }
+  for (prime : 2 to 13) while (rest > 1 && rest % prime == 0) {
+    _push(factors, prime)
+    rest = rest / prime
+  }
+  if (rest > 1) _Plan(size, factors, _room[Double](0), _room[Double](0), Some(_chirpOf(size)))
+  else {
+    vl cosines = Array.fill(size, 1.0)
+    vl sines = Array.fill(size, 0.0)
+    vl all = size.toDouble
+    if (size % 8 != 0) {
+      for (i : 1 until size) {
+        cosines[i] = _cospi(2.0 * i.toDouble / all)
+        sines[i] = _sinpi(2.0 * i.toDouble / all)
+      }
+    }
+    else {
+      // An eighth of the circle has all numbers.
+      vl quarter = size / 4
+      vl half = size / 2
+      for (i : 1 to size / 8) {
+        cosines[i] = _cospi(2.0 * i.toDouble / all)
+        sines[i] = _sinpi(2.0 * i.toDouble / all)
+      }
+      for (i : size / 8 + 1 to quarter) {
+        cosines[i] = sines[quarter - i]
+        sines[i] = cosines[quarter - i]
+      }
+      for (i : quarter + 1 to half) {
+        cosines[i] = -cosines[half - i]
+        sines[i] = sines[half - i]
+      }
+      for (i : half + 1 until size) {
+        cosines[i] = cosines[size - i]
+        sines[i] = -sines[size - i]
+      }
+    }
+    _Plan(size, factors, cosines, sines, None)
+  }
+}
+
+// The method of Bluestein makes a convolution of any size, which works with a power of 2.
+private fn _chirpOf(size: Int): _Chirp = {
+  if (size > 500000000) _stop("this is too large for a Fourier transform")
+  mt larger = 1
+  while (larger < 2 * size - 1) larger = larger * 2
+  vl plan = _planOf(larger)
+  vl cosines = Array.fill(size, 0.0)
+  vl sines = Array.fill(size, 0.0)
+  vl real = Array.fill(larger, 0.0)
+  vl imaginary = Array.fill(larger, 0.0)
+  for (i : 0 until size) {
+    vl angle = (i.toLong * i.toLong % (2L * size.toLong)).toDouble / size.toDouble
+    cosines[i] = _cospi(angle)
+    sines[i] = _sinpi(angle)
+    real[i] = cosines[i]
+    imaginary[i] = sines[i]
+    if (i > 0) {
+      real[larger - i] = cosines[i]
+      imaginary[larger - i] = sines[i]
+    }
+  }
+  vl turned = _transformed(plan, real, imaginary)
+  _Chirp(plan, cosines, sines, turned[0], turned[1])
+}
+
+// Both parts of the transform. It may use the arrays that it gets for its work.
+fn _transformed(plan: _Plan, real: Array[Double], imaginary: Array[Double]): (Array[Double], Array[Double]) = plan._inner match {
+  case None => _inSteps(plan, real, imaginary)
+  case Some(chirp) => {
+    vl size = plan._size
+    vl larger = chirp._plan._size
+    vl a = Array.fill(larger, 0.0)
+    vl b = Array.fill(larger, 0.0)
+    for (i : 0 until size) {
+      a[i] = real[i] * chirp._cosines[i] + imaginary[i] * chirp._sines[i]
+      b[i] = imaginary[i] * chirp._cosines[i] - real[i] * chirp._sines[i]
+    }
+    vl once = _transformed(chirp._plan, a, b)
+    vl c = Array.fill(larger, 0.0)
+    vl d = Array.fill(larger, 0.0)
+    for (i : 0 until larger) {
+      c[i] = once[0][i] * chirp._real[i] - once[1][i] * chirp._imaginary[i]
+      d[i] = once[0][i] * chirp._imaginary[i] + once[1][i] * chirp._real[i]
+    }
+    // With both parts exchanged, it is the way back.
+    vl back = _transformed(chirp._plan, d, c)
+    vl first = back[1]
+    vl second = back[0]
+    vl scale = larger.toDouble
+    (
+      Array.tabulate(size) { i => (first[i] * chirp._cosines[i] + second[i] * chirp._sines[i]) / scale },
+      Array.tabulate(size) { i => (second[i] * chirp._cosines[i] - first[i] * chirp._sines[i]) / scale }
+    )
+  }
+}
+
+// The method of Stockham, which needs no step to put the results in order.
+private fn _inSteps(plan: _Plan, real: Array[Double], imaginary: Array[Double]): (Array[Double], Array[Double]) = {
+  vl size = plan._size
+  vl cosines = plan._cosines
+  vl sines = plan._sines
+  mt a = real
+  mt b = imaginary
+  mt c = Array.fill(size, 0.0)
+  mt d = Array.fill(size, 0.0)
+  mt length = size
+  mt step = 1
+  for (factor : plan._factors) {
+    vl part = length / factor
+    if (factor == 4) _byFour(a, b, c, d, part, step, cosines, sines)
+    else if (factor == 2) _byTwo(a, b, c, d, part, step, cosines, sines)
+    else _byPrime(a, b, c, d, factor, part, step, size, cosines, sines)
+    vl before = a
+    a = c
+    c = before
+    vl other = b
+    b = d
+    d = other
+    length = part
+    step = step * factor
+  }
+  (a, b)
+}
+
+private fn _byTwo(a: Array[Double], b: Array[Double], c: Array[Double], d: Array[Double], part: Int, step: Int, cosines: Array[Double], sines: Array[Double]): Unit =
+  for (q : 0 until part) {
+    vl w = _get(cosines, q * step)
+    vl v = _get(sines, q * step)
+    vl from = q * step
+    vl other = (q + part) * step
+    vl to = 2 * q * step
+    for (j : 0 until step) {
+      vl x = _get(a, from + j)
+      vl y = _get(b, from + j)
+      vl s = _get(a, other + j)
+      vl t = _get(b, other + j)
+      _put(c, to + j, x + s)
+      _put(d, to + j, y + t)
+      _put(c, to + step + j, (x - s) * w + (y - t) * v)
+      _put(d, to + step + j, (y - t) * w - (x - s) * v)
+    }
+  }
+
+private fn _byFour(a: Array[Double], b: Array[Double], c: Array[Double], d: Array[Double], part: Int, step: Int, cosines: Array[Double], sines: Array[Double]): Unit =
+  for (q : 0 until part) {
+    vl w1 = _get(cosines, q * step)
+    vl v1 = _get(sines, q * step)
+    vl w2 = _get(cosines, 2 * q * step)
+    vl v2 = _get(sines, 2 * q * step)
+    vl w3 = _get(cosines, 3 * q * step)
+    vl v3 = _get(sines, 3 * q * step)
+    vl from = q * step
+    vl jump = part * step
+    vl to = 4 * q * step
+    for (j : 0 until step) {
+      vl i = from + j
+      vl sum0 = _get(a, i) + _get(a, i + 2 * jump)
+      vl sum1 = _get(b, i) + _get(b, i + 2 * jump)
+      vl less0 = _get(a, i) - _get(a, i + 2 * jump)
+      vl less1 = _get(b, i) - _get(b, i + 2 * jump)
+      vl odd0 = _get(a, i + jump) + _get(a, i + 3 * jump)
+      vl odd1 = _get(b, i + jump) + _get(b, i + 3 * jump)
+      vl turn0 = _get(b, i + jump) - _get(b, i + 3 * jump)
+      vl turn1 = _get(a, i + 3 * jump) - _get(a, i + jump)
+      vl o = to + j
+      _put(c, o, sum0 + odd0)
+      _put(d, o, sum1 + odd1)
+      _put(c, o + step, (less0 + turn0) * w1 + (less1 + turn1) * v1)
+      _put(d, o + step, (less1 + turn1) * w1 - (less0 + turn0) * v1)
+      _put(c, o + 2 * step, (sum0 - odd0) * w2 + (sum1 - odd1) * v2)
+      _put(d, o + 2 * step, (sum1 - odd1) * w2 - (sum0 - odd0) * v2)
+      _put(c, o + 3 * step, (less0 - turn0) * w3 + (less1 - turn1) * v3)
+      _put(d, o + 3 * step, (less1 - turn1) * w3 - (less0 - turn0) * v3)
+    }
+  }
+
+private fn _byPrime(a: Array[Double], b: Array[Double], c: Array[Double], d: Array[Double], factor: Int, part: Int, step: Int, size: Int, cosines: Array[Double], sines: Array[Double]): Unit = {
+  vl turn = size / factor
+  for (q : 0 until part) for (k : 0 until factor) {
+    vl w = _get(cosines, q * k * step)
+    vl v = _get(sines, q * k * step)
+    for (j : 0 until step) {
+      mt x = 0.0
+      mt y = 0.0
+      for (r : 0 until factor) {
+        vl at = (q + part * r) * step + j
+        vl place = r * k % factor * turn
+        vl co = _get(cosines, place)
+        vl si = _get(sines, place)
+        x += _get(a, at) * co + _get(b, at) * si
+        y += _get(b, at) * co - _get(a, at) * si
+      }
+      _put(c, (factor * q + k) * step + j, x * w + y * v)
+      _put(d, (factor * q + k) * step + j, y * w - x * v)
+    }
+  }
+}
+
+private fn _turned(numbers: _Items[Complex], isBack: Bool): Vector[Complex] = {
+  vl items = numbers._array
+  vl size = items.size
+  vl real = Array.tabulate(size) { i => items[i].real }
+  vl imaginary = Array.tabulate(size) { i => items[i].imaginary }
+  if (size == 0) Vector(_room[Complex](0))
+  else if (isBack) {
+    vl parts = _transformed(_planOf(size), imaginary, real)
+    Vector(Array.tabulate(size) { i => Complex(parts[1][i] / size.toDouble, parts[0][i] / size.toDouble) })
+  }
+  else {
+    vl parts = _transformed(_planOf(size), real, imaginary)
+    Vector(Array.tabulate(size) { i => Complex(parts[0][i], parts[1][i]) })
+  }
+}
+
+// The waves that numbers are made of: element 'k' is how much of a wave is in them that goes up and down
+// 'k' times. It works for every size, and is fastest for products of small numbers.
+fn fft(numbers: _Items[Complex]): Vector[Complex] = _turned(numbers, false)
+// The numbers that are made of these waves.
+fn inverseFft(waves: _Items[Complex]): Vector[Complex] = _turned(waves, true)
+
+// The same as 'fft' for real numbers. It only gives the first half, because the second half mirrors it.
+fn realFft(numbers: _Items[Double]): Vector[Complex] = {
+  vl items = numbers._array
+  if (items.size == 0) _stop("'realFft' needs at least one number")
+  vl parts = _transformed(_planOf(items.size), _copy(items), Array.fill(items.size, 0.0))
+  Vector(Array.tabulate(items.size / 2 + 1) { i => Complex(parts[0][i], parts[1][i]) })
+}
+// The real numbers that are made of the waves of 'realFft'. 'size' is how many there were.
+fn inverseRealFft(waves: _Items[Complex], size: Int): Vector[Double] = {
+  vl items = waves._array
+  if (size < 1 || items.size != size / 2 + 1) _stop("$size numbers need ${size / 2 + 1} waves, not ${items.size}")
+  vl real = Array.tabulate(size) { i => if (i < items.size) items[i].real else items[size - i].real }
+  vl imaginary = Array.tabulate(size) { i => if (i == 0 || 2 * i == size) 0.0 else if (i < items.size) items[i].imaginary else -items[size - i].imaginary }
+  vl parts = _transformed(_planOf(size), imaginary, real)
+  Vector(Array.tabulate(size) { i => parts[1][i] / size.toDouble })
+}
+
+// How often each wave of 'fft' goes up and down in a time of 1, for numbers that are 'step' apart. The second
+// half has the negative ones.
+fn frequencies(size: Int, step: Double = 1.0): Vector[Double] = {
+  if (size < 1 || !(step > 0.0)) _stop("'frequencies' needs a size and a step above 0, but got $size and $step")
+  Vector(Array.tabulate(size) { i => (if (i <= (size - 1) / 2) i else i - size).toDouble / (size.toDouble * step) })
+}

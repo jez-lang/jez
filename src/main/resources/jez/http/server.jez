@@ -138,8 +138,10 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
         // Nothing refers to the rest any more, so it is cancelled.
         vl _ = state.use { s =>
           vl rest = s.running.map(all => all.values.toVector)
+          vl offers = s.offers.values.toVector
           s.running = None
-          rest
+          s.offers = MtMap[Long, Future[Unit]]()
+          (rest, offers)
         }
       case None => ()
     }
@@ -181,6 +183,8 @@ class _ServerState(mt certificate: Certificate+) {
   // The work for each of them, or 'None' if the server doesn't run. Something has to refer to it, or it would be
   // cancelled. The number of a socket is only used again when the work for it has ended.
   mt running: MtMap[Long, Future[Unit]]+ = None
+  // Work that can take the place of the one above while that waits for a request.
+  mt offers: MtMap[Long, Future[Unit]] = MtMap[Long, Future[Unit]]()
 }
 
 // Starts work for a connection on a worker with few of them. Returns false if the server has ended. If this runs in
@@ -281,8 +285,40 @@ private fn _answerAll(connection: Connection, site: _Site, state: Shared[_Server
 }
 
 private fn _forget(connection: Connection, state: Shared[_ServerState]): Unit = {
-  state.use { s => s.open.remove(connection._socket._id) }
-  ()
+  vl id = connection._socket._id
+  vl _ = state.use { s =>
+    vl offer = s.offers.get(id)
+    s.open.remove(id)
+    s.offers.remove(id)
+    offer
+  }
+}
+
+// Prepares work that goes on with the connection if a request arrives while this worker is busy with something else.
+private fn _offer(http: HttpConnection, connection: Connection, site: _Site, state: Shared[_ServerState], limits: HttpLimits): Unit = {
+  vl remote = http._remote
+  vl id = connection._socket._id
+  vl _ = state.use { s =>
+    vl before = s.offers.get(id)
+    if (!s.running.isEmpty && _net_offers()) {
+      s.offers[id] = Future._create({
+        // The earlier work is over, and nothing else refers to it then.
+        vl _ = state.use { s =>
+          vl earlier = s.running.flatMap(r => r.get(id))
+          s.offers.get(id) match {
+            case Some(work) => s.running.foreach(r => r[id] = work)
+            case None       => ()
+          }
+          s.offers.remove(id)
+          earlier
+        }
+        vl next = HttpConnection(connection, limits)
+        next._remote = remote
+        _answerRest(next, connection, site, state, limits)
+      })
+    }
+    before
+  }
 }
 
 // Lets other work answer the rest of the requests, also the one whose first bytes are here. Returns whether that is so.
@@ -303,6 +339,7 @@ private fn _answerRest(http: HttpConnection, connection: Connection, site: _Site
   mt isSocket = false
   mt hasMoved = false
   http._canMove = true
+  _offer(http, connection, site, state, limits)
   while (goesOn) http._readRequest(r => site._isStreamed(r)) match {
     case Ok(Some(request)) =>
       // A request that comes after 'stop' gets no answer, also if it was there without waiting.
@@ -321,7 +358,8 @@ private fn _answerRest(http: HttpConnection, connection: Connection, site: _Site
         goesOn = !hasMoved
       }
     case Ok(None) =>
-      if (http._hasToMove) hasMoved = _goOnElsewhere(http, connection, site, state, limits)
+      if (http._isTaken) hasMoved = true
+      else if (http._hasToMove) hasMoved = _goOnElsewhere(http, connection, site, state, limits)
       goesOn = false
     case Err(e) =>
       http.reject(e)

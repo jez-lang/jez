@@ -1209,7 +1209,13 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
     tokens = before._1
     index = before._2
     val element = attempt(withLines(ignored = true) {
-      val result = indexOrSlice()
+      val from = here
+      val places = List.newBuilder[Expr]
+      places += indexOrSlice()
+      while accept(Symbol(",")) do places += indexOrSlice()
+      val result = places.result() match
+        case List(one) => one
+        case several   => node(from)(Expr.Places(several))
       expect("]", "after the index")
       result
     })
@@ -1224,7 +1230,7 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
   /** Reads an index, or a slice such as `1:4`, `:3` or `::2`. */
   private def indexOrSlice(): Expr =
     val start = here
-    def atEnd = isSymbol(":") || isSymbol("::") || isSymbol("]")
+    def atEnd = isSymbol(":") || isSymbol("::") || isSymbol(",") || isSymbol("]")
     def part(): Option[Expr] = if atEnd then None else Some(expr())
     val first = part()
     first match

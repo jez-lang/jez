@@ -16,6 +16,12 @@ enum Json:
     case Object(fields) => fields.find(_._1 == name).fold(Null)(_._2)
     case _              => Null
 
+  /** With another value for a field, or with one more field. */
+  def updated(field: (String, Json)): Json = this match
+    case Object(fields) if fields.exists(_._1 == field._1) => Object(fields.map(one => if one._1 == field._1 then field else one))
+    case Object(fields)                                    => Object(fields :+ field)
+    case _                                                 => Object(Vector(field))
+
   def text: Option[String] = this match
     case Text(value) => Some(value)
     case _           => None

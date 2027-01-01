@@ -188,6 +188,9 @@ enum Expr extends Statement:
 
   /** `start:end:step` in brackets, as in Python. */
   case Slice(start: Option[Expr], end: Option[Expr], step: Option[Expr])(using val span: Span)
+
+  /** Several indexes or slices in brackets, as in `t[0, 1:3]`. */
+  case Places(places: List[Expr])(using val span: Span)
   case Tuple(elements: List[Expr])(using val span: Span)
 
   /** `-`, `!` or `~` before a value. */

@@ -3,7 +3,7 @@ package jez
 import java.nio.file.Path
 
 import jez.core.{Cancelling, Checker, Counting, Exits, Inlining, Leftovers, Loops, Pass, Program, Report, Session, Unpacking, Views}
-import jez.llvm.{Clang, Emitter, MathCode, Threads, ZoneCode}
+import jez.llvm.{Clang, Emitter, MathCode, Threads, UnicodeCode, ZoneCode}
 import jez.lower.{BuildMode, Lowering}
 import jez.syntax.SourceError
 import jez.typed.{DatabaseQuery, Notes, Test, Typer}
@@ -29,6 +29,7 @@ final class Compiler(
 
   /** Compiles a source file, and what it uses from `packages`. `file` is its name in messages, and `path` its package. Returns the errors as text if there are any. */
   def compile(file: String, source: String, mode: BuildMode, executable: Path, packages: Packages = Packages.none, path: List[String] = Nil): Either[String, Unit] =
+    clang.prepare()
     lowered(file, source, mode, packages, path).flatMap(compile(_, executable, Nil, splits = mode == BuildMode.Development))
 
   /** Finds the errors of a program without making an executable. */
@@ -58,10 +59,12 @@ final class Compiler(
 
   /** Makes an executable out of all tests in these files. With an index as its argument, it runs that one. */
   def compileTests(loaded: Loaded, executable: Path): Either[String, List[Test]] =
+    val notes = Option.when(debugs)(Notes(locates = true))
+    clang.prepare()
     for
-      (program, tests) <- loaded.files.flatMap(Typer.checkTests(_)).left.map(shown(_, loaded))
+      (program, tests) <- loaded.files.flatMap(Typer.checkTests(_, notes)).left.map(shown(_, loaded))
       _ <- keepsPromises(program, loaded, Typer.checkTests(_, _).map(_._1))
-      lowered <- if tests.isEmpty then Right(None) else Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut).map(Some(_))
+      lowered <- if tests.isEmpty then Right(None) else Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut, notes = notes).map(Some(_))
       _ <- lowered.fold(Right(()))(compile(_, executable, if tests.exists(_.isSimulated) then List("-DJEZ_SIMULATES") else Nil, splits = true))
     yield tests
 
@@ -69,6 +72,7 @@ final class Compiler(
     * from the last program, all but the `code`, which it only has because other data came from there.
     */
   private[jez] def compileEntry(loaded: Loaded, program: jez.typed.Program, code: Set[String], saved: Set[String], executable: Path): Either[String, Program] =
+    clang.prepare()
     for
       lowered <- Lowering.lower(program, BuildMode.Development, loaded.sources, leftOut, session = Some(Session(code)))
       known = lowered.session.map(_.copy(loaded = lowered.globals.filter(!_.isOwn).map(_.name).filter(name => saved(name) && !code(name)).toSet))
@@ -118,7 +122,7 @@ final class Compiler(
         counted.flatMap { counted =>
           report.foreach(_.addCounting(counted))
           val text = Emitter.emit(counted, checkMemory, threads, sanitizer = options.collectFirst { case s"-fsanitize=$name" => name }, reuses = !leftOut(Pass.Reuse), verifies = verifies, locates = report.isDefined, debugs = debugs)
-          clang.link(text, executable, all, MathCode.of(program) ++ ZoneCode.of(program) ++ program.parts(), report.map(report => report.addRecord), debugs, splits)
+          clang.link(text, executable, all, MathCode.of(program) ++ ZoneCode.of(program) ++ UnicodeCode.of(program) ++ program.parts(), report.map(report => report.addRecord), debugs, splits)
         }
       case problems => Left(problems.mkString("\n"))
 

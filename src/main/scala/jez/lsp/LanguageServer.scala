@@ -2,7 +2,6 @@ package jez.lsp
 
 import java.io.{InputStream, OutputStream}
 import java.net.URI
-import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit.MILLISECONDS
@@ -54,38 +53,15 @@ final class LanguageServer(input: InputStream, output: OutputStream, pause: Int 
   private def readAll(): Unit =
     val end = obj("method" -> "exit")
     try
-      var message = readMessage()
+      var message = Messages.read(input)
       while message.isDefined do
         waiting.put(message.get)
-        message = readMessage()
+        message = Messages.read(input)
       waiting.put(end)
     catch case NonFatal(_) => waiting.put(end)
 
-  private def readMessage(): Option[Json] =
-    var length = -1
-    var line = readLine()
-    while line.exists(_.nonEmpty) do
-      val Array(name, value) = line.get.split(":", 2).padTo(2, "")
-      if name.equalsIgnoreCase("Content-Length") then length = value.trim.toInt
-      line = readLine()
-    if line.isEmpty || length < 0 then None
-    else
-      val bytes = input.readNBytes(length)
-      if bytes.length < length then None else Some(Json.parse(String(bytes, UTF_8)))
-
-  private def readLine(): Option[String] =
-    val line = StringBuilder()
-    var next = input.read()
-    while next >= 0 && next != '\n' do
-      if next != '\r' then line += next.toChar
-      next = input.read()
-    Option.when(next >= 0)(line.result())
-
   private def send(fields: (String, Json)*): Unit =
-    val bytes = obj(("jsonrpc" -> Json.Text("2.0")) +: fields*).show.getBytes(UTF_8)
-    output.write(s"Content-Length: ${bytes.length}\r\n\r\n".getBytes(UTF_8))
-    output.write(bytes)
-    output.flush()
+    Messages.write(output, obj(("jsonrpc" -> Json.Text("2.0")) +: fields*))
 
   /** A mistake of the server must not end it, because the next key can already help. */
   private def guarded[T](other: => T)(body: => T): T =

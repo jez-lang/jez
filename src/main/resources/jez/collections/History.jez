@@ -1,0 +1,69 @@
+// A part of the package 'jez.collections'.
+
+// The states that something had, for undo and redo. 'limit' is how many steps back it keeps. Two
+// neighboring states share what is the same in them if they are made of records, 'SortedMap' or 'Rope'.
+record History[T](now: T, limit: Int = 1000, _past: Vector[T] = Vector[T](), _next: Vector[T] = Vector[T]()) {
+  // The same with a new state. What was undone before is gone.
+  fn add(state: T): History[T] = {
+    if (limit < 0) _stop("the limit of a History can't be below 0")
+    vl past = _past.append(now)
+    // Leaving out many at once every now and then takes less time than one for each step.
+    History(state, limit, if (past.size.toLong >= 2L * limit.toLong + 16L) past.drop(past.size - limit) else past)
+  }
+  // The same as 'add' with the result of 'change' for the state of now.
+  fn update(change: T => T): History[T] = add(change(now))
+  // The same with another state instead of the one of now. So several small changes, such as letters
+  // that somebody types, can be one step.
+  fn replaced(state: T): History[T] = History(state, limit, _past)
+
+  // Whether there is a step to undo.
+  fn canUndo: Bool = undoCount > 0
+  // Whether there is a step to do again.
+  fn canRedo: Bool = _next.nonEmpty
+  // How many steps can be undone.
+  fn undoCount: Int = if (_past.size < limit) _past.size else limit
+  // How many steps can be done again.
+  fn redoCount: Int = _next.size
+
+  // One step back, or several. Where there are no more steps, it stays at the first one.
+  fn undo(steps: Int = 1): History[T] = {
+    mt left = if (steps < undoCount) steps else undoCount
+    vl kept = _past.size - undoCount
+    mt state = now
+    mt past = _past
+    mt next = _next
+    while (left > 0 && past.size > kept) {
+      next = next.append(state)
+      state = past[-1]
+      past = past.take(past.size - 1)
+      left -= 1
+    }
+    // What is behind the limit must not come back.
+    History(state, limit, if (kept > 0) past.drop(kept) else past, next)
+  }
+
+  // One step forward, or several. Where there are no more steps, it stays at the last one.
+  fn redo(steps: Int = 1): History[T] = {
+    mt left = if (steps < _next.size) steps else _next.size
+    mt state = now
+    mt past = _past
+    mt next = _next
+    while (left > 0) {
+      past = past.append(state)
+      state = next[-1]
+      next = next.take(next.size - 1)
+      left -= 1
+    }
+    History(state, limit, past, next)
+  }
+
+  // The states before this one, the oldest first.
+  fn past: Vector[T] = _past.drop(_past.size - undoCount)
+  // The states that were undone, in the order in which 'redo' brings them back.
+  fn next: Vector[T] = _next[::-1]
+
+  // Whether both have the same states.
+  fn ==(other: History[T]): Bool = now == other.now && past == other.past && _next == other._next
+  fn _hash: Int = _hash(now)
+  fn _write(name: String): Unit = printil("History($now, ${undoCount} to undo, ${redoCount} to redo)")
+}

@@ -20,6 +20,7 @@ These collections need an import from `jez.collections`. `for`, `size`, `foldLef
 | `IntervalIndex` | Finding all entries at some point, when their spans can overlap |
 | `BitSet` | Sets of small whole numbers, combined quickly |
 | `PrefixMap` | Finding strings by how they start |
+| `History` | Undo and redo |
 
 As everywhere in jez, only the types whose names start with `Mt` can change.
 
@@ -551,6 +552,42 @@ None
 | `keys`, `values` | The keys as a `SortedSet`, or the values as a `Vector` |
 | `headOption`, `last` | The first and the last entry |
 | `toSortedMap` | The same entries as a `SortedMap`, without copying them |
+
+## Undo and redo
+
+A `History` keeps the states that something had. `add` takes the next one, and `undo` and `redo` go back and forward:
+
+```jez
+import jez.collections.History
+
+fn main(): Unit = {
+  mt drawing = History(Vector[String]())
+  drawing = drawing.update(_.append("circle"))
+  drawing = drawing.update(_.append("line"))
+  print(drawing.now)
+  drawing = drawing.undo()
+  print("${drawing.now} ${drawing.canRedo}")
+  drawing = drawing.update(_.append("box"))
+  print("${drawing.now} ${drawing.canRedo}")
+}
+```
+
+```text title="Output"
+Vector(circle, line)
+Vector(circle) true
+Vector(circle, box) false
+```
+
+| Method | Result |
+| --- | --- |
+| `now` | The state of now |
+| `add(state)`, `update(change)` | With a new state. What was undone before is gone. |
+| `replaced(state)` | With another state instead of the one of now, so that several small changes are one step |
+| `undo(steps = 1)`, `redo(steps = 1)` | Back and forward. At the first or last state, it stays there. |
+| `canUndo`, `canRedo`, `undoCount`, `redoCount` | Whether there are steps, and how many |
+| `past`, `next` | The states before and after, for a list to choose from |
+
+It keeps 1000 steps, or as many as `History(state, limit = 50)` says. Each state is a whole value. If it is large, take a record with a `SortedMap` or a [`Rope`](/jez/library/text/) inside, because their versions share what is the same. A `Vector` or a `Map` is copied for each step.
 
 ## All functions
 

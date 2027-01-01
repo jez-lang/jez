@@ -8,7 +8,7 @@ python3 benchmarks/run.py trees sorting  # only these
 python3 benchmarks/run.py --quick        # each once, to see that all works
 ```
 
-It needs sbt, clang, `javac`, `java`, and `rustc` and `go` for those two. Close other programs first. `--kernels` compares a chain of steps with C, and `--builds` times the compiler.
+It needs sbt, clang, `javac`, `java`, and `rustc` and `go` for those two. Close other programs first. `--kernels` compares a chain of steps with C, and `--builds` times the compiler. `levels.py` compares levels of optimization and processors, also on x86-64 with the workflow "Levels" on GitHub.
 
 ## How it measures
 

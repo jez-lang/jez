@@ -1,5 +1,5 @@
-// The package 'jez.json': patterns for texts, as JavaScript has them with the flag 'u'.
-// Schemas and queries use them. 'tools.c' follows the instructions that are made here.
+// A part of the package 'jez.regex': patterns for texts, as JavaScript has them with the flag 'u'.
+// The schemas and queries of 'jez.json' use them too. 'tools.c' follows the instructions that are made here.
 
 record _Pattern(_code: Vector[Int]) {
   fn _isIn(text: String): Bool = _json_matches(_code._toArray, text, false)
@@ -8,7 +8,7 @@ record _Pattern(_code: Vector[Int]) {
 
 // For the rules of JavaScript, '.' stands for no line break of Unicode. For JSONPath, it only leaves out two.
 fn _patternOf(text: String, isScript: Bool): Result[_Pattern, String] = {
-  vl reader = _PatternReader(_charactersOf(text), isScript)
+  vl reader = _PatternReader(_charactersOf(text), isScript, false)
   vl code = reader.choice(0)
   if (reader.problem.isEmpty && !reader.isDone) reader.fail("there is a ')' without a '('")
   code.add(0)
@@ -32,9 +32,12 @@ fn _splitTo(one: Int, other: Int): MtVector[Int] = {
   code
 }
 
-class _PatternReader(characters: Array[Char], isScript: Bool) {
+// With 'keepsGroups', there are instructions for the places of all groups, and a '?' after a repetition counts.
+class _PatternReader(characters: Array[Char], isScript: Bool, keepsGroups: Bool) {
   mt at: Int = 0
   mt problem: String = ""
+  // The names of the groups, or empty texts.
+  vl names: MtVector[String] = MtVector(_room[String](0))
 
   fn isDone: Bool = at >= characters.size
   fn isNext(c: Char): Bool = at < characters.size && _get(characters, at) == c
@@ -106,27 +109,28 @@ class _PatternReader(characters: Array[Char], isScript: Bool) {
     if (least == 1 && most == 1) one
     else {
       if (!canRepeat) fail("there is nothing to repeat")
-      // Whether it takes as little as possible doesn't matter here.
-      take('?')
+      // Without the places, it doesn't matter whether it takes as little as possible.
+      vl isShort = take('?') && keepsGroups
       if (isNext('*') || isNext('+') || isNext('?') || isNext('{')) fail("there is nothing to repeat")
       vl copies = if (most < 0) least + 1 else most
       if (copies.toLong * (one.size + 5).toLong > 20000L) {
         fail("it is too large")
         one
-      } else times(one, least, most)
+      } else times(one, least, most, isShort)
     }
   }
 
-  fn times(one: MtVector[Int], least: Int, most: Int): MtVector[Int] = {
+  fn times(one: MtVector[Int], least: Int, most: Int, isShort: Bool): MtVector[Int] = {
+    fn split(further: Int, end: Int): MtVector[Int] = if (isShort) _splitTo(end, further) else _splitTo(further, end)
     vl code = MtVector(_room[Int](one.size + 5))
     for (_ : 0 until least) _addCode(code, one)
     if (most < 0) {
-      _addCode(code, _splitTo(3, one.size + 5))
+      _addCode(code, split(3, one.size + 5))
       _addCode(code, one)
       _addCode(code, _codeOf(4, 0 - one.size - 3))
     }
     else for (i : least until most) {
-      _addCode(code, _splitTo(3, (most - i) * (one.size + 3)))
+      _addCode(code, split(3, (most - i) * (one.size + 3)))
       _addCode(code, one)
     }
     code
@@ -147,7 +151,7 @@ class _PatternReader(characters: Array[Char], isScript: Bool) {
     vl c = any()
     if (c == 40) group(depth)
     else if (c == 91) set()
-    else if (c == 46) _codeOf(2, if (isScript) 1 else 0)
+    else if (c == 46) _codeOf(2, if (isScript && !keepsGroups) 1 else 0)
     // In the patterns of JSONPath, these two only stand for themselves.
     else if (c == 94 && isScript) MtVector(_only(6))
     else if (c == 36 && isScript) MtVector(_only(7))
@@ -169,16 +173,33 @@ class _PatternReader(characters: Array[Char], isScript: Bool) {
 
   fn group(depth: Int): MtVector[Int] = {
     if (depth >= 100) fail("it has more than 100 groups inside each other")
-    if (take('?') && !take(':')) {
-      if (isNext('<') && !isNextAt(at + 1, '=') && !isNextAt(at + 1, '!')) {
-        while (!isDone && !isNext('>')) at += 1
+    mt name = ""
+    mt isCounted = keepsGroups
+    if (take('?')) {
+      if (take(':')) isCounted = false
+      else if (isNext('<') && !isNextAt(at + 1, '=') && !isNextAt(at + 1, '!')) {
+        at += 1
+        while (!isDone && !isNext('>')) {
+          name += "${_get(characters, at)}"
+          at += 1
+        }
         if (!take('>')) fail("the name of a group has no end")
+        else if (keepsGroups && (name.isEmpty || names.contains(name))) fail("each name of a group needs to be there once, but '$name' isn't")
       }
       else fail("looking ahead or back with '(?' isn't supported")
     }
+    if (isCounted) names.add(name)
+    vl number = names.size
+    if (number > 100) fail("it has more than 100 groups")
     vl code = choice(depth + 1)
     if (!take(')')) fail("a '(' has no ')'")
-    code
+    if (!isCounted) code
+    else {
+      vl all = _codeOf(9, 2 * number)
+      _addCode(all, code)
+      _addCode(all, _codeOf(9, 2 * number + 1))
+      all
+    }
   }
 
   fn setOf(pairs: MtVector[Int], isNot: Bool): MtVector[Int] = {

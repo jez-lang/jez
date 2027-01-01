@@ -184,6 +184,77 @@ Array(1.0, 2.0, 3.0)
 
 The price is a little precision: a `Double` can be one step of its last digit away from the closest result, and two steps for `tanh`. `sqrt` is exact. `sum` and `dot` round differently than adding from the first number to the last. The results are still the same on every system. The program stops if a number has no result, as in `jez.math`.
 
+For matrices and numbers with more axes, see [Tensors](/jez/library/tensors/).
+
+## Statistics
+
+`jez.math.statistics` has functions for all collections of numbers:
+
+```jez
+import jez.math.statistics.*
+
+fn main(): Unit = {
+  vl ages = List(21, 34, 35, 42, 68)
+  print("${mean(ages)} ${median(ages)} ${quantile(ages, 0.25)}")
+  print(variance(ages))
+  print(correlation(ages, List(1, 2, 2, 3, 5)) > 0.9)
+  print(histogram(ages, 2))
+}
+```
+
+```text title="Output"
+40.0 35.0 34.0
+242.0
+true
+Histogram(Vector(21.0, 44.5, 68.0), Vector(4, 1))
+```
+
+There are also `quantiles`, `weightedMean`, `deviation` and `covariance`. `variance`, `deviation` and `covariance` take `sample = true` for a sample of something larger.
+
+## Complex numbers and waves
+
+`jez.math.complex` has `Complex` with `+`, `-`, `*`, `/`, `abs`, `phase`, `conjugate`, `exp`, `log`, `sqrt` and `pow`. A `Double` works on the other side of an operator. `fft` splits numbers into waves, for every count of numbers, and `inverseFft` puts them together again. `realFft` is for real numbers.
+
+```jez
+import jez.math.complex.*
+
+fn main(): Unit = {
+  vl z = Complex(1, 2)
+  print("${z * z} ${1 / z} ${Complex(-4).sqrt}")
+  print(realFft(List(1.0, 2.0, 3.0, 2.0)).map(_.abs))
+  print(frequencies(4, step = 0.5))
+}
+```
+
+```text title="Output"
+-3.0+4.0i 0.2-0.4i 0.0+2.0i
+Vector(8.0, 2.0, 0.0)
+Vector(0.0, 0.5, -1.0, -0.5)
+```
+
+## Polynomials
+
+`Polynomial(1, 2, 3)` in `jez.math.polynomial` is `1 + 2x + 3x^2`. It has `+`, `-`, `*`, `divided`, `at(x)`, `derivative`, `integral()` and `roots`, which are complex numbers. `Polynomial.fit` finds the one that is closest to points:
+
+```jez
+import jez.math.polynomial.*
+import jez.math.round
+
+fn main(): Unit = {
+  vl p = Polynomial(-4, 0, 1)
+  print("$p is ${p.at(3)} for 3, and its derivative is ${p.derivative}")
+  print(p.roots.map(_.real))
+  vl line = Polynomial.fit(List(-1.0, 0.0, 1.0), List(1.0, 3.0, 5.0), 1)
+  print(round(line.at(10)))
+}
+```
+
+```text title="Output"
+-4.0 + 1.0x^2 is 5.0 for 3, and its derivative is 2.0x
+Vector(2.0, -2.0)
+23
+```
+
 ## All functions
 
 The API has everything about [`jez.math`](/jez/api/jez.math/), [`jez.math.vector`](/jez/api/jez.math.vector/) and [`jez.math.precise`](/jez/api/jez.math.precise/).

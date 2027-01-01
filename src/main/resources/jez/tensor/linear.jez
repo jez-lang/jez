@@ -1,0 +1,317 @@
+// A part of the package 'jez.math.tensor': linear algebra.
+
+import jez.math.{abs as _abs, hypot as _hypot, sqrt as _root}
+
+// The square matrix as a product of a lower and an upper one, which share an array. '_order' has the row of
+// the matrix for each row of both.
+private record _Triangles[T](_numbers: Array[T], _order: Array[Int], _isOdd: Bool, _isSingular: Bool)
+
+private fn _triangles[T: _Decimal](matrix: Tensor[T]): _Triangles[T] = {
+  vl n = matrix.shape[0]
+  vl a = matrix.toArray
+  vl order = Array.tabulate(n) { i => i }
+  mt isOdd = false
+  mt isSingular = false
+  for (k : 0 until n) {
+    mt pivot = k
+    for (i : k + 1 until n) if (_abs(_get(a, i * n + k)) > _abs(_get(a, pivot * n + k))) pivot = i
+    if (_get(a, pivot * n + k) == _zero[T]()) isSingular = true
+    else {
+      if (pivot != k) {
+        for (j : 0 until n) {
+          vl moving = _get(a, k * n + j)
+          _put(a, k * n + j, _get(a, pivot * n + j))
+          _put(a, pivot * n + j, moving)
+        }
+        vl moving = order[k]
+        order[k] = order[pivot]
+        order[pivot] = moving
+        isOdd = !isOdd
+      }
+      for (i : k + 1 until n) {
+        vl factor = _get(a, i * n + k) / _get(a, k * n + k)
+        _put(a, i * n + k, factor)
+        if (factor != _zero[T]()) for (j : k + 1 until n) _put(a, i * n + j, _get(a, i * n + j) - factor * _get(a, k * n + j))
+      }
+    }
+  }
+  _Triangles(a, order, isOdd, isSingular)
+}
+
+// The orthogonal matrix 'q' and the upper triangle 'r', whose product is the matrix.
+record QrParts[T: _Decimal](q: Tensor[T], r: Tensor[T])
+// The numbers of 'values' in order from the smallest one, and the vector for each of them as a column of 'vectors'.
+record EigenParts[T: _Decimal](values: Tensor[T], vectors: Tensor[T])
+// The matrix is the product of 'u', a matrix with 'values' on its diagonal, and 'v' transposed. The
+// values are in order from the largest one.
+record SingularParts[T: _Decimal](u: Tensor[T], values: Tensor[T], v: Tensor[T])
+
+extension [T: _Decimal](matrix: Tensor[T]) {
+  // The 'x' for which 'matrix.matmul(x)' is 'right', a vector or a matrix. Stops the program if the matrix has no inverse.
+  fn solve(right: Tensor[T]): Tensor[T] = {
+    matrix._needSquare("solve")
+    vl n = matrix.shape[0]
+    if (right.axes != 1 && right.axes != 2 || right.shape[0] != n) _stop("'solve' needs $n rows on the right, but got a tensor of ${right.shape.join(" x ")}")
+    vl parts = _triangles(matrix)
+    if (parts._isSingular) _stop("this matrix has no inverse")
+    vl columns = if (right.axes == 1) 1 else right.shape[1]
+    vl a = parts._numbers
+    vl from = right._numbers
+    vl x = Array.tabulate(n * columns) { i => _get(from, parts._order[i / columns] * columns + i % columns) }
+    for (i : 0 until n) for (k : 0 until i) {
+      vl factor = _get(a, i * n + k)
+      for (j : 0 until columns) _put(x, i * columns + j, _get(x, i * columns + j) - factor * _get(x, k * columns + j))
+    }
+    for (back : 0 until n) {
+      vl i = n - 1 - back
+      for (k : i + 1 until n) {
+        vl factor = _get(a, i * n + k)
+        for (j : 0 until columns) _put(x, i * columns + j, _get(x, i * columns + j) - factor * _get(x, k * columns + j))
+      }
+      vl last = _get(a, i * n + i)
+      for (j : 0 until columns) _put(x, i * columns + j, _get(x, i * columns + j) / last)
+    }
+    Tensor(right.shape, x)
+  }
+  // The matrix whose product with this one is the identity. 'solve' is faster and more precise for equations.
+  fn inverse: Tensor[T] = {
+    matrix._needSquare("inverse")
+    matrix.solve(Tensor.identity[T](matrix.shape[0]))
+  }
+  // How much the matrix stretches an area or a volume. It is 0 if the matrix has no inverse.
+  fn determinant: T = {
+    matrix._needSquare("determinant")
+    vl parts = _triangles(matrix)
+    vl n = matrix.shape[0]
+    mt result = _convert[T](if (parts._isOdd) -1 else 1)
+    if (parts._isSingular) _zero[T]()
+    else {
+      for (i : 0 until n) result = result * _get(parts._numbers, i * n + i)
+      result
+    }
+  }
+  // The lower triangle whose product with its transposed one is this matrix. 'None' if the matrix isn't
+  // symmetric with only positive eigenvalues. It only reads the lower half.
+  fn cholesky: Tensor[T]+ = {
+    matrix._needSquare("cholesky")
+    vl n = matrix.shape[0]
+    vl a = matrix._numbers
+    vl lower = Array.fill(n * n, _zero[T]())
+    mt isPossible = true
+    for (i : 0 until n) if (isPossible) for (j : 0 to i) {
+      vl rest = _get(a, i * n + j) - _dotOf(lower, i * n, lower, j * n, j)
+      if (i != j) _put(lower, i * n + j, rest / _get(lower, j * n + j))
+      else if (rest > _zero[T]()) _put(lower, i * n + i, _root(rest))
+      else isPossible = false
+    }
+    if (isPossible) Some(Tensor(matrix.shape, lower)) else None
+  }
+  // An orthogonal matrix and an upper triangle whose product is this matrix. It needs at least as many
+  // rows as columns.
+  fn qr: QrParts[T] = {
+    matrix._needMatrix("qr")
+    vl m = matrix.shape[0]
+    vl n = matrix.shape[1]
+    if (m < n) _stop("'qr' needs at least as many rows as columns, but got $m x $n")
+    // Each column becomes a row here, because that is next to each other in memory. A reflection for each
+    // column makes what is below the diagonal 0, and its vector stays in place.
+    vl columns = matrix.transposed.toArray
+    vl diagonal = Array.fill(n, _zero[T]())
+    for (k : 0 until n) {
+      vl at = k * m
+      mt largest = _zero[T]()
+      for (i : k until m) if (_abs(_get(columns, at + i)) > largest) largest = _abs(_get(columns, at + i))
+      if (largest > _zero[T]()) {
+        // Large or small numbers would leave the range when they are squared.
+        for (i : k until m) _put(columns, at + i, _get(columns, at + i) / largest)
+        vl length = _root(_dotOf(columns, at + k, columns, at + k, m - k))
+        vl first = _get(columns, at + k)
+        vl end = if (first > _zero[T]()) -length else length
+        _put(columns, at + k, first - end)
+        diagonal[k] = end * largest
+        vl half = _dotOf(columns, at + k, columns, at + k, m - k) / _convert[T](2)
+        for (other : k + 1 until n) {
+          vl factor = _dotOf(columns, at + k, columns, other * m + k, m - k) / half
+          for (i : k until m) _put(columns, other * m + i, _get(columns, other * m + i) - factor * _get(columns, at + i))
+        }
+      }
+    }
+    vl r = Array.tabulate(n * n) { i =>
+      vl row = i / n
+      vl column = i % n
+      if (row == column) diagonal[row] else if (row < column) _get(columns, column * m + row) else _zero[T]()
+    }
+    vl q = Array.tabulate(n * m) { i => if (i / m == i % m) _convert[T](1) else _zero[T]() }
+    for (back : 0 until n) {
+      vl k = n - 1 - back
+      vl at = k * m
+      vl half = _dotOf(columns, at + k, columns, at + k, m - k) / _convert[T](2)
+      if (half > _zero[T]()) for (column : k until n) {
+        vl factor = _dotOf(columns, at + k, q, column * m + k, m - k) / half
+        for (i : k until m) _put(q, column * m + i, _get(q, column * m + i) - factor * _get(columns, at + i))
+      }
+    }
+    QrParts(Tensor(_vectorOf(n, m), q).transposed, Tensor(_vectorOf(n, n), r))
+  }
+  // The 'x' for which 'matrix.matmul(x)' is as close to 'right' as possible, for more rows than columns:
+  // the squares of the differences have the smallest sum. If several are as good, it is the shortest one.
+  fn leastSquares(right: Tensor[T]): Tensor[T] = {
+    if (matrix.axes != 2 || right.axes == 0 || right.axes > 2 || right.shape[0] != matrix.shape[0])
+      _stop("'leastSquares' needs a matrix, and as many rows on the right, but got ${matrix.shape.join(" x ")} and ${right.shape.join(" x ")}")
+    vl parts = matrix.singular
+    vl smallest = parts._smallest(matrix.shape)
+    vl turned = parts.u.transposed.matmul(right)
+    vl columns = if (right.axes == 1) 1 else right.shape[1]
+    vl scaled = Array.tabulate(turned.size) { i =>
+      vl value = parts.values._numbers[i / columns]
+      if (value > smallest) _get(turned._numbers, i) / value else _zero[T]()
+    }
+    parts.v.matmul(Tensor(turned.shape, scaled))
+  }
+  // The eigenvalues and eigenvectors of a symmetric matrix. It only reads the lower half.
+  fn eigenSymmetric: EigenParts[T] = {
+    matrix._needSquare("eigenSymmetric")
+    vl n = matrix.shape[0]
+    vl from = matrix._numbers
+    vl a = Array.tabulate(n * n) { i => if (i / n >= i % n) _get(from, i) else _get(from, i % n * n + i / n) }
+    vl vectors = Tensor.identity[T](n).toArray
+    // Each turn makes one number beside the diagonal 0. All others get smaller with each round.
+    mt goesOn = true
+    mt round = 0
+    while (goesOn && round < 60) {
+      goesOn = false
+      for (p : 0 until n) for (q : p + 1 until n) {
+        vl beside = _get(a, p * n + q)
+        vl x = _get(a, p * n + p)
+        vl y = _get(a, q * n + q)
+        vl size = _abs(x) + _abs(y)
+        if (beside != _zero[T]() && size + _abs(beside) * _convert[T](0.25) != size || beside != _zero[T]() && size == _zero[T]()) {
+          goesOn = true
+          vl ratio = (y - x) / (_convert[T](2) * beside)
+          vl tangent = (if (ratio >= _zero[T]()) _convert[T](1) else _convert[T](-1)) / (_abs(ratio) + _hypot(ratio, _convert[T](1)))
+          vl cosine = _convert[T](1) / _hypot(tangent, _convert[T](1))
+          vl sine = tangent * cosine
+          for (k : 0 until n) {
+            vl first = _get(a, k * n + p)
+            vl second = _get(a, k * n + q)
+            _put(a, k * n + p, cosine * first - sine * second)
+            _put(a, k * n + q, sine * first + cosine * second)
+          }
+          _turned(a, p * n, q * n, n, cosine, sine)
+          _turned(vectors, p * n, q * n, n, cosine, sine)
+          _put(a, p * n + q, _zero[T]())
+          _put(a, q * n + p, _zero[T]())
+        }
+      }
+      round += 1
+    }
+    vl order = _countTo(n).sorted(i => _get(a, i * n + i))
+    EigenParts(Tensor(_vectorOf(n), order.map(i => _get(a, i * n + i)).toArray), Tensor(_vectorOf(n, n), vectors).take(0, order).transposed)
+  }
+  // The singular values of a matrix, with the matrices that belong to them.
+  fn singular: SingularParts[T] = {
+    matrix._needMatrix("singular")
+    if (matrix.shape[0] < matrix.shape[1]) {
+      vl parts = matrix.transposed.singular
+      SingularParts(parts.v, parts.values, parts.u)
+    }
+    else {
+      vl m = matrix.shape[0]
+      vl n = matrix.shape[1]
+      // Turns pairs of columns until all are at right angles. Columns are rows here. With many more rows
+      // than columns, the triangle of 'qr' is a smaller matrix with the same values.
+      if (m > 2 * n && n > 0) {
+        vl parts = matrix.qr
+        vl inner = parts.r.singular
+        SingularParts(parts.q.matmul(inner.u), inner.values, inner.v)
+      }
+      else {
+        vl columns = matrix.transposed.toArray
+        vl vectors = Tensor.identity[T](n).toArray
+        vl tiny = _tiny[T]()
+        mt goesOn = true
+        mt round = 0
+        while (goesOn && round < 60) {
+          goesOn = false
+          for (p : 0 until n) for (q : p + 1 until n) {
+            vl x = _dotOf(columns, p * m, columns, p * m, m)
+            vl y = _dotOf(columns, q * m, columns, q * m, m)
+            vl both = _dotOf(columns, p * m, columns, q * m, m)
+            if (_abs(both) > tiny * _root(x) * _root(y)) {
+              goesOn = true
+              vl ratio = (y - x) / (_convert[T](2) * both)
+              vl tangent = (if (ratio >= _zero[T]()) _convert[T](1) else _convert[T](-1)) / (_abs(ratio) + _hypot(ratio, _convert[T](1)))
+              vl cosine = _convert[T](1) / _hypot(tangent, _convert[T](1))
+              vl sine = tangent * cosine
+              _turned(columns, p * m, q * m, m, cosine, sine)
+              _turned(vectors, p * n, q * n, n, cosine, sine)
+            }
+          }
+          round += 1
+        }
+        vl lengths = Array.tabulate(n) { i => _root(_dotOf(columns, i * m, columns, i * m, m)) }
+        vl order = _countTo(n).sorted(i => -lengths[i])
+        vl values = order.map(i => lengths[i]).toArray
+        SingularParts(_unitRows(Tensor(_vectorOf(n, m), columns).take(0, order), values), Tensor(_vectorOf(n), values), Tensor(_vectorOf(n, n), vectors).take(0, order).transposed)
+      }
+    }
+  }
+  // How many rows, or columns, don't follow from the others.
+  fn rank: Int = {
+    vl parts = matrix.singular
+    vl smallest = parts._smallest(matrix.shape)
+    parts.values.toArray.count(_ > smallest)
+  }
+}
+
+extension [T: _Decimal](parts: SingularParts[T]) {
+  // Values up to this one are 0 except for rounding.
+  fn _smallest(shape: Vector[Int]): T = {
+    vl longer = if (shape[0] > shape[1]) shape[0] else shape[1]
+    if (parts.values.size == 0) _zero[T]() else parts.values._numbers[0] * _convert[T](longer) * _tiny[T]()
+  }
+}
+
+// The distance from 1 to the next number.
+private fn _tiny[T: _Decimal](): T = _convert[T](if (_isFloat[T]()) 1.1920929E-7 else 2.220446049250313E-16)
+
+// Turns two rows by an angle.
+private fn _turned[T: _Decimal](numbers: Array[T], first: Int, second: Int, count: Int, cosine: T, sine: T): Unit =
+  for (k : 0 until count) {
+    vl x = _get(numbers, first + k)
+    vl y = _get(numbers, second + k)
+    _put(numbers, first + k, cosine * x - sine * y)
+    _put(numbers, second + k, sine * x + cosine * y)
+  }
+
+// The rows with the length 1, as columns. A row without a length gets one at right angles to all others.
+private fn _unitRows[T: _Decimal](rows: Tensor[T], lengths: Array[T]): Tensor[T] = {
+  vl n = rows.shape[0]
+  vl m = rows.shape[1]
+  vl numbers = rows.toArray
+  vl smallest = if (n == 0) _zero[T]() else lengths[0] * _convert[T](m) * _tiny[T]()
+  for (i : 0 until n) {
+    if (lengths[i] > smallest) {
+      for (k : 0 until m) _put(numbers, i * m + k, _get(numbers, i * m + k) / lengths[i])
+    }
+    else {
+      mt isFound = false
+      mt axis = 0
+      while (!isFound && axis < m) {
+        for (k : 0 until m) _put(numbers, i * m + k, if (k == axis) _convert[T](1) else _zero[T]())
+        for (_ : 0 until 2) for (before : 0 until i) {
+          vl part = _dotOf(numbers, i * m, numbers, before * m, m)
+          for (k : 0 until m) _put(numbers, i * m + k, _get(numbers, i * m + k) - part * _get(numbers, before * m + k))
+        }
+        vl length = _root(_dotOf(numbers, i * m, numbers, i * m, m))
+        // One of the axes has at least this much that isn't in the rows before.
+        if (length * length * _convert[T](2 * m) >= _convert[T](1)) {
+          isFound = true
+          for (k : 0 until m) _put(numbers, i * m + k, _get(numbers, i * m + k) / length)
+        }
+        axis += 1
+      }
+    }
+  }
+  Tensor(_vectorOf(n, m), numbers).transposed
+}

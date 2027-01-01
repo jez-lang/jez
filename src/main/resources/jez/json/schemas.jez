@@ -3,6 +3,8 @@
 // A schema becomes a list of nodes, which refer to each other by their index. Texts are
 // only taken apart once, and a schema can be used in several Futures at the same time.
 
+import jez.regex.{_Pattern, _patternOf}
+
 enum _Rule {
   case Never
   case Types(mask: Int, expected: String)

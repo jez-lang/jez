@@ -381,6 +381,9 @@ enum Operation:
   /** The JSON Schema of a type, as a text. */
   case SchemaJson(tpe: Type)
 
+  /** The `TypeShape` of a type, as JSON. */
+  case ShapeJson(tpe: Type)
+
   /** The schema for a description in OpenAPI, and behind it a line for each type that it refers to. */
   case SchemaPart(tpe: Type)
 

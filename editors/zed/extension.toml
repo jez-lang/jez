@@ -10,6 +10,9 @@ repository = "https://github.com/jez-lang/jez"
 name = "jez"
 languages = ["jez"]
 
+[debug_adapters.jez]
+schema_path = "debug_adapter_schemas/jez.json"
+
 # Zed downloads this commit and builds the grammar from it. After a change to
 # the grammar is on `main`, its commit has to stand here.
 [grammars.jez]

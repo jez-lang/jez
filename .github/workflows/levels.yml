@@ -1,0 +1,43 @@
+name: Levels
+
+# Compares levels of optimization, newer instructions and the newest clang on x86-64. Only runs when somebody starts it.
+# The result is the table in the summary of the run.
+on:
+  workflow_dispatch:
+    inputs:
+      programs:
+        description: The programs from the folder benchmarks, or none for all
+        default: ""
+      clang:
+        description: The version of LLVM to compare with the usual one
+        default: "23"
+
+permissions:
+  contents: read
+
+jobs:
+  levels:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: |
+          sbt install
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: |
+          curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
+          sudo bash "$RUNNER_TEMP/llvm.sh" "$VERSION"
+        env:
+          VERSION: ${{ inputs.clang }}
+      - run: |
+          set -o pipefail
+          { lscpu | grep "Model name"; clang --version | head -1; "clang-$VERSION" --version | head -1; echo; } | tee "$GITHUB_STEP_SUMMARY"
+          python3 benchmarks/levels.py --clang "clang-$VERSION" $PROGRAMS | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          VERSION: ${{ inputs.clang }}
+          PROGRAMS: ${{ inputs.programs }}

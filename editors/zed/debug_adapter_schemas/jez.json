@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "request": { "type": "string", "enum": ["launch"], "description": "Always 'launch'" },
+    "program": { "type": "string", "description": "The file with 'main'. Without one, it is the program of the project." },
+    "test": { "type": "string", "description": "The name of a test to debug instead of the program" },
+    "args": { "type": "array", "items": { "type": "string" }, "description": "What the program gets as arguments" },
+    "cwd": { "type": "string", "description": "The folder in which the program runs" },
+    "stopOnEntry": { "type": "boolean", "description": "Stops before the program does anything" }
+  }
+}

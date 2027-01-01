@@ -1,0 +1,398 @@
+// The package 'jez.text': texts for editors, and the rules of Unicode.
+
+// A tree with pieces of the text in its leaves. A branch knows how much is below it, and the heights
+// of its two sides differ by at most one.
+enum _Piece {
+  case Leaf(text: String, breaks: Int)
+  case Branch(left: _Piece, right: _Piece, size: Int, breaks: Int, height: Int)
+
+  fn _size: Int = this match {
+    case Leaf(text, _)            => text.size
+    case Branch(_, _, size, _, _) => size
+  }
+  fn _breaks: Int = this match {
+    case Leaf(_, breaks)            => breaks
+    case Branch(_, _, _, breaks, _) => breaks
+  }
+  fn _height: Int = this match {
+    case Leaf(_, _)                 => 0
+    case Branch(_, _, _, _, height) => height
+  }
+}
+
+// How many characters a leaf has at most, and how many it should have at least.
+private vl _mostInLeaf = 1024
+private vl _fewInLeaf = 128
+
+private fn _breaksIn(text: String): Int = {
+  mt count = 0
+  mt at = _text_find(text, "\n", 0)
+  while (at >= 0) {
+    count += 1
+    at = _text_find(text, "\n", at + 1)
+  }
+  count
+}
+
+private fn _leaf(text: String): _Piece = _Piece.Leaf(text, _breaksIn(text))
+
+private fn _branch(left: _Piece, right: _Piece): _Piece =
+  _Piece.Branch(left, right, _sizeTogether(left._size, right._size), left._breaks + right._breaks, 1 + (if (left._height > right._height) left._height else right._height))
+
+private fn _sizeTogether(a: Int, b: Int): Int = {
+  if (a.toLong + b.toLong > 2147483647L) _stop("a Rope can't have more than 2147483647 characters")
+  a + b
+}
+
+// The same for sides whose heights differ by two.
+private fn _balanced(left: _Piece, right: _Piece): _Piece =
+  if (left._height > right._height + 1) left match {
+    case Branch(a, b, _, _, _) =>
+      if (a._height >= b._height) _branch(a, _branch(b, right))
+      else b match {
+        case Branch(c, d, _, _, _) => _branch(_branch(a, c), _branch(d, right))
+        case Leaf(_, _)            => _branch(left, right)
+      }
+    case Leaf(_, _) => _branch(left, right)
+  }
+  else if (right._height > left._height + 1) right match {
+    case Branch(a, b, _, _, _) =>
+      if (b._height >= a._height) _branch(_branch(left, a), b)
+      else a match {
+        case Branch(c, d, _, _, _) => _branch(_branch(left, c), _branch(d, b))
+        case Leaf(_, _)            => _branch(left, right)
+      }
+    case Leaf(_, _) => _branch(left, right)
+  }
+  else _branch(left, right)
+
+// Both, one after the other, for any heights.
+private fn _joined(left: _Piece, right: _Piece): _Piece =
+  if (left._size == 0) right
+  else if (right._size == 0) left
+  else if (left._height > right._height + 1) left match {
+    case Branch(a, b, _, _, _) => _balanced(a, _joined(b, right))
+    case Leaf(_, _)            => _branch(left, right)
+  }
+  else if (right._height > left._height + 1) right match {
+    case Branch(a, b, _, _, _) => _balanced(_joined(left, a), b)
+    case Leaf(_, _)            => _branch(left, right)
+  }
+  else _branch(left, right)
+
+private fn _firstLeaf(piece: _Piece): String = piece match {
+  case Leaf(text, _)            => text
+  case Branch(left, _, _, _, _) => _firstLeaf(left)
+}
+
+private fn _lastLeaf(piece: _Piece): String = piece match {
+  case Leaf(text, _)             => text
+  case Branch(_, right, _, _, _) => _lastLeaf(right)
+}
+
+private fn _withoutFirst(piece: _Piece): _Piece = piece match {
+  case Leaf(_, _)                   => _Piece.Leaf("", 0)
+  case Branch(left, right, _, _, _) => _joined(_withoutFirst(left), right)
+}
+
+private fn _withoutLast(piece: _Piece): _Piece = piece match {
+  case Leaf(_, _)                   => _Piece.Leaf("", 0)
+  case Branch(left, right, _, _, _) => _joined(left, _withoutLast(right))
+}
+
+// The same as '_joined', but without small leaves where the two meet.
+private fn _glued(left: _Piece, right: _Piece): _Piece =
+  if (left._size == 0) right
+  else if (right._size == 0) left
+  else {
+    vl last = _lastLeaf(left)
+    vl first = _firstLeaf(right)
+    if ((last.size < _fewInLeaf || first.size < _fewInLeaf) && last.size + first.size <= _mostInLeaf) _joined(_joined(_withoutLast(left), _leaf(last + first)), _withoutFirst(right))
+    else _joined(left, right)
+  }
+
+// The part before a position, and the one from there on.
+private fn _split(piece: _Piece, at: Int): (_Piece, _Piece) =
+  if (at <= 0) (_Piece.Leaf("", 0), piece)
+  else if (at >= piece._size) (piece, _Piece.Leaf("", 0))
+  else piece match {
+    case Leaf(text, _) => (_leaf(text.take(at)), _leaf(text.drop(at)))
+    case Branch(left, right, _, _, _) =>
+      if (at <= left._size) {
+        vl (before, after) = _split(left, at)
+        (before, _joined(after, right))
+      }
+      else {
+        vl (before, after) = _split(right, at - left._size)
+        (_joined(left, before), after)
+      }
+  }
+
+// Whether a byte isn't the first one of its character.
+private fn _isInside(text: String, at: Int): Bool = ((_text_start(text, at) >>> 56) & 0xC0L) == 0L
+
+private fn _pieceOf(text: String): _Piece =
+  if (text.size <= _mostInLeaf) _leaf(text)
+  else {
+    vl bytes = _text_bytes(text)
+    mt leaves = _room[String](bytes / 768 + 1)
+    mt start = 0
+    while (start < bytes) {
+      // The rest is large enough for a leaf of its own.
+      mt end = if (bytes - start <= 1024) bytes else if (bytes - start < 1536) start + (bytes - start) / 2 else start + 768
+      while (end < bytes && _isInside(text, end)) end -= 1
+      _push(leaves, _text_cut(text, start, end))
+      start = end
+    }
+    _treeOfLeaves(leaves, 0, leaves.size)
+  }
+
+private fn _treeOfLeaves(leaves: Array[String], start: Int, end: Int): _Piece =
+  if (end - start == 1) _leaf(_get(leaves, start))
+  else {
+    vl middle = start + (end - start) / 2
+    _branch(_treeOfLeaves(leaves, start, middle), _treeOfLeaves(leaves, middle, end))
+  }
+
+// Puts 'text' in the place of the characters from 'start' to 'end'.
+private fn _changed(piece: _Piece, start: Int, end: Int, text: String): _Piece = piece match {
+  case Leaf(old, _) if old.size - (end - start) + text.size <= _mostInLeaf => _leaf(old.take(start) + text + old.drop(end))
+  case Branch(left, right, _, _, _) if end <= left._size =>
+    vl changed = _changed(left, start, end, text)
+    if (_isSmall(changed)) _glued(changed, right) else _joined(changed, right)
+  case Branch(left, right, _, _, _) if start >= left._size =>
+    vl changed = _changed(right, start - left._size, end - left._size, text)
+    if (_isSmall(changed)) _glued(left, changed) else _joined(left, changed)
+  case _ =>
+    vl before = _split(piece, start)[0]
+    vl after = _split(piece, end)[1]
+    _glued(_glued(before, _pieceOf(text)), after)
+}
+
+private fn _isSmall(piece: _Piece): Bool = piece match {
+  case Leaf(text, _) => text.size < _fewInLeaf
+  case _             => false
+}
+
+private fn _collect(piece: _Piece, leaves: MtVector[String]): Unit = piece match {
+  case Leaf(text, _) => leaves.add(text)
+  case Branch(left, right, _, _, _) =>
+    _collect(left, leaves)
+    _collect(right, leaves)
+}
+
+// Adds the characters from 'start' to 'end'.
+private fn _addPart(piece: _Piece, start: Int, end: Int, to: String): String =
+  if (start >= end || end <= 0 || start >= piece._size) to
+  else piece match {
+    case Leaf(text, _)                => if (start <= 0 && end >= text.size) to + text else to + _text_part(text, start, end)
+    case Branch(left, right, _, _, _) => _addPart(right, start - left._size, end - left._size, _addPart(left, start, end, to))
+  }
+
+// How many line breaks come before a position.
+private fn _breaksBefore(piece: _Piece, at: Int): Int =
+  if (at <= 0) 0
+  else if (at >= piece._size) piece._breaks
+  else piece match {
+    case Leaf(text, _)                => _breaksIn(text.take(at))
+    case Branch(left, right, _, _, _) => if (at <= left._size) _breaksBefore(left, at) else left._breaks + _breaksBefore(right, at - left._size)
+  }
+
+// The position behind a line break, of which 'number' is at least 1.
+private fn _behindBreak(piece: _Piece, number: Int): Int = piece match {
+  case Leaf(text, _) => {
+    mt at = -1
+    for (_ : 0 until number) at = _text_find(text, "\n", at + 1)
+    _text_characters(text, at) + 1
+  }
+  case Branch(left, right, _, _, _) => if (number <= left._breaks) _behindBreak(left, number) else left._size + _behindBreak(right, number - left._breaks)
+}
+
+// A long text that changes in the middle, as in an editor. Each change gives a new text, and takes
+// about the same time however long it is. The old one stays as it was, and both share what is the same
+// in them. Positions count characters, as in a 'String'.
+record Rope(_piece: _Piece = _Piece.Leaf("", 0)) {
+  // How many characters there are.
+  fn size: Int = _piece._size
+  // Whether there are no characters.
+  fn isEmpty: Bool = size == 0
+  // Whether there is at least one character.
+  fn nonEmpty: Bool = size > 0
+  // How many lines there are. Behind a line break at the end, there is one more, which is empty.
+  fn lineCount: Int = _piece._breaks + 1
+
+  // The character at a position, where -1 is the last one.
+  fn [](at: Int): Char = {
+    mt piece = _piece
+    mt rest = _position(at, size)
+    mt result: Char+ = None
+    while (result.isEmpty) piece match {
+      case Leaf(text, _) => result = Some(text[rest])
+      case Branch(left, right, _, _, _) =>
+        if (rest < left._size) piece = left
+        else {
+          rest -= left._size
+          piece = right
+        }
+    }
+    result.getOrElse(' ')
+  }
+
+  // 'rope[start:end]'
+  fn _slice(start: Int+, end: Int+, step: Int+): Rope = {
+    vl by = step.getOrElse(1)
+    if (by == 0) _stop("the step of a slice can't be 0")
+    if (by != 1) Rope(_pieceOf(toString._slice(start, end, step)))
+    else {
+      vl last = _sliceEnd(end, 1, size)
+      take(last).drop(_sliceStart(start, 1, size))
+    }
+  }
+
+  // The first characters, up to this many.
+  fn take(count: Int): Rope = Rope(_split(_piece, count)[0])
+  // All but the first characters, of which this many are left out.
+  fn drop(count: Int): Rope = Rope(_split(_piece, count)[1])
+  // Both, one after the other.
+  fn +(other: Rope): Rope = Rope(_glued(_piece, other._piece))
+
+  // With a text before the character at this position. With the size as the position, it comes to the end.
+  fn insert(at: Int, text: String): Rope = replaced(at, at, text)
+  // Without the characters from 'start' on and before 'end'.
+  fn removed(start: Int, end: Int): Rope = replaced(start, end, "")
+  // With a text instead of the characters from 'start' on and before 'end'.
+  fn replaced(start: Int, end: Int, text: String): Rope = {
+    if (start < 0 || end < start || end > size) _stop("the characters from $start to $end are not in a text with $size")
+    _sizeTogether(size - (end - start), text.size)
+    Rope(_changed(_piece, start, end, text))
+  }
+
+  // The part from 'start' on and before 'end' as a String.
+  fn part(start: Int, end: Int): String = _addPart(_piece, start, end, "")
+
+  // The line with this number, without its line break. The first one is 0.
+  fn line(number: Int): String = {
+    vl start = lineStart(number)
+    vl end = if (number == _piece._breaks) size else _behindBreak(_piece, number + 1) - 1
+    vl text = part(start, end)
+    if (end < size && text.endsWith("\r")) text.take(text.size - 1) else text
+  }
+  // All lines, without their line breaks.
+  fn lines: Vector[String] = toString.split("\n").map(line => if (line.endsWith("\r")) line.take(line.size - 1) else line)
+  // The position at which a line starts. The first line is 0.
+  fn lineStart(number: Int): Int = {
+    if (number < 0 || number >= lineCount) _stop("there is no line $number in a text with $lineCount, whose first one is 0")
+    if (number == 0) 0 else _behindBreak(_piece, number)
+  }
+  // The number of the line that a position is in.
+  fn lineAt(at: Int): Int = {
+    _checkPosition(at)
+    _breaksBefore(_piece, at)
+  }
+
+  // The position behind the character that a reader sees there, for a cursor that goes to the right. In the
+  // middle of one, it is the end of that one.
+  fn graphemeAfter(at: Int): Int = {
+    vl start = _safeStart(at + 1)
+    mt end = at
+    mt length = 32
+    // Only a boundary before the end of the part is sure to be one.
+    while (end == at && at < size) {
+      vl stops = _stopsIn(start, at + length)
+      for (stop : stops if stop > at && end == at && (stop < at + length || at + length >= size)) end = stop
+      length *= 4
+    }
+    end
+  }
+  // The position before the character that a reader sees there, for a cursor that goes to the left.
+  fn graphemeBefore(at: Int): Int =
+    if (at <= 0) 0
+    else {
+      mt result = 0
+      vl start = _safeStart(at)
+      result = start
+      for (stop : _stopsIn(start, at) if stop < at) result = stop
+      result
+    }
+
+  // A position before this one, or 0, from which on the visible characters can be found. That is any of
+  // the letters and signs of ASCII, as nothing before them changes what comes behind them.
+  fn _safeStart(at: Int): Int = {
+    _checkPosition(at - 1)
+    mt end = at
+    mt result = -1
+    while (result < 0) {
+      vl from = if (end > 64) end - 64 else 0
+      vl text = part(from, end)
+      mt i = text.size - 1
+      for (c : text[::-1]) {
+        if (result < 0 && c >= ' ' && c < '\u007F') result = from + i
+        i -= 1
+      }
+      if (from == 0 && result < 0) result = 0
+      end = from
+    }
+    result
+  }
+
+  fn _stopsIn(start: Int, end: Int): Vector[Int] = {
+    vl text = part(start, end)
+    vl stops = MtVector[Int]()
+    mt at = start
+    for (one : text.graphemes) {
+      at += one.size
+      stops.add(at)
+    }
+    stops.toVector
+  }
+
+  fn _checkPosition(at: Int): Unit = if (at < 0 || at > size) _stop("the position $at is not in a text with $size characters")
+
+  // Where a text starts for the first time, from a position on. 'None' if it isn't there.
+  fn indexOf(text: String, from: Int = 0): Int+ = {
+    vl leaves = pieces
+    mt position = 0
+    mt before = ""
+    mt result: Int+ = None
+    mt i = 0
+    while (i < leaves.size && result.isEmpty) {
+      vl leaf = leaves[i]
+      if (position + leaf.size > from || i == leaves.size - 1) {
+        // The start can be in the leaves before.
+        vl place = position - before.size
+        vl here = before + leaf
+        vl skipped = if (from > place) from - place else 0
+        here.drop(skipped).indexOf(text) match {
+          case Some(found) => result = Some(place + skipped + found)
+          case None        => before = here.drop(here.size - text.size + 1)
+        }
+      }
+      position += leaf.size
+      i += 1
+    }
+    result
+  }
+
+  // The pieces that the text is made of. Writing them one by one needs less memory than 'toString'.
+  fn pieces: Vector[String] = {
+    vl leaves = MtVector[String]()
+    _collect(_piece, leaves)
+    leaves.toVector
+  }
+  // The whole text.
+  fn toString: String = {
+    mt result = ""
+    for (piece : pieces) result += piece
+    result
+  }
+
+  // Whether both have the same characters.
+  fn ==(other: Rope): Bool = size == other.size && _piece._breaks == other._piece._breaks && toString == other.toString
+  fn _hash: Int = _hash(toString)
+  fn _write(name: String): Unit = for (piece : pieces) printil(piece)
+
+  object {
+    // Makes one from a text.
+    fn from(text: String): Rope = Rope(_pieceOf(text))
+  }
+}

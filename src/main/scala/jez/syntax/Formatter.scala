@@ -281,7 +281,7 @@ private final class Formatter(source: String, tree: SourceFile):
     else if bodyStarts(index) then true
     else if left.token.isEmpty || right.token.isEmpty then !Set("(", "[")(left.symbol) && !Set(")", "]", ",")(right.symbol)
     else if Set("(", "[", ".")(left.symbol) || left.symbol == "@" && !between(index - 1) || Set(")", "]", ",", ";", ".")(right.symbol) then false
-    else if inSlice(index) || inSlice(index - 1) then false
+    else if inSlice(index) || inSlice(index - 1) then left.symbol == ","
     else if isImport(index - 1) || closesImport(index) then false
     else if left.symbol == "{" && right.symbol == "}" then false
     else if isInUnit(index) || isInUnit(index - 1) then false

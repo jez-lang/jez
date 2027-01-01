@@ -23,10 +23,11 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
   private mt _isInParts = false
   private mt _dropsParts = false
 
-  mt _remote = ""       // for the requests that a server reads
-  mt _canMove = false   // Other work can go on with this connection if this worker has too much to do.
-  mt _hasToMove = false // That is so now. The request is still in '_rest'.
-  mt _upgrades = false  // The message now is the handshake of a WebSocket.
+  mt _remote = ""        // for the requests that a server reads
+  mt _canMove = false    // Other work can go on with this connection if this worker has too much to do.
+  mt _hasToMove = false  // That is so now. The request is still in '_rest'.
+  mt _isTaken = false    // Other work goes on with it already.
+  mt _upgrades = false   // The message now is the handshake of a WebSocket.
 
   // For a client: how long all of this can take from now on.
   private mt _watch = Stopwatch()
@@ -463,7 +464,13 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
         vl isNew = _at == _end
         vl before = _at
         vl left = if (isNew && isRequest) limits.idle else if (isNew) _limited(connection.timeout) else _limited(limits.headTime - watch.elapsed)
-        _readMore(left) match {
+        vl canBeTaken = isNew && isRequest && _canMove
+        if (canBeTaken) _net_opens()
+        vl more = _readMore(left)
+        if (canBeTaken && _net_taken()) {
+          _isTaken = true
+          isOver = true
+        } else more match {
           case Ok(true) =>
             searched += _at - before
             if (isNew) {
@@ -491,7 +498,7 @@ class HttpConnection(vl connection: Connection, vl limits: HttpLimits = HttpLimi
     }
     if (found < 0) Err(_wrong(found, isRequest))
     else if (isOver) {
-      if (!_hasToMove) connection.close()
+      if (!_hasToMove && !_isTaken) connection.close()
       Ok(None)
     }
     else {

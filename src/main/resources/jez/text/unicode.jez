@@ -1,0 +1,53 @@
+// A part of the package 'jez.text': the rules of Unicode.
+
+// One text can be written with different characters: 'é' is one, or an 'e' and a mark behind it. In a normal
+// form, there is only one way. 'Nfc' is the shorter one that most texts have, and 'Nfd' takes the
+// characters apart. In 'Nfkc' and 'Nfkd', other forms of a character become the usual one too, such as
+// 'ﬁ' and '²'. This can change what a text means.
+enum NormalForm {
+  case Nfc, Nfd, Nfkc, Nfkd
+
+  fn _number: Int = this match {
+    case Nfd  => 0
+    case Nfkd => 1
+    case Nfc  => 2
+    case Nfkc => 3
+  }
+}
+
+fn _unicode_is_plain(text: String, form: Int): Bool = _native("local", "runs")
+fn _unicode_normalized(text: String, form: Int): String = _native("local", "runs")
+fn _unicode_next(text: String, at: Int): Int = _native("local", "runs")
+
+extension (text: String) {
+  // The text in a normal form. Two texts that look the same and only differ in how their characters are
+  // written are equal then.
+  fn normalized(form: NormalForm = NormalForm.Nfc): String =
+    if (_unicode_is_plain(text, form._number)) text else _unicode_normalized(text, form._number)
+
+  // What a reader sees as characters, one by one. Each can have several characters of Unicode, such as a
+  // letter with marks, a flag, or a family of emojis.
+  fn graphemes: Vector[String] = {
+    vl bytes = _text_bytes(text)
+    mt result = _room[String](text.size)
+    mt at = 0
+    while (at < bytes) {
+      vl next = _unicode_next(text, at)
+      _push(result, _text_cut(text, at, next))
+      at = next
+    }
+    Vector(result)
+  }
+
+  // How many characters a reader sees.
+  fn graphemeCount: Int = {
+    vl bytes = _text_bytes(text)
+    mt count = 0
+    mt at = 0
+    while (at < bytes) {
+      at = _unicode_next(text, at)
+      count += 1
+    }
+    count
+  }
+}

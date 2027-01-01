@@ -1,5 +1,7 @@
 // The package 'jez.json': what 'format' means in a schema.
 
+import jez.regex.{_Pattern, _isPattern, _patternOf}
+
 record _FormatCheck(_pattern: _Pattern, _kind: Int)
 
 // 'None' for a format that is not checked.

@@ -1,0 +1,305 @@
+// A part of the package 'jez.math.tensor': moving windows, convolution, sums by a rule, and waves.
+
+import jez.math.complex.{Complex, _planOf, _transformed}
+import jez.math.{atan2 as _atan2, hypot as _hypot, max as _max, min as _min}
+
+// Which results of 'convolved' there are.
+enum Edges {
+  // All of them, also where only a part of the smaller one is over the larger one.
+  case Full
+  // As many as the larger one has, without the same count at both ends.
+  case Same
+  // Only those where the smaller one is completely over the larger one.
+  case Inside
+}
+
+extension [T: _Number](parts: Along[T]) {
+  // All parts with 'size' numbers next to each other on the axis, each on a new last axis. 'step' is how far
+  // apart they start.
+  fn windows(size: Int, step: Int = 1): Tensor[T] = {
+    vl length = parts._length
+    if (size < 1 || size > length) _stop("a window must have from 1 to $length numbers, not $size")
+    if (step < 1) _stop("the step must be at least 1, not $step")
+    vl tensor = parts._tensor
+    vl steps = tensor._stepsNow
+    vl shape = tensor.shape.updated(parts._axis, (length - size) / step + 1) + _vectorOf(size)
+    vl jumps = Array.tabulate(shape.size) { axis => if (axis == steps.size) steps[parts._axis] else if (axis == parts._axis) steps[axis] * step else steps[axis] }
+    _viewOf(tensor._data, shape, jumps, tensor._start)
+  }
+  // The sums of each 'size' numbers next to each other. The axis is 'size - 1' shorter.
+  fn movingSum(size: Int): Tensor[T] = parts._moving(size, (x, y) => x + y)
+  // The means of each 'size' numbers next to each other.
+  fn movingMean(size: Int): Tensor[Double] = parts._moving(size, (x, y) => x + y).map(x => _convert[Double](x) / size.toDouble)
+  // The smallest ones of each 'size' numbers next to each other.
+  fn movingMin(size: Int): Tensor[T] = parts._moving(size, (x, y) => _min(x, y))
+  // The largest ones of each 'size' numbers next to each other.
+  fn movingMax(size: Int): Tensor[T] = parts._moving(size, (x, y) => _max(x, y))
+  // The method of van Herk: each window is the end of one block and the start of the next one. So it takes the
+  // same time for every size, and no rounding adds up from window to window.
+  fn _moving(size: Int, f: (T, T) => T): Tensor[T] = {
+    vl length = parts._length
+    if (size < 1 || size > length) _stop("a window must have from 1 to $length numbers, not $size")
+    vl inner = parts._inner
+    vl outer = parts._outer
+    vl from = parts._tensor._numbers
+    vl count = length - size + 1
+    vl result = Array.fill(outer * count * inner, _zero[T]())
+    vl starts = Array.fill(length, _zero[T]())
+    vl ends = Array.fill(length, _zero[T]())
+    for (line : 0 until outer * inner) {
+      vl first = line / inner * length * inner + line % inner
+      for (i : 0 until length) {
+        vl x = _get(from, first + i * inner)
+        _put(starts, i, if (i % size == 0) x else f(_get(starts, i - 1), x))
+      }
+      for (back : 0 until length) {
+        vl i = length - 1 - back
+        vl x = _get(from, first + i * inner)
+        _put(ends, i, if (i % size == size - 1 || i == length - 1) x else f(x, _get(ends, i + 1)))
+      }
+      vl to = line / inner * count * inner + line % inner
+      for (i : 0 until count) _put(result, to + i * inner, if (i % size == 0) _get(starts, i + size - 1) else f(_get(ends, i), _get(starts, i + size - 1)))
+    }
+    Tensor(parts._tensor.shape.updated(parts._axis, count), result)
+  }
+}
+
+extension [T: _Number](tensor: Tensor[T]) {
+  // Lays the other vector over this one in the opposite direction, and moves it along: each result is the sum
+  // of the products. This smooths numbers, and it multiplies polynomials. Large ones of 'Double' or 'Float' go
+  // through 'fft', which rounds a little more.
+  fn convolved(other: Tensor[T], edges: Edges = Edges.Full): Tensor[T] = {
+    if (tensor.axes != 1 || other.axes != 1 || tensor.size == 0 || other.size == 0) _stop("'convolved' needs two vectors with at least one number")
+    vl large = if (tensor.size >= other.size) tensor._numbers else other._numbers
+    vl small = if (tensor.size >= other.size) other._numbers else tensor._numbers
+    vl size = _sizeOf(_vectorOf(large.size + small.size - 1))
+    vl all =
+      if (_isDecimal[T]() && small.size > 64 && _areFinite(large) && _areFinite(small)) _throughWaves(large, small, size)
+      else {
+        vl result = Array.fill(size, _zero[T]())
+        for (i : 0 until small.size) {
+          vl factor = _get(small, i)
+          for (j : 0 until large.size) _put(result, i + j, _get(result, i + j) + factor * _get(large, j))
+        }
+        result
+      }
+    edges match {
+      case Full   => Tensor(_vectorOf(size), all)
+      case Same   => Tensor(_vectorOf(large.size), Array.tabulate(large.size) { i => _get(all, i + (small.size - 1) / 2) })
+      case Inside => Tensor(_vectorOf(large.size - small.size + 1), Array.tabulate(large.size - small.size + 1) { i => _get(all, i + small.size - 1) })
+    }
+  }
+
+  // The waves that the numbers along an axis are made of, as 'fft' in 'jez.math.complex'. For a picture, call
+  // it for both axes: 't.fft(0).fft(1)'.
+  fn fft(axis: Int = -1): ComplexTensor = ComplexTensor(tensor.map(x => _convert[Double](x)), Tensor._filled(0.0, tensor.shape)).fft(axis)
+  // The same without the second half, which mirrors the first one.
+  fn realFft(axis: Int = -1): ComplexTensor = {
+    vl along = _axisOf(axis, tensor.axes)
+    vl all = tensor.fft(along)
+    vl half = _countTo(tensor.shape[along] / 2 + 1)
+    ComplexTensor(all.real.take(along, half), all.imaginary.take(along, half))
+  }
+}
+
+// One 'NaN' would be everywhere after a transform.
+private fn _areFinite[T: _Number](numbers: Array[T]): Bool = {
+  mt result = true
+  for (x : numbers) if (x - x != _zero[T]()) result = false
+  result
+}
+
+// Both are real, so one transform does both: one as the real part, and the other one as the imaginary part.
+private fn _throughWaves[T: _Number](a: Array[T], b: Array[T], size: Int): Array[T] = {
+  mt whole = 1
+  while (whole < size) whole = whole * 2
+  vl plan = _planOf(whole)
+  vl parts = _transformed(plan, Array.tabulate(whole) { i => if (i < a.size) _convert[Double](_get(a, i)) else 0.0 }, Array.tabulate(whole) { i => if (i < b.size) _convert[Double](_get(b, i)) else 0.0 })
+  vl x = parts[0]
+  vl y = parts[1]
+  vl real = Array.fill(whole, 0.0)
+  vl imaginary = Array.fill(whole, 0.0)
+  for (i : 0 until whole) {
+    // The square of both together has twice their product in its imaginary part.
+    vl j = if (i == 0) 0 else whole - i
+    vl aReal = (x[i] + x[j]) / 2.0
+    vl aOther = (y[i] - y[j]) / 2.0
+    vl bReal = (y[i] + y[j]) / 2.0
+    vl bOther = (x[j] - x[i]) / 2.0
+    real[i] = aReal * bReal - aOther * bOther
+    imaginary[i] = aReal * bOther + aOther * bReal
+  }
+  vl back = _transformed(plan, imaginary, real)[1]
+  Array.tabulate(size) { i => _convert[T](_get(back, i) / whole.toDouble) }
+}
+
+// Complex numbers with several axes, as two tensors with the same shape.
+record ComplexTensor(real: Tensor[Double], imaginary: Tensor[Double]) {
+  // The length of each axis.
+  fn shape: Vector[Int] = real.shape
+  // How many numbers it has.
+  fn size: Int = real.size
+  // The number at this index of a vector.
+  fn [](index: Int): Complex = Complex(real[index], imaginary[index])
+  // The number with these indexes, one for each axis.
+  fn at(indexes: Vector[Int]): Complex = Complex(real.at(indexes), imaginary.at(indexes))
+  // All numbers, with the last axis running fastest.
+  fn toVector: Vector[Complex] = {
+    vl x = real._numbers
+    vl y = imaginary._numbers
+    _tabulated(size, i => Complex(_get(x, i), _get(y, i)))
+  }
+
+  // The sums of the numbers at the same places.
+  fn +(other: ComplexTensor): ComplexTensor = ComplexTensor(real + other.real, imaginary + other.imaginary)
+  // The differences of the numbers at the same places.
+  fn -(other: ComplexTensor): ComplexTensor = ComplexTensor(real - other.real, imaginary - other.imaginary)
+  // The products of the numbers at the same places.
+  fn *(other: ComplexTensor): ComplexTensor = ComplexTensor(real * other.real - imaginary * other.imaginary, real * other.imaginary + imaginary * other.real)
+  // All numbers times real ones, which can be a single one, or a number for each wave to make some of them weaker.
+  fn scaled(factors: Tensor[Double]): ComplexTensor = ComplexTensor(real * factors, imaginary * factors)
+  // The product of two matrices.
+  fn matmul(other: ComplexTensor): ComplexTensor =
+    ComplexTensor(real.matmul(other.real) - imaginary.matmul(other.imaginary), real.matmul(other.imaginary) + imaginary.matmul(other.real))
+  // The numbers with the opposite sign in their imaginary parts.
+  fn conjugate: ComplexTensor = ComplexTensor(real, -imaginary)
+  // The distances from 0.
+  fn abs: Tensor[Double] = real.zip(imaginary, (x, y) => _hypot(x, y))
+  // The angles from the direction of the real numbers, from -pi to pi.
+  fn phase: Tensor[Double] = imaginary.zip(real, (y, x) => _atan2(y, x))
+
+  // The waves that the numbers along an axis are made of.
+  fn fft(axis: Int = -1): ComplexTensor = _turned(axis, false)
+  // The numbers that are made of the waves along an axis.
+  fn inverseFft(axis: Int = -1): ComplexTensor = _turned(axis, true)
+  // The real numbers that are made of the waves of 'realFft'. 'length' is how many there were on the axis.
+  fn inverseRealFft(length: Int, axis: Int = -1): Tensor[Double] = {
+    vl along = _axisOf(axis, shape.size)
+    if (length < 1 || shape[along] != length / 2 + 1) _stop("$length numbers need ${length / 2 + 1} waves, not ${shape[along]}")
+    // The second half mirrors the first one.
+    vl rest = _tabulated(length - shape[along], i => length - shape[along] - i)
+    vl all = ComplexTensor(
+      Tensor.joined(_vectorOf(real, real.take(along, rest)), along),
+      Tensor.joined(_vectorOf(imaginary, -imaginary.take(along, rest)), along)
+    )
+    all.inverseFft(along).real
+  }
+  fn _turned(axis: Int, isBack: Bool): ComplexTensor = {
+    vl along = _axisOf(axis, shape.size)
+    vl length = shape[along]
+    if (size == 0) this
+    else {
+      vl plan = _planOf(length)
+      vl inner = _productFrom(shape, along + 1)
+      vl a = if (isBack) imaginary._numbers else real._numbers
+      vl b = if (isBack) real._numbers else imaginary._numbers
+      vl first = Array.fill(size, 0.0)
+      vl second = Array.fill(size, 0.0)
+      vl scale = if (isBack) length.toDouble else 1.0
+      for (line : 0 until size / length) {
+        vl start = line / inner * length * inner + line % inner
+        vl parts = _transformed(plan, Array.tabulate(length) { i => _get(a, start + i * inner) }, Array.tabulate(length) { i => _get(b, start + i * inner) })
+        vl x = parts[0]
+        vl y = parts[1]
+        for (i : 0 until length) {
+          _put(first, start + i * inner, _get(x, i) / scale)
+          _put(second, start + i * inner, _get(y, i) / scale)
+        }
+      }
+      if (isBack) ComplexTensor(Tensor(shape, second), Tensor(shape, first)) else ComplexTensor(Tensor(shape, first), Tensor(shape, second))
+    }
+  }
+
+  // The same as for a 'Tensor'.
+  fn toString: String = {
+    vl all = toVector
+    _tableOf("ComplexTensor", shape, size, i => "${all[i]}")
+  }
+  fn _write(name: String): Unit = printil(toString)
+}
+
+// Multiplies and adds by a rule with a letter for each axis. Letters that several tensors have belong together,
+// and those that aren't in the result are summed up: 'einsum("ij,jk->ik", a, b)' is the product of two matrices,
+// 'einsum("ii->", a)' the sum of the diagonal, and 'einsum("bi,bi->b", a, b)' has 'dot' for each row.
+fn einsum[T: _Number](rule: String, tensors: Tensor[T]*): Tensor[T] = {
+  vl text = rule.replace(" ", "")
+  vl sides = text.split("->")
+  if (sides.size > 2) _stop("a rule has '->' at most once, but this is '$rule'")
+  vl inputs = sides[0].split(",").map(part => _lettersOf(part)).toVector
+  if (inputs.size != tensors.size) _stop("the rule '$rule' is for ${inputs.size} tensors, not ${tensors.size}")
+  vl letters = inputs.flatMap(x => x).toVector
+  for (letter : letters) if (!letter.isLetter) _stop("a rule has letters for the axes, and ',' and '->', but this has '$letter'")
+  vl output = if (sides.size == 2) _lettersOf(sides[1]) else letters.filter(letter => letters.count(_ == letter) == 1).sorted
+  for (letter : output) if (output.count(_ == letter) > 1 || !letters.contains(letter)) _stop("'$letter' must be once in the result and at least once before it, but the rule is '$rule'")
+  vl parts = tensors.toVector
+  vl lengths = MtMap[Char, Int]()
+  for (i : 0 until inputs.size) {
+    if (inputs[i].size != parts[i].axes) _stop("'${inputs[i].join("")}' has ${inputs[i].size} letters, but the tensor has ${parts[i].axes} axes")
+    for (axis : 0 until inputs[i].size) {
+      vl letter = inputs[i][axis]
+      vl length = parts[i].shape[axis]
+      if (lengths.get(letter).getOrElse(length) != length) _stop("the axes '$letter' have different lengths: ${lengths[letter]} and $length")
+      lengths[letter] = length
+    }
+  }
+  mt current = _once(parts[0], inputs[0])
+  for (i : 1 until parts.size) {
+    vl wanted = output + inputs.drop(i + 1).flatMap(x => x).toVector
+    current = _paired(current, _once(parts[i], inputs[i]), wanted, lengths)
+  }
+  vl summed = current._summed(current._letters.filter(letter => output.contains(letter)))
+  summed._tensor._inOrder(output.map(letter => summed._place(letter)))
+}
+
+private fn _lettersOf(text: String): Vector[Char] = {
+  mt result = _room[Char](text.size)
+  for (c : text) _push(result, c)
+  Vector(result)
+}
+
+// A tensor with a letter for each axis.
+private record _Lettered[T: _Number](_tensor: Tensor[T], _letters: Vector[Char]) {
+  fn _place(letter: Char): Int = _letters.indexOf(letter).getOrElse(-1)
+  // Without the axes of all other letters.
+  fn _summed(kept: Vector[Char]): _Lettered[T] = {
+    mt tensor = _tensor
+    mt letters = _letters
+    for (letter : _letters) if (!kept.contains(letter)) {
+      vl axis = letters.indexOf(letter).getOrElse(-1)
+      tensor = tensor.along(axis).sum
+      letters = letters.filter(_ != letter)
+    }
+    _Lettered(tensor, letters)
+  }
+}
+
+// A letter that comes twice stands for a diagonal.
+private fn _once[T: _Number](tensor: Tensor[T], letters: Vector[Char]): _Lettered[T] = {
+  vl different = letters.distinct
+  if (different.size == letters.size) _Lettered(tensor, letters)
+  else {
+    vl steps = tensor._stepsNow
+    vl shape = different.map(letter => tensor.shape[letters.indexOf(letter).getOrElse(-1)])
+    vl together = Array.tabulate(different.size) { i =>
+      mt sum = 0
+      for (axis : 0 until letters.size) if (letters[axis] == different[i]) sum += steps[axis]
+      sum
+    }
+    _Lettered(_viewOf(tensor._data, shape, together, tensor._start), different)
+  }
+}
+
+// Every rule for two tensors is a product of matrices, after the axes are in the right order.
+private fn _paired[T: _Number](first: _Lettered[T], second: _Lettered[T], wanted: Vector[Char], lengths: MtMap[Char, Int]): _Lettered[T] = {
+  vl a = first._summed(first._letters.filter(letter => wanted.contains(letter) || second._letters.contains(letter)))
+  vl b = second._summed(second._letters.filter(letter => wanted.contains(letter) || first._letters.contains(letter)))
+  vl both = a._letters.filter(letter => b._letters.contains(letter) && wanted.contains(letter))
+  vl middle = a._letters.filter(letter => b._letters.contains(letter) && !wanted.contains(letter))
+  vl left = a._letters.filter(letter => !b._letters.contains(letter))
+  vl right = b._letters.filter(letter => !a._letters.contains(letter))
+  fn size(letters: Vector[Char]): Int = _sizeOf(letters.map(letter => lengths[letter]))
+  vl x = a._tensor._inOrder((both + left + middle).map(letter => a._place(letter))).reshaped(size(both), size(left), size(middle))
+  vl y = b._tensor._inOrder((both + middle + right).map(letter => b._place(letter))).reshaped(size(both), size(middle), size(right))
+  vl letters = both + left + right
+  _Lettered(Tensor(letters.map(letter => lengths[letter]), x.matmul(y)._numbers), letters)
+}

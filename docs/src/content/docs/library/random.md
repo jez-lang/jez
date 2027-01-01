@@ -34,6 +34,11 @@ Both have the same functions:
 | `bool()`, `bool(0.9)` | `true` with a chance of one half, or with the given one |
 | `normal()`, `normal(100, 15)` | A normally distributed `Double`. Without arguments, the mean is 0 and the standard deviation is 1. |
 | `pick(xs)` | One element of a collection |
+| `exponential(mean)` | How long to wait for something that takes `mean` on average |
+| `poisson(mean)` | How often something happens that happens `mean` times on average |
+| `binomial(tries, chance)` | How many of several tries succeed |
+| `gamma(shape, scale)` | How long to wait for `shape` things that take `scale` each |
+| `pickBy(xs, weight)`, `picksBy(xs, 10, weight)` | One or several elements. One with twice the weight comes twice as often. |
 | `shuffled(xs)` | A `Vector` with all elements in a random order |
 | `sample(xs, 3)` | A `Vector` with some of the elements, each at most once |
 

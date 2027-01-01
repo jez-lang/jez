@@ -94,6 +94,10 @@ struct Fiber {
   int64_t deadline;       // of those around the start of its `Future`, or 0. It is only for `Deadline.left`.
   int64_t wakes_at;
   int64_t place;  // among the sleeping ones, or -1
+  // Work that can go on in its place, see `rescue`. While it is ready to go on, these belong to the lock of the worker.
+  Task offer;
+  bool is_open;   // for that, as long as it waits for a new request
+  bool is_taken;  // The offer has started.
 #ifdef JEZ_FINDS_RACES
   void *race_fiber;
 #endif
@@ -109,7 +113,7 @@ struct Worker {
   Placed *placed, **last_placed;  // work that only this worker starts
   _Atomic bool has_placed;    // also read without the lock
   bool is_called;             // there is new work somewhere
-  bool has_poll;
+  _Atomic bool has_poll;
   _Atomic bool is_in_poll;  // Only the thread itself sets it back, without the lock.
 #ifdef _WIN32
   HANDLE poll, afd;  // `afd` watches sockets, and says so in `poll`
@@ -122,9 +126,10 @@ struct Worker {
   _Atomic bool is_running;  // one of them
   _Atomic int64_t spent;    // nanoseconds in which fibers ran, if `gathering.is_on`
   _Atomic int64_t answers;  // of servers
+  _Atomic int64_t began;    // when it let the current fiber go on, if `gathering.is_on`
 
   // Only for the thread itself.
-  int64_t began;  // when it let the current fiber go on, if `gathering.is_on`
+  bool offers;   // The next work that it starts only begins if something takes the offer.
   bool spreads;  // the next work that it starts
   bool moves;    // That work is for a connection that leaves this worker.
   Fiber *current;
@@ -179,6 +184,8 @@ static struct {
   _Atomic int64_t looks_at;  // the time of the next look
   _Atomic int64_t hurries_until;  // All workers have got connections again, and the few from before have too many requests.
   bool always_moves;         // for tests
+  _Atomic bool is_watched;   // An idle worker looks for requests that are late.
+  _Atomic bool has_run;      // Something has run since it looked last.
   pthread_mutex_t lock;      // for the rest
   int64_t since, spent, answers;  // when this part began, and what the workers had then
   int looks;                 // in this part
@@ -191,6 +198,8 @@ static struct {
 
 // More than this at a time holds up the other connections of a worker.
 #define LONG_RUN ((int64_t)2000000)
+// A request that has to wait for longer than this behind another one goes to another worker.
+#define LATE ((int64_t)1000000)
 
 // Only the tests with '@simulated' have this. One worker runs all fibers, including the one of the test itself,
 // and chooses each time which one goes on. When all of them wait, its clock jumps to the next time that one waits for.
@@ -452,14 +461,21 @@ static void reuse_stack(Worker *worker, Fiber *fiber) {
   worker->unused_count++;
 }
 
+static void call_idle(void);
+
 // Lets a fiber run until it waits or ends.
 static void run(Worker *worker, Fiber *fiber) {
   worker->current = fiber;
 #ifdef JEZ_FINDS_RACES
   __tsan_switch_to_fiber(fiber->race_fiber, 0);
 #endif
+  int64_t start = gathering.is_on ? clock_steady() : 0;
+  atomic_store_explicit(&worker->began, start, memory_order_relaxed);
   worker->is_running = true;
-  int64_t start = worker->began = gathering.is_on ? clock_steady() : 0;
+  if (start != 0) {
+    if (!gathering.has_run) gathering.has_run = true;
+    if (!gathering.is_watched && pool.idle_count > 0) call_idle();
+  }
   jez_switch(&worker->position, fiber->position);
   if (start != 0) {
     int64_t time = clock_steady() - start;
@@ -586,14 +602,7 @@ static bool make_poll(Worker *worker) {
   return true;
 }
 
-// Ends the wait of a worker. Needs its lock.
-static void ring(Worker *worker) {
-  if (!worker->has_poll) {
-    pthread_cond_signal(&worker->changed);
-    return;
-  }
-  // Otherwise, it looks at everything again before it waits.
-  if (!worker->is_in_poll) return;
+static void ring_poll(Worker *worker) {
 #ifdef __APPLE__
   struct kevent call;
   EV_SET(&call, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
@@ -606,27 +615,41 @@ static void ring(Worker *worker) {
 #endif
 }
 
+// Ends the wait of a worker. Needs its lock.
+static void ring(Worker *worker) {
+  if (!worker->has_poll) {
+    pthread_cond_signal(&worker->changed);
+    return;
+  }
+  // Otherwise, it looks at everything again before it waits.
+  if (worker->is_in_poll) ring_poll(worker);
+}
+
 // Wakes the fibers whose sockets are ready. If there are none, it waits for this
-// many nanoseconds, or without a limit if that is negative.
+// many nanoseconds, or without a limit if that is negative. The worker can be another
+// one than that of this thread, which then doesn't wait.
 static void look_at_poll(Worker *worker, int64_t left) {
   enum { MOST = 128 };
+  bool is_own = worker == own->worker, has_rung = false;
 #ifdef __APPLE__
   struct kevent events[MOST];
   // A day at most, because some systems reject long times.
   if (left > 86400000000000) left = 86400000000000;
   struct timespec rest = {left / 1000000000, left % 1000000000};
   int count = kevent(worker->poll, NULL, 0, events, MOST, left < 0 ? NULL : &rest);
-  worker->is_in_poll = false;
+  if (is_own) worker->is_in_poll = false;
   for (int i = 0; i < count; i++)
-    if (events[i].filter != EVFILT_USER) socket_event(events[i].udata, events[i].filter == EVFILT_READ, events[i].filter == EVFILT_WRITE);
+    if (events[i].filter == EVFILT_USER) has_rung = true;
+    else socket_event(events[i].udata, events[i].filter == EVFILT_READ, events[i].filter == EVFILT_WRITE);
 #elif defined _WIN32
   OVERLAPPED_ENTRY events[MOST];
   ULONG count = 0;
   if (left > 86400000000000) left = 86400000000000;
   BOOL is_right = GetQueuedCompletionStatusEx(worker->poll, events, MOST, &count, left < 0 ? INFINITE : (DWORD)((left + 999999) / 1000000), FALSE);
-  worker->is_in_poll = false;
+  if (is_own) worker->is_in_poll = false;
   for (ULONG i = 0; is_right && i < count; i++)
-    if (events[i].lpOverlapped != NULL) watch_event(events[i].lpOverlapped);
+    if (events[i].lpOverlapped == NULL) has_rung = true;
+    else watch_event(events[i].lpOverlapped);
 #else
   struct epoll_event events[MOST];
   if (left > 0 && left < 10000000) {
@@ -638,13 +661,16 @@ static void look_at_poll(Worker *worker, int64_t left) {
   }
   if (left > 86400000000000) left = 86400000000000;
   int count = epoll_wait(worker->poll, events, MOST, left < 0 ? -1 : (int)((left + 999999) / 1000000));
-  worker->is_in_poll = false;
+  if (is_own) worker->is_in_poll = false;
   for (int i = 0; i < count; i++) {
     uint32_t found = events[i].events;
-    if (events[i].data.ptr != NULL)
+    if (events[i].data.ptr == NULL) has_rung = true;
+    else
       socket_event(events[i].data.ptr, found & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR), found & (EPOLLOUT | EPOLLHUP | EPOLLERR));
   }
 #endif
+  // That was for the other worker, which could be about to wait.
+  if (has_rung && !is_own) ring_poll(worker);
 }
 
 // Waits until something calls `ring`, until one of its sockets is ready or until
@@ -1024,6 +1050,23 @@ static void end_work(Fiber *fiber) {
 
 // Workers
 
+static void push_task(Worker *worker, Task task) {
+  pthread_mutex_lock(&worker->lock);
+  if (worker->count == worker->capacity) {
+    int64_t capacity = worker->capacity == 0 ? 64 : worker->capacity * 2;
+    Task *tasks = malloc((size_t)capacity * sizeof(Task));
+    if (tasks == NULL) out_of_memory();
+    for (int64_t i = 0; i < worker->count; i++) tasks[i] = worker->tasks[(worker->first + i) & (worker->capacity - 1)];
+    free(worker->tasks);
+    worker->tasks = tasks;
+    worker->capacity = capacity;
+    worker->first = 0;
+  }
+  worker->tasks[(worker->first + worker->count) & (worker->capacity - 1)] = task;
+  worker->count++;
+  pthread_mutex_unlock(&worker->lock);
+}
+
 static Task pop_task(Worker *worker, bool newest) {
   Task task = {NULL, NULL, 0};
   pthread_mutex_lock(&worker->lock);
@@ -1241,6 +1284,10 @@ static Task pop_placed(Worker *worker) {
   if (!worker->has_placed) return (Task){NULL, NULL, 0};
   pthread_mutex_lock(&worker->lock);
   Placed *placed = worker->placed;
+  if (placed == NULL) {  // Another worker has taken it.
+    pthread_mutex_unlock(&worker->lock);
+    return (Task){NULL, NULL, 0};
+  }
   worker->placed = placed->next;
   worker->has_placed = worker->placed != NULL;
   pthread_mutex_unlock(&worker->lock);
@@ -1248,6 +1295,70 @@ static Task pop_placed(Worker *worker) {
   free(placed);
   worker->load--;  // `new_fiber` counts it again.
   return task;
+}
+
+// Takes work from a fiber that can go on but has to wait for the one that runs now.
+static Task take_offer(Worker *worker) {
+  Task task = {NULL, NULL, 0};
+  pthread_mutex_lock(&worker->lock);
+  for (Fiber *fiber = worker->ready; fiber != NULL && task.task == NULL; fiber = fiber->next) {
+    if (!fiber->is_open || fiber->is_marked) continue;
+    task = fiber->offer;
+    fiber->offer = (Task){NULL, NULL, 0};
+    fiber->is_open = false;
+    fiber->is_taken = true;
+  }
+  pthread_mutex_unlock(&worker->lock);
+  if (task.task != NULL) pool.counts += ACTIVE + 1;
+  return task;
+}
+
+// A fiber can't leave its worker, so what arrives for a connection has to wait while another one calculates there for
+// long. But before a server waits for the next request, it offers work that can answer it just as well. Here, a worker
+// that has nothing to do looks for such requests, and for new connections, at those that have run the same thing for a
+// while. It also asks their polls, because they don't do it themselves now.
+static Task rescue(Worker *worker) {
+  Task task = {NULL, NULL, 0};
+  if (!gathering.is_on || pool.cancels_all) return task;
+  int self = (int)(worker - pool.workers);
+  int64_t now = clock_steady();
+  for (int i = 1; i < pool.count && task.task == NULL; i++) {
+    Worker *other = &pool.workers[(self + i) % pool.count];
+    if (!other->is_running || other->load < 2) continue;
+    int64_t began = atomic_load_explicit(&other->began, memory_order_relaxed);
+    if (began == 0 || now - began < LATE) continue;
+    task = pop_placed(other);
+    if (task.task == NULL) task = take_offer(other);
+    // On Windows, its own poll then tells about other sockets that are in the same answer.
+    if (task.task == NULL && other->has_poll && make_poll(worker)) {
+      look_at_poll(other, 0);
+      task = take_offer(other);
+    }
+  }
+  return task;
+}
+
+static bool does_run(void) {
+  for (int i = 1; i < pool.count; i++)
+    if (pool.workers[i].is_running) return true;
+  return false;
+}
+
+// Nobody tells an idle worker that a request is late, so one of them looks again and again, as long as servers have
+// something to do.
+static bool begin_watch(void) { return gathering.is_on && gathering.has_run && !atomic_exchange(&gathering.is_watched, true); }
+
+// Starts work that nothing has taken, as cancelled, so that its data is freed.
+static void drop_offer(Worker *worker, Fiber *fiber) {
+  Task task = fiber->offer;
+  if (task.task == NULL) return;
+  fiber->offer = (Task){NULL, NULL, 0};
+  State *state = state_of(task.state);
+  pthread_mutex_lock(lock_of(state));
+  state->is_marked = true;
+  pthread_mutex_unlock(lock_of(state));
+  pool.counts += ACTIVE + 1;
+  push_task(worker, task);
 }
 
 #ifdef JEZ_SIMULATES
@@ -1484,6 +1595,8 @@ int32_t jez_free_apart(Array *array) {
 
 static void *work(void *data) {
   Worker *worker = data;
+  bool watches = false;
+  int quiet = 0;  // how often nothing had run while it watched
   jez_enter_thread();
   own->worker = worker;
 #ifdef JEZ_FINDS_RACES
@@ -1527,6 +1640,7 @@ static void *work(void *data) {
       }
     }
     if (ready != NULL) {
+      if (watches) watches = gathering.is_watched = false;
       run(worker, ready);
       // Otherwise, a worker that always has something to do would never start it.
       Task placed = pop_placed(worker);
@@ -1538,7 +1652,7 @@ static void *work(void *data) {
     if (task.task == NULL) task = steal(worker);
     if (task.task == NULL) help_free();
     // Work often comes in short intervals, and sleeping takes longer than looking again.
-    for (int i = 0; task.task == NULL && i < 50 && worker->sleeping_count == 0; i++) {
+    for (int i = 0; task.task == NULL && i < 50 && worker->sleeping_count == 0 && !watches; i++) {
       sched_yield();
       help_free();
       task = pop_placed(worker);
@@ -1547,11 +1661,24 @@ static void *work(void *data) {
     if (task.task == NULL) {
       set_idle(worker, true);
       task = steal(worker);
+      if (task.task == NULL) task = rescue(worker);
+      if (watches) {
+        quiet = atomic_exchange(&gathering.has_run, false) || does_run() ? 0 : quiet + 1;
+        if (quiet == 20) watches = gathering.is_watched = false;
+      } else if (task.task == NULL && begin_watch()) {
+        watches = true;
+        quiet = 0;
+      }
       // Whoever frees an array looks for idle workers after it has set this.
       if (task.task == NULL && freeing == NULL) {
         pthread_mutex_lock(&worker->lock);
         if (worker->ready == NULL && !worker->is_called && !pool.ends) {
-          rest(worker, worker->sleeping_count > 0 ? worker->sleeping[0]->wakes_at : 0);
+          int64_t until = worker->sleeping_count > 0 ? worker->sleeping[0]->wakes_at : 0;
+          if (watches) {
+            int64_t next = clock_steady() + LATE;
+            if (until == 0 || next < until) until = next;
+          }
+          rest(worker, until);
         }
         worker->is_called = false;
         pthread_mutex_unlock(&worker->lock);
@@ -1562,6 +1689,8 @@ static void *work(void *data) {
         continue;
       }
     }
+    // `run` then lets another idle worker watch.
+    if (watches) watches = gathering.is_watched = false;
     run(worker, new_fiber(worker, task));
   }
   while (worker->unused != NULL) {
@@ -1631,6 +1760,7 @@ static void count_end(void) {
 }
 
 static void end_fiber(Worker *worker) {
+  drop_offer(worker, worker->current);
   count_end();
   worker->finished = worker->current;
   leave_fiber(worker, worker->current);
@@ -1705,25 +1835,17 @@ static int64_t deadline_of(Fiber *fiber) {
 // Takes over both.
 void jez_future_start(void *task, Array *state) {
   if (pool.workers == NULL) start_workers();
-  pool.counts += ACTIVE + 1;
   Worker *worker = own->worker;
+  if (worker->offers) {
+    worker->offers = false;
+    worker->current->offer = (Task){task, state, deadline_of(worker->current)};
+    return;
+  }
+  pool.counts += ACTIVE + 1;
   bool spreads = worker->spreads && !IS_SIMULATED;
   worker->spreads = false;
   if (spreads && place((Task){task, state, deadline_of(worker->current)})) return;
-  pthread_mutex_lock(&worker->lock);
-  if (worker->count == worker->capacity) {
-    int64_t capacity = worker->capacity == 0 ? 64 : worker->capacity * 2;
-    Task *tasks = malloc((size_t)capacity * sizeof(Task));
-    if (tasks == NULL) out_of_memory();
-    for (int64_t i = 0; i < worker->count; i++) tasks[i] = worker->tasks[(worker->first + i) & (worker->capacity - 1)];
-    free(worker->tasks);
-    worker->tasks = tasks;
-    worker->capacity = capacity;
-    worker->first = 0;
-  }
-  worker->tasks[(worker->first + worker->count) & (worker->capacity - 1)] = (Task){task, state, deadline_of(worker->current)};
-  worker->count++;
-  pthread_mutex_unlock(&worker->lock);
+  push_task(worker, (Task){task, state, deadline_of(worker->current)});
   call_idle();
   maybe_switch();
 }

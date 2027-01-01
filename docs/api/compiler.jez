@@ -253,10 +253,22 @@ class Window {
 // Functions for numbers. The [guide](/jez/library/math/) has examples. A function without a result for its
 // argument, such as `sqrt(-1.0)`, stops the program.
 
+// === jez.math.complex
+// Complex numbers, and the fast Fourier transform. The [guide](/jez/library/math/#complex-numbers-and-waves) has examples.
+
+// === jez.math.polynomial
+// Polynomials, their roots, and curves through points. The [guide](/jez/library/math/#polynomials) has examples.
+
 // === jez.math.precise
 // The functions of `jez.math` that are not exact in every programming language. Here, each result is the `Double` or
 // `Float` that is closest to the exact one, so it is the same on every system. `jez.math` uses them too, apart from
 // `tan` of a `Double`.
+
+// === jez.math.statistics
+// Mean, median, spread, correlation and histograms of collections. The [guide](/jez/library/math/#statistics) has examples.
+
+// === jez.math.tensor
+// Numbers with several axes, matrices and linear algebra. The [guide](/jez/library/tensors/) has examples.
 
 // === jez.math.vector
 // Functions for whole arrays, which calculate several numbers at once. A result can differ from the closest one in the
@@ -268,6 +280,9 @@ class Window {
 
 // === jez.process
 // Runs other programs. The [guide](/jez/library/processes/) has examples.
+
+// === jez.regex
+// Regular expressions. The [guide](/jez/library/regex/) has examples.
 
 // === jez.random
 // Random numbers and choices. The [guide](/jez/library/random/) has examples. The numbers come from ChaCha8.
@@ -325,6 +340,9 @@ class QueryGroups[K, T] {
 // === jez.telemetry
 // How long the parts of a request take, also across several programs, and counters. The [guide](/jez/library/telemetry/)
 // has examples.
+
+// === jez.text
+// Texts for editors, and the rules of Unicode. The [guide](/jez/library/text/) has examples.
 
 // === jez.time
 // Dates, times, lengths of time and time zones. The [guide](/jez/library/time/) has examples, and lists the letters for

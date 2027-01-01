@@ -1,6 +1,6 @@
 // The package 'jez.random'. The generator is ChaCha8, in 'random.c'.
 
-import jez.math.precise.log
+import jez.math.precise.{exp as _exp, log, log1p as _log1p, logGamma as _logGamma, pow as _pow}
 
 // Random numbers. Each seed gives its own ones, always in the same order and the same on every
 // system. 'Random.int(1 to 6)' and the like need no seed: they start differently each time.
@@ -89,6 +89,156 @@ class Random(seed: Long, _isFromSystem: Bool = false) {
     mean + deviation * (x * _llvm_sqrt(-2.0 * log(square) / square))
   }
 
+  // How long to wait for something that happens once in this time on average, such as the next visitor.
+  fn exponential(mean: Double = 1.0): Double = {
+    if (!(mean > 0.0)) _stop("the mean must be above 0, not $mean")
+    if (_isForTest && !_anyBool()) mean else -mean * log(1.0 - _part)
+  }
+
+  // How often something happens that happens this often on average, such as visitors in an hour.
+  fn poisson(mean: Double): Int = {
+    if (!(mean >= 0.0 && mean <= 1e9)) _stop("the mean must be from 0 to 1000000000, not $mean")
+    if (mean < 10.0) {
+      vl end = _exp(-mean)
+      mt count = 0
+      mt product = _part
+      while (product > end) {
+        count += 1
+        product = product * _part
+      }
+      count
+    }
+    else if (_isForTest && !_anyBool()) mean.toInt
+    else {
+      // The method PTRS of Hoermann: most tries end with two random numbers.
+      vl root = _llvm_sqrt(mean)
+      vl b = 0.931 + 2.53 * root
+      vl a = -0.059 + 0.02483 * b
+      vl scale = log(1.1239 + 1.1328 / (b - 3.4))
+      vl sure = 0.9277 - 3.6224 / (b - 2.0)
+      vl logMean = log(mean)
+      mt result = -1
+      while (result < 0) {
+        vl u = _part - 0.5
+        vl v = 1.0 - _part
+        vl left = 0.5 - (if (u < 0.0) -u else u)
+        if (left > 0.0) {
+          vl place = (2.0 * a / left + b) * u + mean + 0.43
+          if (place >= 0.0 && place < 2147483647.0 && (left >= 0.013 || v <= left)) {
+            vl k = place.toInt
+            if (left >= 0.07 && v <= sure || log(v) + scale - log(a / (left * left) + b) <= k.toDouble * logMean - mean - _logGamma(k.toDouble + 1.0)) result = k
+          }
+        }
+      }
+      result
+    }
+  }
+
+  // How many of several tries succeed, if each does with this chance.
+  fn binomial(tries: Int, chance: Double): Int = {
+    if (tries < 0) _stop("there can't be $tries tries")
+    if (!(chance >= 0.0 && chance <= 1.0)) _stop("a chance must be from 0 to 1, not $chance")
+    vl n = tries.toDouble
+    if (chance > 0.5) tries - binomial(tries, 1.0 - chance)
+    else if (chance == 0.0 || tries == 0) 0
+    else if (n * chance < 10.0) {
+      // The gaps between two successes.
+      vl scale = _log1p(-chance)
+      mt at = 0.0
+      mt count = -1
+      while (at <= n) {
+        count += 1
+        vl gap = log(1.0 - _part) / scale
+        at += (if (gap > n) n else gap.toInt.toDouble) + 1.0
+      }
+      count
+    }
+    else if (_isForTest && !_anyBool()) (n * chance).toInt
+    else {
+      // The method BTRS of Hoermann, which is similar to that in 'poisson'.
+      vl q = 1.0 - chance
+      vl spread = _llvm_sqrt(n * chance * q)
+      vl b = 1.15 + 2.53 * spread
+      vl a = -0.0873 + 0.0248 * b + 0.01 * chance
+      vl center = n * chance + 0.5
+      vl sure = 0.92 - 4.2 / b
+      vl scale = (2.83 + 5.1 / b) * spread
+      vl ratio = log(chance / q)
+      vl top = ((n + 1.0) * chance).toInt.toDouble
+      vl height = _logGamma(top + 1.0) + _logGamma(n - top + 1.0)
+      mt result = -1
+      while (result < 0) {
+        vl u = _part - 0.5
+        vl v = 1.0 - _part
+        vl left = 0.5 - (if (u < 0.0) -u else u)
+        if (left > 0.0) {
+          vl place = (2.0 * a / left + b) * u + center
+          if (place >= 0.0 && place < n + 1.0) {
+            vl k = place.toInt
+            vl x = k.toDouble
+            if (left >= 0.07 && v <= sure || log(v * scale / (a / (left * left) + b)) <= height - _logGamma(x + 1.0) - _logGamma(n - x + 1.0) + (x - top) * ratio) result = k
+          }
+        }
+      }
+      result
+    }
+  }
+
+  // A number of the gamma distribution. Its mean is 'shape * scale'. With a whole 'shape', it is how long
+  // to wait for that many things, if each takes 'scale' on average.
+  fn gamma(shape: Double, scale: Double = 1.0): Double = {
+    if (!(shape > 0.0 && scale > 0.0)) _stop("shape and scale must be above 0, not $shape and $scale")
+    if (_isForTest && !_anyBool()) shape * scale
+    else if (shape < 1.0) _gamma(shape + 1.0) * _pow(1.0 - _part, 1.0 / shape) * scale
+    else _gamma(shape) * scale
+  }
+  // The method of Marsaglia and Tsang.
+  private fn _gamma(shape: Double): Double = {
+    vl d = shape - 1.0 / 3.0
+    vl c = 1.0 / _llvm_sqrt(9.0 * d)
+    mt result = -1.0
+    while (result < 0.0) {
+      vl x = _normal(0.0, 1.0)
+      vl root = 1.0 + c * x
+      if (root > 0.0) {
+        vl v = root * root * root
+        if (log(1.0 - _part) < 0.5 * x * x + d - d * v + d * log(v)) result = d * v
+      }
+    }
+    result
+  }
+
+  // One element, where one with twice the weight comes twice as often.
+  fn pickBy[T](values: _Items[T], weight: T => Double): T = picksBy(values, 1, weight)[0]
+
+  // Several elements, where one with twice the weight comes twice as often. Each can come several times.
+  fn picksBy[T](values: _Items[T], count: Int, weight: T => Double): Vector[T] = {
+    if (count < 0) _stop("there can't be $count picks")
+    vl items = values._array
+    vl sums = Array.fill(items.size, 0.0)
+    mt all = 0.0
+    for (i : 0 until items.size) {
+      vl one = weight(_get(items, i))
+      if (!(one >= 0.0) || one - one != 0.0) _stop("a weight must be at least 0, not $one")
+      all += one
+      _set(sums, i, all)
+    }
+    if (count > 0 && !(all > 0.0 && all - all == 0.0)) _stop("the weights need a sum above 0, not $all")
+    mt result = _room[T](count)
+    for (_ : 0 until count) {
+      // The first sum above the random number. An element with the weight 0 never has it.
+      vl place = _part * all
+      mt low = 0
+      mt high = items.size - 1
+      while (low < high) {
+        vl middle = (low + high) / 2
+        if (_get(sums, middle) > place) high = middle else low = middle + 1
+      }
+      _push(result, _get(items, low))
+    }
+    Vector(result)
+  }
+
   // One element of a collection. Stops the program if there is none.
   fn pick[T](values: _Items[T]): T = {
     vl items = values._array
@@ -157,7 +307,13 @@ class Random(seed: Long, _isFromSystem: Bool = false) {
     fn double(low: Double = 0.0, high: Double = 1.0): Double = _shared.double(low, high)
     fn bool(chance: Double = 0.5): Bool = _shared.bool(chance)
     fn normal(mean: Double = 0.0, deviation: Double = 1.0): Double = _shared.normal(mean, deviation)
+    fn exponential(mean: Double = 1.0): Double = _shared.exponential(mean)
+    fn poisson(mean: Double): Int = _shared.poisson(mean)
+    fn binomial(tries: Int, chance: Double): Int = _shared.binomial(tries, chance)
+    fn gamma(shape: Double, scale: Double = 1.0): Double = _shared.gamma(shape, scale)
     fn pick[T](values: _Items[T]): T = _shared.pick(values)
+    fn pickBy[T](values: _Items[T], weight: T => Double): T = _shared.pickBy(values, weight)
+    fn picksBy[T](values: _Items[T], count: Int, weight: T => Double): Vector[T] = _shared.picksBy(values, count, weight)
     fn shuffled[T](values: _Items[T]): Vector[T] = _shared.shuffled(values)
     fn sample[T](values: _Items[T], count: Int): Vector[T] = _shared.sample(values, count)
   }

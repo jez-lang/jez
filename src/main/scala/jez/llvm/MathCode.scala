@@ -5,7 +5,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import jez.core.{Program, Type}
 import jez.lower.Lowering
 
-/** The C files for the functions of `jez.math` that a program uses. */
+/** The C files for the functions of `jez.math` and the products of matrices that a program uses. */
 object MathCode:
 
   /** A function of CORE-MATH for `double` or `float`. */
@@ -41,7 +41,8 @@ object MathCode:
     val vectorFiles =
       if vector.isEmpty then Nil
       else ("source/vector.c" -> Clang.read("vector.c")) :: vector.map(name => s"vector-$name.c" -> text(s"#define FUNCTION $name\n#include \"source/vector.c\"\n"))
-    val all = (exact ++ behind).distinct.flatMap(files) ++ vectorFiles
+    val matrix = if program.externals.exists(_.name.startsWith("jez_matrix_")) then List("matrix.c" -> Clang.read("matrix.c")) else Nil
+    val all = (exact ++ behind).distinct.flatMap(files) ++ vectorFiles ++ matrix
     (if all.nonEmpty && jez.Platform.isWindows then ("roundeven.c" -> text(roundeven)) :: all else all).toMap
 
   /** What CORE-MATH needs and the C library of MinGW doesn't have. From 2^52 on, a `double` has no fraction, so adding

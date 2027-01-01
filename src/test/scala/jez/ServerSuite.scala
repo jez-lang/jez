@@ -477,6 +477,58 @@ class ServerSuite extends WorkerChecks:
     for outcome <- runWith(source, BuildMode.Release, List(4), List("-fsanitize=thread")) do assertEquals(outcome, Outcome(0, "4\n", ""))
   }
 
+  test("a request doesn't wait behind a long answer on the same worker") {
+    // Each worker has several connections. One of them works for long, while the others ask for something short.
+    val source =
+      """|import jez.http.*
+         |import jez.net.*
+         |import jez.time.*
+         |
+         |fn ask(one: Connection, path: String): Result[Bool, NetError] = {
+         |  one.write("GET $path HTTP/1.1\r\nHost: a\r\n\r\n")?
+         |  Ok(!one.readBytes(1000)?.isEmpty)
+         |}
+         |
+         |fn main(): Result[Unit, Error] = {
+         |  vl server = Server(port = 0)
+         |  server.get("/") { () => "ok" }
+         |  server.get("/work") { () =>
+         |    vl watch = Stopwatch()
+         |    while (watch.elapsed < 400.milliseconds) ()
+         |    "done"
+         |  }
+         |  vl address = server.open()?
+         |  vl work = Future { server.run() }
+         |  vl all = MtVector[Connection]()
+         |  for (i : 1 to 40) {
+         |    vl one = Connection.open(address.host, address.port)?
+         |    ask(one, "/")?
+         |    all.add(one)
+         |  }
+         |  for (round : 1 to 3) {
+         |    all[round].write("GET /work HTTP/1.1\r\nHost: a\r\n\r\n")?
+         |    sleep(20.milliseconds)
+         |    vl watch = Stopwatch()
+         |    for (i : 4 until 40) ask(all[i], "/")?
+         |    print(watch.elapsed < 300.milliseconds)
+         |    all[round].readBytes(1000)?
+         |  }
+         |  // Each connection still works, and all of them end with the server.
+         |  for (one : all) ask(one, "/")?
+         |  server.stop()
+         |  work.await()?
+         |  print(all.count(one => one.readBytes(1000) match {
+         |    case Ok(Some(_)) => true
+         |    case _           => false
+         |  }))
+         |  Ok(())
+         |}
+         |""".stripMargin
+    val expected = Outcome(0, "true\ntrue\ntrue\n0\n", "")
+    for outcome <- runWith(source, BuildMode.Release, List(3, 4)) do assertEquals(outcome, expected)
+    for outcome <- runWith(source, BuildMode.Release, List(4), List("-fsanitize=thread")) do assertEquals(outcome, expected)
+  }
+
   test("nothing leaks, wherever the work is cancelled") {
     val source = talk.replace("until 20", "until 2") +
       """|fn main(): Result[Unit, Error] = {

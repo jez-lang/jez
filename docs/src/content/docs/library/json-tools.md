@@ -1,6 +1,6 @@
 ---
 title: JSON schemas and patches
-description: Schemas, JSON Pointer and JSONPath, patches, and large texts piece by piece.
+description: Schemas, the fields of a type for formats of your own, JSON Pointer and JSONPath, patches, and large texts piece by piece.
 ---
 
 These tools work on the [`Json`](/jez/library/json-values/) of any form, and follow the standards that other programs use too.
@@ -56,6 +56,45 @@ fn main(): Unit = print(Json.schemaOf[Item])
 - Nothing is loaded from the network. Other schemas that `$ref` names are given by their address: `JsonSchema.parse(text, schemas = Map("https://example.com/item" -> item))`.
 - Patterns take time in proportion to the text, whatever they look like. In return, they can't look ahead or back, and have no references to groups.
 - Other drafts give an error.
+
+## Formats of your own
+
+`TypeShape.of` tells what a type looks like in files: its fields and cases with their names there, and the types inside. So a program can write a format that jez doesn't know, or make definitions for other languages, such as these for TypeScript:
+
+```jez
+import jez.json.*
+
+enum Size { case Small, Large }
+record Item(name: String, size: Size, @name("seen_by") seenBy: Vector[String], count: Int = 1)
+
+fn typeScript(shape: TypeShape): String = shape match {
+  case Bool            => "boolean"
+  case Whole(_, _)     => "number"
+  case List(of)        => "Array<${typeScript(of)}>"
+  case Names(_, cases) => cases.map(one => "'${one.name}'").join(" | ")
+  case _               => "string"
+}
+
+fn main(): Unit = TypeShape.of[Item] match {
+  case Record(name, fields) => {
+    print("interface $name {")
+    for (field : fields) print("  ${field.name}${if (field.isRequired) "" else "?"}: ${typeScript(field.shape)}")
+    print("}")
+  }
+  case _ => ()
+}
+```
+
+```text title="Output"
+interface Item {
+  name: string
+  size: 'Small' | 'Large'
+  seen_by: Array<string>
+  count?: number
+}
+```
+
+The values come from `item.toJsonValue`, which has the same names, and `json.as[Item]()` makes an item from what was read. The shape says what a `Json` can't: which texts are `Bytes` in Base64 or a `Date`, how large numbers get, and which fields can be missing. A type that contains itself has `Within` with its name at that place. Shapes can be written as JSON too.
 
 ## Places as text
 

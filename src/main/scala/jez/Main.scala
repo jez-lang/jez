@@ -35,6 +35,7 @@ object Main:
       |
       |  jez run [--release] file.jez ... compile a program and run it with these arguments
       |  jez debug file.jez ...           the same in a debugger
+      |  jez debug --adapter              lets an editor debug, over the Debug Adapter Protocol
       |  jez build [--release] file.jez   write the executable to the current folder
       |  jez check file.jez               look for errors in a program
       |  jez test file.jez                run the tests in this file
@@ -79,7 +80,7 @@ object Main:
 
   def main(args: Array[String]): Unit =
     // An editor gets the bytes as they are.
-    if Platform.isWindows && !args.headOption.contains("lsp") then
+    if Platform.isWindows && !args.headOption.contains("lsp") && !args.contains("--adapter") then
       System.setOut(Platform.plain(FileDescriptor.out))
       System.setErr(Platform.plain(FileDescriptor.err))
     // Trees are walked by recursion, and long functions make deep trees.
@@ -159,6 +160,7 @@ object Main:
       case "test" :: rest if testSettings(rest).isDefined =>
         val (settings, name) = testSettings(rest).get
         name.fold(testProject("", settings))(test(_, settings))
+      case List("debug", "--adapter") if mode == BuildMode.Development && !isServer => debugForEditor()
       case List("debug") if mode == BuildMode.Development        => withProject((project, source) => debug(source, project.executable.getFileName.toString, others))
       case List("debug", file) if mode == BuildMode.Development  => withSource(file)(debug(_, Path.of(file).getFileName.toString.stripSuffix(".jez") + Platform.programEnd, others))
       case List("run", file)                                     => withSource(file)(run(_, mode, others, own.contains("--memory")))
@@ -324,6 +326,44 @@ object Main:
     try
       val executable = folder.resolve(name)
       compile(source, BuildMode.Development, executable, debugs = true).flatMap(_ => Debugger.run(executable, arguments, folder)).fold(failure, identity)
+    finally Using.resource(Files.walk(folder))(_.sorted(java.util.Comparator.reverseOrder).forEach(Files.delete(_)))
+
+  /** The same for an editor, which sends messages to the input and reads the output. */
+  private def debugForEditor()(using access: Access): Int =
+    val output = System.out
+    System.setOut(System.err)
+    val folder = Files.createTempDirectory("jez-debug").toRealPath()
+    def build(wanted: DebugAdapter.Wanted): Either[String, DebugAdapter.Ready] =
+      val errors = java.io.ByteArrayOutputStream()
+      var ready: Option[DebugAdapter.Ready] = None
+      def compiled(name: String, place: Path)(action: Path => Either[String, List[String]]): Int =
+        val executable = folder.resolve(name + Platform.programEnd)
+        action(executable).fold(failure, { arguments =>
+          ready = Some(DebugAdapter.Ready(executable, arguments, place, Debugger.helper(folder)))
+          0
+        })
+      def program(source: Source, name: String, place: Path): Int =
+        compiled(name, place)(executable => compile(source, BuildMode.Development, executable, debugs = true).map(_ => Nil))
+      def test(loaded: Loaded, place: Path, name: String): Int = compiled("test", place) { executable =>
+        Compiler(debugs = true).compileTests(loaded, executable).flatMap { all =>
+          val found = all.indexWhere(one => one.fullName == name || one.fullName.endsWith(s".$name")) match
+            case -1 => all.indexWhere(one => s"${one.fullName}: ${one.text}".contains(name))
+            case at => at
+          if found < 0 then Left(s"there is no test '$name'") else Right(List(found.toString))
+        }
+      }
+      // Paths are relative to the folder in which the editor has started this.
+      Console.withErr(errors) {
+        (wanted.program, wanted.test) match
+          case (Some(file), None) => withSource(file)(program(_, Path.of(file).getFileName.toString.stripSuffix(".jez"), Path.of("").toAbsolutePath))
+          case (None, None)       => withProject((project, source) => program(source, project.name, project.folder))
+          case (Some(file), Some(name)) =>
+            withSource(file)(one => test(Loader.load(one.name, one.text, one.packages, one.path), Option(Path.of(file).toAbsolutePath.getParent).getOrElse(folder), name))
+          case (None, Some(name)) =>
+            withModules((project, modules) => test(Loader.loadAll(modules.files(withTests = true), project.files.map(_._2).distinct), project.folder, name))
+      }: Unit
+      ready.toRight(errors.toString(UTF_8))
+    try DebugAdapter(System.in, output, build).run(DebugAdapter.debugger)
     finally Using.resource(Files.walk(folder))(_.sorted(java.util.Comparator.reverseOrder).forEach(Files.delete(_)))
 
   /** `reports` prints what the compiler did to make the program faster, or why it couldn't. */

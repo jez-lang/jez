@@ -1,0 +1,85 @@
+// A part of the package 'jez.math.tensor': places in sorted numbers, numbers between others, and missing ones.
+
+import jez.math.{sqrt as _root}
+
+extension [T: _Number](sorted: Tensor[T]) {
+  // Where each number belongs in this vector, which is in order from the smallest number: the index of the first
+  // one that isn't smaller, or with 'after' of the first one that is larger.
+  fn placesFor(numbers: Tensor[T], after: Bool = false): Tensor[Int] = {
+    if (sorted.axes != 1) _stop("'placesFor' needs a vector, but got a tensor with ${sorted.axes} axes")
+    vl items = sorted._numbers
+    numbers.map { number =>
+      mt low = 0
+      mt high = items.size
+      while (low < high) {
+        vl middle = (low + high) / 2
+        vl x = _get(items, middle)
+        if (x < number || after && x == number) low = middle + 1 else high = middle
+      }
+      low
+    }
+  }
+}
+
+// The heights of a line through points, at each number of 'at'. 'xs' must be in order from the smallest number.
+// Before the first and behind the last point, it stays at their heights.
+fn interpolated(at: Tensor[Double], xs: Tensor[Double], ys: Tensor[Double]): Tensor[Double] = {
+  if (xs.axes != 1 || xs.shape != ys.shape || xs.size == 0) _stop("'interpolated' needs two vectors with the same size, but got ${_shapeText(xs.shape)} and ${_shapeText(ys.shape)}")
+  for (i : 1 until xs.size) if (!(xs[i - 1] < xs[i])) _stop("'interpolated' needs points in order, but ${xs[i - 1]} is before ${xs[i]}")
+  vl places = xs.placesFor(at, after = true)
+  vl all = at._numbers
+  Tensor(at.shape, Array.tabulate(at.size) { i =>
+    vl x = _get(all, i)
+    vl place = _get(places._numbers, i)
+    if (x != x) x
+    else if (place == 0) ys[0]
+    else if (place == xs.size || x == xs[place - 1]) ys[place - 1]
+    else ys[place - 1] + (ys[place] - ys[place - 1]) * ((x - xs[place - 1]) / (xs[place] - xs[place - 1]))
+  })
+}
+
+extension [T: _Decimal](tensor: Tensor[T]) {
+  // All numbers on one axis, except for 'NaN'.
+  fn withoutNaN: Tensor[T] = tensor.filter(tensor.where(x => x == x))
+}
+
+extension [T: _Decimal](parts: Along[T]) {
+  // The same calculations, which leave out 'NaN'.
+  fn withoutNaN: AlongPresent[T] = AlongPresent(parts)
+}
+
+// Calculations along one axis that leave out 'NaN'. Where nothing is left, the result is 'NaN' too.
+record AlongPresent[T: _Decimal](_parts: Along[T]) {
+  fn _results[B: _Number](none: B, f: Tensor[T] => B): Tensor[B] = {
+    vl length = _parts._length
+    vl inner = _parts._inner
+    vl from = _parts._tensor._numbers
+    Tensor(_parts._shape, Array.tabulate(_parts._outer * inner) { i =>
+      vl start = i / inner * length * inner + i % inner
+      mt line = _room[T](length)
+      for (k : 0 until length) {
+        vl x = _get(from, start + k * inner)
+        if (x == x) _push(line, x)
+      }
+      if (line.size == 0) none else f(Tensor(_vectorOf(line.size), line))
+    })
+  }
+  // How many numbers there are.
+  fn count: Tensor[Int] = _results(0, line => line.size)
+  // The sums. Where nothing is left, it is 0.
+  fn sum: Tensor[T] = _results(_zero[T](), line => line.sum)
+  // The sums divided by how many numbers there are.
+  fn mean: Tensor[Double] = _results(0.0 / 0.0, line => line.mean)
+  // The smallest numbers.
+  fn min: Tensor[T] = _results(_convert[T](0.0 / 0.0), line => line.min)
+  // The largest numbers.
+  fn max: Tensor[T] = _results(_convert[T](0.0 / 0.0), line => line.max)
+  // The numbers in the middle.
+  fn median: Tensor[Double] = quantile(0.5)
+  // The numbers that this part of the others is below, such as 0.9.
+  fn quantile(part: Double): Tensor[Double] = _results(0.0 / 0.0, line => line.quantile(part))
+  // The mean squares of the differences from the mean. For a 'sample', it divides by one less.
+  fn variance(sample: Bool = false): Tensor[Double] = _results(0.0 / 0.0, line => if (sample && line.size == 1) 0.0 / 0.0 else line.variance(sample))
+  // The standard deviations, which are the square roots of the variances.
+  fn deviation(sample: Bool = false): Tensor[Double] = variance(sample).map(x => _root(x))
+}

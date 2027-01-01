@@ -174,6 +174,7 @@ private object Bodies:
     case _: Definition.Object | _: Definition.Companion => "an object"
     case _: Definition.Extension    => "an extension"
     case _: syntax.Expr.Slice       => "a slice"
+    case _: syntax.Expr.Places      => "several indexes"
     case _: syntax.Expr.This        => "'this'"
     case _: syntax.Expr.Brackets    => "'[...]' after a value"
     case _: syntax.Expr.Match       => "'match'"
@@ -1520,6 +1521,10 @@ private final class Bodies(
       case _ =>
         val receiver = infer(brackets.target, None, scope)
         (brackets.index, receiver.tpe.known) match
+          case (Some(places: syntax.Expr.Places), known) if known != Type.Unknown =>
+            if Tensors.elementOf(known).orElse(Tensors.changeableOf(known)).isDefined then tensorPart(receiver, places, scope)
+            else if brackets.typeArgs.isDefined then invalid("this takes no type arguments", brackets.span)
+            else invalid("only a Tensor takes several indexes", places.span)
           case (_, Type.Unknown)                            => Expr.Invalid
           case (None, _)                                    => invalid("this takes no type arguments", brackets.span)
           case (Some(index), _) if steps.canStep(receiver)  => jsonStep(receiver, index, brackets.span, scope)
@@ -1542,22 +1547,101 @@ private final class Bodies(
               case Some(array) => Expr.Element(array, check(index, Type.Int, scope), elementOf(receiver.tpe).get)(brackets.span)
               case None        => operator("[]", receiver, Some(index), brackets.span, scope)
 
-  private def slice(receiver: Expr, slice: syntax.Expr.Slice, span: Span, scope: Scope): Expr =
-    val parts = List(slice.start, slice.end, slice.step).map { part =>
+  /** `t[0, 1]` is a number, and with a slice, as in `t[0, 1:3]`, it is a tensor without the axes that have an index. */
+  private def tensorPart(receiver: Expr, places: syntax.Expr.Places, scope: Scope): Expr =
+    if places.places.exists(_.isInstanceOf[syntax.Expr.Slice]) then callMethod(regionOf(receiver, places, scope), "_read", Nil, places.span)
+    else atPlaces(receiver, "_at", places, Nil, scope)
+
+  /** Calls the method for this count of indexes. */
+  private def atPlaces(receiver: Expr, name: String, places: syntax.Expr.Places, more: => List[Expr], scope: Scope): Expr =
+    val indexes = places.places.map(check(_, Type.Int, scope))
+    if indexes.exists(isUnknown) then Expr.Invalid
+    else if indexes.length <= 3 then callMethod(receiver, s"$name${indexes.length}", indexes ++ more, places.span)
+    else invalid(s"use '${name.replace("_", "")}' with a Vector for more than three indexes", places.span)
+
+  /** The places that indexes and slices stand for. Nothing is copied yet. */
+  private def regionOf(receiver: Expr, index: syntax.Expr, scope: Scope): Expr =
+    val places = index match
+      case several: syntax.Expr.Places => several.places
+      case one                         => List(one)
+    places.foldLeft((callMethod(receiver, "_region", Nil, index.span), 0)) {
+      case ((region, axis), slice: syntax.Expr.Slice) =>
+        val isWhole = slice.start.isEmpty && slice.end.isEmpty && slice.step.isEmpty
+        (if isWhole then callMethod(region, "_whole", List(Expr.WholeNumber(axis, Type.Int)), slice.span)
+         else callMethod(region, "_cut", Expr.WholeNumber(axis, Type.Int) :: endsOf(slice, scope), slice.span), axis + 1)
+      case ((region, axis), index) => (callMethod(region, "_only", List(Expr.WholeNumber(axis, Type.Int), check(index, Type.Int, scope)), index.span), axis)
+    }._1
+
+  /** `t[0, 1] = x`, `t[:, 0] = x` and `t[1:] += x` for an `MtTensor`. */
+  private def assignPart(assign: syntax.Expr.Assign, target: syntax.Expr.Brackets, scope: Scope): Expr =
+    def numbersIn(index: syntax.Expr): List[syntax.Expr] = index match
+      case syntax.Expr.Places(places)          => places.flatMap(numbersIn)
+      case syntax.Expr.Slice(start, end, step) => List(start, end, step).flatten
+      case number                              => List(number)
+    def rebuilt(index: syntax.Expr, numbers: Iterator[syntax.Expr]): syntax.Expr = index match
+      case syntax.Expr.Places(places)          => syntax.Expr.Places(places.map(rebuilt(_, numbers)))(using index.span)
+      case syntax.Expr.Slice(start, end, step) =>
+        val List(a, b, c) = List(start, end, step).map(_.map(_ => numbers.next())): @unchecked
+        syntax.Expr.Slice(a, b, c)(using index.span)
+      case _ => numbers.next()
+    reusing(target.target :: numbersIn(target.index.get), scope) { case (owner :: numbers, inner) =>
+      val index = rebuilt(target.index.get, numbers.iterator)
+      val again = syntax.Expr.Brackets(owner, Some(index), None)(using target.span)
+      val receiver = infer(owner, None, inner)
+      def wrong(message: String) =
+        if !isUnknown(receiver) then errors.report(message, target.span)
+        wrongTarget(assign, inner)
+      Tensors.changeableOf(receiver.tpe) match
+        case None if Tensors.elementOf(receiver.tpe).isDefined => wrong("a Tensor can't be changed. Use 'toMtTensor' for one that can, or 'updated' for a single number")
+        case None => wrong(if index.isInstanceOf[syntax.Expr.Slice] then "a slice can't be assigned to" else "only an MtTensor takes several indexes here")
+        case Some(element) =>
+          index match
+            case places: syntax.Expr.Places if !places.places.exists(_.isInstanceOf[syntax.Expr.Slice]) =>
+              atPlaces(receiver, "_set", places, List(check(newValue(assign, again), element, inner)), inner)
+            case _ =>
+              val region = regionOf(receiver, index, inner)
+              val value = infer(newValue(assign, again), Some(element), inner)
+              val numbers =
+                if Tensors.elementOf(value.tpe).exists(inference.same(_, element)) then Some(value)
+                else convert(value, element).map(scalarOf(Tensors.origin, element, _, assign.span))
+              if isUnknown(value) || isUnknown(region) then Expr.Invalid
+              else numbers.fold(invalid(s"this needs a Tensor[${element.show}] or one number, not ${value.tpe.show}", assign.value.span))(found => callMethod(region, "_fill", List(found), assign.span))
+    }
+
+  /** A single number for an operator with a tensor or a complex number on the other side. */
+  private def scalarOf(origin: List[String], element: Type, value: Expr, span: Span): Expr =
+    val made = Library.standard.function(origin, "_scalar")
+    Expr.Call(made, if made.typeParams.isEmpty then Nil else List(element), None, made.parameters.zip(List(value)).map(Argument(_, _)), isExact = false)(span)
+
+  /** An operator between a tensor and another one or a number, on either side. It is the same for complex numbers. */
+  private def onTensor(symbol: String, tensor: Expr, other: Expr, isLeft: Boolean, span: Span): Expr =
+    val Some((element, origin)) = Tensors.mixing(tensor.tpe): @unchecked
+    if isUnknown(tensor) || isUnknown(other) then Expr.Invalid
+    else if methodOf(tensor.tpe, symbol).isEmpty then wrongOperand(symbol, tensor.tpe, span)
+    else
+      (if Tensors.mixing(other.tpe).isDefined then convert(other, tensor.tpe) else convert(other, element).map(scalarOf(origin, element, _, span))) match
+        case Some(value) => if isLeft then callMethod(tensor, symbol, List(value), span) else callMethod(value, symbol, List(tensor), span)
+        case None        => if isLeft then differentOperands(symbol, tensor.tpe, other.tpe, span) else differentOperands(symbol, other.tpe, tensor.tpe, span)
+
+  private def endsOf(slice: syntax.Expr.Slice, scope: Scope): List[Expr] =
+    List(slice.start, slice.end, slice.step).map { part =>
       def optional(name: String, values: List[Expr]) =
         val dataCase = DataType.Option.findCase(name).get
         Expr.Create(dataCase, List(Type.Int), dataCase.parameters.zip(values).map(Argument(_, _)))
       part.fold(optional("None", Nil))(value => optional("Some", List(check(value, Type.Int, scope))))
     }
+
+  private def slice(receiver: Expr, slice: syntax.Expr.Slice, span: Span, scope: Scope): Expr =
+    val parts = endsOf(slice, scope)
     val target = if receiver.tpe.known == Type.String then withMethods(receiver) else Some(receiver)
-    target.filter(found => Members.dataOf(found.tpe).exists(data => data.definition.isSequence || (data.definition eq DataType.Text))) match
+    target.filter(found => Members.dataOf(found.tpe).exists(data => data.definition.isSequence || (data.definition eq DataType.Text) || data.definition.isLibrary && !data.definition.isCollection && Members.method(data, "_slice").isDefined)) match
       case Some(found) if slice.step.isEmpty && Members.dataOf(found.tpe).exists(_.definition eq DataType.Text) => callMethod(found, "_between", parts.take(2), span)
       case Some(found) => callMethod(found, "_slice", parts, span)
       case None        => wrongOperand("[:]", receiver.tpe, span)
 
   /** Whether brackets after this expression hold types, and not an index. */
   private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_unitName" | "_columns" | "_canShare" | "_isDecimal" | "_isPlain" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro" | "_sqlFields" | "_sqlTable" | "_sqlValues" | "_readRow" | "_writeRow") if typer.isLibrary => true
+    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_unitName" | "_columns" | "_canShare" | "_isDecimal" | "_isPlain" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_shapeJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro" | "_sqlFields" | "_sqlTable" | "_sqlValues" | "_readRow" | "_writeRow") if typer.isLibrary => true
     case syntax.Expr.Name(name) if scope.names.contains(name) =>
       scope.names(name) match
         case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
@@ -2027,6 +2111,7 @@ private final class Bodies(
       case "_writeRow"    => Some(made(Operation.WriteRow(typeArgs.get.head), Type.Unit, value(0)))
       case "_readRow"     => Some(made(Operation.ReadRow(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
       case "_schemaPart"  => Some(made(Operation.SchemaPart(typeArgs.get.head), Type.String))
+      case "_shapeJson"   => Some(made(Operation.ShapeJson(typeArgs.get.head), Type.String))
       case "_schemaJson"  => Some(made(Operation.SchemaJson(typeArgs.get.head), Type.String))
       case "_schemaAvro"  => Some(made(Operation.SchemaAvro(typeArgs.get.head), Type.String))
       case "_readJsonKey" => Some(made(Operation.ReadJsonKey(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
@@ -2771,7 +2856,7 @@ private final class Bodies(
     else
       val operand = widened(infer(prefix.operand, hint, scope))
       if isUnknown(operand) then operand
-      else if operator == "-" && operand.tpe.isNumber && !operand.tpe.isUnsigned then Expr.Negate(operand)(prefix.span)
+      else if operator == "-" && (operand.tpe.isNumber && !operand.tpe.isUnsigned || isAnyNumber(operand.tpe)) then Expr.Negate(operand)(prefix.span)
       else if operator == "~" && operand.tpe.isWhole then
         Expr.Arithmetic(ArithmeticOp.Xor, operand, Expr.WholeNumber(-1, operand.tpe.known))(prefix.span)
       else if operator == "-" && quantities.isMeasured(operand) then quantities.negate(operand, prefix.span)
@@ -2808,6 +2893,11 @@ private final class Bodies(
       if op.isShift then arithmeticOn(op, infix, widened(infer(left, hint, scope)), widened(infer(right, None, scope)))
       else
         operands(symbol, left, right, hint, scope, widens = true) match
+          case Left(data) if Tensors.mixing(data.tpe).isDefined =>
+            onTensor(symbol, data, infer(right, Tensors.mixing(data.tpe).map(_._1), scope), isLeft = true, infix.span)
+          case Right((value, data)) if Tensors.mixing(data.tpe).isDefined && value.tpe.isNumeric =>
+            // A written number adapts to the other side.
+            onTensor(symbol, data, if isWritten(left) then check(left, Tensors.mixing(data.tpe).get._1, scope) else value, isLeft = false, infix.span)
           case Left(data) if quantities.isMeasured(data) && Set("+", "-", "*", "/")(symbol) =>
             val value = widened(infer(right, Some(data.tpe), scope))
             if symbol == "+" || symbol == "-" then quantities.add(symbol, data, value, infix.span)
@@ -2843,6 +2933,11 @@ private final class Bodies(
             .getOrElse(differentOperands(symbol, leftValue.tpe, rightValue.tpe, infix.span))
       else
         operands(symbol, left, right, None, scope) match
+          case Left(data) if Tensors.mixing(data.tpe).isDefined =>
+            onTensor(symbol, data, infer(right, Tensors.mixing(data.tpe).map(_._1), scope), isLeft = true, infix.span)
+          case Right((value, data)) if Tensors.mixing(data.tpe).isDefined && value.tpe.isNumeric =>
+            // A written number adapts to the other side.
+            onTensor(symbol, data, if isWritten(left) then check(left, Tensors.mixing(data.tpe).get._1, scope) else value, isLeft = false, infix.span)
           case Left(data) if isCell(data.tpe) => withCell(data, left.span, symbol, infer(right, Some(data.tpe), scope), right.span, infix.span)
           case Right((leftValue, rightValue)) if isCell(rightValue.tpe) => withCell(leftValue, left.span, symbol, rightValue, right.span, infix.span)
           case Left(data) if data.tpe.isExact => onExact(symbol, data, infer(right, Some(Type.exact), scope), infix.span)
@@ -3505,7 +3600,7 @@ private final class Bodies(
     if isWritten(left) then both(together(List(left -> scope, right -> scope), hint, widens))
     else
       val leftValue = widened(infer(left, quantityHint(left, right, hint, scope).orElse(hint.filter(_.isNumber)), scope), widens)
-      if Members.dataOf(leftValue.tpe).isDefined || !isBuiltIn(symbol, leftValue.tpe) && hasExtension(leftValue.tpe, symbol) then Left(leftValue)
+      if !isAnyNumber(leftValue.tpe) && (Members.dataOf(leftValue.tpe).isDefined || !isBuiltIn(symbol, leftValue.tpe) && hasExtension(leftValue.tpe, symbol)) then Left(leftValue)
       else Right((leftValue, widened(infer(right, Some(leftValue.tpe), scope), widens)))
 
   private def equalOperands(left: syntax.Expr, right: syntax.Expr, scope: Scope): List[Expr] =
@@ -3529,11 +3624,16 @@ private final class Bodies(
   ): Option[Expr] =
     if isUnknown(left) || isUnknown(right) then Some(Expr.Invalid)
     else
-      List(left.tpe, right.tpe).find(!accepts(_)) match
+      List(left.tpe, right.tpe).find(tpe => !accepts(tpe) && !isAnyNumber(tpe)) match
         case Some(wrong) => Some(wrongOperand(operator, wrong, span))
         case None if sameTypes && left.tpe.known != right.tpe.known =>
           Some(differentOperands(operator, left.tpe, right.tpe, span))
         case None => None
+
+  /** Whether it is a type parameter of the library that only stands for types of numbers. */
+  private def isAnyNumber(tpe: Type): Boolean = tpe.known match
+    case Type.Param(param) => typer.isLibrary && param.requirement.exists(needed => Set(DataType.Number, DataType.Integer, DataType.Decimal)(needed.definition))
+    case _                 => false
 
   private def differentOperands(operator: String, left: Type, right: Type, span: Span): Expr =
     def common = List(left, right).map(_.calculated) match
@@ -3771,9 +3871,7 @@ private final class Bodies(
         val again = syntax.Expr.Select(owner, name)(using target.span)
         assignField(assign, again, infer(again, None, inner), inner)
       }
-    case target @ syntax.Expr.Brackets(_, Some(_: syntax.Expr.Slice), _) =>
-      errors.report("a slice can't be assigned to", target.span)
-      wrongTarget(assign, scope)
+    case target @ syntax.Expr.Brackets(_, Some(_: (syntax.Expr.Places | syntax.Expr.Slice)), _) => assignPart(assign, target, scope)
     case target @ syntax.Expr.Brackets(owner, Some(index), _) =>
       reusing(List(owner, index), scope) { case (List(owner, index), inner) =>
         val again = syntax.Expr.Brackets(owner, Some(index), None)(using target.span)

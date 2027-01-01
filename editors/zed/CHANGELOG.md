@@ -1,5 +1,10 @@
 # Changes
 
+## Next
+
+- The debugger works, with **debugger: start** in the command palette. This needs jez 0.10.
+- Reads several indexes with a slice, such as `t[0, 1:3]`.
+
 ## 0.9.0
 
 - Reads functions without a result type, such as `fn f() { … }`.

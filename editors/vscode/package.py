@@ -8,7 +8,7 @@ from xml.sax.saxutils import quoteattr
 
 folder = Path(__file__).resolve().parent
 about = json.loads((folder / "package.json").read_text(encoding="utf-8"))
-files = ["package.json", "extension.js", "command.js", "language-configuration.json", "README.md", "CHANGELOG.md", "LICENSE", "icon.png", "syntaxes/jez.tmLanguage.json"]
+files = ["package.json", "extension.js", "command.js", "places.js", "language-configuration.json", "README.md", "CHANGELOG.md", "LICENSE", "icon.png", "syntaxes/jez.tmLanguage.json"]
 
 # The library that talks to the language server.
 subprocess.run(["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=folder, check=True)

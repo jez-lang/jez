@@ -85,6 +85,8 @@ true
 
 There is no arithmetic on characters, such as `c + 1`.
 
+A reader can see several characters as one, such as a letter with a mark. [Long texts and Unicode](/jez/library/text/) tells more.
+
 ## Comparing
 
 `==` compares the text. `<`, `<=`, `>` and `>=` follow the order of the characters' Unicode numbers.

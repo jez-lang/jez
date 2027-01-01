@@ -71,6 +71,8 @@ async function buildRuntime() {
     writeFileSync(join(folder, 'program.c'), code + readFileSync(join(web, 'libc/web.c'), 'utf8'));
     mkdirSync(join(folder, 'source'));
     copyFileSync(join(library, 'time/zones.bin'), join(folder, 'source/zones.bin'));
+    copyFileSync(join(library, 'text/unicode.h'), join(folder, 'source/unicode.h'));
+    copyFileSync(join(library, 'text/unicode.c'), join(folder, 'unicode.c'));
     copyFileSync(join(library, 'vector.c'), join(folder, 'source/vector.c'));
     const exact = globSync(join(library, 'core-math/*/*.c')).sort();
     const vector = ['sqrt', 'exp', 'tanh', 'log', 'sin', 'cos'];
@@ -78,6 +80,8 @@ async function buildRuntime() {
       [join(web, 'libc/libc.c'), ['-fno-builtin']],
       [join(folder, 'program.c'), []],
       [join(library, 'time/zones.c'), []],
+      [join(folder, 'unicode.c'), []],
+      [join(library, 'matrix.c'), []],
       ...exact.map((file) => [file, []]),
       ...vector.map((name) => [join(folder, 'source/vector.c'), [`-DFUNCTION=${name}`]]),
     ];

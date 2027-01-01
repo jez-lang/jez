@@ -7,6 +7,7 @@ const { tmpdir } = require('os')
 const { join } = require('path')
 const test = require('node:test')
 const { commandFor } = require('./command.js')
+const { projectOf, placesIn, debugFor } = require('./places.js')
 
 const windows = files => ({ platform: 'win32', environment: { Path: 'C:\\a;"C:\\Program Files\\jez\\bin";' }, exists: file => files.includes(file) })
 
@@ -18,6 +19,29 @@ test('finds the command', () => {
   assert.deepStrictEqual(commandFor('C:\\Program Files\\jez\\bin\\jez', ['lsp'], windows([script])), expected)
   assert.deepStrictEqual(commandFor('jez', ['lsp'], windows(['C:\\a\\jez.exe'])), { command: 'C:\\a\\jez.exe', args: ['lsp'] })
   assert.throws(() => commandFor('jez', ['lsp'], windows([])), /there is no 'jez'/)
+})
+
+test('finds main and the tests', () => {
+  const text = `import a
+@test("a name")
+// more
+@simulated
+fn first(): Unit = ()
+fn other(): Unit = ()
+@test fn zażółć(n: Int): Unit = ()
+  fn main(): Unit = ()
+fn main(): Unit = {
+}`
+  assert.deepStrictEqual(placesIn(text), [{ line: 1, test: 'first' }, { line: 6, test: 'zażółć' }, { line: 8 }])
+  assert.deepStrictEqual(debugFor('a.jez', { test: 'first' }), { type: 'jez', request: 'launch', name: 'first', program: 'a.jez', test: 'first' })
+  assert.deepStrictEqual(debugFor('a.jez'), { type: 'jez', request: 'launch', name: 'jez', program: 'a.jez' })
+})
+
+test('finds the project', () => {
+  const project = join('/a', 'shop')
+  const exists = file => file === join(project, 'project.jp')
+  assert.strictEqual(projectOf(join(project, 'src', 'deep', 'main.jez'), exists), project)
+  assert.strictEqual(projectOf(join('/a', 'main.jez'), exists), undefined)
 })
 
 const isInstalled = spawnSync('jez', ['version'], { shell: true }).status === 0

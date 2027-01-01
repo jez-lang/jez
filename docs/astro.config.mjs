@@ -93,12 +93,12 @@ export default defineConfig({
             {
               label: 'Numbers, time and units',
               collapsed: true,
-              items: ['library/decimal', 'library/math', 'library/random', 'library/time', 'library/units'],
+              items: ['library/decimal', 'library/math', 'library/tensors', 'library/random', 'library/time', 'library/units'],
             },
             {
               label: 'Data and formats',
               collapsed: true,
-              items: ['library/json', 'library/json-values', 'library/json-tools', 'library/yaml', 'library/hocon', 'library/binary'],
+              items: ['library/regex', 'library/text', 'library/json', 'library/json-values', 'library/json-tools', 'library/yaml', 'library/hocon', 'library/binary'],
             },
             {
               label: 'Tables',

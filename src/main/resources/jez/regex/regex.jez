@@ -1,0 +1,135 @@
+// The package 'jez.regex': regular expressions.
+
+// Why a pattern can't be used.
+record RegexError(message: String)
+
+// A pattern for texts, as JavaScript has them: 'Regex("""\d+""")' stands for some digits. In quotes of three, a '\'
+// needs no second one. With 'ignoreCase', large and small letters are the same, and with 'eachLine', '^' and '$' also
+// stand for the start and the end of each line. The time for a search grows with the length of the text, but never
+// faster, for every pattern. So there is no looking ahead or back, and no '\1'.
+record Regex(pattern: String, _code: Vector[Int], _names: Vector[String], _flags: Int) {
+  // Whether the whole text fits the pattern.
+  fn matches(text: String): Bool = _found(text, 0, 1).nonEmpty
+  // Whether the pattern fits somewhere in the text.
+  fn isIn(text: String): Bool = _found(text, 0, 0).nonEmpty
+  // The whole text with its groups, if it fits the pattern.
+  fn matchWhole(text: String): Match+ = _found(text, 0, 1)
+  // The first part of the text that fits.
+  fn find(text: String): Match+ = _found(text, 0, 0)
+  // All parts of the text that fit, one after the other.
+  fn findAll(text: String): Vector[Match] = {
+    mt result = _room[Match](0)
+    mt from = 0
+    vl length = _text_bytes(text)
+    while (from >= 0) _found(text, from, 0) match {
+      case Some(one) => {
+        _push(result, one)
+        from = _after(text, one, length)
+      }
+      case None => from = -1
+    }
+    Vector(result)
+  }
+  // The text with something else in place of all parts that fit.
+  fn replace(text: String, by: String): String = replaceBy(text, _ => by)
+  // The text with the result of a function in place of each part that fits.
+  fn replaceBy(text: String, f: Match => String): String = {
+    mt result = ""
+    mt end = 0
+    for (one : findAll(text)) {
+      result += _text_cut(text, end, _get(one._places, 0))
+      result += f(one)
+      end = _get(one._places, 1)
+    }
+    result + _text_cut(text, end, _text_bytes(text))
+  }
+  // The parts of the text between those that fit.
+  fn split(text: String): Vector[String] = {
+    mt result = _room[String](0)
+    mt end = 0
+    vl length = _text_bytes(text)
+    for (one : findAll(text)) {
+      vl start = _get(one._places, 0)
+      vl next = _get(one._places, 1)
+      // Nothing at an end isn't between two parts.
+      if (next > start || start > end && start < length) {
+        _push(result, _text_cut(text, end, start))
+        end = next
+      }
+    }
+    _push(result, _text_cut(text, end, length))
+    Vector(result)
+  }
+
+  fn _found(text: String, from: Int, more: Int): Match+ = {
+    vl places = Array.fill(2 * _names.size + 2, -1)
+    if (_pattern_find(_code._toArray, text, from, _flags | more, places)) Some(Match(text, places, _names)) else None
+  }
+  // Where the next search starts, or -1. After an empty part, it goes one character further.
+  fn _after(text: String, one: Match, length: Int): Int = {
+    vl end = _get(one._places, 1)
+    if (end > _get(one._places, 0)) end
+    else if (end >= length) -1
+    else _pattern_next(text, end)
+  }
+
+  // The pattern.
+  fn toString: String = pattern
+  fn _write(name: String): Unit = printil(pattern)
+
+  object {
+    // Stops the program if the pattern has a mistake. Use 'parse' for one that isn't written in the program.
+    fn _create(pattern: String, ignoreCase: Bool = false, eachLine: Bool = false): Regex = parse(pattern, ignoreCase, eachLine) match {
+      case Ok(regex)  => regex
+      case Err(error) => _fail("the pattern '$pattern' has a mistake: ${error.message}")
+    }
+    // The pattern, or what is wrong with it.
+    fn parse(pattern: String, ignoreCase: Bool = false, eachLine: Bool = false): Result[Regex, RegexError] = {
+      vl reader = _PatternReader(_charactersOf(pattern), true, true)
+      vl code = reader.choice(0)
+      if (reader.problem.isEmpty && !reader.isDone) reader.fail("there is a ')' without a '('")
+      code.add(0)
+      if (reader.problem.nonEmpty) Err(RegexError(reader.problem))
+      else Ok(Regex(pattern, Vector(code._items), Vector(reader.names._items), (if (ignoreCase) 2 else 0) | (if (eachLine) 4 else 0)))
+    }
+    // A pattern for exactly this text, for putting it into a longer one.
+    fn escaped(text: String): String = {
+      mt result = ""
+      for (c : text) {
+        if ("^\$\\.*+?()[]{}|/".contains("$c")) result += "\\"
+        result += "$c"
+      }
+      result
+    }
+  }
+}
+
+// A part of a text that fits a pattern.
+record Match(_text: String, _places: Array[Int], _names: Vector[String]) {
+  // The part itself.
+  fn text: String = _text_cut(_text, _get(_places, 0), _get(_places, 1))
+  // The index of its first character.
+  fn start: Int = _text_characters(_text, _get(_places, 0))
+  // The index after its last character.
+  fn end: Int = _text_characters(_text, _get(_places, 1))
+  // What the group with this number has found, counted by its '(' from 1 on. It is 'None' if the group took no part.
+  fn [](group: Int): String+ = {
+    if (group < 0 || group > _names.size) _stop("there is no group $group, because the pattern has ${_names.size}")
+    vl start = _get(_places, 2 * group)
+    if (start < 0 || _get(_places, 2 * group + 1) < 0) None else Some(_text_cut(_text, start, _get(_places, 2 * group + 1)))
+  }
+  // What the group '(?<name>...)' has found.
+  fn named(name: String): String+ = _names.indexOf(name) match {
+    case Some(index) => this[index + 1]
+    case None        => _fail("there is no group '$name' in the pattern")
+  }
+  // What all groups have found.
+  fn groups: Vector[String+] = Vector(Array.tabulate(_names.size) { i => this[i + 1] })
+
+  // The part itself.
+  fn toString: String = text
+  fn _write(name: String): Unit = printil(text)
+}
+
+fn _pattern_next(text: String, at: Int): Int = _native("local")
+fn _pattern_find(program: Array[Int], text: String, from: Int, flags: Int, places: Array[Int]): Bool = _native("local")

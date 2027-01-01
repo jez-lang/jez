@@ -256,7 +256,7 @@ module.exports = grammar({
     select: $ => prec.left(LEVEL.POSTFIX, seq(field('value', $._postfix), '.', field('name', $.identifier))),
     call: $ => prec.left(LEVEL.POSTFIX, seq(field('function', $._postfix), choice($.arguments, $._block))),
     brackets: $ => prec.left(LEVEL.POSTFIX, seq(field('value', $._postfix), '[', choice(
-      prec.dynamic(1, comma($._expression)), $.slice, alias($._types, $.types)), ']')),
+      prec.dynamic(1, comma(choice($._expression, $.slice))), alias($._types, $.types)), ']')),
     _types: $ => comma($._type),
     slice: $ => choice(
       seq(optional($._expression), ':', optional($._expression), optional(seq(':', optional($._expression)))),

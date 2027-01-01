@@ -150,7 +150,19 @@ private[llvm] object Parts:
   /** Texts have the numbers of the whole program, which change with each new one. */
   private def renumbered(text: String): String =
     val numbers = mutable.Map.empty[String, Int]
-    "@(text|object)\\d+\\b".r.replaceAllIn(text, found => s"@${found.group(1)}${numbers.getOrElseUpdate(found.matched, numbers.size)}")
+    val result = java.lang.StringBuilder(text.length)
+    var done = 0
+    var at = text.indexOf('@')
+    while at >= 0 do
+      val kind = if text.startsWith("text", at + 1) then "text" else if text.startsWith("object", at + 1) then "object" else ""
+      val start = at + 1 + kind.length
+      var end = start
+      while end < text.length && text(end).isDigit do end += 1
+      if kind.nonEmpty && end > start && (end == text.length || !text(end).isLetter && text(end) != '_') then
+        result.append(text, done, start).append(numbers.getOrElseUpdate(text.substring(at, end), numbers.size)): Unit
+        done = end
+      at = text.indexOf('@', end)
+    result.append(text, done, text.length).toString
 
   private def symbolsIn(lines: List[String]): List[String] = namesIn(lines, '@', _ => true)
 
@@ -174,5 +186,7 @@ private[llvm] object Parts:
     if line.startsWith("\"", start + 1) then line.substring(start, line.indexOf('"', start + 2) + 1)
     else
       var end = start + 1
-      while end < line.length && (line(end).isLetterOrDigit || "._$-".contains(line(end))) do end += 1
+      while end < line.length && isOfName(line(end)) do end += 1
       line.substring(start, end)
+
+  private def isOfName(c: Char): Boolean = c.isLetterOrDigit || c == '.' || c == '_' || c == '$' || c == '-'

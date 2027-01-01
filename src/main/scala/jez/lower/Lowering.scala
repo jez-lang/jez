@@ -1106,7 +1106,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     case negate @ Expr.Negate(operand) =>
       val value = expr(operand)
       // Subtracting from -0.0 instead of 0.0 gives the right sign for zero.
-      operand.tpe.known match
+      actual(operand.tpe) match
         case Type.Float  => Core.Binary(BinaryOp.DecimalSub, Core.Float32Const(-0.0f), value)
         case Type.Double => Core.Binary(BinaryOp.DecimalSub, Core.Float64Const(-0.0), value)
         case tpe         => wholeArithmetic(ArithmeticOp.Subtract, tpe, whole(0, tpe), value, negate.span)
@@ -1115,7 +1115,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
 
     case arithmetic @ Expr.Arithmetic(op, left, right) =>
       if op.isShift then Core.Binary(plainOp(op, left.tpe), expr(left), Core.Convert(expr(right), coreType(left.tpe)))
-      else if left.tpe.isWhole then wholeArithmetic(op, left.tpe.known, expr(left), expr(right), arithmetic.span)
+      else if actual(left.tpe).isWhole then wholeArithmetic(op, actual(left.tpe), expr(left), expr(right), arithmetic.span)
       else Core.Binary(decimalOp(op), expr(left), expr(right))
 
     case Expr.Compare(CompareOp.Equal, left, right)    => equal(actual(left.tpe), expr(left), expr(right))
@@ -1456,7 +1456,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
         withValues(pieces) { read =>
           read.foldLeft(start) {
             case (text, (PrintPiece.Characters(more), _))                             => Core.Call(Runtime.join, List(text, Core.TextConst(more)))
-            case (text, (PrintPiece.Value(value), found)) if value.tpe.known == Type.Char => Core.Call(Runtime.joinCharacter, List(text, found))
+            case (text, (PrintPiece.Value(value), found)) if actual(value.tpe) == Type.Char => Core.Call(Runtime.joinCharacter, List(text, found))
             case (text, (_, found))                                                   => Core.Call(Runtime.join, List(text, found))
           }
         }
@@ -2493,6 +2493,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case Operation.TakeJson(tpe)    => expr(json.take(actual(tpe), arg(0)))
       case Operation.AbsentJson(tpe)  => expr(json.absent(actual(tpe)))
       case Operation.SchemaPart(tpe)  => expr(Expr.Text(components.part(actual(tpe))))
+      case Operation.ShapeJson(tpe)   => expr(Expr.Text(TypeShapes.of(actual(tpe))))
       case Operation.SchemaJson(tpe)  => expr(Expr.Text(JsonSchemas.of(actual(tpe))))
       case Operation.SchemaAvro(tpe, columns) => expr(Expr.Text(AvroSchemas.of(actual(tpe), columns.map((name, tpe) => name -> actual(tpe)))))
       case Operation.Matches =>

@@ -25,6 +25,12 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
         .flatMap(name => Clang.versionOf(name).filterNot(Clang.isTooOld).map(text => (name, Some(text))))
         .nextOption().getOrElse((wanted, first))
 
+  /** Asks clang for its version, while the caller does something else. */
+  def prepare(): Unit =
+    val thread = Thread(() => version: Unit)
+    thread.setDaemon(true)
+    thread.start()
+
   /** Returns clang's error output if it fails. `options` are added to the call,
     * and can also name more files. `sources` are more C files by name. Those in
     * a folder are only for the others to include. `record` gets what LLVM says about the loops of the program.

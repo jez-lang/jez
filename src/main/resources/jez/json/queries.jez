@@ -1,5 +1,7 @@
 // The package 'jez.json': paths as text. JSONPath is RFC 9535, and JSON Pointer is RFC 6901.
 
+import jez.regex.{_Pattern, _patternOf}
+
 // JSON Pointer
 
 // The keys and indexes of a pointer, or 'None' if the text is not one.

@@ -129,6 +129,30 @@ class JsonExpertSuite extends WorkerChecks:
       "JsonSchema.parse(\"{\\\"\\$ref\\\":\\\"https://json-schema.org/draft/2020-12/schema\\\"}\")?.validate(Json.schemaOf[All])" -> "Vector()")
   }
 
+  test("the shape of a type") {
+    val setup =
+      """import jez.json.*
+        |import jez.time.Date
+        |enum Size { case Small, Large }
+        |enum Part {
+        |  case Plain(text: String)
+        |  @name("link") @alias("a") case Link(to: Part+)
+        |}
+        |record Pair[T](left: T, right: T)
+        |record All(@decimal(10, 2) a: Decimal, b: Map[String, (Int, Float)], @skip c: Int = 1, @name("dd") @alias("ddd") d: Bytes, e: Json, f: UShort)
+        |record Two(a: Pair[Int], b: Pair[Date], c: Pair[Int]+)
+        |fn back(shape: TypeShape): Bool = shape.toJsonValue.as[TypeShape]() == Ok(shape)""".stripMargin
+    lines(setup,
+      "TypeShape.of[Vector[Char]]" -> "List(Text)",
+      "TypeShape.of[Size]" -> "Names(Size, Vector(ShapeCase(Small, Vector(), Vector()), ShapeCase(Large, Vector(), Vector())))",
+      "TypeShape.of[Part]" -> ("Choice(Part, type, Vector(ShapeCase(Plain, Vector(ShapeField(text, Text, true, Vector())), Vector()), " +
+        "ShapeCase(link, Vector(ShapeField(to, Optional(Within(Part)), false, Vector())), Vector(a))))"),
+      "TypeShape.of[All]" -> ("Record(All, Vector(ShapeField(a, Decimal(Some(10), Some(2)), true, Vector()), ShapeField(b, Map(Text, Tuple(Vector(Whole(32, true), Number(32)))), true, Vector()), " +
+        "ShapeField(dd, Bytes, true, Vector(ddd)), ShapeField(e, Anything, true, Vector()), ShapeField(f, Whole(16, false), true, Vector())))"),
+      "TypeShape.of[Pair[Date]]" -> "Record(Pair[Date], Vector(ShapeField(left, Written(Date), true, Vector()), ShapeField(right, Written(Date), true, Vector())))",
+      "back(TypeShape.of[All]) && back(TypeShape.of[Part]) && back(TypeShape.of[Two])" -> "true")
+  }
+
   test("a schema and a query in several Futures") {
     val source =
       """import jez.json.*

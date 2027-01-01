@@ -62,6 +62,7 @@ class FormatterSuite extends munit.FunSuite:
         |record P(id:Int){fn -():P=P(-id);fn +(o:P):P=P(id+o.id);fn [] (i:Int):Int=id}
         |vl e = {}
         |vl b = ! (1 between 0- and 3) &&true
+        |vl c = t[ 0,: ,1 : 2,::2]
         |""",
       """import a.b.{C, D}
         |vl x: Int = 1 + 2 * -3
@@ -73,6 +74,7 @@ class FormatterSuite extends munit.FunSuite:
         |record P(id: Int) { fn -(): P = P(-id); fn +(o: P): P = P(id + o.id); fn [](i: Int): Int = id }
         |vl e = {}
         |vl b = !(1 between 0- and 3) && true
+        |vl c = t[0, :, 1:2, ::2]
         |"""
     )
   }

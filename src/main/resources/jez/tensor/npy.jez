@@ -1,0 +1,109 @@
+// A part of the package 'jez.math.tensor': the format '.npy' of NumPy.
+
+import jez.binary.{BinaryError, ByteReader, ByteWriter}
+
+// How NumPy calls the type of the numbers.
+private fn _npyName[T: _Number](): String =
+  if (_isFloat[T]()) "<f4"
+  else if (_isDecimal[T]()) "<f8"
+  else if (_convert[T](-1L) > _zero[T]()) "<u8"
+  else if (_convert[T](4294967296L) == _zero[T]()) "<i4"
+  else "<i8"
+
+fn _toNpy[T: _Number](tensor: Tensor[T]): Bytes = {
+  vl name = _npyName[T]()
+  vl writer = ByteWriter(littleEndian = true)
+  for (byte : Vector(_npyStart())) writer.byte(byte.toByte)
+  vl lengths = "(${tensor.shape.join(", ")}${if (tensor.shape.size == 1) "," else ""})"
+  vl text = "{'descr': '$name', 'fortran_order': False, 'shape': $lengths, }"
+  // The numbers start at a multiple of 64.
+  vl padded = (10 + text.size + 1 + 63) / 64 * 64 - 10
+  writer.ushort(padded.toUShort)
+  writer.write((text + _spaces(padded - text.size - 1) + "\n").toBytes)
+  for (number : tensor._numbers)
+    if (name == "<f8") writer.double(_convert[Double](number))
+    else if (name == "<f4") writer.float(_convert[Float](number))
+    else if (name == "<i4") writer.int(_convert[Int](number))
+    else writer.long(_convert[Long](number))
+  writer.bytes
+}
+
+// What each file starts with: a byte, 'NUMPY', and the version 1.0.
+private fn _npyStart(): Array[Int] = {
+  mt result = _room[Int](8)
+  _push(result, 147)
+  for (c : "NUMPY") _push(result, c.toInt)
+  _push(result, 1)
+  _push(result, 0)
+  result
+}
+
+// What stands behind a name in the header.
+private fn _npyField(header: String, name: String): String = {
+  vl quoted = header.indexOf("'$name'").getOrElse(-1)
+  if (quoted < 0) ""
+  else {
+    vl after = header[quoted + name.size + 2:].trim
+    if (after.startsWith(":")) after[1:].trim else ""
+  }
+}
+
+private fn _wrong(message: String, offset: Int): Result[Unit, BinaryError] = Err(BinaryError(message, offset))
+
+fn _fromNpy[T: _Number](data: Bytes): Result[Tensor[T], BinaryError] = {
+  vl start = _npyStart()
+  for (i : 0 until 6) if (i >= data.size || (data[i].toInt & 255) != start[i]) _wrong("this isn't a file of NumPy, which would start with 'NUMPY'", 0)?
+  vl reader = ByteReader(data, littleEndian = true)
+  reader.take(6)?
+  vl version = reader.byte()?
+  reader.byte()?
+  vl length = if (version.toInt == 1) reader.ushort()?.toInt else reader.int()?
+  vl header = reader.take(length)?.toBytes.toText.getOrElse("")
+  vl name = _npyField(header, "descr")
+  vl order = _npyField(header, "fortran_order")
+  vl lengths = _npyField(header, "shape")
+  vl end = lengths.indexOf(")").getOrElse(-1)
+  if (name.size < 5 || name[0] != '\'' && name[0] != '"' || !lengths.startsWith("(") || end < 0) _wrong("the header can't be read", 10)?
+  mt shape = _room[Int](4)
+  for (part : lengths[1:end].split(",") if part.trim.nonEmpty) part.trim.toInt match {
+    case Some(number) => _push(shape, number)
+    case None         => _wrong("the shape '${lengths[:end + 1]}' can't be read", 10)?
+  }
+  vl kind = name[2:4]
+  vl width = kind[1:].toInt.getOrElse(0)
+  vl letter = kind[0]
+  if (!" f4 f8 i1 i2 i4 i8 u1 u2 u4 u8 b1 ".contains(" $kind ") || name[4] != name[0]) _wrong("the numbers have the type ${name[1:5]}, which isn't supported", 10)?
+  if (letter == 'f' && !_isDecimal[T]()) _wrong("these numbers have fractions, so they need a Double or a Float", 10)?
+  mt size = 1L
+  for (one : shape) {
+    size = size * one.toLong
+    if (one < 0 || size > 2147483647L) _wrong("the shape is too large", 10)?
+  }
+  if (reader.remaining.toLong < size * width.toLong) _wrong("$size numbers need ${size * width.toLong} bytes, but there are only ${reader.remaining}", reader.offset)?
+  vl numbers = ByteReader(data[reader.offset:], littleEndian = name[1] != '>')
+  mt result = _room[T](size.toInt)
+  for (i : 0 until size.toInt) {
+    if (kind == "f8") _push(result, _convert[T](numbers.double()?))
+    else if (kind == "f4") _push(result, _convert[T](numbers.float()?))
+    else {
+      vl whole =
+        if (width == 8) numbers.long()?
+        else if (width == 4) (if (letter == 'u') numbers.uint()?.toLong else numbers.int()?.toLong)
+        else if (width == 2) (if (letter == 'u') numbers.ushort()?.toLong else numbers.short()?.toLong)
+        else {
+          vl one = numbers.byte()?.toLong
+          if (letter == 'i') one else one & 255L
+        }
+      if (_isDecimal[T]()) _push(result, if (kind == "u8") _convert[T](whole.toULong) else _convert[T](whole))
+      else {
+        vl one = _convert[T](whole)
+        vl isNegative = whole < 0L && kind != "u8"
+        if (_convert[Long](one) != whole || (one < _zero[T]()) != isNegative) _wrong("${if (kind == "u8") "${whole.toULong}" else "$whole"} doesn't fit into the type of the numbers", reader.offset + i * width)?
+        _push(result, one)
+      }
+    }
+  }
+  vl lengthsOf = Vector(shape)
+  // The first axis runs fastest in Fortran.
+  Ok(if (order.startsWith("True")) Tensor(lengthsOf.reversed, result).transposed else Tensor(lengthsOf, result))
+}

@@ -23,7 +23,7 @@ object PhaseBench:
       times.getOrElseUpdate(name, mutable.ListBuffer.empty) += (System.nanoTime() - start) / 1e6
       result
     for round <- 1 to rounds.last do timed("all") {
-      val source = s"$text\nfn unused$round(): Int = $round\n"
+      val source = text.replace("fn main(): Unit = {", s"fn main(): Unit = {\n  print(\"round $round ${System.nanoTime()}\")")
       val loaded = timed("load")(Loader.load(file, source, Packages.around(Path.of(file).toAbsolutePath)))
       val typed = timed("types")(loaded.files.flatMap(Typer.checkAll(_, None))).fold(error => sys.error(error.toString), identity)
       val lowered = timed("lowering")(Lowering.lower(typed, BuildMode.Development, loaded.sources)).fold(sys.error, identity)

@@ -1,6 +1,6 @@
 ---
 title: Editors
-description: Errors, completion and fixes while you type, in VS Code, Zed, IntelliJ IDEA and other editors, and jez format.
+description: Errors, completion, fixes and a debugger while you type, in VS Code, Zed, IntelliJ IDEA and other editors, and jez format.
 ---
 
 The `jez` command has a language server, which tells an editor what the compiler knows. There are extensions for VS Code, Zed and IntelliJ IDEA. All need the [`jez` command](/jez/start/first-program/).
@@ -21,7 +21,7 @@ Choose **zed: install dev extension** in the command palette, and pick the folde
 
 Search for `jez` under **Settings | Plugins | Marketplace**, and choose **Install**. This needs IntelliJ IDEA 2026.3 or newer. If the plugin doesn't find the `jez` command, write its path into **Settings | Languages & Frameworks | jez**.
 
-**File | New | Project** has jez in its list. The arrows next to `fn main`, `@test` and the name in `project.jp` run programs and tests, and **Build Project** calls `jez build`. **Settings | Editor | Color Scheme | jez** changes the colors.
+**File | New | Project** has jez in its list. The arrows next to `fn main`, `@test` and the name in `project.jp` run and debug programs and tests, and **Build Project** calls `jez build`. **Settings | Editor | Color Scheme | jez** changes the colors.
 
 ## Other editors
 
@@ -47,6 +47,7 @@ The language server is a part of the `jez` command. After you have installed a n
 | Hints | The types of values and parameters that don't have one written, and `copy` where a value [is copied](/jez/language/generics/) to use it as a more general type |
 | Fixes | A missing import, missing cases of a `match`, missing methods of a trait, `override`, and the name of an enum in front of a case |
 | Format | The file, also when you save it |
+| Run and debug | The program or a single test, with a click. [Debugging](/jez/reference/commands/#in-an-editor) tells more |
 
 After a mistake in the syntax, the rest of the file still has its types and completion.
 

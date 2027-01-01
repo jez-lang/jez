@@ -6,17 +6,14 @@ What is still open from finished plans and reviews, whose results are in the [ch
 
 | Proposal | Note |
 | --- | --- |
-| P07 History, with undo and redo | Small. With a `SortedMap` inside, old versions are cheap; with a large `Map`, each kept version costs a full copy. |
 | P05 Diff and Patch | Start with maps. Wait for a program that needs it. |
 | P06 Three-way merge | Only after P05 |
-| P09 Rope, as `jez.text.Rope` | For editors. Can reuse the B-tree idea from `SortedMap`. |
 
 ## 2. Numbers and space
 
 | Proposal | Note |
 | --- | --- |
-| D03 NDArray, as `jez.math.tensor` | A large project. `jez.math.vector` is the base. Decide first whether jez should compete here. |
-| D04 SparseMatrix | Only after D03 |
+| D04 SparseMatrix | `jez.math.tensor` is there now |
 | D05 SpatialIndex | Points first, with a k-d tree |
 | D06 VectorIndex | Exact search is a loop over `dot`. Only an approximate index would need a library. |
 
@@ -35,21 +32,20 @@ What is still open from finished plans and reviews, whose results are in the [ch
 
 ## 4. Compiler and tools
 
+- **A compiler written in jez:** [the plan](compiler-in-jez.md), with what jez needs before that.
 - **The compiler in the background on Windows:** there it would keep the files of jez open, so that an update can't replace them. It needs a way to end it first.
 - **Programs behind a wrapper on Windows:** jez kills only the program that it has started. `sh.exe` in the folder `bin` of Git and the shims of Scoop start the real one as another program, which then goes on. A job of its own for each program could end both.
-- **Compiling only what changed:** development builds do it for the machine code of large programs, so `benchmarks/datasets.jez` takes 0.5 seconds after a change with the compiler in the background. Half of that is `clang` for the changed parts. Of the rest, `Counting` takes the most, with 70 ms. `jez.PhaseBench` measures each step.
-- **More for debuggers:** the extensions for editors could start one with a click, and gdb could show values of texts, collections and enums as lldb does. The live tests in `DebugSuite` only run where lldb may start programs, so not on a Mac without the mode for developers.
+- **Compiling only what changed:** development builds do it for the machine code of large programs, so `benchmarks/datasets.jez` takes 0.35 seconds after a change with the compiler in the background. 0.1 of them are `clang` for the changed part, 0.04 the linker, 0.07 the start of the command, and the rest the compiler. All of its steps still go through the whole program, and could keep the results for functions that are the same. `jez.PhaseBench` measures each step.
+- **More for debuggers:** gdb could show values of texts, collections and enums as lldb does. The live tests in `DebugSuite` only run where lldb may start programs, so not on a Mac without the mode for developers.
 - **More for repeatable tests:** a network between simulated tasks that loses and delays messages, random values of quantities and of types with rules of their own, and a list of the switches between tasks when a test fails.
-- **x86-64:** compare the levels of optimization, LLVM 23, and newer instructions. All of this was only measured on ARM.
+- **x86-64:** compare the levels of optimization, LLVM 23, and newer instructions. All of this was only measured on ARM. `benchmarks/levels.py` does it, and the workflow "Levels" runs that on GitHub.
 - **Counting references in programs with threads:** such programs are up to 9% slower in loops with many small objects, and 0% to 5% in most others. Other kinds of atomic access, and calls that save the registers, brought nothing. Most of the rest is finding the memory of the worker. A register of its own for that, as Go has, would make `benchmarks/trees.jez` 8% faster but hardly any other.
 
 ## 5. Library
 
-- **A shared description of records and enums** for all formats, and a supported interface for packages with C from others.
+- **A supported interface for packages with C from others.** `packages/interface-2.txt` lists what those of jez use, and may still change.
 - **One form of a query** for both checking and running it.
 - **Moving work that wakes up to another core:** new connections of `jez.http` go to the worker with the fewest, but a `Future` that has waited goes on where it was. With many requests, connections also change their worker between two answers if one has clearly more of them than another. But that only counts connections, not how much work each of them brings.
-- **When short answers become long ones:** if a route suddenly starts to calculate for milliseconds, connections move to free workers at once, and the slowest 1% of the answers take about as long as with connections on all workers. Only a request whose connection waits behind a running answer is still late. Waiting connections without a stack of their own could go to any free worker.
-- **Unicode:** normal forms, and steps through what a reader sees as one character.
 
 ## 6. Windows
 

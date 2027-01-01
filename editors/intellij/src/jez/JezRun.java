@@ -11,6 +11,7 @@ import com.intellij.execution.configurations.LocatableRunConfigurationOptions;
 import com.intellij.execution.configurations.RunProfileState;
 import com.intellij.execution.configurations.RuntimeConfigurationError;
 import com.intellij.execution.configurations.RuntimeConfigurationException;
+import com.intellij.execution.executors.DefaultDebugExecutor;
 import com.intellij.execution.process.KillableColoredProcessHandler;
 import com.intellij.execution.process.ProcessHandler;
 import com.intellij.execution.process.ProcessTerminatedListener;
@@ -110,6 +111,8 @@ final class JezRun extends LocatableConfigurationBase<JezRun.Options> {
   }
 
   @Override public RunProfileState getState(Executor executor, ExecutionEnvironment environment) {
+    // There, `JezDebug` starts something else.
+    if (executor.getId().equals(DefaultDebugExecutor.EXECUTOR_ID)) return (one, runner) -> null;
     var state = new CommandLineState(environment) {
       @Override protected ProcessHandler startProcess() throws ExecutionException {
         var options = getOptions();

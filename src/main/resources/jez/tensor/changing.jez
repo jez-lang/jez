@@ -1,0 +1,64 @@
+// A part of the package 'jez.math.tensor'.
+
+// A tensor whose numbers can change, such as 't[0, 1] = 2.5', 't[:, 0] = row' or 't[1:] *= 2'. The shape stays.
+// For calculations, 'toTensor' or a part such as 't[:]' gives a 'Tensor' with the numbers of now.
+class MtTensor[T: _Number](vl shape: Vector[Int], vl _numbers: Array[T]) {
+  // How many numbers it has.
+  fn size: Int = _numbers.size
+  // How many axes it has.
+  fn axes: Int = shape.size
+
+  // The number at this index of a vector.
+  fn [](index: Int): T = _get(_numbers, _position(index))
+  // Changes the number at this index of a vector.
+  fn []=(index: Int, number: T): Unit = _put(_numbers, _position(index), number)
+  fn _position(index: Int): Int = {
+    if (shape.size != 1) _wrongCount(1)
+    _placeOf(index, shape[0], 0)
+  }
+  fn _position2(first: Int, second: Int): Int = {
+    if (shape.size != 2) _wrongCount(2)
+    _placeOf(first, shape[0], 0) * shape[1] + _placeOf(second, shape[1], 1)
+  }
+  fn _position3(first: Int, second: Int, third: Int): Int = {
+    if (shape.size != 3) _wrongCount(3)
+    (_placeOf(first, shape[0], 0) * shape[1] + _placeOf(second, shape[1], 1)) * shape[2] + _placeOf(third, shape[2], 2)
+  }
+  fn _positionOf(indexes: Vector[Int]): Int = {
+    if (indexes.size != shape.size) _wrongCount(indexes.size)
+    mt position = 0
+    for (axis : 0 until shape.size) position = position * shape[axis] + _placeOf(indexes[axis], shape[axis], axis)
+    position
+  }
+  fn _wrongCount(count: Int): Unit = _stopForIndexes(count, shape.size)
+  fn _at2(first: Int, second: Int): T = _get(_numbers, _position2(first, second))
+  fn _at3(first: Int, second: Int, third: Int): T = _get(_numbers, _position3(first, second, third))
+  fn _set2(first: Int, second: Int, number: T): Unit = _put(_numbers, _position2(first, second), number)
+  fn _set3(first: Int, second: Int, third: Int, number: T): Unit = _put(_numbers, _position3(first, second, third), number)
+
+  // The number with these indexes, one for each axis.
+  fn at(indexes: Vector[Int]): T = _get(_numbers, _positionOf(indexes))
+  // Changes the number with these indexes, one for each axis.
+  fn set(indexes: Vector[Int], number: T): Unit = _put(_numbers, _positionOf(indexes), number)
+
+  fn _region(): _Region[T] = _Region(_numbers, shape, _stepsOf(shape), 0, false)
+  fn _slice(start: Int+, end: Int+, step: Int+): Tensor[T] = _region()._cut(0, start, end, step)._read()
+
+  // Puts the same number everywhere.
+  fn fill(number: T): Unit = for (i : 0 until size) _put(_numbers, i, number)
+  // Puts the result of a function for each number in its place.
+  fn change(f: T => T): Unit = for (i : 0 until size) _put(_numbers, i, f(_get(_numbers, i)))
+
+  // A copy that can't be changed.
+  fn toTensor: Tensor[T] = Tensor(shape, Array.tabulate(size) { i => _get(_numbers, i) })
+  // The same as for a 'Tensor'.
+  fn toString: String = "Mt" + toTensor.toString
+  fn _write(name: String): Unit = printil(toString)
+
+  object {
+    // With 0 everywhere.
+    fn zeros[T: _Number](lengths: Int*): MtTensor[T] = MtTensor(lengths.toVector, Array.fill(_sizeOf(lengths.toVector), _zero[T]()))
+    // With the same number everywhere.
+    fn filled[T: _Number](number: T, lengths: Int*): MtTensor[T] = MtTensor(lengths.toVector, Array.fill(_sizeOf(lengths.toVector), number))
+  }
+}

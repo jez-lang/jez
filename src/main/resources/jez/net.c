@@ -349,6 +349,7 @@ static int32_t wait_in_fiber(Worker *worker, Socket *socket, int way, uint32_t b
         stay_until_end(worker);
       }
       pthread_mutex_lock(&socket->lock);
+      if (fiber->is_taken) result = IS_CLOSED;
     }
   }
   remove_waiting(&socket->waiting[way], &waiting);
@@ -412,6 +413,37 @@ void jez_net_spread(void) {
 bool jez_net_moves(void) {
 #ifdef JEZ_THREADS
   return should_move(own->worker);
+#else
+  return false;
+#endif
+}
+
+// The next `Future` of this work only starts when a request for it is late, and then takes its place.
+// Returns false if there are no others that could do it.
+bool jez_net_offers(void) {
+#ifdef JEZ_THREADS
+  return !IS_SIMULATED && own->worker != NULL && own->worker != &pool.workers[0] && pool.count > 2 && (own->worker->offers = true);
+#else
+  return false;
+#endif
+}
+
+// A server calls this before it waits for the next request.
+void jez_net_opens(void) {
+#ifdef JEZ_THREADS
+  if (own->worker == NULL) return;
+  Fiber *fiber = own->worker->current;
+  fiber->is_open = fiber->offer.task != NULL;
+#endif
+}
+
+// And this after it. Returns whether the other work has started.
+bool jez_net_taken(void) {
+#ifdef JEZ_THREADS
+  if (own->worker == NULL) return false;
+  Fiber *fiber = own->worker->current;
+  fiber->is_open = false;
+  return fiber->is_taken;
 #else
   return false;
 #endif

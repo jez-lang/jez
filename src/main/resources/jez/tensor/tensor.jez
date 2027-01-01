@@ -1,0 +1,1048 @@
+// The package 'jez.math.tensor': numbers with several axes, and linear algebra.
+
+import jez.math.{abs as _abs, max as _max, min as _min, pow as _pow, sqrt as _root}
+import jez.binary.BinaryError
+import jez.random.Random
+import jez.math.vector.{cos as _cosOf, exp as _expOf, log as _logOf, sin as _sinOf, sqrt as _sqrtOf, tanh as _tanhOf}
+
+// The numbers of a new tensor are next to each other, with the last axis running fastest. A part of it, or the same
+// with other axes, is a view: it shares the numbers, and '_steps' say how far apart neighbors are along each axis.
+// Calculations that need them next to each other get them from '_numbers', which copies those of most views.
+
+fn _vectorOf[T](values: T*): Vector[T] = values.toVector
+
+fn _tabulated[T](size: Int, f: Int => T): Vector[T] = Vector(Array.tabulate(size) { i => f(i) })
+// The numbers from 0 up to 'size'.
+fn _countTo(size: Int): Vector[Int] = _tabulated(size, i => i)
+
+fn _sizeOf(shape: Vector[Int]): Int = {
+  mt size = 1L
+  for (length : shape) {
+    if (length < 0) _stop("an axis can't have the length $length")
+    size = size * length.toLong
+    if (size > 2147483647L) _stop("a Tensor can't have more than 2147483647 numbers")
+  }
+  size.toInt
+}
+
+fn _stepsOf(shape: Vector[Int]): Array[Int] = {
+  vl steps = Array.fill(shape.size, 1)
+  for (axis : 1 until shape.size) steps[shape.size - 1 - axis] = steps[shape.size - axis] * shape[shape.size - axis]
+  steps
+}
+
+fn _shapeText(shape: Vector[Int]): String = if (shape.isEmpty) "one number" else shape.join(" x ")
+
+// An axis, where -1 is the last one.
+fn _axisOf(axis: Int, count: Int): Int = {
+  vl result = if (axis < 0) axis + count else axis
+  if (result < 0 || result >= count) _stop("there is no axis $axis in a tensor with $count axes")
+  result
+}
+
+fn _placeOf(index: Int, length: Int, axis: Int): Int = {
+  vl result = if (index < 0) index + length else index
+  if (result < 0 || result >= length) _stop("there is no element $index on axis $axis, because its length is $length")
+  result
+}
+
+// The shape that two have together: an axis with the length 1 stretches, and missing ones in front do too.
+fn _commonShape(a: Vector[Int], b: Vector[Int]): Vector[Int] = {
+  vl count = if (a.size > b.size) a.size else b.size
+  _tabulated(count) { axis =>
+    vl first = if (axis < count - a.size) 1 else a[axis - count + a.size]
+    vl second = if (axis < count - b.size) 1 else b[axis - count + b.size]
+    if (first != second && first != 1 && second != 1) _stop("the shapes ${_shapeText(a)} and ${_shapeText(b)} don't fit together")
+    if (first == 1) second else first
+  }
+}
+
+// The steps through numbers of this shape for a larger one.
+fn _stretchedSteps(shape: Vector[Int], steps: Array[Int], into: Vector[Int]): Array[Int] = {
+  vl missing = into.size - shape.size
+  Array.tabulate(into.size) { axis => if (axis < missing || shape[axis - missing] == 1) 0 else steps[axis - missing] }
+}
+
+// The numbers at 'start' and then with these steps along each axis.
+fn _gathered[T](numbers: Array[T], shape: Vector[Int], steps: Array[Int], start: Int): Array[T] = _gatheredBy(numbers, shape, steps, start, x => x)
+fn _gatheredBy[T, B](numbers: Array[T], shape: Vector[Int], steps: Array[Int], start: Int, f: T => B): Array[B] = {
+  vl size = _productTo(shape, shape.size)
+  mt result = _room[B](size)
+  if (size > 0) {
+    vl last = shape.size - 1
+    vl length = if (last < 0) 1 else shape[last]
+    vl step = if (last < 0) 0 else steps[last]
+    vl places = Array.fill(shape.size, 0)
+    mt at = start
+    for (_ : 0 until size / length) {
+      for (i : 0 until length) _push(result, f(_get(numbers, at + i * step)))
+      mt axis = last - 1
+      while (axis >= 0) {
+        places[axis] += 1
+        at += steps[axis]
+        if (places[axis] < shape[axis]) axis = -1
+        else {
+          at -= steps[axis] * shape[axis]
+          places[axis] = 0
+          axis -= 1
+        }
+      }
+    }
+  }
+  result
+}
+
+fn _distance(step: Int): Int = if (step < 0) -step else step
+
+// Whether numbers with these steps are next to each other.
+fn _isDense(shape: Vector[Int], steps: Array[Int]): Bool = {
+  mt expected = 1
+  mt result = true
+  mt axis = shape.size - 1
+  while (axis >= 0) {
+    if (shape[axis] != 1 && steps[axis] != expected) result = false
+    expected = expected * shape[axis]
+    axis -= 1
+  }
+  result
+}
+
+// A tensor that shares these numbers.
+fn _viewOf[T: _Number](numbers: Array[T], shape: Vector[Int], steps: Array[Int], start: Int): Tensor[T] = {
+  vl size = _sizeOf(shape)
+  if (size == 0) Tensor(shape, _room[T](0))
+  else Tensor(shape, numbers, start, if (_isDense(shape, steps)) None else Some(steps))
+}
+
+// Where the numbers of an operand are. Without 'steps', they are next to each other.
+record _Places(_shape: Vector[Int], _start: Int, _steps: Array[Int]+) {
+  fn _through(into: Vector[Int]): Array[Int] = _stretchedSteps(_shape, _steps.getOrElse(_stepsOf(_shape)), into)
+}
+fn _allOf(shape: Vector[Int]): _Places = _Places(shape, 0, None)
+
+fn _combined[A, B](a: Array[A], placesA: _Places, b: Array[A], placesB: _Places, f: (A, A) => B): Array[B] = {
+  vl shapeA = placesA._shape
+  vl shapeB = placesB._shape
+  vl startA = placesA._start
+  vl startB = placesB._start
+  if (shapeA == shapeB && placesA._steps.isEmpty && placesB._steps.isEmpty) Array.tabulate(_sizeOf(shapeA)) { i => f(_get(a, startA + i), _get(b, startB + i)) }
+  else if (shapeB.isEmpty && placesA._steps.isEmpty) {
+    vl y = _get(b, startB)
+    Array.tabulate(_sizeOf(shapeA)) { i => f(_get(a, startA + i), y) }
+  }
+  else if (shapeA.isEmpty && placesB._steps.isEmpty) {
+    vl x = _get(a, startA)
+    Array.tabulate(_sizeOf(shapeB)) { i => f(x, _get(b, startB + i)) }
+  }
+  else {
+    vl shape = _commonShape(shapeA, shapeB)
+    vl size = _sizeOf(shape)
+    mt result = _room[B](size)
+    if (size > 0) {
+      vl stepsA = placesA._through(shape)
+      vl stepsB = placesB._through(shape)
+      vl last = shape.size - 1
+      vl length = shape[last]
+      vl stepA = stepsA[last]
+      vl stepB = stepsB[last]
+      vl places = Array.fill(shape.size, 0)
+      mt atA = startA
+      mt atB = startB
+      for (_ : 0 until size / length) {
+        for (i : 0 until length) _push(result, f(_get(a, atA + i * stepA), _get(b, atB + i * stepB)))
+        mt axis = last - 1
+        while (axis >= 0) {
+          places[axis] += 1
+          atA += stepsA[axis]
+          atB += stepsB[axis]
+          if (places[axis] < shape[axis]) axis = -1
+          else {
+            atA -= stepsA[axis] * shape[axis]
+            atB -= stepsB[axis] * shape[axis]
+            places[axis] = 0
+            axis -= 1
+          }
+        }
+      }
+    }
+    result
+  }
+}
+
+// The sum of the products of 'count' numbers. Eight sums next to each other let the compiler use SIMD
+// instructions, and are the same on every system.
+fn _dotOf[T: _Number](a: Array[T], startA: Int, b: Array[T], startB: Int, count: Int): T = {
+  mt s0 = _zero[T]()
+  mt s1 = _zero[T]()
+  mt s2 = _zero[T]()
+  mt s3 = _zero[T]()
+  mt s4 = _zero[T]()
+  mt s5 = _zero[T]()
+  mt s6 = _zero[T]()
+  mt s7 = _zero[T]()
+  mt i = 0
+  while (i + 8 <= count) {
+    vl x = startA + i
+    vl y = startB + i
+    s0 += _get(a, x) * _get(b, y)
+    s1 += _get(a, x + 1) * _get(b, y + 1)
+    s2 += _get(a, x + 2) * _get(b, y + 2)
+    s3 += _get(a, x + 3) * _get(b, y + 3)
+    s4 += _get(a, x + 4) * _get(b, y + 4)
+    s5 += _get(a, x + 5) * _get(b, y + 5)
+    s6 += _get(a, x + 6) * _get(b, y + 6)
+    s7 += _get(a, x + 7) * _get(b, y + 7)
+    i += 8
+  }
+  mt result = ((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))
+  while (i < count) {
+    result += _get(a, startA + i) * _get(b, startB + i)
+    i += 1
+  }
+  result
+}
+
+fn _sumOf[T: _Number](a: Array[T], start: Int, count: Int): T = {
+  mt s0 = _zero[T]()
+  mt s1 = _zero[T]()
+  mt s2 = _zero[T]()
+  mt s3 = _zero[T]()
+  mt s4 = _zero[T]()
+  mt s5 = _zero[T]()
+  mt s6 = _zero[T]()
+  mt s7 = _zero[T]()
+  mt i = 0
+  while (i + 8 <= count) {
+    vl x = start + i
+    s0 += _get(a, x)
+    s1 += _get(a, x + 1)
+    s2 += _get(a, x + 2)
+    s3 += _get(a, x + 3)
+    s4 += _get(a, x + 4)
+    s5 += _get(a, x + 5)
+    s6 += _get(a, x + 6)
+    s7 += _get(a, x + 7)
+    i += 8
+  }
+  mt result = ((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))
+  while (i < count) {
+    result += _get(a, start + i)
+    i += 1
+  }
+  result
+}
+
+// Adds the product of two matrices to 'into', which has 'rows' times 'columns' numbers. Four rows of 'b'
+// at once need fewer passes over the result, and the blocks keep what it reads in the cache.
+fn _addProduct[T: _Number](a: Array[T], startA: Int, b: Array[T], startB: Int, into: Array[T], startInto: Int, rows: Int, middle: Int, columns: Int): Unit = {
+  vl block = 64
+  vl width = 1024
+  for (left : 0 until columns by width) {
+    vl right = if (left + width < columns) left + width else columns
+    for (from : 0 until middle by block) {
+      vl until = if (from + block < middle) from + block else middle
+      for (i : 0 until rows) {
+        vl out = startInto + i * columns
+        vl row = startA + i * middle
+        mt k = from
+        while (k + 4 <= until) {
+          vl x0 = _get(a, row + k)
+          vl x1 = _get(a, row + k + 1)
+          vl x2 = _get(a, row + k + 2)
+          vl x3 = _get(a, row + k + 3)
+          vl y = startB + k * columns
+          for (j : left until right)
+            _put(into, out + j, _get(into, out + j) + x0 * _get(b, y + j) + x1 * _get(b, y + columns + j) + x2 * _get(b, y + 2 * columns + j) + x3 * _get(b, y + 3 * columns + j))
+          k += 4
+        }
+        while (k < until) {
+          vl x = _get(a, row + k)
+          vl y = startB + k * columns
+          for (j : left until right) _put(into, out + j, _get(into, out + j) + x * _get(b, y + j))
+          k += 1
+        }
+      }
+    }
+  }
+}
+
+// The same for numbers anywhere: 'down' says how far apart rows are, and 'right' columns. For 'Double' and 'Float',
+// 'matrix.c' does it. Each core has rows of its own, so the result is the same.
+fn _addLargeProduct[T: _Number](a: Array[T], startA: Int, downA: Int, rightA: Int, b: Array[T], startB: Int, downB: Int, rightB: Int, into: Array[T], startInto: Int, rows: Int, middle: Int, columns: Int): Unit = {
+  fn add(start: Int, end: Int): Unit =
+    if (_isDecimal[T]()) _matrix_add(a, startA + start * downA, downA, rightA, b, startB, downB, rightB, into, startInto + start * columns, end - start, middle, columns)
+    else _addProduct(a, startA + start * middle, b, startB, into, startInto + start * columns, end - start, middle, columns)
+  if (rows.toLong * middle.toLong * columns.toLong < 1000000L) add(0, rows)
+  else {
+    vl parts = _withThreads(rows, () => 0, (_, start, end) => add(start, end))
+  }
+}
+fn _matrix_add[T](a: Array[T], startA: Int, downA: Int, rightA: Int, b: Array[T], startB: Int, downB: Int, rightB: Int, into: Array[T], startInto: Int, rows: Int, middle: Int, columns: Int): Unit = _native("local")
+
+fn _stopForIndexes(count: Int, axes: Int): Unit =
+  _stop("$count ${if (count == 1) "index doesn't" else "indexes don't"} give one number in a tensor with $axes axes. Write ':' for a whole axis, as in 't[0, :]'")
+
+// Numbers with any count of axes: a vector has one, a matrix two, and a single number none. It can't be
+// changed, so each step gives a new one. Two with different shapes work together if the axes, counted from
+// the last one, have the same length, or if one of them has the length 1. A part of a tensor shares its numbers.
+record Tensor[T: _Number](shape: Vector[Int], _data: Array[T], _start: Int = 0, _steps: Array[Int]+ = None) {
+  // How many numbers it has.
+  fn size: Int = _productTo(shape, shape.size)
+  // How many axes it has.
+  fn axes: Int = shape.size
+  // All numbers, with the last axis running fastest.
+  fn toArray: Array[T] = _steps match {
+    case None => Array.tabulate(size) { i => _get(_data, _start + i) }
+    case Some(steps) =>
+      if (shape.size != 2 || _distance(steps[1]) <= _distance(steps[0])) _gathered(_data, shape, steps, _start)
+      else {
+        // In squares, because the next number of a row is far away.
+        vl rows = shape[0]
+        vl columns = shape[1]
+        vl down = steps[0]
+        vl right = steps[1]
+        vl numbers = Array.fill(size, _zero[T]())
+        for (top : 0 until rows by 16) for (left : 0 until columns by 16) {
+          vl bottom = if (top + 16 < rows) top + 16 else rows
+          vl end = if (left + 16 < columns) left + 16 else columns
+          for (j : left until end) for (i : top until bottom) _put(numbers, i * columns + j, _get(_data, _start + i * down + j * right))
+        }
+        numbers
+      }
+  }
+  // The numbers next to each other. Nothing may change them.
+  fn _numbers: Array[T] = if (_steps.isEmpty && _start == 0 && _data.size == size) _data else toArray
+  fn _stepsNow: Array[Int] = _steps.getOrElse(_stepsOf(shape))
+  fn _places: _Places = _Places(shape, _start, _steps)
+  // The same with numbers of its own. A part keeps all numbers of the whole tensor in memory, and this one doesn't.
+  // Many calculations with the same part that isn't made of whole rows are faster after this, too.
+  fn compact: Tensor[T] = Tensor(shape, _numbers)
+  // Whether both have the same shape and the same numbers.
+  fn ==(other: Tensor[T]): Bool = shape == other.shape && _numbers == other._numbers
+  fn _hash: Int = _hash((shape, _numbers.toVector))
+  // All numbers, with the last axis running fastest.
+  fn toVector: Vector[T] = _numbers.toVector
+
+  // The number at this index of a vector.
+  fn [](index: Int): T = {
+    if (shape.size != 1) _wrongCount(1)
+    vl place = _placeOf(index, shape[0], 0)
+    _get(_data, _start + (if (_steps.isEmpty) place else place * _stepsNow[0]))
+  }
+  fn _at2(first: Int, second: Int): T = {
+    if (shape.size != 2) _wrongCount(2)
+    vl i = _placeOf(first, shape[0], 0)
+    vl j = _placeOf(second, shape[1], 1)
+    _get(_data, _start + (_steps match {
+      case None        => i * shape[1] + j
+      case Some(steps) => i * steps[0] + j * steps[1]
+    }))
+  }
+  fn _at3(first: Int, second: Int, third: Int): T = {
+    if (shape.size != 3) _wrongCount(3)
+    vl i = _placeOf(first, shape[0], 0)
+    vl j = _placeOf(second, shape[1], 1)
+    vl k = _placeOf(third, shape[2], 2)
+    _get(_data, _start + (_steps match {
+      case None        => (i * shape[1] + j) * shape[2] + k
+      case Some(steps) => i * steps[0] + j * steps[1] + k * steps[2]
+    }))
+  }
+  fn _wrongCount(count: Int): Unit = _stopForIndexes(count, shape.size)
+
+  // The number with these indexes, one for each axis.
+  fn at(indexes: Vector[Int]): T = {
+    if (indexes.size != shape.size) _wrongCount(indexes.size)
+    vl steps = _stepsNow
+    mt position = _start
+    for (axis : 0 until shape.size) position += _placeOf(indexes[axis], shape[axis], axis) * steps[axis]
+    _get(_data, position)
+  }
+  fn _positionOf(indexes: Vector[Int]): Int = {
+    if (indexes.size != shape.size) _wrongCount(indexes.size)
+    mt position = 0
+    for (axis : 0 until shape.size) position = position * shape[axis] + _placeOf(indexes[axis], shape[axis], axis)
+    position
+  }
+  // The same with another number at these indexes. For many of them, use 'toMtTensor'.
+  fn updated(indexes: Vector[Int], number: T): Tensor[T] = {
+    vl numbers = toArray
+    numbers[_positionOf(indexes)] = number
+    Tensor(shape, numbers)
+  }
+
+  fn _slice(start: Int+, end: Int+, step: Int+): Tensor[T] = _region()._cut(0, start, end, step)._read()
+  fn _region(): _Region[T] = _Region(_data, shape, _stepsNow, _start, true)
+  // What can be changed, with a copy of the numbers.
+  fn toMtTensor: MtTensor[T] = MtTensor(shape, toArray)
+
+  // The places with these indexes on an axis, in this order. An index can come several times.
+  fn take(axis: Int, indexes: Vector[Int]): Tensor[T] = {
+    vl along = _axisOf(axis, shape.size)
+    vl length = shape[along]
+    vl inner = _productFrom(shape, along + 1)
+    vl outer = _productTo(shape, along)
+    vl result = shape.updated(along, indexes.size)
+    mt numbers = _room[T](_sizeOf(result))
+    vl places = indexes.map(_placeOf(_, length, along))
+    vl all = _numbers
+    for (o : 0 until outer) for (place : places) {
+      vl from = (o * length + place) * inner
+      for (i : 0 until inner) _push(numbers, _get(all, from + i))
+    }
+    Tensor(result, numbers)
+  }
+
+  // The same numbers in another shape. One length can be -1, which stands for what is left.
+  fn reshaped(lengths: Int*): Tensor[T] = {
+    vl open = lengths.count(_ == -1)
+    if (open > 1) _stop("only one axis can have the length -1")
+    vl known = _sizeOf(lengths.filter(_ != -1).toVector)
+    vl result = lengths.map(length => if (length != -1) length else if (known == 0) 0 else size / known).toVector
+    if (_sizeOf(result) != size) _stop("$size numbers don't fit into the shape ${lengths.join(" x ")}")
+    _reshaped(result)
+  }
+  fn _reshaped(lengths: Vector[Int]): Tensor[T] = if (_steps.isEmpty) Tensor(lengths, _data, _start) else Tensor(lengths, _numbers)
+  // All numbers on one axis.
+  fn flattened: Tensor[T] = _reshaped(_vectorOf(size))
+  // With one more axis of the length 1 at this place.
+  fn expanded(axis: Int): Tensor[T] = {
+    vl at = _axisOf(axis, shape.size + 1)
+    vl steps = _stepsNow.toVector
+    _viewOf(_data, shape.take(at) + _vectorOf(1) + shape.drop(at), (steps.take(at) + _vectorOf(0) + steps.drop(at)).toArray, _start)
+  }
+  // Without the axes of the length 1.
+  fn squeezed: Tensor[T] = {
+    vl kept = _countTo(shape.size).filter(axis => shape[axis] != 1)
+    vl steps = _stepsNow
+    _viewOf(_data, kept.map(axis => shape[axis]), kept.map(axis => steps[axis]).toArray, _start)
+  }
+  // Repeated along the axes with the length 1 to get this shape.
+  fn stretched(lengths: Int*): Tensor[T] = {
+    vl result = lengths.toVector
+    if (_commonShape(shape, result) != result) _stop("the shape ${_shapeText(shape)} doesn't stretch to ${_shapeText(result)}")
+    _viewOf(_data, result, _places._through(result), _start)
+  }
+
+  // With the axes in the opposite order. So the rows of a matrix become its columns.
+  fn transposed: Tensor[T] = _inOrder(_tabulated(shape.size, shape.size - 1 - _))
+  // With the axes in this order.
+  fn ordered(axes: Int*): Tensor[T] = {
+    vl order = axes.map(_axisOf(_, shape.size)).toVector
+    if (order.sorted != _countTo(shape.size)) _stop("the order needs each of the ${shape.size} axes once")
+    _inOrder(order)
+  }
+  fn _inOrder(order: Vector[Int]): Tensor[T] = {
+    vl steps = _stepsNow
+    _viewOf(_data, order.map(axis => shape[axis]), order.map(axis => steps[axis]).toArray, _start)
+  }
+  // With an axis in the opposite direction.
+  fn flipped(axis: Int): Tensor[T] = {
+    vl along = _axisOf(axis, shape.size)
+    vl steps = _stepsNow
+    if (shape[along] < 2) this
+    else _viewOf(_data, shape, _tabulated(shape.size, i => if (i == along) -steps[i] else steps[i]).toArray, _start + (shape[along] - 1) * steps[along])
+  }
+  // With everything moved along an axis by this many places. What falls off the end comes in again at the start.
+  fn rolled(axis: Int, by: Int): Tensor[T] = {
+    vl length = shape[_axisOf(axis, shape.size)]
+    take(axis, _tabulated(length, i => (((i.toLong - by.toLong) % length.toLong + length.toLong) % length.toLong).toInt))
+  }
+
+  // The sums of the numbers at the same places. Each operator works with a single number too.
+  fn +(other: Tensor[T]): Tensor[T] = _zipped(other, (x, y) => x + y)
+  // The differences of the numbers at the same places.
+  fn -(other: Tensor[T]): Tensor[T] = _zipped(other, (x, y) => x - y)
+  // The products of the numbers at the same places. 'matmul' is the product of matrices.
+  fn *(other: Tensor[T]): Tensor[T] = _zipped(other, (x, y) => x * y)
+  // The quotients of the numbers at the same places.
+  fn /(other: Tensor[T]): Tensor[T] = _zipped(other, (x, y) => x / y)
+  // The remainders of the divisions at the same places.
+  fn %(other: Tensor[T]): Tensor[T] = _zipped(other, (x, y) => x % y)
+  // Each number with the opposite sign.
+  fn -(): Tensor[T] = map(x => -x)
+
+  // Where the numbers are smaller than those of the other one.
+  fn <(other: Tensor[T]): Mask = _compared(other, (x, y) => x < y)
+  // Where the numbers are at most as large as those of the other one.
+  fn <=(other: Tensor[T]): Mask = _compared(other, (x, y) => x <= y)
+  // Where the numbers are larger than those of the other one.
+  fn >(other: Tensor[T]): Mask = _compared(other, (x, y) => x > y)
+  // Where the numbers are at least as large as those of the other one.
+  fn >=(other: Tensor[T]): Mask = _compared(other, (x, y) => x >= y)
+  // Where both have the same number. '==' says whether all of them are the same.
+  fn equals(other: Tensor[T]): Mask = _compared(other, (x, y) => x == y)
+
+  fn _zipped(other: Tensor[T], f: (T, T) => T): Tensor[T] =
+    Tensor(if (shape == other.shape) shape else _commonShape(shape, other.shape), _combined(_data, _places, other._data, other._places, f))
+  fn _compared(other: Tensor[T], f: (T, T) => Bool): Mask =
+    Mask(if (shape == other.shape) shape else _commonShape(shape, other.shape), _combined(_data, _places, other._data, other._places, f))
+
+  // The result of a function for each number.
+  fn map[B: _Number](f: T => B): Tensor[B] = Tensor(shape, _mapped(f))
+  fn _mapped[B](f: T => B): Array[B] = _steps match {
+    case None        => Array.tabulate(size) { i => f(_get(_data, _start + i)) }
+    case Some(steps) => _gatheredBy(_data, shape, steps, _start, f)
+  }
+  // The result of a function for the numbers of both at each place.
+  fn zip(other: Tensor[T], f: (T, T) => T): Tensor[T] = _zipped(other, f)
+  // Where a function says 'true'.
+  fn where(f: T => Bool): Mask = Mask(shape, _mapped(f))
+  // The numbers where the mask is 'true', on one axis.
+  fn filter(mask: Mask): Tensor[T] = {
+    if (mask.shape != shape) _stop("the mask has the shape ${_shapeText(mask.shape)}, but the tensor ${_shapeText(shape)}")
+    mt numbers = _room[T](mask.count)
+    vl all = _numbers
+    for (i : 0 until size) if (_get(mask._flags, i)) _push(numbers, _get(all, i))
+    Tensor(_vectorOf(numbers.size), numbers)
+  }
+  // The larger one of both at each place.
+  fn larger(other: Tensor[T]): Tensor[T] = _zipped(other, (x, y) => _max(x, y))
+  // The smaller one of both at each place.
+  fn smaller(other: Tensor[T]): Tensor[T] = _zipped(other, (x, y) => _min(x, y))
+  // With nothing below 'low' or above 'high'.
+  fn clamped(low: T, high: T): Tensor[T] = {
+    if (high < low) _stop("'clamped' needs limits in order, but got $low and $high")
+    map(x => if (x < low) low else if (x > high) high else x)
+  }
+  // Without the signs.
+  fn abs: Tensor[T] = map(x => _abs(x))
+
+  // What a calculation along one axis gives, such as 't.along(0).sum' for the sums of the columns.
+  fn along(axis: Int): Along[T] = Along(this, _axisOf(axis, shape.size))
+
+  // Adds in another order than one after the other, which is faster and can change the last digits.
+  fn sum: T = if (_steps.isEmpty) _sumOf(_data, _start, size) else _sumOf(_numbers, 0, size)
+  // All numbers multiplied with each other.
+  fn product: T = {
+    mt result = _convert[T](1)
+    for (x : _numbers) result = result * x
+    result
+  }
+  // The sum divided by how many numbers there are.
+  fn mean: Double = {
+    _needNumbers("mean")
+    _convert[Double](sum) / size.toDouble
+  }
+  // The mean square of the differences from the mean. For a 'sample' of something larger, it divides by one less.
+  fn variance(sample: Bool = false): Double = {
+    _needNumbers("variance")
+    _varianceOf(_numbers, 0, size, 1, sample)
+  }
+  // The standard deviation, which is the square root of the variance.
+  fn deviation(sample: Bool = false): Double = _root(variance(sample))
+  // The smallest number.
+  fn min: T = {
+    _needNumbers("min")
+    vl all = _numbers
+    mt result = _get(all, 0)
+    for (i : 1 until size) result = _min(result, _get(all, i))
+    result
+  }
+  // The largest number.
+  fn max: T = {
+    _needNumbers("max")
+    vl all = _numbers
+    mt result = _get(all, 0)
+    for (i : 1 until size) result = _max(result, _get(all, i))
+    result
+  }
+  // The number that this part of all numbers is below, such as 0.9. Between two numbers, it takes what lies between them.
+  fn quantile(part: Double): Double = {
+    _needNumbers("quantile")
+    _quantileOf(_numbers.sorted, part)
+  }
+  // The number in the middle, or the mean of the two that are there.
+  fn median: Double = {
+    _needNumbers("median")
+    _quantileOf(_numbers.sorted, 0.5)
+  }
+  // The indexes of the smallest number. If there are several, it is the first one.
+  fn minIndexes: Vector[Int] = _indexesOf(flattened.along(0).minIndex._numbers[0])
+  // The indexes of the largest number. If there are several, it is the first one.
+  fn maxIndexes: Vector[Int] = _indexesOf(flattened.along(0).maxIndex._numbers[0])
+  fn _indexesOf(position: Int): Vector[Int] = {
+    vl steps = _stepsOf(shape)
+    _tabulated(shape.size, axis => position / steps[axis] % shape[axis])
+  }
+  fn _needNumbers(name: String): Unit = if (size == 0) _stop("'$name' needs at least one number")
+
+  // The sum of the products of the numbers at the same places.
+  fn dot(other: Tensor[T]): T = {
+    if (shape != other.shape) _stop("'dot' needs the same shapes, but got ${_shapeText(shape)} and ${_shapeText(other.shape)}")
+    if (_steps.isEmpty && other._steps.isEmpty) _dotOf(_data, _start, other._data, other._start, size) else _dotOf(_numbers, 0, other._numbers, 0, size)
+  }
+  // The product of two matrices, or of a matrix and a vector. With more than two axes, those in front
+  // count matrices: both have the same ones there, or only one of them has any.
+  fn matmul(other: Tensor[T]): Tensor[T] = {
+    if (shape.isEmpty || other.shape.isEmpty) _stop("'matmul' needs matrices or vectors. Use '*' with a single number")
+    if (shape.size == 1 && other.shape.size == 1) _stop("use 'dot' for two vectors")
+    if (shape.size == 1) expanded(0).matmul(other)._region()._only(other.shape.size - 2, 0)._read()
+    else if (other.shape.size == 1) {
+      vl middle = shape[-1]
+      if (middle != other.size) _wrongProduct(other)
+      vl left = _numbers
+      vl right = other._numbers
+      Tensor(shape.take(shape.size - 1), Array.tabulate(if (middle == 0) _productTo(shape, shape.size - 1) else size / middle) { i => _dotOf(left, i * middle, right, 0, middle) })
+    }
+    else {
+      vl rows = shape[-2]
+      vl middle = shape[-1]
+      vl columns = other.shape[-1]
+      vl before = shape.take(shape.size - 2)
+      vl otherBefore = other.shape.take(other.shape.size - 2)
+      if (middle != other.shape[-2] || before.nonEmpty && otherBefore.nonEmpty && before != otherBefore) _wrongProduct(other)
+      vl result = (if (before.isEmpty) otherBefore else before) + _vectorOf(rows, columns)
+      vl numbers = Array.fill(_sizeOf(result), _zero[T]())
+      // The product copies blocks of both anyway, so the numbers of a single matrix can be anywhere.
+      vl a = if (_isDecimal[T]() && shape.size == 2) this else compact
+      vl b = if (_isDecimal[T]() && other.shape.size == 2) other else other.compact
+      vl stepsA = a._stepsNow
+      vl stepsB = b._stepsNow
+      for (i : 0 until _productTo(result, result.size - 2))
+        _addLargeProduct(a._data, a._start + (if (before.isEmpty) 0 else i * rows * middle), stepsA[shape.size - 2], stepsA[shape.size - 1], b._data, b._start + (if (otherBefore.isEmpty) 0 else i * middle * columns), stepsB[other.shape.size - 2], stepsB[other.shape.size - 1], numbers, i * rows * columns, rows, middle, columns)
+      Tensor(result, numbers)
+    }
+  }
+  fn _wrongProduct(other: Tensor[T]): Unit =
+    _stop("'matmul' needs as many columns on the left as rows on the right, but got ${_shapeText(shape)} and ${_shapeText(other.shape)}")
+  // The product of each number with each of the other one. The axes of both follow each other.
+  fn outer(other: Tensor[T]): Tensor[T] = {
+    mt numbers = _room[T](_sizeOf(shape + other.shape))
+    vl right = other._numbers
+    for (x : _numbers) for (y : right) _push(numbers, x * y)
+    Tensor(shape + other.shape, numbers)
+  }
+  // The numbers of a matrix with the same index in both axes.
+  fn diagonal: Tensor[T] = {
+    _needMatrix("diagonal")
+    vl length = if (shape[0] < shape[1]) shape[0] else shape[1]
+    vl steps = _stepsNow
+    _viewOf(_data, _vectorOf(length), Array.fill(1, steps[0] + steps[1]), _start)
+  }
+  // The sum of the diagonal.
+  fn trace: T = diagonal.sum
+  fn _needMatrix(name: String): Unit = if (shape.size != 2) _stop("'$name' needs a matrix, but got a tensor with ${shape.size} axes")
+  fn _needSquare(name: String): Unit = if (shape.size != 2 || shape[0] != shape[1]) _stop("'$name' needs a square matrix, but got ${_shapeText(shape)}")
+
+  // Rows of a matrix on lines. Of more than 1000 numbers, it only has those close to the ends.
+  fn toString: String = {
+    vl all = _numbers
+    _tableOf("Tensor", shape, size, i => "${_get(all, i)}")
+  }
+  fn _write(name: String): Unit = printil(toString)
+  // The bytes of a '.npy' file, which NumPy and others read.
+  fn toNpy: Bytes = _toNpy(this)
+
+  object {
+    // The numbers of a '.npy' file. They must fit into the type: 'Tensor.fromNpy[Double](bytes)' works for all.
+    fn fromNpy[T: _Number](data: Bytes): Result[Tensor[T], BinaryError] = _fromNpy[T](data)
+    // 'Tensor(1.0, 2.0)' is a vector.
+    fn _create[T: _Number](numbers: T*): Tensor[T] = from(numbers)
+    // A vector with the numbers of a collection.
+    fn from[T: _Number](numbers: _Items[T]): Tensor[T] = {
+      vl items = numbers._array
+      Tensor(_vectorOf(items.size), Array.tabulate(items.size) { i => _get(items, i) })
+    }
+    // A matrix with these rows, which must have the same length.
+    fn rows[T: _Number](rows: Vector[Vector[T]]): Tensor[T] = {
+      vl columns = if (rows.isEmpty) 0 else rows[0].size
+      mt numbers = _room[T](_sizeOf(_vectorOf(rows.size, columns)))
+      for ((i, row) : rows.enumerate()) {
+        if (row.size != columns) _stop("row 0 has $columns numbers, but row $i has ${row.size}")
+        for (number : row) _push(numbers, number)
+      }
+      Tensor(_vectorOf(rows.size, columns), numbers)
+    }
+    // With 0 everywhere.
+    fn zeros[T: _Number](lengths: Int*): Tensor[T] = _filled(_zero[T](), lengths.toVector)
+    // With 1 everywhere.
+    fn ones[T: _Number](lengths: Int*): Tensor[T] = _filled(_convert[T](1), lengths.toVector)
+    // With the same number everywhere.
+    fn filled[T: _Number](number: T, lengths: Int*): Tensor[T] = _filled(number, lengths.toVector)
+    fn _filled[T: _Number](number: T, shape: Vector[Int]): Tensor[T] = Tensor(shape, Array.fill(_sizeOf(shape), number))
+    // A matrix with 1 on the diagonal, and 0 elsewhere.
+    fn identity[T: _Number](length: Int): Tensor[T] =
+      Tensor(_vectorOf(length, length), Array.tabulate(_sizeOf(_vectorOf(length, length))) { i => if (i % (length + 1) == 0) _convert[T](1) else _zero[T]() })
+    // 'count' numbers from 'start' to 'end', both included, with the same distance between them.
+    fn spaced(start: Double, end: Double, count: Int): Tensor[Double] = {
+      if (count < 2) _stop("'spaced' needs at least two numbers")
+      vl last = (count - 1).toDouble
+      Tensor(_vectorOf(count), Array.tabulate(count) { i => if (i == count - 1) end else start + (end - start) * (i.toDouble / last) })
+    }
+    // Random numbers with the mean 0 and the standard deviation 1.
+    fn normal(random: Random, lengths: Int*): Tensor[Double] = {
+      vl shape = lengths.toVector
+      Tensor(shape, Array.tabulate(_sizeOf(shape)) { _ => random.normal() })
+    }
+    // Random numbers from 0 up to 1.
+    fn uniform(random: Random, lengths: Int*): Tensor[Double] = {
+      vl shape = lengths.toVector
+      Tensor(shape, Array.tabulate(_sizeOf(shape)) { _ => random.double() })
+    }
+    // Several one after the other along an axis that all have.
+    fn joined[T: _Number](tensors: Vector[Tensor[T]], axis: Int = 0): Tensor[T] = {
+      if (tensors.isEmpty) _stop("'joined' needs at least one tensor")
+      vl first = tensors[0].shape
+      vl along = _axisOf(axis, first.size)
+      mt length = 0
+      for (one : tensors) {
+        if (one.shape.size != first.size || _without(one.shape, along) != _without(first, along))
+          _stop("the shapes ${_shapeText(first)} and ${_shapeText(one.shape)} can't be joined along axis $along")
+        length += one.shape[along]
+      }
+      vl shape = first.updated(along, length)
+      vl inner = _productFrom(shape, along + 1)
+      mt numbers = _room[T](_sizeOf(shape))
+      vl parts = tensors.map(_.compact)
+      for (o : 0 until _productTo(shape, along)) for (one : parts) {
+        vl part = one.shape[along] * inner
+        for (i : 0 until part) _push(numbers, _get(one._data, o * part + i))
+      }
+      Tensor(shape, numbers)
+    }
+    // Several with the same shape next to each other along a new axis.
+    fn stacked[T: _Number](tensors: Vector[Tensor[T]], axis: Int = 0): Tensor[T] = joined(tensors.map(_.expanded(axis)), axis)
+  }
+}
+
+// Places in the numbers of a tensor: one for each place of 'shape', with these steps along the axes.
+// Nothing changes the numbers of a 'Tensor', so its parts can share them.
+record _Region[T: _Number](_numbers: Array[T], _shape: Vector[Int], _steps: Array[Int], _start: Int, _isFixed: Bool) {
+  fn _whole(axis: Int): _Region[T] = {
+    if (axis >= _shape.size) _stop("these are too many indexes for a tensor with ${_shape.size} axes")
+    this
+  }
+  // A part of one axis.
+  fn _cut(axis: Int, start: Int+, end: Int+, step: Int+): _Region[T] = {
+    vl same = _whole(axis)
+    // The same rules as for a Vector.
+    vl places = _countTo(_shape[axis])._slice(start, end, step)
+    vl by = step.getOrElse(1)
+    _Region(_numbers, _shape.updated(axis, places.size), _steps.toVector.updated(axis, _steps[axis] * (if (places.size < 2) 1 else by)).toArray, _start + (if (places.isEmpty) 0 else places[0] * _steps[axis]), _isFixed)
+  }
+  // One place on an axis, which is gone after that.
+  fn _only(axis: Int, index: Int): _Region[T] = {
+    vl same = _whole(axis)
+    _Region(_numbers, _without(_shape, axis), _without(_steps.toVector, axis).toArray, _start + _placeOf(index, _shape[axis], axis) * _steps[axis], _isFixed)
+  }
+  fn _read(): Tensor[T] = if (_isFixed) _viewOf(_numbers, _shape, _steps, _start) else Tensor(_shape, _gathered(_numbers, _shape, _steps, _start))
+  // Writes these numbers to the places. They stretch to the shape.
+  fn _fill(numbers: Tensor[T]): Unit = {
+    if (numbers.shape != _shape && _commonShape(numbers.shape, _shape) != _shape) _stop("the shape ${_shapeText(numbers.shape)} doesn't stretch to ${_shapeText(_shape)}")
+    vl size = _sizeOf(_shape)
+    if (size > 0) {
+      vl from = numbers._places._through(_shape)
+      vl data = numbers._data
+      vl last = _shape.size - 1
+      vl length = if (last < 0) 1 else _shape[last]
+      vl stepTo = if (last < 0) 0 else _steps[last]
+      vl stepFrom = if (last < 0) 0 else from[last]
+      vl places = Array.fill(_shape.size, 0)
+      mt to = _start
+      mt at = numbers._start
+      for (_ : 0 until size / length) {
+        for (i : 0 until length) _put(_numbers, to + i * stepTo, _get(data, at + i * stepFrom))
+        mt axis = last - 1
+        while (axis >= 0) {
+          places[axis] += 1
+          to += _steps[axis]
+          at += from[axis]
+          if (places[axis] < _shape[axis]) axis = -1
+          else {
+            to -= _steps[axis] * _shape[axis]
+            at -= from[axis] * _shape[axis]
+            places[axis] = 0
+            axis -= 1
+          }
+        }
+      }
+    }
+  }
+}
+
+fn _tableOf(name: String, shape: Vector[Int], size: Int, text: Int => String): String = {
+  vl isShort = size > 1000
+  fn texts(start: Int, count: Int): Vector[String] = _shownOf(count, isShort).map(i => if (i < 0) "..." else text(start + i))
+  if (shape.isEmpty) "$name of one number: ${text(0)}"
+  else if (shape.size == 1) "$name(${texts(0, size).join(", ")})"
+  else if (size == 0) "$name ${_shapeText(shape)}"
+  else {
+    vl columns = shape[-1]
+    vl rows = shape[-2]
+    mt parts = _vectorOf("$name ${_shapeText(shape)}")
+    vl blocks = _shownOf(size / columns / rows, isShort).map { block =>
+      if (block < 0) _vectorOf(_vectorOf("..."))
+      else _shownOf(rows, isShort).map(row => if (row < 0) _vectorOf("...") else texts((block * rows + row) * columns, columns))
+    }
+    mt width = 0
+    for (block : blocks, row : block, text : row) if (text.size > width) width = text.size
+    for ((number, block) : blocks.enumerate()) {
+      if (number > 0) parts = parts.append("")
+      for (row : block) parts = parts.append(if (row.size == 1 && row[0] == "...") "..." else row.map(text => _spaces(width - text.size) + text).join("  "))
+    }
+    parts.join("\n")
+  }
+}
+
+// The indexes to show, where -1 stands for those that are left out.
+fn _shownOf(count: Int, isShort: Bool): Vector[Int] =
+  if (!isShort || count <= 7) _countTo(count)
+  else _vectorOf(0, 1, 2, -1, count - 3, count - 2, count - 1)
+
+fn _spaces(count: Int): String = if (count <= 0) "" else " " + _spaces(count - 1)
+
+fn _without(values: Vector[Int], index: Int): Vector[Int] = values.take(index) + values.drop(index + 1)
+fn _productTo(shape: Vector[Int], end: Int): Int = {
+  mt result = 1
+  for (i : 0 until end) result = result * shape[i]
+  result
+}
+fn _productFrom(shape: Vector[Int], start: Int): Int = {
+  mt result = 1
+  for (i : start until shape.size) result = result * shape[i]
+  result
+}
+
+fn _varianceOf[T: _Number](numbers: Array[T], start: Int, count: Int, step: Int, sample: Bool): Double = {
+  if (sample && count < 2) _stop("the variance of a sample needs at least two numbers")
+  mt sum = 0.0
+  for (i : 0 until count) sum += _convert[Double](_get(numbers, start + i * step))
+  vl mean = sum / count.toDouble
+  mt squares = 0.0
+  for (i : 0 until count) {
+    vl difference = _convert[Double](_get(numbers, start + i * step)) - mean
+    squares += difference * difference
+  }
+  squares / (if (sample) count - 1 else count).toDouble
+}
+
+fn _quantileOf[T: _Number](sorted: Array[T], part: Double): Double = {
+  if (!(part >= 0.0 && part <= 1.0)) _stop("'quantile' needs a part from 0 to 1, not $part")
+  vl place = part * (sorted.size - 1).toDouble
+  vl before = place.toInt
+  vl low = _convert[Double](_get(sorted, before))
+  if (before + 1 >= sorted.size || place == before.toDouble) low
+  else low + (_convert[Double](_get(sorted, before + 1)) - low) * (place - before.toDouble)
+}
+
+// Calculations along one axis of a tensor. Most results are without that axis.
+record Along[T: _Number](_tensor: Tensor[T], _axis: Int) {
+  fn _length: Int = _tensor.shape[_axis]
+  fn _inner: Int = _productFrom(_tensor.shape, _axis + 1)
+  fn _outer: Int = _productTo(_tensor.shape, _axis)
+  fn _shape: Vector[Int] = _without(_tensor.shape, _axis)
+
+  // The sums.
+  fn sum: Tensor[T] =
+    if (_inner == 1) {
+      vl length = _length
+      vl from = _tensor._numbers
+      Tensor(_shape, Array.tabulate(_outer) { o => _sumOf(from, o * length, length) })
+    }
+    else _folded(_zero[T](), (x, y) => x + y)
+  // All numbers multiplied with each other.
+  fn product: Tensor[T] = _folded(_convert[T](1), (x, y) => x * y)
+  fn _folded(start: T, f: (T, T) => T): Tensor[T] = {
+    vl length = _length
+    vl inner = _inner
+    vl from = _tensor._numbers
+    vl result = Array.fill(_outer * inner, start)
+    for (o : 0 until _outer) for (k : 0 until length) {
+      vl at = (o * length + k) * inner
+      vl to = o * inner
+      for (i : 0 until inner) _put(result, to + i, f(_get(result, to + i), _get(from, at + i)))
+    }
+    Tensor(_shape, result)
+  }
+
+  // The smallest numbers.
+  fn min: Tensor[T] = _chosen("min", (x, y) => _min(x, y))
+  // The largest numbers.
+  fn max: Tensor[T] = _chosen("max", (x, y) => _max(x, y))
+  fn _chosen(name: String, f: (T, T) => T): Tensor[T] = {
+    vl length = _length
+    vl inner = _inner
+    vl from = _tensor._numbers
+    if (length == 0) _stop("'$name' needs at least one number")
+    vl result = Array.tabulate(_outer * inner) { i => _get(from, i / inner * length * inner + i % inner) }
+    for (o : 0 until _outer) for (k : 1 until length) {
+      vl at = (o * length + k) * inner
+      vl to = o * inner
+      for (i : 0 until inner) _put(result, to + i, f(_get(result, to + i), _get(from, at + i)))
+    }
+    Tensor(_shape, result)
+  }
+
+  // The sums divided by the length of the axis.
+  fn mean: Tensor[Double] = {
+    if (_length == 0) _stop("'mean' needs at least one number")
+    vl count = _length.toDouble
+    sum.map(x => _convert[Double](x) / count)
+  }
+  // The mean square of the differences from the mean. For a 'sample' of something larger, it divides by one less.
+  fn variance(sample: Bool = false): Tensor[Double] = {
+    vl length = _length
+    vl inner = _inner
+    if (length == 0) _stop("'variance' needs at least one number")
+    vl from = _tensor._numbers
+    Tensor(_shape, Array.tabulate(_outer * inner) { i => _varianceOf(from, i / inner * length * inner + i % inner, length, inner, sample) })
+  }
+  // The standard deviation, which is the square root of the variance.
+  fn deviation(sample: Bool = false): Tensor[Double] = variance(sample).map(x => _root(x))
+
+  // The index of the smallest number. If there are several, it is the first one.
+  fn minIndex: Tensor[Int] = _placed("minIndex", (x, best) => x < best)
+  // The index of the largest number. If there are several, it is the first one.
+  fn maxIndex: Tensor[Int] = _placed("maxIndex", (x, best) => x > best)
+  fn _placed(name: String, isBetter: (T, T) => Bool): Tensor[Int] = {
+    vl length = _length
+    vl inner = _inner
+    vl from = _tensor._numbers
+    if (length == 0) _stop("'$name' needs at least one number")
+    Tensor(_shape, Array.tabulate(_outer * inner) { i =>
+      vl start = i / inner * length * inner + i % inner
+      mt best = 0
+      mt number = _get(from, start)
+      for (k : 1 until length) {
+        vl x = _get(from, start + k * inner)
+        // Something that isn't a number wins, as in 'min' and 'max'.
+        if (number == number && (isBetter(x, number) || x != x)) {
+          best = k
+          number = x
+        }
+      }
+      best
+    })
+  }
+
+  // The number that this part of them is below, such as 0.9. Between two numbers, it takes what lies between them.
+  fn quantile(part: Double): Tensor[Double] = {
+    vl length = _length
+    vl inner = _inner
+    vl from = _tensor._numbers
+    if (length == 0) _stop("'quantile' needs at least one number")
+    Tensor(_shape, Array.tabulate(_outer * inner) { i =>
+      vl start = i / inner * length * inner + i % inner
+      _quantileOf(Array.tabulate(length) { k => _get(from, start + k * inner) }.sorted, part)
+    })
+  }
+  // The number in the middle, or the mean of the two that are there.
+  fn median: Tensor[Double] = quantile(0.5)
+
+  // The sums up to each place. They have the same shape as the tensor.
+  fn runningSum: Tensor[T] = {
+    vl length = _length
+    vl inner = _inner
+    vl result = _tensor.toArray
+    for (o : 0 until _outer) for (k : 1 until length) {
+      vl at = (o * length + k) * inner
+      for (i : 0 until inner) _put(result, at + i, _get(result, at + i) + _get(result, at - inner + i))
+    }
+    Tensor(_tensor.shape, result)
+  }
+  // The differences between neighbors, so the axis is one shorter.
+  fn differences: Tensor[T] = {
+    vl length = _length
+    if (length == 0) _stop("'differences' needs at least one number")
+    _tensor._region()._cut(_axis, Some(1), None, None)._read() - _tensor._region()._cut(_axis, None, Some(length - 1), None)._read()
+  }
+  // With the numbers in order from the smallest to the largest. Each line along the axis is sorted for itself.
+  fn sorted: Tensor[T] = {
+    vl length = _length
+    vl inner = _inner
+    vl from = _tensor._numbers
+    vl result = _tensor.toArray
+    if (length > 1) for (i : 0 until _outer * inner) {
+      vl start = i / inner * length * inner + i % inner
+      vl line = Array.tabulate(length) { k => _get(from, start + k * inner) }.sorted
+      for (k : 0 until length) _put(result, start + k * inner, _get(line, k))
+    }
+    Tensor(_tensor.shape, result)
+  }
+}
+
+// Yes or no for each place of a tensor, as comparisons give it.
+record Mask(shape: Vector[Int], _flags: Array[Bool]) {
+  // How many places it has.
+  fn size: Int = _flags.size
+  // For how many places it is 'true'.
+  fn count: Int = {
+    mt result = 0
+    for (i : 0 until size) if (_get(_flags, i)) result += 1
+    result
+  }
+  // Whether it is 'true' for at least one place.
+  fn any: Bool = count > 0
+  // Whether it is 'true' for all places.
+  fn all: Bool = count == size
+  // Whether it is 'true' at these indexes.
+  fn at(indexes: Vector[Int]): Bool = {
+    if (indexes.size != shape.size) _stop("${indexes.size} indexes don't fit a mask with ${shape.size} axes")
+    mt position = 0
+    for (axis : 0 until shape.size) position = position * shape[axis] + _placeOf(indexes[axis], shape[axis], axis)
+    _get(_flags, position)
+  }
+  // Where both are 'true'.
+  fn both(other: Mask): Mask = Mask(_commonShape(shape, other.shape), _combined(_flags, _allOf(shape), other._flags, _allOf(other.shape), (x, y) => x && y))
+  // Where at least one is 'true'.
+  fn either(other: Mask): Mask = Mask(_commonShape(shape, other.shape), _combined(_flags, _allOf(shape), other._flags, _allOf(other.shape), (x, y) => x || y))
+  // Where it is 'false'.
+  fn inverted: Mask = Mask(shape, Array.tabulate(size) { i => !_get(_flags, i) })
+  // The number of 'yes' where it is 'true', and of 'no' elsewhere.
+  fn choose[T: _Number](yes: Tensor[T], no: Tensor[T]): Tensor[T] = {
+    vl result = _commonShape(shape, _commonShape(yes.shape, no.shape))
+    vl size = _sizeOf(result)
+    vl flags = _gathered(_flags, result, _allOf(shape)._through(result), 0)
+    vl first = _gathered(yes._data, result, yes._places._through(result), yes._start)
+    vl second = _gathered(no._data, result, no._places._through(result), no._start)
+    Tensor(result, Array.tabulate(size) { i => if (_get(flags, i)) _get(first, i) else _get(second, i) })
+  }
+  // 1 where it is 'true', and 0 elsewhere.
+  fn toNumbers: Tensor[Int] = Tensor(shape, Array.tabulate(size) { i => if (_get(_flags, i)) 1 else 0 })
+  // The indexes of all places where it is 'true'.
+  fn indexes: Vector[Vector[Int]] = {
+    vl steps = _stepsOf(shape)
+    mt result = _room[Vector[Int]](count)
+    for (i : 0 until size) if (_get(_flags, i)) _push(result, _tabulated(shape.size, axis => i / steps[axis] % shape[axis]))
+    Vector(result)
+  }
+  // The shape, and for how many places it is 'true'.
+  fn toString: String = "Mask ${_shapeText(shape)} with $count of $size"
+  fn _write(name: String): Unit = printil(toString)
+}
+
+// A single number for an operator between a tensor and a number.
+fn _scalar[T: _Number](number: T): Tensor[T] = Tensor(Vector[Int](), Array.fill(1, number))
+
+// Functions for each number, as in 'jez.math'.
+extension [T: _Decimal](tensor: Tensor[T]) {
+  // The square roots.
+  fn sqrt: Tensor[T] = Tensor(tensor.shape, _sqrtOf(tensor._numbers))
+  // 'e' to the power of each number.
+  fn exp: Tensor[T] = Tensor(tensor.shape, _expOf(tensor._numbers))
+  // The natural logarithms.
+  fn log: Tensor[T] = Tensor(tensor.shape, _logOf(tensor._numbers))
+  // The sines.
+  fn sin: Tensor[T] = Tensor(tensor.shape, _sinOf(tensor._numbers))
+  // The cosines.
+  fn cos: Tensor[T] = Tensor(tensor.shape, _cosOf(tensor._numbers))
+  // The hyperbolic tangents.
+  fn tanh: Tensor[T] = Tensor(tensor.shape, _tanhOf(tensor._numbers))
+  // Each number to this power.
+  fn pow(exponent: T): Tensor[T] = tensor.map(x => _pow(x, exponent))
+  // The square root of the sum of all squares: the length of a vector.
+  fn norm: T = _root(tensor.dot(tensor))
+  // Whether each number is as close to that of the other one as 'difference' says, as a part of the
+  // larger one or, for numbers close to 0, as such.
+  fn isClose(other: Tensor[T], difference: Double = 1e-9): Bool =
+    tensor.shape == other.shape && {
+      vl a = tensor._numbers
+      vl b = other._numbers
+      (0 until a.size).forall { i =>
+        vl x = _convert[Double](_get(a, i))
+        vl y = _convert[Double](_get(b, i))
+        x == y || _abs(x - y) <= difference * _max(1.0, _max(_abs(x), _abs(y)))
+      }
+    }
+}

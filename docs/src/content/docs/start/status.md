@@ -33,8 +33,11 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Arrays](/jez/library/arrays/) | All of it | |
 | [Exact numbers](/jez/library/decimal/) | `Decimal` with 38 digits, `Rounding`, in JSON, YAML, HOCON, CSV and Datasets | |
 | [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods, `Bytes`, `input` | |
+| [Regular expressions](/jez/library/regex/) | `jez.regex`: `find`, `findAll`, `replace`, `split`, groups | Looking ahead or back, and `\1` are left out on purpose |
+| [Tensors](/jez/library/tensors/) | `jez.math.tensor`: numbers with several axes, linear algebra, FFT, `.npy` files | |
+| [Long texts and Unicode](/jez/library/text/) | `jez.text`: `Rope`, normal forms, `graphemes` | |
 | [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, `SortedMap`, `SortedSet`, methods, `x in xs`, slices, chains of steps as one loop, `xs.lazy` | |
-| [More collections](/jez/library/more-collections/) | `Counter` and `toCounter`, `MultiMap` and `toMultiMap`, `BiMap`, `OrderedMap`, `OrderedSet`, `MtDeque`, `MtKeyedQueue`, `MtLruCache`, `MtDisjointSet`, `BitSet`, `PrefixMap` | |
+| [More collections](/jez/library/more-collections/) | `Counter` and `toCounter`, `MultiMap` and `toMultiMap`, `BiMap`, `OrderedMap`, `OrderedSet`, `MtDeque`, `MtKeyedQueue`, `MtLruCache`, `MtDisjointSet`, `BitSet`, `PrefixMap`, `History` for undo and redo | |
 | [Spans](/jez/library/spans/) | `Span`, `RangeSet`, `RangeMap`, `IntervalIndex` | |
 | [Graphs](/jez/library/graphs/) | `jez.graph` | |
 | [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, work on all processor cores | |
@@ -43,7 +46,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Sketches](/jez/library/sketches/) | `HyperLogLog`, `Quantiles`, `HeavyHitters`, `BloomFilter`, `Sample`, estimates in a `Dataset` | |
 | [Files](/jez/library/files/) | `Path`, `File` and `Folder`, streams of large files, safe replacing, temporary files | |
 | [Processes](/jez/library/processes/) | `Command` with input, output, streams and time limits | |
-| [JSON](/jez/library/json/) | `toJson`, `Json.read`, `Json.parse`, all mistakes at once, bytes, reaching in with dots, changes, schemas, JSON Pointer, JSONPath, patches, reading and writing piece by piece | |
+| [JSON](/jez/library/json/) | `toJson`, `Json.read`, `Json.parse`, all mistakes at once, bytes, reaching in with dots, changes, schemas, `TypeShape`, JSON Pointer, JSONPath, patches, reading and writing piece by piece | |
 | [YAML](/jez/library/yaml/) | `Yaml.read`, `Yaml.parse`, several documents, `toYaml`, `YamlDocument`, which keeps comments and layout | |
 | [HOCON](/jez/library/hocon/) | `Hocon.load`, `Hocon.read`, `Hocon.parse`, includes, references, `toHocon`, `HoconDocument`, which keeps comments and layout | |
 | [Avro](/jez/library/avro/) | The package `avro`: schemas from types, `Dataset.readAvro`, `writeAvro`, changed schemas, `toAvro`, messages with a fingerprint | The schema registry and remote calls |

@@ -8,7 +8,7 @@
     <ul>
       <li>errors, types, completion, rename and fixes while you type</li>
       <li>colors, folding and formatting</li>
-      <li>new projects, and buttons to build, run and test them</li>
+      <li>new projects, and buttons to build, run, test and debug them</li>
     </ul>
     <p>The <code>jez</code> command does the work, so you need to <a href="https://jez-lang.github.io/jez/start/first-program/">install it</a> too.
     The <a href="https://github.com/jez-lang/jez/tree/main/editors/intellij">source code</a> is open, under the Mozilla Public License 2.0.</p>
@@ -17,6 +17,7 @@
   <idea-version since-build="263"/>
   <depends>com.intellij.modules.platform</depends>
   <depends>com.intellij.modules.lsp</depends>
+  <dependencies><module name="intellij.platform.dap"/></dependencies>
 
   <extensions defaultExtensionNs="com.intellij">
     <fileType name="jez" language="jez" extensions="jez" implementationClass="jez.JezFileType" fieldName="INSTANCE"/>
@@ -51,6 +52,11 @@
     <postStartupActivity implementation="jez.JezStart"/>
 
     <platform.lsp.integrationProvider implementation="jez.JezServer$Support"/>
+
+    <platform.dap.debugAdapterSupportProvider implementation="jez.JezDebug$Adapter"/>
+    <platform.dap.launchArgumentsProvider implementation="jez.JezDebug$Arguments"/>
+    <xdebugger.breakpointType implementation="jez.JezDebug$Lines"/>
+    <xdebugger.breakpointType implementation="jez.JezDebug$Exceptions"/>
 
     <newProjectWizard.languageGenerator implementation="jez.JezNewProject"/>
     <configurationType implementation="jez.JezRunType"/>

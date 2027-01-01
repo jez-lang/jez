@@ -1,0 +1,48 @@
+// The package 'jez.json': what a type looks like in files, for formats that jez doesn't know.
+
+// What a type looks like in files. 'toJsonValue' gives a value in the same form, and 'as' makes one from it.
+enum TypeShape {
+  // A 'Json', which can be everything.
+  case Anything
+  case Bool
+  case Text
+  // A whole number with this many bits.
+  case Whole(bits: Int, isSigned: Bool = true)
+  // A number with this many binary digits, such as a 'Double' with 64.
+  case Number(bits: Int)
+  // A 'Decimal'. 'digits' and 'scale' come from '@decimal'.
+  case Decimal(digits: Int+ = None, scale: Int+ = None)
+  // Bytes, which are a text in Base64 in a 'Json'.
+  case Bytes
+  // A type that is a text in files, such as 'Date'.
+  case Written(name: String)
+  // A value that can be missing.
+  case Optional(of: TypeShape)
+  case List(of: TypeShape)
+  case Map(key: TypeShape, value: TypeShape)
+  case Tuple(parts: Vector[TypeShape])
+  case Record(name: String, fields: Vector[ShapeField])
+  // An enum whose cases have no fields. A value is the name of its case.
+  case Names(name: String, cases: Vector[ShapeCase])
+  // Any other enum. A value is an object, in which the key 'tag' has the name of the case.
+  case Choice(name: String, tag: String, cases: Vector[ShapeCase])
+  // The record or enum with this name, which this is a part of.
+  case Within(name: String)
+
+  object {
+    // The shape of a type. This takes a moment, so keep it if you need it often.
+    fn of[T: _Written]: TypeShape = Json.read[TypeShape](_shapeJson[T]()) match {
+      case Ok(shape) => shape
+      case Err(error) => {
+        _stop("the shape of a type: ${error.message}")
+        TypeShape.Anything
+      }
+    }
+  }
+}
+
+// A field, with its name in files. Without 'isRequired', it can be missing when a value is read.
+record ShapeField(name: String, shape: TypeShape, isRequired: Bool = true, aliases: Vector[String] = Vector[String]())
+
+// A case of an enum, with its name in files.
+record ShapeCase(name: String, fields: Vector[ShapeField] = Vector[ShapeField](), aliases: Vector[String] = Vector[String]())

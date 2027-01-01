@@ -4,9 +4,12 @@ import java.nio.file.Files
 import java.util.Comparator
 import java.util.concurrent.TimeUnit
 
+import scala.language.implicitConversions
 import scala.util.{Try, Using}
 
 import jez.lower.BuildMode
+import jez.lsp.{Json, Messages}
+import jez.lsp.Json.{given, *}
 
 /** Builds for debuggers. */
 class DebugSuite extends ProgramChecks:
@@ -96,6 +99,100 @@ class DebugSuite extends ProgramChecks:
          |""".stripMargin
     assertEquals(run(source, BuildMode.Development, debugs = true), Outcome(0, "Ok(5)\nErr(3 is odd)\n2x2xnothing\n6\n", ""))
   }
+
+  /** Sends these requests to `jez debug --adapter` as an editor does. Each can use the answers so far. */
+  private final class Editor(build: DebugAdapter.Wanted => Either[String, DebugAdapter.Ready], debugger: Either[String, List[String]] = DebugAdapter.debugger):
+    private val toAdapter = java.io.PipedOutputStream()
+    private val fromAdapter = java.io.PipedInputStream(1 << 20)
+    private val output = java.io.PipedOutputStream(fromAdapter)
+    private val input = java.io.PipedInputStream(toAdapter, 1 << 16)
+    private val thread = Thread { () =>
+      DebugAdapter(input, output, build).run(debugger)
+      output.close()
+    }
+    thread.start()
+    private val messages = java.util.concurrent.LinkedBlockingQueue[Option[Json]]()
+    private val reader = Thread { () =>
+      var message = Messages.read(fromAdapter)
+      while message.isDefined do
+        messages.put(message)
+        message = Messages.read(fromAdapter)
+      messages.put(None)
+    }
+    reader.start()
+    private var number = 0
+    val shown = StringBuilder()
+
+    def send(command: String, arguments: (String, Json)*): Int =
+      number += 1
+      Messages.write(toAdapter, obj("seq" -> number, "type" -> "request", "command" -> command, "arguments" -> obj(arguments*)))
+      number
+
+    def until(what: String)(is: Json => Boolean): Json =
+      Option(messages.poll(1, TimeUnit.MINUTES)).flatten match
+        case None => fail(s"no $what after:\n$shown")
+        case Some(message) =>
+          if message("event").text.contains("output") then shown ++= message("body")("output").text.getOrElse("")
+          if is(message) then message else until(what)(is)
+    def event(name: String): Json = until(name)(_("event").text.contains(name))
+    def ask(command: String, arguments: (String, Json)*): Json =
+      val sent = send(command, arguments*)
+      until(s"answer to $command")(_("request_seq").int.contains(sent))
+
+    def end(): Unit =
+      toAdapter.close()
+      thread.join(20000)
+      assert(!thread.isAlive, "the adapter goes on")
+
+  private val begin = List[(String, Json)]("adapterID" -> "jez", "pathFormat" -> "path", "linesStartAt1" -> true, "columnsStartAt1" -> true)
+
+  test("an editor hears why a program can't start") {
+    val without = Editor(_ => fail("nothing to build"), Left("there is no lldb-dap"))
+    val refused = without.ask("initialize", begin*)
+    assertEquals((refused("success"), refused("message").text), (Json.Bool(false), Some("there is no lldb-dap")))
+    without.end()
+    assume(hasAdapter)
+    val editor = Editor(_ => Left("test.jez:1:2: wrong\n  x\n"))
+    editor.ask("initialize", begin*)
+    val answer = editor.ask("launch", "program" -> "test.jez")
+    assertEquals((answer("success"), answer("message").text, editor.shown.result()), (Json.Bool(false), Some("test.jez:1:2: wrong"), "test.jez:1:2: wrong\n  x\n"))
+    editor.event("terminated"): Unit
+    editor.end()
+  }
+
+  test("an editor debugs a program, and a test") {
+    assume(hasAdapter && canStart)
+    val folder = Files.createTempDirectory("jez-test").toRealPath()
+    val withTest = s"$program@test\nfn finds(): Unit = check(Counter(1).find(Array(1, 2), 0) == 2)\n"
+    val file = Files.writeString(folder.resolve("test.jez"), withTest)
+    def build(wanted: DebugAdapter.Wanted): Either[String, DebugAdapter.Ready] =
+      val executable = folder.resolve("program")
+      val compiler = Compiler(debugs = true)
+      val made = wanted.test match
+        case None    => compiler.compile(file.toString, withTest, BuildMode.Development, executable).map(_ => Nil)
+        case Some(_) => compiler.compileTests(Loader.load(file.toString, withTest, Packages.none, Nil), executable).map(_ => List("0"))
+      made.map(DebugAdapter.Ready(executable, _, folder, Debugger.helper(folder)))
+    val line = lineOf("numbers[inside]")
+    try
+      for (test, inside) <- List(None -> "6", Some("finds") -> "1") do
+        val editor = Editor(build)
+        editor.ask("initialize", begin*)
+        editor.send("launch", (("program" -> Json.Text(file.toString)) :: test.map(name => "test" -> Json.Text(name)).toList)*)
+        editor.event("initialized")
+        editor.ask("setBreakpoints", "source" -> obj("path" -> file.toString), "breakpoints" -> Json.of(List(obj("line" -> line))))
+        editor.send("configurationDone")
+        val stopped = editor.event("stopped")("body")
+        val frame = editor.ask("stackTrace", "threadId" -> stopped("threadId"))("body")("stackFrames").items.head
+        assertEquals((frame("name").text.map(_.stripPrefix("jez.")), frame("line").int), (Some("Counter.find"), Some(line)))
+        val scope = editor.ask("scopes", "frameId" -> frame("id"))("body")("scopes").items.head
+        val variables = editor.ask("variables", "variablesReference" -> scope("variablesReference"))("body")("variables").items
+        assertEquals(variables.find(_("name").text.contains("inside")).flatMap(_("value").text), Some(inside))
+        editor.ask("disconnect", "terminateDebuggee" -> true)
+        editor.end()
+    finally Using.resource(Files.walk(folder))(_.sorted(Comparator.reverseOrder).forEach(Files.delete(_)))
+  }
+
+  private lazy val hasAdapter = !Platform.isWindows && DebugAdapter.debugger.isRight
 
   private lazy val hasLldb = !Platform.isWindows && Try(ProcessBuilder("lldb", "--version").redirectErrorStream(true).start().waitFor() == 0).getOrElse(false)
 

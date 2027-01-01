@@ -120,7 +120,7 @@ object BuildServer:
     // Ctrl+C and the end of the terminal are for the command, not for the server. The shell ends at once, because Java
     // takes 0.3 seconds longer to end while a process that it has started still runs.
     val command = List("/bin/sh", "-c", "trap '' HUP INT QUIT TSTP TTIN TTOU; \"$@\" &", "jez", java, "-XX:+IgnoreUnrecognizedVMOptions") ++ shared ++
-      List("-Xlog:disable", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=30",
+      List("-Xlog:disable", "-XX:+UseSerialGC", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=30",
         "-cp", sys.props("java.class.path"), "jez.BuildServer", socket.toString)
     ProcessBuilder(command*).redirectInput(File("/dev/null"))
       .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start(): Unit

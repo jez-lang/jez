@@ -208,6 +208,7 @@ private final class Lifting:
       case Expr.Select(target, name)       => Expr.Select(on(target), name)
       case Expr.Call(target, args)         => Expr.Call(on(target), args.map(argument(_, names)))
       case Expr.Brackets(target, index, typeArgs) => Expr.Brackets(on(target), index.map(on), typeArgs.map(_.map(tpe(_, names))))
+      case Expr.Places(places)             => Expr.Places(places.map(on))
       case Expr.Slice(start, end, step)    => Expr.Slice(start.map(on), end.map(on), step.map(on))
       case Expr.Tuple(elements)            => Expr.Tuple(elements.map(on))
       case Expr.Prefix(operator, operand)  => Expr.Prefix(operator, on(operand))

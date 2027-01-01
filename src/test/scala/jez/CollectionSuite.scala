@@ -608,3 +608,20 @@ class CollectionSuite extends ProgramChecks:
     val outcome = run(program("print(List(2147483647, 1).sum)"), BuildMode.Development)
     assertEquals((outcome.status, outcome.errors.linesIterator.next()), (1, "test.jez:7:7: the result doesn't fit in Int"))
   }
+
+  testProgram("undo and redo", """import jez.collections.History
+    |fn main(): Unit = {
+    |  vl history = History("a").add("b").add("c")
+    |  print("${history.undo().now} ${history.undo(5).now} ${history.undo(5).redo().now} ${history.undo().next} ${history.past}")
+    |  print("${history.undo(2).next} ${history.undo(2).redo(7) == history} ${history.undo().canRedo} ${history.canRedo} ${history.undoCount}")
+    |  print(history.undo().add("d"))
+    |  print(history.replaced("x").past)
+    |  print(history.update(_ + "!").now)
+    |  mt small = History(0, limit = 3)
+    |  for (i : 1 to 100) small = small.add(i)
+    |  vl oldest = small.undo(50)
+    |  print("${small.past} ${oldest.now} ${oldest.canUndo} ${oldest.redo(50) == small} ${small.undoCount}")
+    |  print(History(1, limit = 0).add(2).undo().now)
+    |  print("${history.now} ${history.undo(0) == history}")
+    |}""".stripMargin)("b a b Vector(c) Vector(a, b)", "Vector(b, c) true true false 2", "History(d, 2 to undo, 0 to redo)", "Vector(a, b)", "c!",
+    "Vector(97, 98, 99) 97 false true 3", "2", "c true")

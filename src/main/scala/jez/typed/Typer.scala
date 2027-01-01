@@ -915,7 +915,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
         def numbers(fits: Boolean, needed: String): Option[String] = Option.when(!fits)(s"this needs $needed, not ${arg.show}${if arg.isExact then ", which has methods of its own, such as 'x.abs'" else ""}")
         val isBasic = (written.definition eq DataType.Ordered) && arg.isOrdered
         val isRequired = arg.known match
-          case Type.Param(param) => param.requirement.exists(_.definition eq written.definition)
+          case Type.Param(param) => param.requirement.exists(found => (found.definition eq written.definition) || written.definition == DataType.Number && Set(DataType.Integer, DataType.Decimal)(found.definition))
           case _                 => false
         val numberProblem = written.definition match
           case _ if isRequired  => None

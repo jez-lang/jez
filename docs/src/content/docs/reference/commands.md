@@ -44,7 +44,7 @@ And these work everywhere:
 | --- | --- | --- |
 | `--release` | `run`, `build` | Makes a [release build](#development-and-release-builds) |
 | `--report` | `build` | Says [why a loop is slow](#why-is-this-loop-slow) |
-| `--debug` | `build` | Makes a program for the [debugger of an editor](#debugging) |
+| `--debug` | `build` | Makes a program for [another debugger](#in-an-editor) |
 | `--services` | `check` | Shows what each call of [`inject`](/jez/language/services/) creates |
 | `--memory` | `run` | Tells how many objects were [never freed](/jez/language/memory/#objects-that-refer-to-each-other), and which fields keep them alive |
 | `--check` | `format` | Changes nothing, and ends with the status 1 if a file isn't in the style |
@@ -147,19 +147,23 @@ Values look as in the source:
 
 If the program stops because of a mistake, such as an index that doesn't exist, the debugger goes to the line where that happened, with all variables still there.
 
-Other debuggers and editors need a build with `jez build --debug`. In VS Code, the extension CodeLLDB can run it with this in `.vscode/launch.json`:
+### In an editor
+
+With the [extension or the plugin](/jez/start/editors/) for your editor, click next to a line to stop there, and then choose **Debug**:
+
+- **VS Code:** above `main` and each test, or **jez: Debug this file** behind the button with the triangle. F5 works too.
+- **IntelliJ IDEA:** in the menu of the arrow next to `main`, a test or the name in `project.jp`.
+- **Zed:** **debugger: start** in the command palette. It needs the file with `main` as the program.
+
+A configuration such as this one in `.vscode/launch.json` has arguments for the program. Without `program`, it debugs the program of the project, and with `"test": "doublesNumbers"` that test:
 
 ```json
-{
-  "type": "lldb",
-  "request": "launch",
-  "name": "shop",
-  "program": "${workspaceFolder}/build/shop",
-  "initCommands": ["command script import ~/Library/Caches/jez/debugger/jez_lldb.py"]
-}
+{ "type": "jez", "request": "launch", "name": "shop", "program": "${workspaceFolder}/src/main.jez", "args": ["fast"] }
 ```
 
-`jez build --debug` writes this file for lldb, which shows the values. On Linux it is `~/.cache/jez/debugger/jez_lldb.py`.
+This needs `lldb-dap`, which comes with lldb. If it isn't on the `PATH`, its path can be in the variable `JEZ_LLDB_DAP`. Other editors with the Debug Adapter Protocol can start `jez debug --adapter`, and launch with the same settings.
+
+For all others, `jez build --debug` makes a program that a debugger understands. It also writes the file `~/Library/Caches/jez/debugger/jez_lldb.py`, on Linux `~/.cache/jez/debugger/jez_lldb.py`, with which lldb shows the values, after `command script import`.
 
 A program for a debugger does each step as it is written, and a variable keeps its value to the end of its block. So it is much slower, copies collections that other builds change in place, and needs more memory for functions that call themselves.
 

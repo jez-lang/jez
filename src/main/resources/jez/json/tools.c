@@ -4,7 +4,7 @@
 // count from the instruction itself. All places where the pattern can be are followed
 // at once, so the time never grows faster than the text times the pattern.
 
-enum { PATTERN_END, PATTERN_CHARACTER, PATTERN_ANY, PATTERN_SPLIT, PATTERN_JUMP, PATTERN_SET, PATTERN_START, PATTERN_STOP, PATTERN_EDGE };
+enum { PATTERN_END, PATTERN_CHARACTER, PATTERN_ANY, PATTERN_SPLIT, PATTERN_JUMP, PATTERN_SET, PATTERN_START, PATTERN_STOP, PATTERN_EDGE, PATTERN_SAVE };
 
 // Where the characters of a category start: the first one times 32, plus the number of
 // the category. From Unicode 16. The order of the categories is that of `patterns.jez`.
@@ -408,6 +408,168 @@ bool jez_json_matches(const Array *program, const Text *text, bool is_whole) {
   }
   if (room != few) free(room);
   return m.is_found;
+}
+
+// For 'jez.regex': the same steps, which also keep where each group starts and ends. Of several ways to go on, the
+// earlier one in a list counts more. So each character takes at most one step for each instruction, and no pattern
+// needs more time than the length of both multiplied.
+
+enum { FIND_WHOLE = 1, FIND_ANY_CASE = 2, FIND_LINES = 4 };
+
+typedef struct {
+  int32_t at, slot, old;  // what to do, or with a slot, which value to put back
+} PatternTask;
+
+typedef struct {
+  const int32_t *code;
+  int32_t *seen, *list, *places;  // 'width' places for each one in the list
+  PatternTask *waiting;
+  int32_t width, flags;
+  int32_t before, after, place;  // the characters around the place, or -1, and its index in bytes
+} Finder;
+
+static bool pattern_fits(const int32_t *one, int32_t c, int32_t flags) {
+  if (one[0] == PATTERN_ANY) return c != '\n' && c != '\r';
+  int32_t others[3] = {c, c, c}, count = 1;
+  if (flags & FIND_ANY_CASE) {
+    others[1] = jez_character_lower(c);
+    others[2] = jez_character_upper(c);
+    count = 3;
+  }
+  for (int32_t i = 0; i < count; i++) {
+    if (one[0] == PATTERN_CHARACTER) {
+      if (one[1] == others[i] || (count == 3 && jez_character_lower(one[1]) == others[1])) return true;
+    } else if (pattern_has(one, others[i]) != (one[1] != 0)) return one[1] == 0;
+  }
+  return one[0] == PATTERN_SET && one[1] != 0;
+}
+
+// Adds 'start' and all that can follow without a character. 'now' has the places up to here, which stay as they are.
+static int32_t finder_follow(Finder *f, int32_t start, int32_t *now, int32_t count, int32_t round) {
+  int32_t depth = 0;
+  bool has_lines = (f->flags & FIND_LINES) != 0;
+  f->waiting[depth++] = (PatternTask){start, -1, 0};
+  while (depth > 0) {
+    PatternTask task = f->waiting[--depth];
+    if (task.slot >= 0) {
+      now[task.slot] = task.old;
+      continue;
+    }
+    int32_t at = task.at;
+    while (f->seen[at] != round) {
+      f->seen[at] = round;
+      const int32_t *code = f->code + at;
+      if (code[0] == PATTERN_JUMP) at += code[1];
+      else if (code[0] == PATTERN_SPLIT) {
+        f->waiting[depth++] = (PatternTask){at + code[2], -1, 0};
+        at += code[1];
+      } else if (code[0] == PATTERN_SAVE) {
+        f->waiting[depth++] = (PatternTask){0, code[1], now[code[1]]};
+        now[code[1]] = f->place;
+        at += 2;
+      } else if (code[0] == PATTERN_START) {
+        if (f->before >= 0 && !(has_lines && f->before == '\n')) break;
+        at++;
+      } else if (code[0] == PATTERN_STOP) {
+        if (f->after >= 0 && !(has_lines && f->after == '\n')) break;
+        at++;
+      } else if (code[0] == PATTERN_EDGE) {
+        bool is_edge = (f->before >= 0 && pattern_word(f->before)) != (f->after >= 0 && pattern_word(f->after));
+        if (is_edge != (code[1] != 0)) break;
+        at += 2;
+      } else {
+        f->list[count] = at;
+        memcpy(f->places + (size_t)count * (size_t)f->width, now, (size_t)f->width * sizeof *now);
+        count++;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
+// The index in bytes of the character after this one.
+int32_t jez_pattern_next(const Text *text, int32_t at) {
+  do at++;
+  while (at < text->length && (text->bytes[at] & 0xC0) == 0x80);
+  return at;
+}
+
+// Finds the first place from 'from' on, and puts the starts and ends of it and all groups into 'found', or -1.
+bool jez_pattern_find(const Array *program, const Text *text, int32_t from, int32_t flags, Array *found) {
+  const int32_t *code = (const int32_t *)(program + 1);
+  size_t size = (size_t)program->length, width = (size_t)found->length;
+  // Each instruction waits at most twice: once to follow it, and once to put a place back.
+  size_t needed = size * 3 + 2 * size * width + width + (2 * size + 2) * (sizeof(PatternTask) / sizeof(int32_t));
+  int32_t few[2048], *room = few;
+  if (needed > 2048) {
+    room = malloc(needed * sizeof *room);
+    if (room == NULL) out_of_memory();
+  }
+  int32_t *lists[2] = {room, room + size}, *places[2] = {room + 3 * size, room + 3 * size + size * width};
+  int32_t *start = room + 3 * size + 2 * size * width;
+  Finder f = {.code = code, .seen = room + 2 * size, .waiting = (PatternTask *)(start + width), .width = (int32_t)width, .flags = flags, .before = -1, .place = from};
+  memset(f.seen, 0, size * sizeof *f.seen);
+  if (from > 0) {
+    int32_t last = from - 1;
+    while ((text->bytes[last] & 0xC0) == 0x80) last--;
+    f.before = jez_character_from(text, last);
+  }
+  // Without a start, the search can jump to the first character that the pattern needs.
+  int32_t needs = code[0] == PATTERN_CHARACTER && code[1] < 0x80 && flags == 0 ? code[1] : -1;
+  bool is_found = false;
+  int32_t count = 0, round = 1, side = 0;
+  f.after = from < text->length ? jez_character_from(text, from) : -1;
+  for (;; round++) {
+    // 'seen' holds what the last step has added, so a new start comes after all of that.
+    f.list = lists[side];
+    f.places = places[side];
+    if (!is_found && (!(flags & FIND_WHOLE) || f.place == from)) {
+      if (count == 0 && needs >= 0 && f.after != needs) {
+        const char *next = f.place < text->length ? memchr(text->bytes + f.place, needs, (size_t)(text->length - f.place)) : NULL;
+        if (next == NULL) break;
+        f.place = (int32_t)(next - text->bytes);
+        int32_t last = f.place - 1;
+        while ((text->bytes[last] & 0xC0) == 0x80) last--;
+        f.before = jez_character_from(text, last);
+        f.after = needs;
+      }
+      for (size_t i = 0; i < width; i++) start[i] = -1;
+      start[0] = f.place;
+      count = finder_follow(&f, 0, start, count, round);
+    }
+    if (count == 0 && (is_found || (flags & FIND_WHOLE) || f.after < 0)) break;
+    int32_t c = f.after, place = f.place;
+    const int32_t *list = f.list, *all = f.places;
+    int32_t old = count;
+    if (c >= 0) {
+      do f.place++;
+      while (f.place < text->length && (text->bytes[f.place] & 0xC0) == 0x80);
+      f.before = c;
+      f.after = f.place < text->length ? jez_character_from(text, f.place) : -1;
+    }
+    side = 1 - side;
+    f.list = lists[side];
+    f.places = places[side];
+    count = 0;
+    for (int32_t i = 0; i < old; i++) {
+      const int32_t *one = code + list[i], *mine = all + (size_t)i * width;
+      if (one[0] == PATTERN_END) {
+        if ((flags & FIND_WHOLE) && c >= 0) continue;
+        memcpy(found + 1, mine, width * sizeof *mine);
+        ((int32_t *)(found + 1))[1] = place;
+        is_found = true;
+        break;  // all others count less
+      }
+      if (c < 0 || !pattern_fits(one, c, flags)) continue;
+      int32_t length = one[0] == PATTERN_SET ? 3 + 2 * one[2] : 2;
+      memcpy(start, mine, width * sizeof *mine);
+      count = finder_follow(&f, list[i] + length, start, count, round + 1);
+    }
+    if (c < 0) break;
+  }
+  if (room != few) free(room);
+  return is_found;
 }
 
 // Numbers as they are written, for those that a Double can't hold exactly.

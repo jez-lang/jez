@@ -1,0 +1,397 @@
+// A part of the package 'jez.math.tensor': eigenvalues of matrices that aren't symmetric.
+
+import jez.math.complex.Complex
+import jez.math.{abs as _abs, max as _max, min as _min, sqrt as _root}
+
+// The eigenvalues of a matrix, and the vector for each of them as a column of 'vectors'. Two that are
+// each other's conjugates are next to each other.
+record ComplexEigenParts(values: ComplexTensor, vectors: ComplexTensor)
+
+extension [T: _Decimal](matrix: Tensor[T]) {
+  // The eigenvalues and eigenvectors of any square matrix. For a symmetric one, 'eigenSymmetric' is faster
+  // and has real results.
+  fn eigen: ComplexEigenParts = {
+    matrix._needSquare("eigen")
+    vl n = matrix.shape[0]
+    vl numbers = matrix._numbers
+    for (number : numbers) if (number - number != _zero[T]()) _stop("'eigen' needs finite numbers")
+    vl h = Array.tabulate(n * n) { i => _convert[Double](_get(numbers, i)) }
+    vl v = Tensor.identity[Double](n).toArray
+    vl real = Array.fill(n, 0.0)
+    vl imaginary = Array.fill(n, 0.0)
+    _almostTriangle(h, v, n)
+    _triangleBySteps(h, v, n, real, imaginary)
+    vl x = Array.fill(n * n, 0.0)
+    vl y = Array.fill(n * n, 0.0)
+    for (j : 0 until n) {
+      if (imaginary[j] == 0.0) for (i : 0 until n) x[i * n + j] = v[i * n + j]
+      else if (imaginary[j] > 0.0) for (i : 0 until n) {
+        x[i * n + j] = v[i * n + j]
+        y[i * n + j] = v[i * n + j + 1]
+        x[i * n + j + 1] = v[i * n + j]
+        y[i * n + j + 1] = -v[i * n + j + 1]
+      }
+    }
+    // All vectors get the length 1.
+    for (j : 0 until n) {
+      mt largest = 0.0
+      for (i : 0 until n) largest = _max(largest, _max(_abs(x[i * n + j]), _abs(y[i * n + j])))
+      if (largest > 0.0) {
+        mt squares = 0.0
+        for (i : 0 until n) {
+          vl a = x[i * n + j] / largest
+          vl b = y[i * n + j] / largest
+          squares += a * a + b * b
+        }
+        vl length = _root(squares)
+        for (i : 0 until n) {
+          x[i * n + j] = x[i * n + j] / largest / length
+          y[i * n + j] = y[i * n + j] / largest / length
+        }
+      }
+    }
+    vl shape = _vectorOf(n, n)
+    ComplexEigenParts(ComplexTensor(Tensor(_vectorOf(n), real), Tensor(_vectorOf(n), imaginary)), ComplexTensor(Tensor(shape, x), Tensor(shape, y)))
+  }
+}
+
+// The next two are 'orthes' and 'hqr2' of EISPACK. This one makes everything below the diagonal and its
+// neighbors 0, with reflections that 'v' collects.
+private fn _almostTriangle(h: Array[Double], v: Array[Double], n: Int): Unit = {
+  vl turn = Array.fill(n, 0.0)
+  for (m : 1 until n - 1) {
+    mt scale = 0.0
+    for (i : m until n) scale += _abs(h[i * n + m - 1])
+    if (scale != 0.0) {
+      mt squares = 0.0
+      for (i : m until n) {
+        turn[i] = h[i * n + m - 1] / scale
+        squares += turn[i] * turn[i]
+      }
+      vl g = if (turn[m] > 0.0) -_root(squares) else _root(squares)
+      squares -= turn[m] * g
+      turn[m] = turn[m] - g
+      if (squares != 0.0) {
+        for (j : m until n) {
+          mt f = 0.0
+          for (i : m until n) f += turn[i] * h[i * n + j]
+          f = f / squares
+          for (i : m until n) h[i * n + j] -= f * turn[i]
+        }
+        for (i : 0 until n) {
+          mt f = 0.0
+          for (j : m until n) f += turn[j] * h[i * n + j]
+          f = f / squares
+          for (j : m until n) h[i * n + j] -= f * turn[j]
+        }
+        for (i : 0 until n) {
+          mt f = 0.0
+          for (j : m until n) f += turn[j] * v[i * n + j]
+          f = f / squares
+          for (j : m until n) v[i * n + j] -= f * turn[j]
+        }
+      }
+      h[m * n + m - 1] = scale * g
+      for (i : m + 1 until n) h[i * n + m - 1] = 0.0
+    }
+  }
+}
+
+// Steps of QR with two shifts at once, until only blocks of one or two numbers are left on the diagonal. Then
+// it finds the vectors of the triangle, and turns them back with 'v'.
+private fn _triangleBySteps(h: Array[Double], v: Array[Double], size: Int, d: Array[Double], e: Array[Double]): Unit = {
+  vl nn = size
+  vl tiny = 2.220446049250313E-16
+  mt n = nn - 1
+  mt shifts = 0.0
+  mt p = 0.0
+  mt q = 0.0
+  mt r = 0.0
+  mt s = 0.0
+  mt z = 0.0
+  mt norm = 0.0
+  for (i : 0 until nn) for (j : _max(i - 1, 0) until nn) norm += _abs(h[i * nn + j])
+  mt round = 0
+  while (n >= 0) {
+    // A small number beside the diagonal splits the matrix.
+    mt l = n
+    mt goesOn = true
+    while (goesOn && l > 0) {
+      s = _abs(h[(l - 1) * nn + l - 1]) + _abs(h[l * nn + l])
+      if (s == 0.0) s = norm
+      if (_abs(h[l * nn + l - 1]) < tiny * s || h[l * nn + l - 1] == 0.0) goesOn = false else l -= 1
+    }
+    if (l == n) {
+      h[n * nn + n] = h[n * nn + n] + shifts
+      d[n] = h[n * nn + n]
+      e[n] = 0.0
+      n -= 1
+      round = 0
+    }
+    else if (l == n - 1) {
+      mt w = h[n * nn + n - 1] * h[(n - 1) * nn + n]
+      p = (h[(n - 1) * nn + n - 1] - h[n * nn + n]) / 2.0
+      q = p * p + w
+      z = _root(_abs(q))
+      h[n * nn + n] = h[n * nn + n] + shifts
+      h[(n - 1) * nn + n - 1] = h[(n - 1) * nn + n - 1] + shifts
+      vl x = h[n * nn + n]
+      if (q >= 0.0) {
+        z = if (p >= 0.0) p + z else p - z
+        d[n - 1] = x + z
+        d[n] = if (z != 0.0) x - w / z else d[n - 1]
+        e[n - 1] = 0.0
+        e[n] = 0.0
+        vl beside = h[n * nn + n - 1]
+        s = _abs(beside) + _abs(z)
+        p = beside / s
+        q = z / s
+        r = _root(p * p + q * q)
+        p = p / r
+        q = q / r
+        for (j : n - 1 until nn) {
+          z = h[(n - 1) * nn + j]
+          h[(n - 1) * nn + j] = q * z + p * h[n * nn + j]
+          h[n * nn + j] = q * h[n * nn + j] - p * z
+        }
+        for (i : 0 to n) {
+          z = h[i * nn + n - 1]
+          h[i * nn + n - 1] = q * z + p * h[i * nn + n]
+          h[i * nn + n] = q * h[i * nn + n] - p * z
+        }
+        for (i : 0 until nn) {
+          z = v[i * nn + n - 1]
+          v[i * nn + n - 1] = q * z + p * v[i * nn + n]
+          v[i * nn + n] = q * v[i * nn + n] - p * z
+        }
+      }
+      else {
+        d[n - 1] = x + p
+        d[n] = x + p
+        e[n - 1] = z
+        e[n] = -z
+      }
+      n -= 2
+      round = 0
+    }
+    else {
+      mt x = h[n * nn + n]
+      mt y = h[(n - 1) * nn + n - 1]
+      mt w = h[n * nn + n - 1] * h[(n - 1) * nn + n]
+      // Other shifts help when it goes in circles.
+      if (round > 0 && round % 10 == 0) {
+        if (round > 300) _stop("'eigen' found no result for this matrix")
+        shifts += x
+        for (i : 0 to n) h[i * nn + i] = h[i * nn + i] - x
+        s = _abs(h[n * nn + n - 1]) + _abs(h[(n - 1) * nn + n - 2])
+        x = 0.75 * s
+        y = x
+        w = -0.4375 * s * s
+      }
+      if (round > 0 && round % 30 == 0) {
+        s = (y - x) / 2.0
+        s = s * s + w
+        if (s > 0.0) {
+          s = if (y < x) -_root(s) else _root(s)
+          s = x - w / ((y - x) / 2.0 + s)
+          for (i : 0 to n) h[i * nn + i] = h[i * nn + i] - s
+          shifts += s
+          x = 0.964
+          y = x
+          w = x
+        }
+      }
+      round += 1
+      mt m = n - 2
+      mt looks = true
+      while (looks) {
+        z = h[m * nn + m]
+        r = x - z
+        s = y - z
+        p = (r * s - w) / h[(m + 1) * nn + m] + h[m * nn + m + 1]
+        q = h[(m + 1) * nn + m + 1] - z - r - s
+        r = h[(m + 2) * nn + m + 1]
+        s = _abs(p) + _abs(q) + _abs(r)
+        p = p / s
+        q = q / s
+        r = r / s
+        if (m == l || _abs(h[m * nn + m - 1]) * (_abs(q) + _abs(r)) < tiny * (_abs(p) * (_abs(h[(m - 1) * nn + m - 1]) + _abs(z) + _abs(h[(m + 1) * nn + m + 1])))) looks = false
+        else m -= 1
+      }
+      for (i : m + 2 to n) {
+        h[i * nn + i - 2] = 0.0
+        if (i > m + 2) h[i * nn + i - 3] = 0.0
+      }
+      mt k = m
+      while (k <= n - 1) {
+        vl isInside = k != n - 1
+        mt isZero = false
+        if (k != m) {
+          p = h[k * nn + k - 1]
+          q = h[(k + 1) * nn + k - 1]
+          r = if (isInside) h[(k + 2) * nn + k - 1] else 0.0
+          x = _abs(p) + _abs(q) + _abs(r)
+          if (x == 0.0) isZero = true
+          else {
+            p = p / x
+            q = q / x
+            r = r / x
+          }
+        }
+        if (!isZero) {
+          s = if (p < 0.0) -_root(p * p + q * q + r * r) else _root(p * p + q * q + r * r)
+          if (s != 0.0) {
+            if (k != m) h[k * nn + k - 1] = -s * x
+            else if (l != m) h[k * nn + k - 1] = -h[k * nn + k - 1]
+            p = p + s
+            x = p / s
+            y = q / s
+            z = r / s
+            q = q / p
+            r = r / p
+            for (j : k until nn) {
+              p = h[k * nn + j] + q * h[(k + 1) * nn + j]
+              if (isInside) {
+                p = p + r * h[(k + 2) * nn + j]
+                h[(k + 2) * nn + j] = h[(k + 2) * nn + j] - p * z
+              }
+              h[k * nn + j] = h[k * nn + j] - p * x
+              h[(k + 1) * nn + j] = h[(k + 1) * nn + j] - p * y
+            }
+            for (i : 0 to _min(n, k + 3)) {
+              p = x * h[i * nn + k] + y * h[i * nn + k + 1]
+              if (isInside) {
+                p = p + z * h[i * nn + k + 2]
+                h[i * nn + k + 2] = h[i * nn + k + 2] - p * r
+              }
+              h[i * nn + k] = h[i * nn + k] - p
+              h[i * nn + k + 1] = h[i * nn + k + 1] - p * q
+            }
+            for (i : 0 until nn) {
+              p = x * v[i * nn + k] + y * v[i * nn + k + 1]
+              if (isInside) {
+                p = p + z * v[i * nn + k + 2]
+                v[i * nn + k + 2] = v[i * nn + k + 2] - p * r
+              }
+              v[i * nn + k] = v[i * nn + k] - p
+              v[i * nn + k + 1] = v[i * nn + k + 1] - p * q
+            }
+          }
+        }
+        k += 1
+      }
+    }
+  }
+  if (norm != 0.0) _vectorsOfTriangle(h, v, nn, d, e, norm)
+}
+
+private fn _vectorsOfTriangle(h: Array[Double], v: Array[Double], nn: Int, d: Array[Double], e: Array[Double], norm: Double): Unit = {
+  vl tiny = 2.220446049250313E-16
+  for (back : 0 until nn) {
+    vl n = nn - 1 - back
+    vl p = d[n]
+    vl q = e[n]
+    if (q == 0.0) {
+      mt l = n
+      mt z = 0.0
+      mt s = 0.0
+      h[n * nn + n] = 1.0
+      for (step : 1 to n) {
+        vl i = n - step
+        vl w = h[i * nn + i] - p
+        mt r = 0.0
+        for (j : l to n) r += h[i * nn + j] * h[j * nn + n]
+        if (e[i] < 0.0) {
+          z = w
+          s = r
+        }
+        else {
+          l = i
+          if (e[i] == 0.0) h[i * nn + n] = if (w != 0.0) -r / w else -r / (tiny * norm)
+          else {
+            vl x = h[i * nn + i + 1]
+            vl y = h[(i + 1) * nn + i]
+            vl q2 = (d[i] - p) * (d[i] - p) + e[i] * e[i]
+            vl t = (x * s - z * r) / q2
+            h[i * nn + n] = t
+            h[(i + 1) * nn + n] = if (_abs(x) > _abs(z)) (-r - w * t) / x else (-s - y * t) / z
+          }
+          vl t = _abs(h[i * nn + n])
+          if (tiny * t * t > 1.0) for (j : i to n) h[j * nn + n] = h[j * nn + n] / t
+        }
+      }
+    }
+    else if (q < 0.0) {
+      mt l = n - 1
+      mt z = 0.0
+      mt r = 0.0
+      mt s = 0.0
+      if (_abs(h[n * nn + n - 1]) > _abs(h[(n - 1) * nn + n])) {
+        h[(n - 1) * nn + n - 1] = q / h[n * nn + n - 1]
+        h[(n - 1) * nn + n] = -(h[n * nn + n] - p) / h[n * nn + n - 1]
+      }
+      else {
+        vl one = Complex(0.0, -h[(n - 1) * nn + n]) / Complex(h[(n - 1) * nn + n - 1] - p, q)
+        h[(n - 1) * nn + n - 1] = one.real
+        h[(n - 1) * nn + n] = one.imaginary
+      }
+      h[n * nn + n - 1] = 0.0
+      h[n * nn + n] = 1.0
+      for (step : 2 to n) {
+        vl i = n - step
+        mt ra = 0.0
+        mt sa = 0.0
+        for (j : l to n) {
+          ra += h[i * nn + j] * h[j * nn + n - 1]
+          sa += h[i * nn + j] * h[j * nn + n]
+        }
+        vl w = h[i * nn + i] - p
+        if (e[i] < 0.0) {
+          z = w
+          r = ra
+          s = sa
+        }
+        else {
+          l = i
+          if (e[i] == 0.0) {
+            vl one = Complex(-ra, -sa) / Complex(w, q)
+            h[i * nn + n - 1] = one.real
+            h[i * nn + n] = one.imaginary
+          }
+          else {
+            vl x = h[i * nn + i + 1]
+            vl y = h[(i + 1) * nn + i]
+            mt vr = (d[i] - p) * (d[i] - p) + e[i] * e[i] - q * q
+            vl vi = (d[i] - p) * 2.0 * q
+            if (vr == 0.0 && vi == 0.0) vr = tiny * norm * (_abs(w) + _abs(q) + _abs(x) + _abs(y) + _abs(z))
+            vl one = Complex(x * r - z * ra + q * sa, x * s - z * sa - q * ra) / Complex(vr, vi)
+            h[i * nn + n - 1] = one.real
+            h[i * nn + n] = one.imaginary
+            if (_abs(x) > _abs(z) + _abs(q)) {
+              h[(i + 1) * nn + n - 1] = (-ra - w * h[i * nn + n - 1] + q * h[i * nn + n]) / x
+              h[(i + 1) * nn + n] = (-sa - w * h[i * nn + n] - q * h[i * nn + n - 1]) / x
+            }
+            else {
+              vl two = Complex(-r - y * h[i * nn + n - 1], -s - y * h[i * nn + n]) / Complex(z, q)
+              h[(i + 1) * nn + n - 1] = two.real
+              h[(i + 1) * nn + n] = two.imaginary
+            }
+          }
+          vl t = _max(_abs(h[i * nn + n - 1]), _abs(h[i * nn + n]))
+          if (tiny * t * t > 1.0) for (j : i to n) {
+            h[j * nn + n - 1] = h[j * nn + n - 1] / t
+            h[j * nn + n] = h[j * nn + n] / t
+          }
+        }
+      }
+    }
+  }
+  for (back : 0 until nn) {
+    vl j = nn - 1 - back
+    for (i : 0 until nn) {
+      mt z = 0.0
+      for (k : 0 to j) z += v[i * nn + k] * h[k * nn + j]
+      v[i * nn + j] = z
+    }
+  }
+}

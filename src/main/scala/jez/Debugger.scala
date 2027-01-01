@@ -29,9 +29,12 @@ object Debugger:
     try ObjectCache.folder.map(folder => write(folder.resolve("debugger")))
     catch case _: IOException => None
 
+  /** The same, or in `folder` if that isn't possible. */
+  def helper(folder: Path): Path = install().getOrElse(write(folder))
+
   /** `folder` is for files that are gone afterwards. */
   def run(executable: Path, arguments: List[String], folder: Path): Either[String, Int] =
-    val helper = install().getOrElse(write(folder))
+    val helper = this.helper(folder)
     val lldb = List("lldb", "-Q", "-o", s"""command script import "$helper"""", "--", executable.toString)
     val gdb = List("gdb", "-q", "-ex", "break jez_stopped", "--args", executable.toString)
     // Ctrl-C is for the debugger. Without this, it would end this command and leave the debugger alone.
