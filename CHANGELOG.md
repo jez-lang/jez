@@ -4,6 +4,7 @@
 
 ## Next
 
+- Every value has `pipe` and `tap`: `line.trim.pipe(parse)?.tap(order => print(order)).pipe(limit(_, 10))` writes steps in the order in which they happen. [How they work](https://jez-lang.github.io/jez/language/more-functions/#one-step-after-another)
 - A [playground](https://jez-lang.github.io/jez/playground/) on the website: write and run programs in the browser, and share them as a link. Most samples in the documentation have a button that runs them too.
 - `for (x : xs while x < 3) { … }` ends the loop with the first element that doesn't fit, and `else { … }` after a `for` runs if there was no round. [How it works](https://jez-lang.github.io/jez/language/loops/#ending-a-loop-early)
 - [Time series](https://jez-lang.github.io/jez/library/time-series/) in `Dataset`: `groupBy(at.floor(15.minutes) as start)` names a calculated key, `trades.joinLatest(quotes, …)` finds the closest earlier or later row, `fillGaps` adds the missing intervals, `lastKnown(x)` keeps the last value that is there, and `Window.orderBy(at).within(1.hours)` moves a window over time.

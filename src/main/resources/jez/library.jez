@@ -21,6 +21,18 @@ trait _Integer
 // A type parameter that stands for 'Double' or 'Float'.
 trait _Decimal
 
+extension [T](value: T) {
+  // Gives the value to a function and returns the result, so that steps stand in the order in which they happen:
+  // 'text.pipe(parse).pipe(check)' is 'check(parse(text))'.
+  fn pipe[R](f: T => R): R = f(value)
+
+  // Calls a function with the value and returns the value, for example to print it between two steps.
+  fn tap(f: T => Unit): T = {
+    f(value)
+    value
+  }
+}
+
 // Whether a decimal is not a number.
 fn _isNaN[T](x: T): Bool = {
   vl value = _convert[Double](x)

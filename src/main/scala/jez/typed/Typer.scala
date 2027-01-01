@@ -151,6 +151,10 @@ object Typer:
     def functions: Map[String, Signature] = typer.ownFunctions
     def extensionMethods: Map[String, Boolean] = typer.file.tree.extensionMethods
 
+    /** The methods of extensions that other files can use. */
+    def extensions: Map[String, List[Signature]] =
+      typer.ownExtensions.map((name, methods) => name -> methods.filter(!_.isPrivate)).filter((name, methods) => methods.nonEmpty && !name.startsWith("_"))
+
     /** The names that other files can use, and whether they are private. */
     def definitions: Map[String, Boolean] = typer.definitions
 
@@ -615,7 +619,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
         case _: Definition.Function | _: Definition.Record | _: Definition.Enum | _: Definition.Class | _: Definition.Trait | _: Definition.Value | _: Definition.Extension | _: Definition.Alias | _: Definition.Unit | _: Definition.Object | _: Import => ()
         case _ => errors.notYet(Bodies.describe(other), other.span)
 
-  /** Methods of extensions follow the same order as other names, but several can have the same name. */
+  /** Methods of extensions follow the same order as other names, with those of the library last, but several can have the same name. */
   private def findExtensions(typers: List[Typer]): Unit =
     def methodsIn(path: List[String]): List[(String, Signature)] =
       for
@@ -638,7 +642,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
       listed = one.selectors.collect { case ImportSelector.Renamed(name, _) => name; case ImportSelector.Hidden(name) => name }
       (name, method) <- methodsIn(one.path) if !listed.contains(name)
     yield name -> method
-    visibleExtensions = ownExtensions :: List(named, all, methodsIn(file.path)).map(_.distinct.groupMap(_._1)(_._2))
+    visibleExtensions = ownExtensions :: List(named, all, methodsIn(file.path)).map(_.distinct.groupMap(_._1)(_._2)) ++ standard.map(_.visibleExtensions)
 
   private def findFunctions(typers: List[Typer]): Unit =
     findExtensions(typers)

@@ -17,6 +17,9 @@ final class Library private (core: LibraryFile):
   /** The types that programs can name. */
   val visibleTypes: Map[String, DataType] = core.types.filter((name, _) => !name.startsWith("_") && name != DataType.Option.name)
 
+  /** The methods of extensions in `library.jez`, such as `pipe`. */
+  val visibleExtensions: Map[String, List[Signature]] = core.extensions
+
   def function(name: String): Signature = core.functions(name)
 
   /** A type of a package. */

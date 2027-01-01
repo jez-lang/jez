@@ -42,6 +42,39 @@ fn main(): Unit = print(Team(3) plus 2)
 Team(5)
 ```
 
+## One step after another
+
+Every value has `pipe`, which gives it to a function and returns the result. So steps stand in the order in which they happen, as with `map` for a collection, and not from the inside out:
+
+```jez
+record Order(tea: String, count: Int)
+
+fn parse(line: String): Result[Order, String] = line.split(" ") match {
+  case Vector(tea, count) => Ok(Order(tea, count.toInt.toResult("'$count' is no number")?))
+  case _                  => Err("'$line' needs a tea and a number")
+}
+fn limit(order: Order, most: Int): Order = if (order.count > most) order.copy(count = most) else order
+
+fn receipt(line: String): Result[String, String] = Ok(
+  line.trim
+    .pipe(parse)?
+    .tap(order => print("ordered: ${order.count}"))
+    .pipe(limit(_, 10))
+    .pipe(order => "${order.count} x ${order.tea}")
+)
+
+fn main(): Unit = print(receipt(" mint 12 "))
+```
+
+```text title="Output"
+ordered: 12
+Ok(10 x mint)
+```
+
+- `tap` calls a function with the value and gives the value itself, for example to print it between two steps.
+- `?` between two steps passes an error on, as everywhere.
+- If a type has its own `pipe` or `tap`, that one counts, as `tap` of a [stream](/jez/library/streams/), which sees each element.
+
 ## There and back
 
 Some changes are easier in another form of a value: a text of JSON as a `Json`, a number as its logarithm, a list from its end. `value under function { … }` applies the function, then the block, and then goes back with the inverse of the function:

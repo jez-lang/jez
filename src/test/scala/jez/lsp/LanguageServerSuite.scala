@@ -163,8 +163,8 @@ class LanguageServerSuite extends munit.FunSuite:
   editor.test("completion") { editor =>
     project(editor)
     def at(line: String) = shop.replace("  vl names", s"  $line\n  vl names")
-    assertEquals(offered(editor, at("user.|")), "copy fn copy(...): User; greeting fn greeting(word: String): String; id Int; name String; toString String")
-    assertEquals(offered(editor, at("user.na|me.size")), "copy fn copy(...): User; greeting fn greeting(word: String): String; id Int; name String; toString String")
+    assertEquals(offered(editor, at("user.|")), "copy fn copy(...): User; greeting fn greeting(word: String): String; id Int; name String; pipe fn pipe(f: T => R): R; tap fn tap(f: T => Unit): T; toString String")
+    assertEquals(offered(editor, at("user.na|me.size")), "copy fn copy(...): User; greeting fn greeting(word: String): String; id Int; name String; pipe fn pipe(f: T => R): R; tap fn tap(f: T => Unit): T; toString String")
     assertEquals(offered(editor, at("vl x = |"), "user", "sum", "names", "total", "User", "Some", "Color", "if"), "Color; Some (value: Int); User; if; sum Int; total fn total(orders: List[Order]): Double; user User".replace("Some (value: Int)", "Some (value: T)"))
     assertEquals(offered(editor, at("Color.|")), "Mixed (parts: Int); Red")
     assertEquals(offered(editor, at("List(user).map(|)"), "id", "name", "greeting"), "id Int; name String")

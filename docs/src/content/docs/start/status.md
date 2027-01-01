@@ -11,7 +11,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Numbers](/jez/language/numbers/) | `Int`, `Long`, `ULong`, `Float`, `Double`, and [small ones](/jez/language/numbers/#small-numbers) such as `Byte` and `Half` | |
 | [Comparisons](/jez/language/comparisons/) | `0 < x < 10`, `between`, `in`, `any`, `all`, `none`, `atLeast`, `atMost`, `exactly` | |
 | [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, fields without a parameter such as `people.map(name)`, partly applied functions, functions inside functions, `xs: Int*`, `main` with arguments or a `Result`, parameters that are taken apart | |
-| [More about functions](/jez/language/more-functions/) | `body: => T`, `infix`, `under` and `@inverse`, types inside functions | |
+| [More about functions](/jez/language/more-functions/) | `body: => T`, `infix`, `pipe` and `tap`, `under` and `@inverse`, types inside functions | |
 | [Records](/jez/language/records/) | `copy`, also with paths, values in the body, `==`, methods, operators, companions | |
 | [Enums and match](/jez/language/enums/) | Shared fields, `Color.values`, `match`, also for collections | |
 | [Names in files](/jez/language/names-in-files/) | [Annotations](/jez/reference/annotations/) for names, rules, fields that are left out, units, and a `Decimal` as text | |

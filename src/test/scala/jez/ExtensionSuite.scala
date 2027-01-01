@@ -52,6 +52,36 @@ class ExtensionSuite extends ProgramChecks:
   )("hey!", "hey!!!", "h hey!! 3", "30", "1.5", "1", "xx", "List(a!, b!)", "f!!")
 
   testProgram(
+    "steps for one value",
+    """import jez.json.*
+      |record User(name: String, age: Int)
+      |class Log { mt lines = 0; fn tap(text: String): Unit = { lines += 1; print("own $text") } }
+      |record Water(tap: Int) { fn pipe: String = "pipe of $tap" }
+      |extension (n: Int) { fn tap(f: Int => Unit): Int = { f(-n); n } }
+      |fn double(x: Int): Int = x * 2
+      |fn add(x: Int, y: Int): Int = x + y
+      |fn pipe(x: Int): Int = x + 100
+      |fn parse(s: String): Result[Int, String] = s.toInt.toResult("'$s' is no number")
+      |fn half(n: Int): Result[Int, String] = if (n % 2 == 0) Ok(n / 2) else Err("$n is odd")
+      |fn run(s: String): Result[String, String] = Ok(s.trim.pipe(parse)?.pipe(half)?.pipe(n => "half is $n"))
+      |fn main(): Unit = {
+      |  print(5.pipe(double).pipe(add(_, 3)).pipe(x => "got $x"))
+      |  print(User("ann", 3).tap(u => print(u.age)).tap(print(_)).pipe(name.toUpperCase))
+      |  print(run(" 42 ")); print(run("7")); print(run("x"))
+      |  print("a".tap(s => print(s)).size)
+      |  print(List(1, 2).pipe(xs => xs + xs).tap(xs => print(xs.size)).sum)
+      |  print(Some(3).pipe(o => o.getOrElse(0)) + None.pipe((o: Int+) => o.getOrElse(1)))
+      |  print((1, "b").pipe((n, s) => "$s$n"))
+      |  print(3.tap(n => print(n)))
+      |  Log().tap("text")
+      |  print(Water(2).pipe)
+      |  print(Water(2).tap)
+      |  print(List(1, 2).map(pipe))
+      |  print(Json.parse("{\"tap\": 1}").pipe(r => r.isOk))
+      |}""".stripMargin
+  )("got 13", "3", "User(ann, 3)", "ANN", "Ok(half is 21)", "Err(7 is odd)", "Err('x' is no number)", "a", "1", "4", "6", "4", "b1", "-3", "3", "own text", "pipe of 2", "2", "List(101, 102)", "true")
+
+  testProgram(
     "methods for types with parameters",
     """extension [T](xs: List[T]) {
       |  fn second: T+ = if (xs.size > 1) Some(xs[1:].head) else None
