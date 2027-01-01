@@ -96,7 +96,7 @@ class AnnotationSuite extends ProgramChecks:
     "test.jez:1:1: '@names' needs 'snakeCase', 'kebabCase', 'camelCase' or 'upperCase', as in '@names(snakeCase)'",
     "test.jez:2:10: '@skip' needs a default value for 'x', because nothing else gives it one",
     "test.jez:2:24: '@names' can't stand before a field, only before a record or an enum",
-    "test.jez:2:50: there is no annotation '@foo'. jez has '@name', '@names', '@alias', '@skip', '@tag', '@table', '@decimal', '@unit', '@path', '@get', '@post', '@put', '@patch', '@delete', '@header', '@cookie', '@test', '@simulated', '@service', '@open', '@close', '@inverse', '@noAllocation', '@noWaiting'",
+    "test.jez:2:50: there is no annotation '@foo'. jez has '@name', '@names', '@alias', '@skip', '@tag', '@table', '@decimal', '@unit', '@text', '@path', '@get', '@post', '@put', '@patch', '@delete', '@header', '@cookie', '@test', '@simulated', '@service', '@open', '@close', '@inverse', '@noAllocation', '@noWaiting'",
     "test.jez:2:63: '@name' needs one text, as in '@name(\"e-mail\")'",
     "test.jez:2:79: '@name' needs one text, as in '@name(\"e-mail\")'",
     "test.jez:3:1: '@name' can't stand before a record, only before a field, a case or a parameter",
@@ -106,6 +106,49 @@ class AnnotationSuite extends ProgramChecks:
     "test.jez:7:37: 'b' has '@skip', so it needs no '@name'",
     "test.jez:7:60: '@name' needs one text, as in '@name(\"e-mail\")'",
     "test.jez:7:77: '@name' needs one text, as in '@name(\"e-mail\")'"
+  )
+
+  testErrors(
+    "'@text' in wrong places",
+    """record A(@text a: Int, @text @decimal(3, 1) b: Decimal, @text(1) c: Decimal, @text d: List[Decimal], @text e: Decimal++)
+      |@text record B(a: Int)""".stripMargin
+  )(
+    "test.jez:1:10: '@text' is for a Decimal, and 'a' is an Int",
+    "test.jez:1:30: 'b' is a text in files, so it needs no '@decimal'",
+    "test.jez:1:57: '@text' takes no arguments",
+    "test.jez:1:78: '@text' is for a Decimal, and 'd' is a List[Decimal]",
+    "test.jez:1:102: '@text' is for a Decimal, and 'e' is a Decimal++",
+    "test.jez:2:1: '@text' can't stand before a record, only before a field"
+  )
+
+  testProgram(
+    "a Decimal as a text",
+    """import jez.json.*
+      |import jez.yaml.*
+      |record Price(@text @name("net") amount: Decimal, @text tax: Decimal+, @text fee: Decimal = Decimal("0.10"))
+      |fn read(text: String): Unit = print(Json.read[Price](text).mapErr(_.message))
+      |fn main(): Unit = {
+      |  print(Price(Decimal("0.10"), None).toJson)
+      |  print(Price(Decimal("12.50"), Some(Decimal("1"))).toYaml)
+      |  read("{\"net\": \"-0.10\", \"tax\": \"2.00\"}")
+      |  read("{\"net\": \"12345678901234567890.10\", \"tax\": null, \"fee\": \"1e2\"}")
+      |  read("{\"net\": \"x\"}")
+      |  read("{\"net\": \"\"}")
+      |  read("{\"net\": 0.10}")
+      |  read("{\"net\": \"1\", \"tax\": \"1,5\"}")
+      |}""".stripMargin
+  )(
+    """{"net":"0.10","fee":"0.10"}""",
+    "net: \"12.50\"",
+    "tax: \"1\"",
+    "fee: \"0.10\"",
+    "",
+    "Ok(Price(-0.10, Some(2.00), 0.10))",
+    "Ok(Price(12345678901234567890.10, None, 100))",
+    "Err(net: this text is not a number (line 1, column 9))",
+    "Err(net: this text is not a number (line 1, column 9))",
+    "Err(net: expected a text, found 0.10 (line 1, column 9))",
+    "Err(tax: this text is not a number (line 1, column 21))"
   )
 
   testErrors(

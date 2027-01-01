@@ -98,6 +98,11 @@ record Counter[T](_table: _Table[T, Int] = _newTable[T, Int](0)) extends _Collec
   }
 }
 
+extension [T](values: _Collection[T]) {
+  // How often each element occurs.
+  fn toCounter: Counter[T] = Counter.from(values)
+}
+
 // The largest of these counts, with the largest first. Each result has the count in its upper half. In the
 // lower one is the largest 'Int' minus the index, so that of equal counts the first one is the largest.
 private fn _largestOf(counts: Array[Int], count: Int): Array[Long] = {

@@ -93,7 +93,7 @@ final class JsonCode(keyOf: Type => String):
         case Some(false) => raw(key)
         case None        => inOrder(List(call("_json_put_comma"), raw(key)))
       val place = s"the field '${field.name}' of ${dataCase.name}"
-      val inFile = UnitInFile.write(field.naming, read(index)(tpe))
+      val inFile = FieldInFile.write(field.naming, read(index)(tpe))
       val written = inOrder(List(start, write(inFile.tpe, inFile, nulls, place)))
       tpe.known match
         case Type.Data(DataType.Option, List(inner)) =>
@@ -170,13 +170,13 @@ final class JsonCode(keyOf: Type => String):
     case Type.Unknown    => Expr.Invalid // An error is known already.
     case other           => throw IllegalArgumentException(s"$other can't be read from JSON")
 
-  /** Reads a field, which can have a unit. */
+  /** Reads a field, which can have a unit or be a text. */
   private def readField(parameter: Parameter, tpe: Type, reader: Expr): Expr =
-    if parameter.naming.unit.isEmpty then read(tpe, reader)
+    if !FieldInFile.isOther(parameter.naming) then read(tpe, reader)
     else
-      val inFile = UnitInFile.typeOf(parameter.naming, tpe)
-      def failed(result: Expr) = Expr.Block(List(Statement.Run(call("_json_fail", reader, Expr.Text(s"this number doesn't fit in ${article(tpe)}")))), result)
-      ifPresent(read(inFile, reader), inFile)(UnitInFile.read(parameter.naming, tpe, _, failed))(none(tpe))
+      val inFile = FieldInFile.typeOf(parameter.naming, tpe)
+      def failed(result: Expr) = Expr.Block(List(Statement.Run(call("_json_fail", reader, Expr.Text(if parameter.naming.isText then "this text is not a number" else s"this number doesn't fit in ${article(tpe)}")))), result)
+      ifPresent(read(inFile, reader), inFile)(FieldInFile.read(parameter.naming, tpe, _, failed))(none(tpe))
 
   /** Reads the key of an object. */
   def readKey(tpe: Type, reader: Expr): Expr = tpe.known match
@@ -347,7 +347,7 @@ final class JsonCode(keyOf: Type => String):
     val fields = fieldsOf(data, dataCase).map((parameter, tpe) => (parameter, Variable(parameter.name, Type.Bool, mutable = true), tpe))
     val object_ = eachField(fields.map(_._1), others, reader, goingOn(reader, errors)(call("_json_unknown", reader))) { index =>
       val (parameter, isThere, tpe) = fields(index)
-      val checked = if parameter.naming.unit.isEmpty then check(tpe, reader, errors) else goingOn(reader, errors)(readField(parameter, tpe, reader))
+      val checked = if !FieldInFile.isOther(parameter.naming) then check(tpe, reader, errors) else goingOn(reader, errors)(readField(parameter, tpe, reader))
       List(Expr.If(Expr.Read(isThere), call("_collectTwice", reader, errors), Expr.UnitValue), Expr.Assign(isThere, Expr.Bool(true)), checked)
     }
     val missing = for (parameter, isThere, tpe) <- fields if !parameter.hasDefault && !isOption(tpe) yield
@@ -441,7 +441,7 @@ private[jez] object JsonCode:
 
   /** Makes a value of its text. This gives a `Result`. */
   private[typed] def parse(data: Type.Data, text: Expr): Expr =
-    if Quantities.isQuantity(data.definition) then UnitInFile.parse(data, text)
+    if Quantities.isQuantity(data.definition) then FieldInFile.parse(data, text)
     else
       val function = data.definition.companion.getOrElse("_parse", data.definition.companion("parse"))
       Expr.Call(function, Nil, None, List(Argument(function.parameters.head, text)), isExact = false)(nowhere)

@@ -65,7 +65,7 @@ fn main(): Unit = {
 | Numbers, `Bool` | A number, `true` or `false` |
 | `String`, `Char` | A text |
 | `Bytes` | A text in Base64 |
-| [`Decimal`](/jez/library/decimal/) | A number with all of its digits: `0.10` |
+| [`Decimal`](/jez/library/decimal/) | A number with all of its digits: `0.10`, or a text for a field with `@text`: `"0.10"` |
 | Types of `jez.time`, such as `Date` and `Duration` | A text, as `print` writes it: `"2026-03-05"`, `"PT1H30M"` |
 | [Quantities](/jez/library/units/#files) | A text with the unit, `"20.0 m/s"`, or a number for a field with `@unit("km/h")` |
 | `Int+` | The value, or `null` |

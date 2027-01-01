@@ -378,11 +378,13 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
 
   def brokenPromises(program: core.Program): List[SourceError] =
     val promises = core.Promises(program)
+    // Small arrays can be in the memory of a function. Every build puts them there.
+    lazy val unpacked = core.Promises(core.Unpacking.unpack(core.Inlining.inline(program)))
     val errors =
       for
         (name, function) <- signatures.toList
         promise <- function.promises
-        broken <- promises.broken(promise, name)
+        broken <- core.Promises.remaining(promises.broken(promise, name), unpacked.broken(promise, name))
         error <- explained(promise, function, broken, program.shownCases)
       yield (promise.annotation, broken.reason == core.Promises.Reason.Unknown, error)
     // One reason for each place is enough, and each copy of a generic function finds the same ones.

@@ -167,7 +167,7 @@ fn peakOf(samples: Array[Float]): Peak = Peak(samples.max)
                                          ^
 ```
 
-- `@noAllocation` allows numbers, small records, reading, and changing elements of an `Array`. New objects, texts and collections break it, and so does adding to a collection, because that can need more room. Steps such as `xs.map(f).sum` make nothing in between, so they are fine.
+- `@noAllocation` allows numbers, small records, reading, and changing elements of an `Array`. New objects, texts and collections break it, and so does adding to a collection, because that can need more room. An array or a vector with up to 16 numbers is fine if only the code around it uses it, as in `for (dx : Vector(-1, 0, 1))`, because it is in the memory of the function. Steps such as `xs.map(f).sum` make nothing in between, so they are fine.
 - `@noWaiting` forbids files, the network, `print`, `sleep`, waiting for a `Future`, and `use` of a `Shared`, which waits for its lock.
 - A function value or a trait can stand for many things. The compiler looks at all of the program's functions and types that fit there.
 - Stopping the program breaks no promise, and neither does freeing what nothing uses any more. Freeing a large collection takes time, though.

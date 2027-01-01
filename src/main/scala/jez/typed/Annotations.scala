@@ -6,9 +6,12 @@ import jez.syntax.{Annotation, Span, TextPiece}
 
 /** What a field or a case is called outside the program, for example in a file. `aliases` are more names to accept when
   * reading. What is skipped is neither read nor written. `digits` are how many a `Decimal` has in Avro, in all and behind
-  * the point. `isGiven` tells whether an annotation says the name. With a `unit`, files only have the number in it.
+  * the point. `isGiven` tells whether an annotation says the name. With a `unit`, files only have the number in it. With
+  * `isText`, a `Decimal` is a text in files.
   */
-final case class Naming(name: String, aliases: List[String] = Nil, isSkipped: Boolean = false, digits: Option[(Int, Int)] = None, isGiven: Boolean = false, unit: Option[syntax.Scale] = None)
+final case class Naming(name: String, aliases: List[String] = Nil, isSkipped: Boolean = false, digits: Option[(Int, Int)] = None, isGiven: Boolean = false, unit: Option[syntax.Scale] = None, isText: Boolean = false):
+  /** The same for CSV files, where everything is a text already. */
+  def inTable: Naming = copy(isText = false)
 
 /** Reads annotations such as `@name("e-mail")`. Only jez itself defines them. */
 private final class Annotations(errors: Errors, notes: Option[Notes], typer: Typer):
@@ -34,6 +37,9 @@ private final class Annotations(errors: Errors, notes: Option[Notes], typer: Typ
           field.naming = naming(field.name, param.annotations, Place.Field, param.default.isDefined, renamed)
           for annotation <- one(param.annotations, Place.Field, "unit"); scale <- unit(annotation, field.name, field.variable.tpe) do
             field.naming = field.naming.copy(unit = Some(scale))
+          for annotation <- one(param.annotations, Place.Field, "text") if isText(annotation, field.name, field.variable.tpe) do
+            field.naming = field.naming.copy(isText = true)
+            for other <- param.annotations.find(_.name == "decimal") do errors.report(s"'${field.name}' is a text in files, so it needs no '@decimal'", other.span)
           for annotation <- param.annotations.find(_.name == "decimal") if !hasDecimal(field.variable.tpe) do
             errors.report(s"'@decimal' is for a Decimal, and '${field.name}' has none", annotation.span)
         val fields = dataCase.parameters.zip(params).filterNot(_._1.naming.isSkipped)
@@ -178,7 +184,7 @@ private final class Annotations(errors: Errors, notes: Option[Notes], typer: Typ
       typer.noteUnits(unit, annotation.args.head.value.span.end - 1)
       val parts = syntax.Units.parts(unit).map(_._2)
       if tpe.known == Type.Unknown then None
-      else UnitInFile.powersOf(tpe) match
+      else FieldInFile.powersOf(tpe) match
         case None => wrong(s"'@unit' is for a quantity or a Duration, and '$field' is ${JsonCode.article(tpe)}")
         case Some(powers) => syntax.Units.read(unit, typer.factor) match
           case None if parts.exists(typer.isOwnUnit) => None // Its definition has an error.
@@ -188,6 +194,15 @@ private final class Annotations(errors: Errors, notes: Option[Notes], typer: Typ
           case Some(scale) if scale.powers != powers => wrong(s"'$unit' doesn't measure what ${JsonCode.article(tpe)} does")
           case found                                 => found
     }
+
+  /** Whether `@text` fits here. */
+  private def isText(annotation: Annotation, field: String, tpe: Type): Boolean =
+    def fits(tpe: Type): Boolean = tpe.known match
+      case Type.Data(DataType.Option, List(inner)) if !JsonCode.isOption(inner) => fits(inner)
+      case other                                                              => other.isExact || other == Type.Unknown
+    if annotation.args.nonEmpty then errors.report("'@text' takes no arguments", annotation.span)
+    else if !fits(tpe) then errors.report(s"'@text' is for a Decimal, and '$field' is ${JsonCode.article(tpe)}", annotation.span)
+    annotation.args.isEmpty && fits(tpe)
 
   /** Whether a type is a `Decimal`, or holds some without a record around them. */
   private def hasDecimal(tpe: Type): Boolean = tpe.known match
@@ -230,6 +245,7 @@ private[jez] object Annotations:
     "table" -> List(Place.Record),
     "decimal" -> List(Place.Field),
     "unit" -> List(Place.Field),
+    "text" -> List(Place.Field),
     "path" -> List(Place.Class),
     "get" -> List(Place.Function),
     "post" -> List(Place.Function),
@@ -258,6 +274,7 @@ private[jez] object Annotations:
     "table" -> "The table of the record in a database",
     "decimal" -> "How many digits a `Decimal` has in Avro, in all and behind the point",
     "unit" -> "The unit of a quantity or a `Duration` in files, which then only have the number",
+    "text" -> "Makes a `Decimal` a text in JSON and other files, such as `\"0.10\"`",
     "path" -> "What the paths of all routes of a controller start with",
     "get" -> "Answers `GET` requests for this path",
     "post" -> "Answers `POST` requests for this path",

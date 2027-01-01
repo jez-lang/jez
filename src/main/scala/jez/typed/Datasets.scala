@@ -809,7 +809,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     val known = namesOf(data, elementOf(data)).map(_.swap).toMap
     def under(value: Expr, path: List[Int]): List[(String, Expr)] = value.tpe.known match
       case Type.Data(definition, _) if isRecord(value.tpe) && !isColumn(value, known.contains(path)) =>
-        definition.cases.head.parameters.zipWithIndex.filterNot(_._1.naming.isSkipped).map((field, index) => field.naming.name -> UnitInFile.write(field.naming, at(value, List(index))))
+        definition.cases.head.parameters.zipWithIndex.filterNot(_._1.naming.isSkipped).map((field, index) => field.naming.name -> FieldInFile.write(field.naming.inTable, at(value, List(index))))
       case _ => List(known.getOrElse(path, path.headOption.fold("value")(index => s"column${index + 1}")) -> value)
     row.tpe.known match
       case Type.Data(definition, args) if definition.isTuple => args.indices.toList.flatMap(index => under(at(row, List(index)), List(index)))
@@ -842,7 +842,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
             case other                                   => JsonCode.article(other)
           val names = read.map(_._1.naming)
           val aliases = Expr.MakeArray(Type.array(Type.String), names.map(one => texts(one.aliases)))
-          callWith(function, element, written, List(texts(names.map(_.name)), aliases, texts(read.map((field, tpe) => described(UnitInFile.typeOf(field.naming, tpe)))), adding(element, record, args, read, call.span)), call.span)
+          callWith(function, element, written, List(texts(names.map(_.name)), aliases, texts(read.map((field, tpe) => described(FieldInFile.typeOf(field.naming.inTable, tpe)))), adding(element, record, args, read, call.span)), call.span)
       case _ => bodies.invalid(s"'readCsv' needs a record for the rows, but ${element.show} isn't one", call.span)
 
   /** The function that makes a record of the current row and adds it, if all values fit. */
@@ -856,10 +856,10 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       val value =
         if field.naming.unit.isEmpty then readField(tpe, Expr.Read(reader), place, span)
         else
-          val inFile = UnitInFile.typeOf(field.naming, tpe)
+          val inFile = FieldInFile.typeOf(field.naming.inTable, tpe)
           val found = readField(inFile, Expr.Read(reader), place, span)
           def failed(result: Expr) = Expr.Block(List(Statement.Run(helper("_csv_field_fail", Nil, List(Expr.Read(reader), place), span))), result)
-          def made(found: Expr) = UnitInFile.read(field.naming, tpe, found, failed)
+          def made(found: Expr) = FieldInFile.read(field.naming.inTable, tpe, found, failed)
           if needsCheck(inFile) then JsonCode.ifPresent(found, inFile)(made)(JsonCode.none(tpe)) else made(found)
       // Some values are optionals here, which are empty if the text doesn't fit.
       (field, tpe, Variable(field.name, value.tpe, mutable = false), value, needsCheck(tpe))

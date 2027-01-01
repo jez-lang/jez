@@ -28,6 +28,18 @@ class CounterSuite extends ProgramChecks:
     "Counter() true 0 Vector() 0"
   )
 
+  testProgram(
+    "toCounter and toMultiMap",
+    """import jez.collections.*
+      |fn main(): Unit = {
+      |  print(Vector("a", "b", "a").toCounter)
+      |  print("${List(1.5, 1.5).toCounter[1.5]} ${Set(1, 2).toCounter.total} ${(0 until 7).toCounter.size} ${MtVector(1, 1).toCounter} ${Array(2, 2).toCounter}")
+      |  print("${Vector[Int]().toCounter} ${Vector[(Int, Int)]().toMultiMap}")
+      |  print(List(1 -> "x", 2 -> "y", 1 -> "z").toMultiMap[1])
+      |  print(Map("a" -> 1).toMultiMap)
+      |}""".stripMargin
+  )("Counter(a -> 2, b -> 1)", "2 2 7 Counter(1 -> 2) Counter(2 -> 2)", "Counter() MultiMap()", "Vector(x, z)", "MultiMap(a -> Vector(1))")
+
   testBody(
     "differences at the limits",
     """vl least = Counter[Int]().add(1, -2147483648)

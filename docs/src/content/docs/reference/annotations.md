@@ -16,6 +16,7 @@ An annotation starts with `@` and stands before what it is about. The compiler k
 | `@tag("kind")` | An enum | The [key that tells the cases apart](/jez/library/json/#writing), instead of `type` |
 | `@decimal(10, 2)` | A field with a `Decimal` | Its digits in [Avro](/jez/library/avro/#types), in all and behind the point |
 | `@unit("km/h")` | A field with a quantity or a `Duration` | Its [unit in files](/jez/library/units/#files), which then only have the number |
+| `@text` | A field with a `Decimal` | Makes it a [text in files](/jez/library/decimal/#in-files), such as `"0.10"` |
 | `@table("users")` | A record | Its [table](/jez/library/sql/#queries-without-sql) in a database |
 
 ## Servers

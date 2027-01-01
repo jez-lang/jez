@@ -11,7 +11,7 @@ enum Promise(val annotation: String):
   case NoWaiting extends Promise("noWaiting")
 
 /** Finds what breaks promises. This looks at the tree as `Lowering` leaves it, so the answer doesn't depend on what later
-  * steps make faster. Ways that surely stop the program don't count. Giving up data doesn't count either.
+  * steps make faster. Only small arrays are an exception, as `remaining` tells. Ways that surely stop the program don't count. Giving up data doesn't count either.
   */
 final class Promises(program: Program):
   import Promises.*
@@ -91,7 +91,18 @@ object Promises:
   final case class Call(function: String, place: Option[Place])
 
   /** `way` starts with the function that has the promise. */
-  final case class Broken(reason: Reason, way: List[Call])
+  final case class Broken(reason: Reason, way: List[Call]):
+    private[Promises] def place: Option[Place] = way.flatMap(_.place).lastOption
+
+  /** What of `found` still holds if `later` is what a later step of the compiler leaves. It can only take arrays away. */
+  def remaining(found: List[Broken], later: => List[Broken]): List[Broken] =
+    val (arrays, others) = found.partition(_.reason == Reason.NewArray)
+    if arrays.isEmpty then found
+    else
+      val left = later.filter(_.reason == Reason.NewArray)
+      val places = left.map(_.place).toSet
+      // Without a place for each, nothing tells which ones are left.
+      if left.forall(one => one.place.isDefined && arrays.exists(_.place == one.place)) then others ++ arrays.filter(one => places(one.place)) else found
 
   enum Reason:
     case NewArray, Grows, NewText, NewWeak, Locks, Waits, Unknown

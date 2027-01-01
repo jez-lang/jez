@@ -25,7 +25,7 @@ As everywhere in jez, only the types whose names start with `Mt` can change.
 
 ## Counters
 
-A `Counter` tells how often each value occurs. `Counter.from` counts the elements of any collection:
+A `Counter` tells how often each value occurs. `Counter.from` counts the elements of any collection. With `import jez.collections.*`, `xs.toCounter` does the same:
 
 ```jez
 import jez.collections.Counter
@@ -107,7 +107,7 @@ A key without values gives an empty `Vector`, so `[]` never stops the program. T
 
 | Method | Result |
 | --- | --- |
-| `MultiMap.from(pairs)` | A `MultiMap` with the pairs of any collection |
+| `MultiMap.from(pairs)`, `pairs.toMultiMap` | A `MultiMap` with the pairs of any collection. The second one needs `import jez.collections.*`. |
 | `map[key]` | The values of a key |
 | `add(key, value)` | With one more pair |
 | `removed(key)` | Without all values of a key |

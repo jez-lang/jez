@@ -7,7 +7,7 @@ The `jez` command has a language server, which tells an editor what the compiler
 
 ## VS Code
 
-Download `jez-vscode-….vsix` from the [releases](https://github.com/jez-lang/jez/releases). Then choose **Extensions: Install from VSIX…** in the command palette, and pick the file. If VS Code doesn't find the `jez` command, write its path into the setting `jez.path`.
+Search for `jez` under **Extensions**, or install it from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=jez-lang.jez). VSCodium, Cursor and others find it at [Open VSX](https://open-vsx.org/extension/jez-lang/jez). If VS Code doesn't find the `jez` command, write its path into the setting `jez.path`.
 
 ## Zed
 
@@ -19,7 +19,7 @@ Choose **zed: install dev extension** in the command palette, and pick the folde
 
 ## IntelliJ IDEA
 
-Download `jez-intellij-….zip` from the [releases](https://github.com/jez-lang/jez/releases), without unpacking it. Then choose **Settings | Plugins | ⚙ | Install Plugin from Disk…**, and pick the file. This needs IntelliJ IDEA 2026.3 or newer. If the plugin doesn't find the `jez` command, write its path into **Settings | Languages & Frameworks | jez**.
+Search for `jez` under **Settings | Plugins | Marketplace**, and choose **Install**. This needs IntelliJ IDEA 2026.3 or newer. If the plugin doesn't find the `jez` command, write its path into **Settings | Languages & Frameworks | jez**.
 
 **File | New | Project** has jez in its list. The arrows next to `fn main`, `@test` and the name in `project.jp` run programs and tests, and **Build Project** calls `jez build`. **Settings | Editor | Color Scheme | jez** changes the colors.
 

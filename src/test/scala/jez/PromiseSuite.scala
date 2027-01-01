@@ -59,6 +59,10 @@ class PromiseSuite extends ProgramChecks:
       |fn parse(s: String): Result[Int, String] = if (s.size > 2) Ok(s.size) else Err("short")
       |@noAllocation
       |fn chars(s: String): Int = { mt n = 0; for (c : s) if (c == 'a') n += 1; n }
+      |@noAllocation
+      |fn near(x: Int, y: Int): Int = { mt n = 0; for (dx : Vector(-1, 0, 1), dy : Array(-1, 1)) n += (x + dx) * (y + dy); n }
+      |@noAllocation
+      |fn both(n: Int): Int = (0 until n).flatMap(x => Vector(x, -x)).count(_ > 0)
       |fn main(): Unit = {
       |  vl filter = Filter(0, 0.5)
       |  vl to = Array.fill(3, 0.0f)
@@ -67,10 +71,10 @@ class PromiseSuite extends ProgramChecks:
       |  vl xs = Array(3, 1, 2)
       |  sortish(xs)
       |  print("$xs ${stops(3)} ${clock(Stopwatch()) >= 0} ${guarded(Shared(Filter(0, 0.5)))} ${text("a", "b")}")
-      |  print("${mm(MtMap(1 -> 2))} ${pick(Some(4))} ${parse("abc")} ${chars("banana")}")
+      |  print("${mm(MtMap(1 -> 2))} ${pick(Some(4))} ${parse("abc")} ${chars("banana")} ${near(2, 3)} ${both(4)}")
       |}""".stripMargin
 
-  testProgram("functions that keep their promises", kept)("7 14.0 9", "Array(1, 2, 3) 3 true 0.5 false", "2 5 Ok(3) 3")
+  testProgram("functions that keep their promises", kept)("7 14.0 9", "Array(1, 2, 3) 3 true 0.5 false", "2 5 Ok(3) 3 36 3")
 
   test("later steps of the compiler add nothing that a function has promised not to do") {
     val loaded = Loader.load("test.jez", kept, NativePackages.all)
@@ -104,6 +108,14 @@ class PromiseSuite extends ProgramChecks:
     "test.jez:3:50: this adds to an Array, which can need more memory, but 'four' has '@noAllocation'"
   )
 
+  testBroken("only one of two small arrays",
+    """@noAllocation fn one(x: Int): Vector[Int] = { vl a = Vector(x, 2); vl b = Vector(x, a[0]); b }
+      |@noAllocation fn two(x: Int): Int = { mt n = 0; for (s : Vector("a", "b")) n += s.size; n + x }""".stripMargin
+  )(
+    "test.jez:1:75: this makes a new Array, but 'one' has '@noAllocation'",
+    "test.jez:2:49: this adds to an Array, which can need more memory, but 'two' has '@noAllocation'"
+  )
+
   testBroken("waiting",
     """import jez.time.*
       |class Item(vl id: Int)
@@ -128,7 +140,7 @@ class PromiseSuite extends ProgramChecks:
       |  print(apply(x => Vector(x, x).sorted[0]))
       |}""".stripMargin
   )(
-    "test.jez:3:40: this calls a function value or the method of a trait. One of those that it can stand for makes a new Array (test.jez:2:56), but 'size' has '@noAllocation'",
+    "test.jez:3:40: this calls a function value or the method of a trait. One of those that it can stand for adds to an Array, which can need more memory (test.jez:2:56), but 'size' has '@noAllocation'",
     "test.jez:4:46: this calls a function value or the method of a trait. One of those that it can stand for makes a new Array (test.jez:7:20), but 'apply' has '@noAllocation'"
   )
 

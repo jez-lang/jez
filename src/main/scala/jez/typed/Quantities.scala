@@ -45,10 +45,10 @@ object Quantities:
   /** Whether quantities can have numbers of this type. */
   def canHold(tpe: Type): Boolean = tpe.known == Type.Double || tpe.known == Type.Int || tpe.isExact
 
-/** What a field with `@unit("km/h")` has in files: only the number, in this unit. The field is a quantity or a
-  * `Duration`, or an optional one.
+/** What a field with an annotation for its value has in files. With `@unit("km/h")`, that is only the number, in this unit.
+  * The field is a quantity or a `Duration`, or an optional one. With `@text`, a `Decimal` is a text.
   */
-private[jez] object UnitInFile:
+private[jez] object FieldInFile:
   import JsonCode.{ifPresent, none, some}
   import Quantities.Of
 
@@ -64,8 +64,11 @@ private[jez] object UnitInFile:
     case Of(Type.Measured(powers, others), _) if others.isEmpty               => Some(powers)
     case other                                                              => Option.when(isDuration(other))(Units.time)
 
+  /** Whether files have something else than the value. */
+  def isOther(naming: Naming): Boolean = naming.unit.isDefined || naming.isText
+
   /** The type of the field in files. */
-  def typeOf(naming: Naming, tpe: Type): Type = naming.unit.fold(tpe) { scale =>
+  def typeOf(naming: Naming, tpe: Type): Type = naming.unit.fold(if naming.isText then textOf(tpe) else tpe) { scale =>
     tpe.known match
       case Type.Data(DataType.Option, List(inner)) => Type.option(typeOf(naming, inner))
       // In another unit, a whole number can have a fraction.
@@ -74,21 +77,30 @@ private[jez] object UnitInFile:
       case _               => Type.Double
   }
 
+  private def textOf(tpe: Type): Type = tpe.known match
+    case Type.Data(DataType.Option, List(_)) => Type.option(Type.String)
+    case _                                   => Type.String
+
   private def isBasic(scale: Scale): Boolean = scale.numerator == scale.denominator
 
   /** The value for a file. */
-  def write(naming: Naming, value: Expr): Expr = naming.unit.fold(value) { scale =>
+  def write(naming: Naming, value: Expr): Expr = naming.unit.fold(if naming.isText then written(value) else value) { scale =>
     value.tpe.known match
       case Type.Data(DataType.Option, List(inner)) => ifPresent(value, inner)(found => some(write(naming, found)))(none(typeOf(naming, inner)))
       case Of(_, _)                                => scaled(numberOf(value), scale, isBack = false)
       case _                                       => scaled(inTime("_secondsOf", value), scale, isBack = false)
   }
 
-  /** Makes the field of what a file has. The result is an optional, and `failed` stands for a number that doesn't fit. */
+  private def written(value: Expr): Expr = value.tpe.known match
+    case Type.Data(DataType.Option, List(inner)) => ifPresent(value, inner)(found => some(written(found)))(none(Type.String))
+    case _                                       => inCore("_textOfExact", value)
+
+  /** Makes the field of what a file has. The result is an optional, and `failed` stands for a value that doesn't fit. */
   def read(naming: Naming, tpe: Type, found: Expr, failed: Expr => Expr): Expr = tpe.known match
-    case _ if naming.unit.isEmpty => some(found)
+    case _ if !isOther(naming) => some(found)
     case Type.Data(DataType.Option, List(inner)) =>
       ifPresent(found, typeOf(naming, inner))(one => ifPresent(read(naming, inner, one, failed), inner)(value => some(some(value)))(none(tpe)))(some(none(inner)))
+    case exact if naming.isText => ifPresent(inCore("_exactOfText", found), exact)(some)(failed(none(tpe)))
     case known =>
       val scale = naming.unit.get
       known match
@@ -127,8 +139,9 @@ private[jez] object UnitInFile:
 
   private def inUnits(name: String, args: Expr*): Expr = call(Quantities.path, name, Nil, args*)
   private def inTime(name: String, args: Expr*): Expr = call(Bodies.time, name, Nil, args*)
-  private def call(path: List[String], name: String, typeArgs: List[Type], args: Expr*): Expr =
-    val function = Library.standard.function(path, name)
+  private def inCore(name: String, args: Expr*): Expr = callTo(Library.standard.function(name), Nil, args*)
+  private def call(path: List[String], name: String, typeArgs: List[Type], args: Expr*): Expr = callTo(Library.standard.function(path, name), typeArgs, args*)
+  private def callTo(function: Signature, typeArgs: List[Type], args: Expr*): Expr =
     Expr.Call(function, typeArgs, None, function.parameters.zip(args).map(Argument(_, _)), isExact = false)(nowhere)
 
 /** What the expressions of a file need for quantities. */

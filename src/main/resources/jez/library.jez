@@ -3399,6 +3399,9 @@ fn _exactFrom(text: String): Decimal = {
   if (problem != 0) _stop(if (problem == 1) "$text can't be a Decimal" else "$text needs more than the 38 digits of a Decimal")
   _exactResult()
 }
+// For fields with '@text'.
+fn _exactOfText(text: String): Decimal+ = text.toDecimal
+fn _textOfExact(value: Decimal): String = "$value"
 fn _exactResult(): Decimal = Decimal(_decimal_high(), _decimal_low(), _decimal_scale())
 fn _exactChecked(isRight: Bool): Decimal = {
   if (!isRight) _stop("the result has more than the 38 digits of a Decimal")

@@ -84,7 +84,7 @@ private[jez] object AvroSchemas:
       (wanted +: LazyList.from(2).map(i => s"$wanted$i")).find(name => !written.values.exists(_ == name)).get
 
     private def fields(dataCase: DataCase, data: Type.Data): List[String] =
-      for (one, tpe) <- dataCase.parameters.zip(dataCase.fieldTypes(data.args)) if !one.naming.isSkipped yield field(one.naming, UnitInFile.typeOf(one.naming, tpe), one.naming.digits, one.default)
+      for (one, tpe) <- dataCase.parameters.zip(dataCase.fieldTypes(data.args)) if !one.naming.isSkipped yield field(one.naming, FieldInFile.typeOf(one.naming, tpe), one.naming.digits, one.default)
 
     private def record(name: String, fields: List[String], more: String = ""): String =
       s"""{"type":"record","name":"$name"$more,"fields":${fields.mkString("[", ",", "]")}}"""
@@ -155,7 +155,7 @@ private[jez] object AvroSchemas:
         val ofFields =
           for one <- definition.cases; (field, tpe) <- one.parameters.zip(one.fieldTypes(data.args)) if !field.naming.isSkipped yield
             val what = s"the field '${field.name}' of ${one.name}"
-            (field.naming.name :: field.naming.aliases).flatMap(rule(what, _)).headOption.orElse(look(UnitInFile.typeOf(field.naming, tpe), what, field.naming.digits, isOptional = false))
+            (field.naming.name :: field.naming.aliases).flatMap(rule(what, _)).headOption.orElse(look(FieldInFile.typeOf(field.naming, tpe), what, field.naming.digits, isOptional = false))
         (ofType ++ ofCases ++ ofFields.flatten).headOption
       case _ => None
 

@@ -14,7 +14,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [More about functions](/jez/language/more-functions/) | `body: => T`, `infix`, `under` and `@inverse`, types inside functions | |
 | [Records](/jez/language/records/) | `copy`, also with paths, values in the body, `==`, methods, operators, companions | |
 | [Enums and match](/jez/language/enums/) | Shared fields, `Color.values`, `match`, also for collections | |
-| [Names in files](/jez/language/names-in-files/) | [Annotations](/jez/reference/annotations/) for names, rules, fields that are left out, and units | |
+| [Names in files](/jez/language/names-in-files/) | [Annotations](/jez/reference/annotations/) for names, rules, fields that are left out, units, and a `Decimal` as text | |
 | [Classes](/jez/language/classes/) | Fields, methods, indexing, single objects | |
 | [Traits](/jez/language/traits/) | Finished methods, `override`, `super` | |
 | [Extensions](/jez/language/extensions/) | Methods and traits for types that exist already, also those of the library | |
@@ -26,7 +26,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Projects](/jez/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check`, `test` and `doc`, `jez check --services`, reports on loops with `jez build --report`, [debugging](/jez/reference/commands/#debugging) with `jez debug` | |
 | [Packages of others](/jez/start/packages/) | From Git and folders, with a lock file, and from an index | The [index](https://github.com/jez-lang/index) includes `arrow`, `avro`, `compression`, `duckdb`, `grpc`, `kafka`, `mysql`, `parquet`, `postgres`, `protobuf`, `pubsub`, `redis`, `s3` and `sqlite` |
 | [Tests](/jez/start/tests/) | `@test`, `check`, `given`, `when`, `then` | |
-| [Editors](/jez/start/editors/) | `jez lsp` with extensions for VS Code, Zed and IntelliJ IDEA, `jez format` | The extensions aren't in the stores of the editors yet |
+| [Editors](/jez/start/editors/) | `jez lsp` with extensions for VS Code, Zed and IntelliJ IDEA, `jez format` | The one for Zed isn't in its store yet |
 | [Memory](/jez/language/memory/) | Reference counting, changes in place, `weak` fields, `@noAllocation` and `@noWaiting` | |
 | [Arrays](/jez/library/arrays/) | All of it | |
 | [Exact numbers](/jez/library/decimal/) | `Decimal` with 38 digits, `Rounding`, in JSON, YAML, HOCON, CSV and Datasets | |

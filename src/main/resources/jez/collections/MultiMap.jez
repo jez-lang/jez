@@ -87,6 +87,11 @@ record MultiMap[K, V](_table: _Table[K, Vector[V]] = _newTable[K, Vector[V]](0),
   }
 }
 
+extension [K, V](pairs: _Collection[(K, V)]) {
+  // A collection of pairs as a 'MultiMap', with all values of each key.
+  fn toMultiMap: MultiMap[K, V] = MultiMap.from(pairs)
+}
+
 // The group leaves the table while it changes. Otherwise, both would hold it,
 // and each new value would copy the whole group.
 private fn _addToGroup[K, V](table: _Table[K, Vector[V]], key: K, value: V): Unit = {

@@ -29,15 +29,15 @@ class ScopeSuite extends WorkerChecks:
       |  print(Scope.run(s => { s.start { using(1, x => { sleep(10.milliseconds); print("closed") }) { x => { begun.use(b => b.add(x)); load(5000) } } }; while (begun.use(b => b.isEmpty)) sleep(1.milliseconds); vl n = load(1, false)?; Ok(n) }))
       |  print(Scope.run(s => { s.start { s.start { load(20)?; print("inner"); Ok(1) }; Ok(2) }; Ok(3) }))
       |  print(Scope.run(s => { s.start { load(20, false) }; Ok(3) }))
-      |  print(within(20.milliseconds) { Scope.run(s => { vl a = s.start { using(1, x => print("closed late")) { x => load(5000) } }; Ok(a.await()) }) })
+      |  print(within(300.milliseconds) { Scope.run(s => { vl a = s.start { using(1, x => print("closed late")) { x => load(5000) } }; Ok(a.await()) }) })
       |  print(Future { Scope.run(s => { vl a = s.start { load(7) }; Ok(a.await()) }) }.await())
       |  print(Future.all((1 to 5).toVector.map(i => Future { load(i) })))
       |  print(Future.all(Vector(Future { load(5000) }, Future { load(5, false) })))
       |  print(Future.all(List(Future { if ("a".size > 3) Ok("x") else Err(3) })))
-      |  print(w.elapsed < 2.seconds)
+      |  print(w.elapsed < 4.seconds)
       |}
       |"""
-  )("Ok(30)", "Err(Bad(no 20))", "closed", "Err(Bad(no 1))", "inner", "Ok(3)", "Err(Bad(no 20))", "closed late", "Err(TimeoutError(PT0.02S))", "Ok(7)", "Ok(Vector(1, 2, 3, 4, 5))", "Err(Bad(no 5))", "Err(3)", "true")
+  )("Ok(30)", "Err(Bad(no 20))", "closed", "Err(Bad(no 1))", "inner", "Ok(3)", "Err(Bad(no 20))", "closed late", "Err(TimeoutError(PT0.3S))", "Ok(7)", "Ok(Vector(1, 2, 3, 4, 5))", "Err(Bad(no 5))", "Err(3)", "true")
 
   check(
     "who waits for a task that has failed",

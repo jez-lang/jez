@@ -100,6 +100,7 @@ private final class ProgramUnpacking(program: Program):
     case Expr.NewArray(element, Expr.Int32Const(size), true) => size <= Unpacking.mostElements && !program.isCounted(element)
     case Expr.Local(name)                                    => known(name)
     case Expr.Then(_, last)                                  => isSmallArray(last, known)
+    case Expr.At(_, value)                                   => isSmallArray(value, known)
     case Expr.Let(name, first, rest) =>
       !typeOf(first).exists(ownership.isObserved) && isSmallArray(rest, if isSmallArray(first, known) then known + name else known - name)
     case Expr.Call(name, args) =>
@@ -111,6 +112,7 @@ private final class ProgramUnpacking(program: Program):
     */
   private def before(value: Expr, known: Set[String])(use: Expr => Expr): Expr = value match
     case Expr.Then(first, last) => Expr.Then(first, before(last, known)(use))
+    case Expr.At(place, steps)  => before(within(place, steps), known)(use)
     case Expr.Let(name, first, rest) =>
       val local = newName(".step")
       val reading = Parting.reading(rest, name, local)
@@ -119,12 +121,19 @@ private final class ProgramUnpacking(program: Program):
     case Expr.Call(name, args) => before(moved(movableOf(name).get, args, Map.empty), known)(use)
     case other                 => use(other)
 
+  /** The same steps, where each tells its place and not all of them together. */
+  private def within(place: Place, steps: Expr): Expr = steps match
+    case Expr.Then(first, last)      => Expr.Then(Expr.At(place, first), within(place, last))
+    case Expr.Let(name, first, rest) => Expr.Let(name, Expr.At(place, first), within(place, rest))
+    case other                       => other
+
   /** Puts the first small array of these steps into the memory of the function, unless something could refer to it later. */
   private def placed(steps: Expr): Option[Expr] = steps match
     case Expr.Then(first, rest) => placed(rest).map(Expr.Then(first, _))
     case Expr.Let(name, Expr.NewArray(element, Expr.Int32Const(size), true), rest) if size <= Unpacking.mostElements && !program.isCounted(element) =>
       Reading.change(rest, Set(name)).map(Expr.Let(name, Expr.SmallArray(element, size), _))
-    case Expr.Let(name, value, rest) => placed(rest).map(Expr.Let(name, value, _))
+    case Expr.Let(name, Expr.At(_, array: Expr.NewArray), rest) => placed(Expr.Let(name, array, rest))
+    case Expr.Let(name, value, rest)                          => placed(rest).map(Expr.Let(name, value, _))
     case _                           => None
 
   /** Whether nothing gives the variable another value. */

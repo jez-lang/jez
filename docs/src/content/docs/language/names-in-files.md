@@ -39,6 +39,7 @@ A CSV file has the same names: its columns are `id`, `full_name` and `e-mail` or
 | `@table("users")` | A record | Its table in a [database](/jez/library/sql/) |
 | `@decimal(10, 2)` | A field with a `Decimal` | How many digits it has in [Avro](/jez/library/avro/#types), in all and behind the point |
 | `@unit("km/h")` | A field with a [quantity](/jez/library/units/#files) or a `Duration` | Files only have the number, in this unit. |
+| `@text` | A field with a `Decimal` | Files have a text such as `"0.10"`, and not a number. In CSV files it makes no difference. |
 
 Other annotations are for [routes](/jez/library/http/#controllers), [services](/jez/language/services/) and [tests](/jez/start/tests/).
 

@@ -117,7 +117,7 @@ fn main(): Unit = {
 Ok(Payment(2, 12345678901234567890.10))
 ```
 
-- Many services send amounts as text, `"amount": "0.10"`. Use a field of the type `String` for these, and `toDecimal`.
+- Many services send amounts as text, `"amount": "0.10"`. `@text amount: Decimal` reads and writes them like that, also as an optional. A number is an error for such a field then.
 - `Json.parse` keeps the value of a number, but not the zeros at its end. Read into a record if they matter.
 
 ## All functions

@@ -1,0 +1,28 @@
+name: Nix
+
+# Installs the release that flake.nix names, and runs a program with it.
+on:
+  pull_request:
+    paths: [flake.nix, .github/workflows/nix.yml]
+  push:
+    branches: [main]
+    paths: [flake.nix, .github/workflows/nix.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v31
+      - run: |
+          nix run . -- version
+          echo 'fn main(): Unit = print("Hello, ${1 + 1}")' > "$RUNNER_TEMP/hello.jez"
+          [ "$(nix run . -- run "$RUNNER_TEMP/hello.jez")" = "Hello, 2" ]
