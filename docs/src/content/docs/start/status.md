@@ -37,6 +37,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Graphs](/jez/library/graphs/) | `jez.graph` | |
 | [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, work on all processor cores | |
 | [Tables in files](/jez/library/dataset-files/) | CSV and JSON files, also larger than memory, several at once, or with unknown columns | |
+| [Time series](/jez/library/time-series/) | Groups by interval, the closest earlier row, gaps, the last known value, moving windows by time | |
 | [Sketches](/jez/library/sketches/) | `HyperLogLog`, `Quantiles`, `HeavyHitters`, `BloomFilter`, `Sample`, estimates in a `Dataset` | |
 | [Files](/jez/library/files/) | `Path`, `File` and `Folder`, streams of large files, safe replacing, temporary files | |
 | [Processes](/jez/library/processes/) | `Command` with input, output, streams and time limits | |

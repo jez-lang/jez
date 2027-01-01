@@ -448,3 +448,97 @@ private fn _llvm_round[T](x: T): T = _native("local", "ends")
 
 // Whole seconds are simpler than others.
 fn _anyDuration(): Duration = _parts(_test_whole(24), if (_anyBool()) 1000L else 1L)
+
+// What 'fillGaps' of a Dataset needs. The steps of a time are the values of its 'floor'.
+
+fn _instantStep(step: Duration): Duration = {
+  vl found = _positiveStep(step)
+  if (found._nanos != 0 && (found._seconds != 0L || 1000000000 % found._nanos != 0)) _stop("the step of 'fillGaps' must be whole seconds, or go into a second a whole number of times")
+  found
+}
+
+fn _positiveStep(step: Duration): Duration = {
+  if (!(step > Duration.zero)) _stop("the step of 'fillGaps' must be longer than 0")
+  step
+}
+
+fn _dayStep(step: Duration): Int = {
+  vl found = _positiveStep(step)
+  if (found._nanos != 0 || found._seconds % 86400L != 0L) _stop("the step of 'fillGaps' for a Date must be whole days")
+  vl days = found._seconds / 86400L
+  if (days > 100000000L) 100000000 else days.toInt
+}
+
+fn _periodStep(step: Period): Int = {
+  if (step._months != 0 || step._days <= 0) _stop("the step of 'fillGaps' for a Date must be whole days, and longer than 0")
+  step._days
+}
+
+// More than a Dataset can have is all the same, so that sums of these fit in Long.
+private fn _manySteps(count: Long): Long = if (count > 3000000000L) 3000000000L else count
+
+private fn _notAStep(time: String, step: Duration): Unit =
+  _stop("'fillGaps' found the time $time, which is not one of the steps of $step. Use 'groupBy' with 'floor' first, as in 'groupBy(at.floor(step) as start)'")
+
+fn _checkInstantStep(first: Instant, time: Instant, step: Duration): Unit = if (time.floor(step) != time) _notAStep("$time", step)
+
+fn _nextInstant(time: Instant, step: Duration): Instant = time + step
+
+fn _instantSteps(first: Instant, last: Instant, step: Duration): Long = {
+  vl seconds = last._seconds - first._seconds
+  if (step._nanos == 0) _manySteps(seconds / step._seconds + 1L)
+  else if (seconds > 3000000000L) 3000000000L
+  else _manySteps(seconds * (1000000000 / step._nanos).toLong + ((last._nanos - first._nanos) / step._nanos).toLong + 1L)
+}
+
+fn _checkDateTimeStep(first: DateTime, time: DateTime, step: Duration): Unit = if (time.floor(step) != time) _notAStep("$time", step)
+
+// The steps start again at each midnight.
+fn _nextDateTime(time: DateTime, step: Duration): DateTime = {
+  vl later = time + step
+  if (later.date == time.date) later else DateTime(later.date, Time(0, 0, 0, 0))
+}
+
+private fn _nanosOfDay(time: Time): Long = time._seconds.toLong * 1000000000L + time.nanosecond.toLong
+
+fn _dateTimeSteps(first: DateTime, last: DateTime, step: Duration): Long = {
+  vl length = step.toNanoseconds
+  vl perDay = (86400000000000L + length - 1L) / length
+  vl days = (last.date._days - first.date._days).toLong
+  if (days > 0L && perDay > 3000000000L / days) 3000000000L
+  else _manySteps(days * perDay + _nanosOfDay(last.time) / length - _nanosOfDay(first.time) / length + 1L)
+}
+
+fn _checkDateStep(first: Date, day: Date, step: Int): Unit =
+  if ((day._days - first._days) % step != 0) _stop("'fillGaps' found the day $day, which is not a whole number of steps after $first")
+
+fn _nextDate(day: Date, step: Int): Date = _dateAt((day._days + step).toLong)
+
+fn _dateSteps(first: Date, last: Date, step: Int): Long = ((last._days - first._days) / step + 1).toLong
+
+// What 'within' of a window needs. A row is too old for a window if it is the length or more before it.
+
+fn _windowLength(length: Duration): Duration = {
+  if (!(length > Duration.zero)) _stop("the length of 'within' must be longer than 0")
+  length
+}
+
+fn _windowDays(length: Duration): Int = {
+  vl found = _windowLength(length)
+  if (found._nanos != 0 || found._seconds % 86400L != 0L) _stop("the length of 'within' for a Date must be whole days")
+  vl days = found._seconds / 86400L
+  if (days > 100000000L) 100000000 else days.toInt
+}
+
+fn _windowPeriod(length: Period): Int = {
+  if (length._months != 0 || length._days <= 0) _stop("the length of 'within' for a Date must be whole days, and longer than 0")
+  length._days
+}
+
+fn _isOldInstant(old: Instant, time: Instant, length: Duration): Bool = time - old >= length
+
+fn _isOldDateTime(old: DateTime, time: DateTime, length: Duration): Bool = time - old >= length
+
+fn _isOldTime(old: Time, time: Time, length: Duration): Bool = time - old >= length
+
+fn _isOldDate(old: Date, day: Date, length: Int): Bool = day._days - old._days >= length

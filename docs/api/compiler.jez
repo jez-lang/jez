@@ -58,6 +58,8 @@ fn rank(): Int = _native
 fn lag(column: Column): Column+ = _native
 // With `over` in `map` of a dataset: the value in the row behind, or `None` in the last one.
 fn lead(column: Column): Column+ = _native
+// With `over` in `map` of a dataset: the value of an optional column in the row, or in the closest one before it that has one.
+fn lastKnown(column: Column+): Column+ = _native
 
 extension [T](value: T) {
   // The text that `print` shows. A type can have its own.
@@ -134,6 +136,10 @@ class Dataset[T] {
   fn join[B](other: Dataset[B], condition: (T, B) => Bool): Dataset[(T, B)] = _native
   // The same as `join`, but rows without a partner stay, with `None` next to them.
   fn leftJoin[B](other: Dataset[B], condition: (T, B) => Bool): Dataset[(T, B+)] = _native
+  // Each row with the closest row of the other one: `trades.joinLatest(quotes, (t, q) => t.symbol == q.symbol && t.at >= q.at)`.
+  fn joinLatest[B](other: Dataset[B], condition: (T, B) => Bool): Dataset[(T, B+)] = _native
+  // The time, the keys and the row that is there or `None`, for each step from the first to the last time of each group: `rows.fillGaps(at, 1.hours, sensor)`.
+  fn fillGaps[R](time: Column, step: Duration, keys: Column*): Dataset[R] = _native
   // One row from all rows, such as `(count(), max(age))`. There is none if there are no rows.
   fn agg[R](values: R*): Dataset[R] = _native
   // Rows that are pairs, as a `Map`. After `groupBy` and `agg`, each row by its group.
@@ -183,6 +189,8 @@ class ChunkedDataset[T] {
   fn join[B](other: Dataset[B], condition: (T, B) => Bool): ChunkedDataset[(T, B)] = _native
   // The same as `join`, but rows without a partner stay, with `None` next to them.
   fn leftJoin[B](other: Dataset[B], condition: (T, B) => Bool): ChunkedDataset[(T, B+)] = _native
+  // Each row with the closest row of the other one, which has to fit in memory.
+  fn joinLatest[B](other: Dataset[B], condition: (T, B) => Bool): ChunkedDataset[(T, B+)] = _native
   // One row from all rows.
   fn agg[R](values: R*): Result[Dataset[R], Error] = _native
   // The same as for a `Dataset`.
@@ -202,6 +210,8 @@ class _ChunkedGroups[K, T] {
 class Window {
   // The same window with the rows in the order of these columns.
   fn orderBy(columns: Column*): Window = _native
+  // Only the rows of the window whose time is less than the length before that of the row. It needs one time in `orderBy`.
+  fn within(length: Duration): Window = _native
 
   object {
     // The rows with the same values in these columns.

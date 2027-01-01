@@ -5,6 +5,7 @@
 ## Next
 
 - `for (x : xs while x < 3) { … }` ends the loop with the first element that doesn't fit, and `else { … }` after a `for` runs if there was no round. [How it works](https://jez-lang.github.io/jez/language/loops/#ending-a-loop-early)
+- [Time series](https://jez-lang.github.io/jez/library/time-series/) in `Dataset`: `groupBy(at.floor(15.minutes) as start)` names a calculated key, `trades.joinLatest(quotes, …)` finds the closest earlier or later row, `fillGaps` adds the missing intervals, `lastKnown(x)` keeps the last value that is there, and `Window.orderBy(at).within(1.hours)` moves a window over time.
 
 ## 0.9.0
 

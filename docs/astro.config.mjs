@@ -95,7 +95,7 @@ export default defineConfig({
             {
               label: 'Tables',
               collapsed: true,
-              items: ['library/datasets', 'library/dataset-files'],
+              items: ['library/datasets', 'library/dataset-files', 'library/time-series'],
             },
             {
               label: 'Files and programs',

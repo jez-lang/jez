@@ -5618,21 +5618,251 @@ fn _leftJoining[T, U, K](
       if (isAlone) matches._add(row, -1)
       i += 1
       if (matches._left.size >= 1024 || i == batch._size) {
-        vl count = matches._left.size
-        vl texts = if (hasThreads && size < count / 2) _copyTexts(others._columns, size) else others._columns
-        vl found = _columns[U+](count)
-        for (j : 0 until count) {
-          vl other = _get(matches._right, j)
-          _putRow(found, j, if (other < 0) None else Some(_row(texts, other)))
-        }
-        _resizeColumns(found, count)
-        vl pairs = _pairColumns(columns, matches._left, found, Array.tabulate(count) { j => j })
-        if (!next(_Batch(pairs, _room[Int](0), 0, count, false))) goesOn = false
+        vl texts = if (hasThreads && size < matches._left.size / 2) _copyTexts(others._columns, size) else others._columns
+        if (!next(_withPartners(columns, matches, texts))) goesOn = false
         matches._clear()
       }
     }
     goesOn
   }))
+}
+
+// Pairs of rows on the left with one on the right, or with 'None' where the right one is -1.
+fn _withPartners[T, U](columns: _Columns[T], matches: _Matches, others: _Columns[U]): _Batch[(T, U+)] = {
+  vl count = matches._left.size
+  vl found = _columns[U+](count)
+  for (j : 0 until count) {
+    vl other = _get(matches._right, j)
+    _putRow(found, j, if (other < 0) None else Some(_row(others, other)))
+  }
+  _resizeColumns(found, count)
+  vl pairs = _pairColumns(columns, matches._left, found, Array.tabulate(count) { j => j })
+  _Batch(pairs, _room[Int](0), 0, count, false)
+}
+
+// The rows on the right of 'joinLatest'. '_rows' has those of each key next to each
+// other, in the order of '_times'. '_ends' says where the rows of each key end.
+class _Timed[U, K, V](
+  vl _columns: _Columns[U],
+  vl _groups: _Table[K, Bool],
+  vl _ends: Array[Int],
+  vl _rows: Array[Int],
+  vl _times: Array[V]
+) {
+  // The last row with this key whose time fits, which are the first ones of the key, or -1.
+  fn _latest(key: K, time: V, fits: (V, V) => Bool): Int = {
+    vl group = _groups._find(key)
+    if (group < 0) -1
+    else {
+      vl start = if (group == 0) 0 else _get(_ends, group - 1)
+      mt low = start
+      mt high = _get(_ends, group)
+      while (low < high) {
+        vl middle = low + (high - low) / 2
+        if (fits(time, _get(_times, middle))) low = middle + 1
+        else high = middle
+      }
+      if (low == start) -1 else _get(_rows, low - 1)
+    }
+  }
+}
+
+// Puts the elements of each group next to each other, in the order that they have.
+// 'numbers' has the group of each one. Also returns where each group ends.
+fn _byNumbers(elements: Array[Int], numbers: Array[Int], count: Int): (Array[Int], Array[Int]) = {
+  vl ends = Array.fill(count, 0)
+  for (number : numbers) _set(ends, number, _get(ends, number) + 1)
+  mt sum = 0
+  for (group : 0 until count) {
+    sum += _get(ends, group)
+    _set(ends, group, sum - _get(ends, group))
+  }
+  vl result = Array.fill(elements.size, 0)
+  for (i : 0 until elements.size) {
+    vl number = _get(numbers, i)
+    vl place = _get(ends, number)
+    _set(result, place, _get(elements, i))
+    _set(ends, number, place + 1)
+  }
+  (result, ends)
+}
+
+// 'isBefore' is the order in which the rows of a key have to be. 'isTime' leaves out
+// values without an order, such as the 'Double' that is no number.
+fn _timedOf[U, K, V](
+  right: Dataset[U],
+  key: (_Columns[U], Int) => K,
+  time: (_Columns[U], Int) => V,
+  isBefore: (V, V) => Bool,
+  isTime: V => Bool
+): _Timed[U, K, V] = {
+  vl chosen = _compact(_choose(right._source()))
+  vl columns = chosen._columns
+  mt found = _room[(V, Int)](chosen._rows.size)
+  for (row : chosen._rows) {
+    vl at = time(columns, row)
+    if (isTime(at)) _push(found, (at, row))
+  }
+  // This keeps the order of rows with the same time.
+  vl order = _sortedPairs(found, isBefore, 0, 1)
+  vl size = order.size
+  vl groups = _newTable[K, Bool](0)
+  vl numbers = Array.fill(size, 0)
+  for (i : 0 until size) {
+    vl value = key(columns, _get(order, i))
+    vl known = groups._find(value)
+    _set(numbers, i, if (known < 0) groups._keys.size else known)
+    if (known < 0) groups._put(value, true)
+  }
+  vl (rows, ends) = _byNumbers(order, numbers, groups._keys.size)
+  mt times = _room[V](size)
+  for (row : rows) _push(times, time(columns, row))
+  _Timed(columns, groups, ends, rows, times)
+}
+
+fn _latestJoined[T, U, K, V](
+  left: Dataset[T],
+  right: Dataset[U],
+  leftKey: (_Columns[T], Int) => K,
+  rightKey: (_Columns[U], Int) => K,
+  leftTime: (_Columns[T], Int) => V,
+  rightTime: (_Columns[U], Int) => V,
+  fits: (V, V) => Bool,
+  isBefore: (V, V) => Bool,
+  isTime: V => Bool
+): Dataset[(T, U+)] = {
+  vl source = left._source
+  vl isSafe = _isSafe(leftKey) && _isSafe(leftTime) && _isSafe(fits) && _canShare[U]() && _canShare[K]() && _canShare[V]()
+  Dataset(() => {
+    vl found = _timedOf(right, rightKey, rightTime, isBefore, isTime)
+    _latestJoining(source(), found, isSafe, leftKey, leftTime, fits)
+  })
+}
+
+fn _latestJoinedInChunks[T, U, K, V](
+  left: ChunkedDataset[T],
+  right: Dataset[U],
+  leftKey: (_Columns[T], Int) => K,
+  rightKey: (_Columns[U], Int) => K,
+  leftTime: (_Columns[T], Int) => V,
+  rightTime: (_Columns[U], Int) => V,
+  fits: (V, V) => Bool,
+  isBefore: (V, V) => Bool,
+  isTime: V => Bool
+): ChunkedDataset[(T, U+)] = {
+  vl run = left._run
+  vl isSafe = _isSafe(leftKey) && _isSafe(leftTime) && _isSafe(fits) && _canShare[U]() && _canShare[K]() && _canShare[V]()
+  ChunkedDataset(next => {
+    vl found = _timedOf(right, rightKey, rightTime, isBefore, isTime)
+    run(chunk => next(Dataset(() => _latestJoining(chunk._source(), found, isSafe, leftKey, leftTime, fits))))
+  })
+}
+
+fn _latestJoining[T, U, K, V](
+  from: _Source[T],
+  right: _Timed[U, K, V],
+  isSafe: Bool,
+  leftKey: (_Columns[T], Int) => K,
+  leftTime: (_Columns[T], Int) => V,
+  fits: (V, V) => Bool
+): _Source[(T, U+)] = {
+  vl size = right._rows.size
+  vl hasThreads = from._isSafe && isSafe && from._blocks > 8 && _parallel_threads() > 1
+  vl run = from._run
+  _Source(from._blocks, from._isSafe && isSafe, (block, next) => run(block, batch => {
+    vl matches = _Matches(_room[Int](batch._size), _room[Int](batch._size))
+    vl columns = batch._columns
+    for (i : 0 until batch._size) {
+      vl row = batch._at(i)
+      matches._add(row, right._latest(leftKey(columns, row), leftTime(columns, row), fits))
+    }
+    vl texts = if (hasThreads && size < batch._size / 2) _copyTexts(right._columns, size) else right._columns
+    next(_withPartners(columns, matches, texts))
+  }))
+}
+
+// 'fillGaps'. For each key, there is a row for each time from its first to its last one.
+// 'check' stops the program if a time is none of these, counted from the first one, 'next'
+// gives the one after a time, and 'count' how many there are from one to another.
+fn _filled[T, K, V, R](
+  data: Dataset[T],
+  key: (_Columns[T], Int) => K,
+  time: (_Columns[T], Int) => V,
+  isBefore: (V, V) => Bool,
+  check: (V, V) => Unit,
+  next: V => V,
+  count: (V, V) => Long,
+  result: (V, K, T+) => R
+): Dataset[R] = {
+  vl source = data._source
+  Dataset(() => {
+    vl from = source()
+    vl chosen = _choose(from)
+    vl columns = chosen._columns
+    vl size = chosen._rows.size
+    // The groups are numbered in the order of their first rows.
+    vl groups = _newTable[K, Bool](0)
+    vl groupOf = Array.fill(size, 0)
+    mt found = _room[(V, Int)](size)
+    for (i : 0 until size) {
+      vl row = _get(chosen._rows, i)
+      vl value = key(columns, row)
+      vl known = groups._find(value)
+      _set(groupOf, i, if (known < 0) groups._keys.size else known)
+      if (known < 0) groups._put(value, true)
+      _push(found, (time(columns, row), i))
+    }
+    vl order = _sortedPairs(found, isBefore, 0, 1)
+    vl numbers = Array.tabulate(size) { i => _get(groupOf, _get(order, i)) }
+    vl (places, ends) = _byNumbers(order, numbers, groups._keys.size)
+    vl rows = Array.tabulate(size) { i => _get(chosen._rows, _get(places, i)) }
+
+    mt total = 0L
+    for (group : 0 until ends.size) {
+      vl start = if (group == 0) 0 else _get(ends, group - 1)
+      vl end = _get(ends, group)
+      vl first = time(columns, _get(rows, start))
+      mt previous = first
+      mt times = 1L
+      for (i : start until end) {
+        vl at = time(columns, _get(rows, i))
+        check(first, at)
+        if (isBefore(previous, at)) times += 1L
+        previous = at
+      }
+      total += count(first, previous) - times + (end - start).toLong
+    }
+    if (total > 2147483647L) _stop("the result of 'fillGaps' would have more than 2147483647 rows")
+
+    vl length = total.toInt
+    vl results = _columns[R](length)
+    mt place = 0
+    mt none: T+ = None
+    for (group : 0 until ends.size) {
+      vl start = if (group == 0) 0 else _get(ends, group - 1)
+      vl groupKey = _get(groups._keys, group)
+      mt previous = time(columns, _get(rows, start))
+      for (i : start until _get(ends, group)) {
+        vl row = _get(rows, i)
+        vl at = time(columns, row)
+        if (isBefore(previous, at)) {
+          mt current = next(previous)
+          while (isBefore(current, at)) {
+            _putRow(results, place, result(current, groupKey, none))
+            place += 1
+            current = next(current)
+          }
+        }
+        _putRow(results, place, result(at, groupKey, Some(_row(columns, row))))
+        place += 1
+        previous = at
+      }
+    }
+    _resizeColumns(results, length)
+    vl scanned = _scan(results, length)
+    // Steps that others could notice keep the rest of their chain on one thread.
+    _Source(scanned._blocks, from._isSafe && scanned._isSafe, scanned._run)
+  })
 }
 
 // Windows
@@ -5705,6 +5935,23 @@ fn _neighbors[T, V](columns: _Columns[T], window: _Window, value: (_Columns[T], 
   result
 }
 
+// The value of each row, or of the closest one before it in its partition that has one.
+fn _lastKnown[T, V](columns: _Columns[T], window: _Window, value: (_Columns[T], Int) => V+): Array[V+] = {
+  vl rows = window._rows
+  vl size = rows.size
+  mt none: V+ = None
+  vl result = Array.fill(size, none)
+  mt known = none
+  for (i : 0 until size) {
+    if (_get(window._starts, i)) known = none
+    vl row = _get(rows, i)
+    vl found = value(columns, row)
+    if (found.nonEmpty) known = found
+    _set(result, row, known)
+  }
+  result
+}
+
 // As in Spark, the result for a row covers its partition up to the last row that
 // is equal to it in the order.
 fn _windowAggregate[T, A, R](
@@ -5737,6 +5984,154 @@ fn _windowAggregate[T, A, R](
     vl result = finish(_get(states, 0))
     for (i : start until end) _put(results, _get(rows, i), result)
     start = end
+  }
+  _resize(results, size)
+  results
+}
+
+// The window of each row with 'within', by positions in the order of the window: the rows
+// from '_from' on that are before '_until'.
+class _Frames(vl _from: Array[Int], vl _until: Array[Int])
+
+// 'isOld' says whether the time of a row is too early for the window of another one.
+// A row is never too old for its own window.
+fn _frames[T, V](columns: _Columns[T], window: _Window, time: (_Columns[T], Int) => V, isOld: (V, V) => Bool): _Frames = {
+  vl rows = window._rows
+  vl size = rows.size
+  vl from = Array.fill(size, 0)
+  vl until = Array.fill(size, 0)
+  mt first = 0
+  mt start = 0
+  while (start < size) {
+    if (_get(window._starts, start)) first = start
+    mt end = start + 1
+    while (end < size && !_get(window._changes, end)) end += 1
+    vl at = time(columns, _get(rows, start))
+    while (isOld(time(columns, _get(rows, first)), at)) first += 1
+    for (i : start until end) {
+      _set(from, i, first)
+      _set(until, i, end)
+    }
+    start = end
+  }
+  _Frames(from, until)
+}
+
+fn _countWithin(window: _Window, frames: _Frames): Array[Int] = {
+  vl result = Array.fill(window._rows.size, 0)
+  for (i : 0 until window._rows.size) _set(result, _get(window._rows, i), _get(frames._until, i) - _get(frames._from, i))
+  result
+}
+
+// The value of the first row of each window, or of the last one.
+fn _endWithin[T, V](columns: _Columns[T], window: _Window, frames: _Frames, value: (_Columns[T], Int) => V, isLast: Bool): Array[V] = {
+  vl rows = window._rows
+  vl size = rows.size
+  vl results = _room[V](size)
+  for (i : 0 until size) {
+    vl place = if (isLast) _get(frames._until, i) - 1 else _get(frames._from, i)
+    _put(results, _get(rows, i), value(columns, _get(rows, place)))
+  }
+  _resize(results, size)
+  results
+}
+
+// 'countDistinct'. It counts how often each value is in the window.
+fn _distinctWithin[T, V](columns: _Columns[T], window: _Window, frames: _Frames, value: (_Columns[T], Int) => V): Array[Int] = {
+  vl rows = window._rows
+  vl result = Array.fill(rows.size, 0)
+  mt found = _newTable[V, Int](0)
+  mt distinct = 0
+  mt added = 0
+  mt removed = 0
+  for (i : 0 until rows.size) {
+    if (_get(window._starts, i)) {
+      found = _newTable[V, Int](0)
+      distinct = 0
+      added = i
+      removed = i
+    }
+    while (added < _get(frames._until, i)) {
+      vl one = value(columns, _get(rows, added))
+      vl index = found._find(one)
+      if (index < 0) {
+        found._put(one, 1)
+        distinct += 1
+      }
+      else {
+        vl count = _get(found._values, index)
+        if (count == 0) distinct += 1
+        _set(found._values, index, count + 1)
+      }
+      added += 1
+    }
+    while (removed < _get(frames._from, i)) {
+      vl index = found._find(value(columns, _get(rows, removed)))
+      vl count = _get(found._values, index) - 1
+      if (count == 0) distinct -= 1
+      _set(found._values, index, count)
+      removed += 1
+    }
+    _set(result, _get(rows, i), distinct)
+  }
+  result
+}
+
+// 'sum', 'min' and the like. A state is never taken out of another one, which would be
+// wrong for decimal numbers. The rows of a window are in two stacks: 'front[k]' has the
+// state of the rows from 'split - 1 - k' to 'split', and 'back' that of the rows from
+// there on. When a window starts behind 'split', all its rows go to the front.
+fn _foldWithin[T, A, R](
+  columns: _Columns[T],
+  window: _Window,
+  frames: _Frames,
+  first: (_Columns[T], Int) => A,
+  update: (A, _Columns[T], Int) => A,
+  merge: (A, A) => A,
+  finish: A => R
+): Array[R] = {
+  vl rows = window._rows
+  vl size = rows.size
+  vl results = _room[R](size)
+  mt front = _room[A](0)
+  vl back = _room[A](1)
+  mt hasBack = false
+  mt split = 0
+  mt added = 0
+  for (i : 0 until size) {
+    if (_get(window._starts, i)) {
+      split = i
+      added = i
+      hasBack = false
+    }
+    vl start = _get(frames._from, i)
+    vl end = _get(frames._until, i)
+    while (added < end) {
+      vl row = _get(rows, added)
+      if (hasBack) _put(back, 0, update(_take(back, 0), columns, row))
+      else if (back.size == 0) {
+        _put(back, 0, first(columns, row))
+        _resize(back, 1)
+      }
+      else _set(back, 0, first(columns, row))
+      hasBack = true
+      added += 1
+    }
+    if (start >= split) {
+      front = _room[A](end - start)
+      mt place = end - 1
+      while (place >= start) {
+        vl one = first(columns, _get(rows, place))
+        vl state = if (front.size == 0) one else merge(one, _get(front, front.size - 1))
+        _push(front, state)
+        place -= 1
+      }
+      split = end
+      hasBack = false
+    }
+    vl before = _get(front, split - 1 - start)
+    vl result = if (hasBack) finish(merge(before, _get(back, 0))) else finish(before)
+    _put(results, _get(rows, i), result)
   }
   _resize(results, size)
   results

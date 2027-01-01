@@ -16,8 +16,10 @@ private enum RowScope:
   /** In `agg` of a query, where they are the database's. */
   case InQuery(groups: SqlQueries.Groups)
 
-/** The functions that an `agg` or a window needs. `states` hold what they know about the rows so far. */
-private final class Aggregates(val element: Type, val names: Datasets.Names, val scope: Scope):
+/** The functions that an `agg` or a window needs. `states` hold what they know about the rows so far.
+  * The states of a window that slides over the rows all need a `merge`, which can round in another way.
+  */
+private final class Aggregates(val element: Type, val names: Datasets.Names, val scope: Scope, val isSliding: Boolean = false):
   var states: List[Aggregates.State] = Nil
 
 private object Aggregates:
@@ -53,10 +55,10 @@ private object Datasets:
   /** Code that uses a row. */
   final case class OnRow(row: Variable, body: Expr)
 
-  val operations: Set[String] = Set("filter", "where", "map", "groupBy", "sorted", "join", "leftJoin", "collect", "take", "top", "agg", "toMap", "writeCsv", "writeJsonl", "writeAvro")
+  val operations: Set[String] = Set("filter", "where", "map", "groupBy", "sorted", "join", "leftJoin", "joinLatest", "fillGaps", "collect", "take", "top", "agg", "toMap", "writeCsv", "writeJsonl", "writeAvro")
 
   /** The operations that go through the rows once. */
-  val chunkedOperations: Set[String] = operations - "sorted" - "toMap"
+  val chunkedOperations: Set[String] = operations - "sorted" - "fillGaps" - "toMap"
   val aggregates: Set[String] = Set("count", "sum", "min", "max", "avg", "countDistinct", "first", "last", "approxCountDistinct", "approxQuantile", "approxTop")
 
   /** The package with the functions behind those that estimate. */
@@ -70,7 +72,7 @@ private object Datasets:
     case Type.Data(definition, _) => definition.isLibrary && definition.name == name && definition.origin == tables.mkString(".")
     case _                        => false
 
-  val windowOnly: Set[String] = Set("rowNumber", "rank", "lag", "lead")
+  val windowOnly: Set[String] = Set("rowNumber", "rank", "lag", "lead", "lastKnown")
 
   /** What else a program can use on a `Dataset`. */
   val visible: Set[String] = operations ++ Set(
@@ -96,11 +98,20 @@ private object Datasets:
           case _ => None
       case _ => None
 
-  /** The parts of `Window.partitionBy(...).orderBy(...)`, or nothing if this is something else. */
-  def window(expr: syntax.Expr): Option[(List[syntax.Argument], List[syntax.Argument])] = expr match
+  /** What works with `within`. */
+  val windowsWithin: List[String] = List("sum", "avg", "count", "min", "max", "first", "last", "countDistinct")
+
+  /** The parts of `Window.partitionBy(...).orderBy(...)`, and of `within(...)` behind it the window
+    * without it and its arguments. Nothing if this is something else.
+    */
+  def window(expr: syntax.Expr): Option[(List[syntax.Argument], List[syntax.Argument], Option[(syntax.Expr, List[syntax.Argument])])] = expr match
+    case syntax.Expr.Call(syntax.Expr.Select(before, "within"), length) => ordered(before).map((parts, order) => (parts, order, Some(before -> length)))
+    case other                                                          => ordered(other).map((parts, order) => (parts, order, None))
+
+  private def ordered(expr: syntax.Expr): Option[(List[syntax.Argument], List[syntax.Argument])] = expr match
     case syntax.Expr.Call(syntax.Expr.Select(syntax.Expr.Name("Window"), "partitionBy"), parts) => Some((parts, Nil))
     case syntax.Expr.Call(syntax.Expr.Select(syntax.Expr.Name("Window"), "orderBy"), order)     => Some((Nil, order))
-    case syntax.Expr.Call(syntax.Expr.Select(before, "orderBy"), order) => window(before).collect { case (parts, Nil) => (parts, order) }
+    case syntax.Expr.Call(syntax.Expr.Select(before, "orderBy"), order) => ordered(before).collect { case (parts, Nil) => (parts, order) }
     case _ => None
 
   def bare(value: syntax.Expr): syntax.Argument = syntax.Argument(None, value, spread = false)(using value.span)
@@ -307,10 +318,15 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
               }
             case _ => bodies.invalid("'top' takes how many rows, and what to sort them by, as in 'top(10, desc(price))'", span)
         case "groupBy" => groupBy(data, args, span, scope)
-        case "join" | "leftJoin" =>
+        case "fillGaps" =>
           args match
-            case List(other, condition) => join(data, other, condition, isLeft = name == "leftJoin", span, scope)
-            case _                      => wrongCount(name, "a dataset and a condition", written, span)
+            case time :: step :: keys => fillGaps(data, time, step, keys, span, scope)
+            case _                    => wrongCount(name, "a column with a time, a step and the columns of the groups", written, span)
+        case "join" | "leftJoin" | "joinLatest" =>
+          args match
+            case List(other, condition) if name == "joinLatest" => joinLatest(data, other, condition, span, scope)
+            case List(other, condition)                         => join(data, other, condition, isLeft = name == "leftJoin", span, scope)
+            case _                                              => wrongCount(name, "a dataset and a condition", written, span)
 
   private def none(name: String, args: List[syntax.Expr], span: Span)(result: => Expr): Expr =
     if args.isEmpty then result else wrongCount(name, "no arguments", args.map(bare), span)
@@ -515,16 +531,26 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
     val names = namesOf(data, element)
     if args.isEmpty then bodies.invalid("'groupBy' needs at least one column", span)
     else
-      val codes = args.map(onRow(_, element, names, None, scope))
+      val parts = args.map(unnamed)
+      val codes = parts.map((value, _) => onRow(value, element, names, None, scope))
       checkSize(codes.length, span)
+      // The types are still right after a wrong name, so 'agg' can be checked too.
+      checkKeyNames(parts, args, names)
       if codes.exists(_.body == Expr.Invalid) || codes.length > DataType.largestTuple then Expr.Invalid
       else
         val key = together(codes, element)
         for (code, arg) <- codes.zip(args) do typer.whenKnown(typer.checkKey(code.body.tpe, arg.span))
-        val keyNames = args.zipWithIndex.collect { case (syntax.Expr.Name(name), index) => name -> (if args.length == 1 then Nil else List(index)) }
+        val keyNames = parts.zipWithIndex.collect { case ((_, Some(name)), index) => name -> (if args.length == 1 then Nil else List(index)) }
         val result = method(data, "_groupedBy", List(key.body.tpe), List(function(key)), span)
         groups.put(result, (names, keyNames))
         result
+
+  /** The names that `as` gives to keys have to be new ones. */
+  private def checkKeyNames(parts: List[(syntax.Expr, Option[String])], args: List[syntax.Expr], names: Names): Unit =
+    for (((value, name), arg), index) <- parts.zip(args).zipWithIndex do
+      for called <- name if value ne arg do
+        if names.exists(_._1 == called) then errors.report(s"there is a column '$called' already. Give the key another name", arg.span)
+        else if parts.take(index).exists(_._2.contains(called)) then errors.report(s"two keys are called '$called'", arg.span)
 
   /** All rows as one group, for `agg` without `groupBy`. */
   private def oneGroup(data: Expr, span: Span): Expr =
@@ -559,17 +585,21 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       val keyed =
         if isChunked(data.tpe) || merges.length < aggregates.states.length then method(data, "_aggregate", List(state, result.tpe), List(first, update, finish), span)
         else
-          val List(before, after) = List("before", "after").map(Variable(_, state, mutable = false))
-          val merged = merges.zipWithIndex.map { (merge, index) =>
-            val states = List(before, after).map(all => part(Expr.Read(all), index, merges.length))
-            val variables = states.map(state => Variable("state", state.tpe, mutable = false))
-            Expr.Block(variables.zip(states).map(Statement.Define(_, _)), merge.merged(Expr.Read(variables.head), Expr.Read(variables.last)))
-          }
-          val merging = Expr.Lambda(List(before, after), if merged.isEmpty then Expr.Bool(true) else tuple(merged))
           val canMerge = if merges.exists(_.wraps) then Expr.Builtin(Operation.Wraps, Nil, Type.Bool) else Expr.Bool(true)
-          method(data, "_aggregateParts", List(state, result.tpe), List(first, update, finish, merging, canMerge), span)
+          method(data, "_aggregateParts", List(state, result.tpe), List(first, update, finish, merging(aggregates, state), canMerge), span)
       val names = Some(itemNames(parts.map(_._2).zip(values.map(_.tpe))))
       if isChunked(data.tpe) then withNames(keyed, names, None) else withNames(withoutKey(keyed), names, Some(keyed))
+
+  /** The function that makes one state of each two, if all states have a `merge`. */
+  private def merging(aggregates: Aggregates, state: Type): Expr =
+    val merges = aggregates.states.flatMap(_.merge)
+    val List(before, after) = List("before", "after").map(Variable(_, state, mutable = false))
+    val merged = merges.zipWithIndex.map { (merge, index) =>
+      val states = List(before, after).map(all => part(Expr.Read(all), index, merges.length))
+      val variables = states.map(state => Variable("state", state.tpe, mutable = false))
+      Expr.Block(variables.zip(states).map(Statement.Define(_, _)), merge.merged(Expr.Read(variables.head), Expr.Read(variables.last)))
+    }
+    Expr.Lambda(List(before, after), if merged.isEmpty then Expr.Bool(true) else tuple(merged))
 
   /** The functions that start the states, add a row to them, and make the result, which also gets `before`. */
   private def folding(aggregates: Aggregates, result: Expr, before: List[Variable]): (Expr, Expr, Expr) =
@@ -622,11 +652,15 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         val tpe = code.body.tpe.known
         // Decimal numbers can be rounded in another way if their order changes.
         val mergedSum = Option.when(tpe.isWhole)(Aggregates.Merge(wraps = true, plus))
-        def added(code: OnRow) = state("sum", code, mergedSum.filter(_ => code.body.tpe.known == tpe))(before => code.copy(body = bodies.calculated("+", before, code.body, span)))
+        def added(code: OnRow) =
+          val merge =
+            if aggregates.isSliding then Some(Aggregates.Merge(wraps = false, (first, second) => bodies.calculated("+", first, second, span)))
+            else mergedSum.filter(_ => code.body.tpe.known == tpe)
+          state("sum", code, merge)(before => code.copy(body = bodies.calculated("+", before, code.body, span)))
         def choosing(isBefore: (Expr, Expr) => Expr) =
           def choice(before: Expr, value: Expr) = Expr.If(isBefore(value, before), value, before)
           // A type of the program could have an order that isn't one.
-          val merge = Option.when(tpe.isOrdered)(Aggregates.Merge(wraps = false, choice))
+          val merge = Option.when(tpe.isOrdered || aggregates.isSliding)(Aggregates.Merge(wraps = false, choice))
           state(name, code, merge) { before =>
             val value = Variable("value", tpe, mutable = false)
             code.copy(body = Expr.Block(List(Statement.Define(value, code.body)), choice(before, Expr.Read(value))))
@@ -963,7 +997,12 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         case _ => (written, windows.scope)
       Datasets.window(spec) match
         case None => bodies.invalid("'over' needs a window, such as 'Window.partitionBy(...).orderBy(...)'", written.span)
-        case Some((parts, order)) => windowOrder(windows, spec, parts, order, specScope).fold(Expr.Invalid)(window => windowResult(windows, name, args, window, order.nonEmpty, span))
+        case Some((parts, order, within)) =>
+          windowOrder(windows, within.fold(spec)(_._1), parts, order, specScope).fold(Expr.Invalid) { window =>
+            within match
+              case None              => windowResult(windows, name, args, window, order.nonEmpty, span)
+              case Some((_, length)) => slidingResult(windows, name, args, window, spec, order, length, specScope, span)
+          }
     case _ => bodies.invalid("a window can only be used in the 'map' of a Dataset", span)
 
   /** The variable with the order of the rows in a window. Equal windows share one. */
@@ -993,14 +1032,88 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       }
     }
 
+  /** Lets a variable stand for the result in the current row, if `values` are the results of all rows. */
+  private def inRow(windows: Windows, name: String, values: Expr): Expr =
+    val Type.Data(_, List(tpe)) = values.tpe.known: @unchecked
+    val variable = Variable(name, tpe, mutable = false)
+    windows.results :+= variable -> values
+    Expr.Read(variable)
+
+  /** `function(...).over(window.within(length))`. */
+  private def slidingResult(
+      windows: Windows,
+      name: String,
+      args: List[syntax.Argument],
+      window: Expr,
+      spec: syntax.Expr,
+      order: List[syntax.Argument],
+      lengths: List[syntax.Argument],
+      specScope: Scope,
+      span: Span
+  ): Expr =
+    val element = windows.element
+    val columns = Expr.Read(windows.columns)
+    def oneTime =
+      bodies.invalid("'within' needs a window with one column in 'orderBy', which holds a time and goes up", spec.span)
+    val isDown = order.headOption.map(_.value) match
+      case Some(syntax.Expr.Call(syntax.Expr.Name("desc"), _)) => true
+      case _                                                   => false
+    if !windowsWithin.contains(name) then
+      bodies.invalid(s"'$name' doesn't work with 'within'. These do: ${windowsWithin.map(one => s"'$one'").mkString(", ")}", span)
+    else if order.length != 1 || isDown then oneTime
+    else if lengths.length != 1 || lengths.head.name.isDefined || lengths.head.spread then
+      bodies.invalid(s"'within' takes a length of time, such as '1.hours'", spec.span)
+    else
+      val time = onRow(order.head.value, element, windows.names, None, specScope.copy(rows = None))
+      val found = time.body.tpe
+      val length = bodies.infer(lengths.head.value, None, specScope.copy(rows = None))
+      val kinds = (timeType(found), timeType(length.tpe))
+      if time.body == Expr.Invalid || length == Expr.Invalid || length.tpe.known == Type.Unknown then Expr.Invalid
+      else kinds match
+        case (Some("Instant" | "DateTime" | "Time"), Some("Duration")) | (Some("Date"), Some("Duration" | "Period")) =>
+          val Some(kind) = kinds._1: @unchecked
+          val made =
+            if kind != "Date" then "_windowLength" else if kinds._2.contains("Period") then "_windowPeriod" else "_windowDays"
+          // The length is calculated once for all windows that are written the same.
+          val size = windows.orders.find(_._1 == spec).map(_._2).getOrElse {
+            val checked = ofTime(made, span, length)
+            val variable = Variable("length", checked.tpe, mutable = false)
+            windows.orders :+= (spec, variable, checked)
+            variable
+          }
+          val (old, current) = (Variable("old", found, mutable = false), Variable("time", found, mutable = false))
+          val isOld = Expr.Lambda(List(old, current), ofTime(s"_isOld$kind", span, Expr.Read(old), Expr.Read(current), Expr.Read(size)))
+          val frames = helper("_frames", List(element, found), List(columns, window, function(time), isOld), span)
+          within(windows, name, args, window, frames, span)
+        case (Some("Instant" | "DateTime" | "Time" | "Date"), _) =>
+          bodies.invalid(s"'within' takes a Duration, such as '1.hours', not ${length.tpe.show}", lengths.head.span)
+        case _ => if found.known == Type.Unknown then Expr.Invalid else oneTime
+
+  private def within(windows: Windows, name: String, args: List[syntax.Argument], window: Expr, frames: Expr, span: Span): Expr =
+    val element = windows.element
+    val columns = Expr.Read(windows.columns)
+    val aggregates = Aggregates(element, windows.names, windows.scope, isSliding = true)
+    // This also checks the arguments, and says what the type of the result is.
+    val value = aggregateCall(name, args, span, aggregates)
+    def onValue = onRow(args.head.value, element, windows.names, None, windows.scope.copy(rows = None))
+    if value == Expr.Invalid then value
+    else name match
+      case "count" => inRow(windows, name, helper("_countWithin", Nil, List(window, frames), span))
+      case "first" | "last" =>
+        val code = onValue
+        inRow(windows, name, helper("_endWithin", List(element, code.body.tpe), List(columns, window, frames, function(code), Expr.Bool(name == "last")), span))
+      case "countDistinct" =>
+        val code = onValue
+        inRow(windows, name, helper("_distinctWithin", List(element, code.body.tpe), List(columns, window, frames, function(code)), span))
+      case _ =>
+        val (first, update, finish) = folding(aggregates, value, Nil)
+        val state = first.asInstanceOf[Expr.Lambda].body.tpe
+        inRow(windows, name, helper("_foldWithin", List(element, state, value.tpe), List(columns, window, frames, first, update, merging(aggregates, state), finish), span))
+
   private def windowResult(windows: Windows, name: String, args: List[syntax.Argument], window: Expr, hasOrder: Boolean, span: Span): Expr =
     val element = windows.element
     val columns = Expr.Read(windows.columns)
-    def result(values: Expr): Expr =
-      val Type.Data(_, List(tpe)) = values.tpe.known: @unchecked
-      val variable = Variable(name, tpe, mutable = false)
-      windows.results :+= variable -> values
-      Expr.Read(variable)
+    def result(values: Expr): Expr = inRow(windows, name, values)
     if windowOnly(name) && !hasOrder then bodies.invalid(s"'$name' needs a window with 'orderBy'", span)
     else
       name match
@@ -1013,6 +1126,16 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
               val code = onRow(value, element, windows.names, None, windows.scope.copy(rows = None))
               if code.body == Expr.Invalid then Expr.Invalid
               else result(helper("_neighbors", List(element, code.body.tpe), List(columns, window, function(code), Expr.Bool(name == "lead")), span))
+            case _ => bodies.invalid(s"'$name' takes 1 argument, not ${args.length}", span)
+        case "lastKnown" =>
+          args match
+            case List(syntax.Argument(None, value, false)) =>
+              val code = onRow(value, element, windows.names, None, windows.scope.copy(rows = None))
+              if code.body == Expr.Invalid then Expr.Invalid
+              else code.body.tpe.known match
+                case Type.Data(DataType.Option, List(inner)) => result(helper("_lastKnown", List(element, inner), List(columns, window, function(code)), span))
+                case Type.Unknown                           => Expr.Invalid
+                case other                                  => bodies.invalid(s"'lastKnown' needs an optional value, not ${other.show}", value.span)
             case _ => bodies.invalid(s"'$name' takes 1 argument, not ${args.length}", span)
         case _ =>
           val aggregates = Aggregates(element, windows.names, windows.scope)
@@ -1044,38 +1167,160 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       span
     )
 
+  // Gaps
+
+  /** The name of a type of `jez.time` that says when something is, if it is one. */
+  private def timeType(tpe: Type): Option[String] = tpe.known match
+    case Type.Data(definition, Nil) if definition.isLibrary && definition.origin == Bodies.time.mkString(".") =>
+      Some(definition.name).filter(Set("Instant", "DateTime", "Date", "Time", "Duration", "Period"))
+    case _ => None
+
+  /** A function of `jez.time`. */
+  private def ofTime(name: String, span: Span, args: Expr*): Expr =
+    call(Library.standard.function(Bodies.time, name), None, Nil, args.toList, span)
+
+  private def fillGaps(data: Expr, time: syntax.Expr, step: syntax.Expr, keys: List[syntax.Expr], span: Span, scope: Scope): Expr =
+    val element = elementOf(data)
+    val names = namesOf(data, element)
+    val parts = (time :: keys).map(unnamed)
+    val codes = parts.map((value, _) => onRow(value, element, names, None, scope))
+    val length = bodies.infer(step, None, scope)
+    checkSize(codes.length + 1, span)
+    val found = codes.head.body.tpe
+    val isRight = codes.forall(_.body != Expr.Invalid) && length != Expr.Invalid && codes.length < DataType.largestTuple
+    if !isRight || found.known == Type.Unknown || length.tpe.known == Type.Unknown then Expr.Invalid
+    else
+      for (code, key) <- codes.zip(time :: keys).tail do typer.whenKnown(typer.checkKey(code.body.tpe, key.span))
+      (timeType(found), timeType(length.tpe)) match
+        case (Some(kind @ ("Instant" | "DateTime")), Some("Duration")) => filled(data, codes, parts, length, kind, span)
+        case (Some("Date"), Some(unit @ ("Duration" | "Period")))      => filled(data, codes, parts, length, if unit == "Period" then "Period" else "Date", span)
+        case (Some("Instant" | "DateTime" | "Date"), _) =>
+          bodies.invalid(s"the step of 'fillGaps' is a Duration, such as '1.hours', not ${length.tpe.show}", step.span)
+        case _ => bodies.invalid(s"'fillGaps' needs a column with an Instant, a DateTime or a Date, not ${found.show}", time.span)
+
+  /** `kind` is the type of the time, or 'Period' for a `Date` with a step that is one. */
+  private def filled(data: Expr, codes: List[OnRow], parts: List[(syntax.Expr, Option[String])], length: Expr, kind: String, span: Span): Expr =
+    val element = elementOf(data)
+    val time = codes.head.body.tpe
+    val key = together(codes.tail, element)
+    val keyType = key.body.tpe
+    val (made, checking, following, counting) = kind match
+      case "Instant"  => ("_instantStep", "_checkInstantStep", "_nextInstant", "_instantSteps")
+      case "DateTime" => ("_positiveStep", "_checkDateTimeStep", "_nextDateTime", "_dateTimeSteps")
+      case "Date"     => ("_dayStep", "_checkDateStep", "_nextDate", "_dateSteps")
+      case _          => ("_periodStep", "_checkDateStep", "_nextDate", "_dateSteps")
+    val checked = ofTime(made, span, length)
+    val size = Variable("step", checked.tpe, mutable = false)
+    def variable(name: String, tpe: Type) = Variable(name, tpe, mutable = false)
+    def onTimes(name: String) =
+      val (a, b) = (variable("first", time), variable("time", time))
+      Expr.Lambda(List(a, b), ofTime(name, span, Expr.Read(a), Expr.Read(b), Expr.Read(size)))
+    val (a, b, current) = (variable("time", time), variable("other", time), variable("time", time))
+    val isBefore = Expr.Lambda(List(a, b), Expr.Compare(CompareOp.Less, Expr.Read(a), Expr.Read(b)))
+    val next = Expr.Lambda(List(current), ofTime(following, span, Expr.Read(current), Expr.Read(size)))
+    val row = variable("row", Type.Data(DataType.Option, List(element)))
+    val (at, group) = (variable("time", time), variable("key", keyType))
+    val count = codes.length - 1
+    val groupParts = List.tabulate(count)(index => part(Expr.Read(group), index, count))
+    val result = tuple(Expr.Read(at) :: groupParts ::: List(Expr.Read(row)))
+    val filled = helper(
+      "_filled",
+      List(element, keyType, time, result.tpe),
+      List(
+        data, function(key), function(codes.head), isBefore, onTimes(checking), next, onTimes(counting),
+        Expr.Lambda(List(at, group, row), result)
+      ),
+      span
+    )
+    val all = Expr.Block(List(Statement.Define(size, checked)), filled)
+    withNames(all, Some(itemNames(parts.map(_._2).zip(codes.map(_.body.tpe)) :+ (None -> row.tpe))), None)
+
   // Joins
 
-  private def join(data: Expr, other: syntax.Expr, condition: syntax.Expr, isLeft: Boolean, span: Span, scope: Scope): Expr =
+  /** Types the other side and the condition of a join. `use` gets the other dataset, its rows,
+    * the variables for the rows of both, and the parts of the condition that `&&` puts together.
+    */
+  private def joining(data: Expr, other: syntax.Expr, condition: syntax.Expr, scope: Scope, example: String)(
+      use: (Expr, Type, Variable, Variable, List[Expr]) => Expr
+  ): Expr =
     val right = bodies.infer(other, None, scope)
     right.tpe.known match
       case Type.Unknown => Expr.Invalid
       case Type.Data(DataType.Dataset, List(second)) =>
         val first = elementOf(data)
         bodies.infer(condition, Some(Type.Function(List(first, second), Type.Bool)), scope.copy(rows = None)) match
-          case Expr.Lambda(List(a, b), body) =>
-            val all = conditions(bodies.conform(body, Type.Bool, condition, scope))
-            val (keys, others) = all.partitionMap(key(_, a, b))
-            val key1 = together(keys.map((left, _) => OnRow(a, left)), first)
-            val key2 = together(keys.map((_, right) => OnRow(b, right)), second)
-            val columns = List(first, second).map(tpe => Variable("columns", columnsOf(tpe), mutable = false))
-            val indexes = List("left", "right").map(Variable(_, Type.Int, mutable = false))
-            val fits = others.reduceLeftOption(Expr.Both(_, _)).getOrElse(Expr.Bool(true))
-            val test = Expr.Lambda(
-              List(columns.head, indexes.head, columns.last, indexes.last),
-              Expr.WithRow(a, columns.head, indexes.head, Expr.WithRow(b, columns.last, indexes.last, fits))
-            )
-            val functions = List(function(key1), function(key2), test)
-            if all.contains(Expr.Invalid) then Expr.Invalid
-            else
-              val name = (if isLeft then "_leftJoined" else "_joined") + (if isChunked(data.tpe) then "InChunks" else "")
-              val made = helper(name, List(first, second, key1.body.tpe), data :: right :: functions, span)
-              withNames(made, Some(under(0, namesOf(data, first)) ++ (if isLeft then Nil else under(1, namesOf(right, second)))), None)
-          case Expr.Invalid => Expr.Invalid
-          case _            => bodies.invalid("a join needs its condition here, as in '_.id == _.personId'", condition.span)
+          case Expr.Lambda(List(a, b), body) => use(right, second, a, b, conditions(bodies.conform(body, Type.Bool, condition, scope)))
+          case Expr.Invalid                  => Expr.Invalid
+          case _                             => bodies.invalid(s"a join needs its condition here, as in '$example'", condition.span)
       case found if isChunked(found) =>
         bodies.invalid("the right side of a join has to fit in memory. Change the sides, or use 'collect()' first", other.span)
       case found => bodies.invalid(s"expected a Dataset, found ${found.show}", other.span)
+
+  private def join(data: Expr, other: syntax.Expr, condition: syntax.Expr, isLeft: Boolean, span: Span, scope: Scope): Expr =
+    joining(data, other, condition, scope, "_.id == _.personId") { (right, second, a, b, all) =>
+      val first = elementOf(data)
+      val (keys, others) = all.partitionMap(key(_, a, b))
+      val key1 = together(keys.map((left, _) => OnRow(a, left)), first)
+      val key2 = together(keys.map((_, right) => OnRow(b, right)), second)
+      val columns = List(first, second).map(tpe => Variable("columns", columnsOf(tpe), mutable = false))
+      val indexes = List("left", "right").map(Variable(_, Type.Int, mutable = false))
+      val fits = others.reduceLeftOption(Expr.Both(_, _)).getOrElse(Expr.Bool(true))
+      val test = Expr.Lambda(
+        List(columns.head, indexes.head, columns.last, indexes.last),
+        Expr.WithRow(a, columns.head, indexes.head, Expr.WithRow(b, columns.last, indexes.last, fits))
+      )
+      val functions = List(function(key1), function(key2), test)
+      if all.contains(Expr.Invalid) then Expr.Invalid
+      else
+        val name = (if isLeft then "_leftJoined" else "_joined") + (if isChunked(data.tpe) then "InChunks" else "")
+        val made = helper(name, List(first, second, key1.body.tpe), data :: right :: functions, span)
+        withNames(made, Some(under(0, namesOf(data, first)) ++ (if isLeft then Nil else under(1, namesOf(right, second)))), None)
+    }
+
+  /** `joinLatest`, whose condition has one comparison that says how the times of both sides have to be. */
+  private def joinLatest(data: Expr, other: syntax.Expr, condition: syntax.Expr, span: Span, scope: Scope): Expr =
+    val example = "(t, q) => t.symbol == q.symbol && t.at >= q.at"
+    joining(data, other, condition, scope, example) { (right, second, a, b, all) =>
+      val first = elementOf(data)
+      val (keys, others) = all.partitionMap(key(_, a, b))
+      def isOf(value: Expr, row: Variable, not: Variable) = Bodies.uses(value, row) && !Bodies.uses(value, not)
+      // The comparison with the value of the left side first.
+      val comparison = others match
+        case List(Expr.Compare(op, x, y)) if op != CompareOp.Equal && op != CompareOp.NotEqual =>
+          if isOf(x, a, b) && isOf(y, b, a) then Some((op, x, y))
+          else if isOf(x, b, a) && isOf(y, a, b) then
+            val turned = op match
+              case CompareOp.Less        => CompareOp.Greater
+              case CompareOp.LessOrEqual => CompareOp.GreaterOrEqual
+              case CompareOp.Greater     => CompareOp.Less
+              case _                     => CompareOp.LessOrEqual
+            Some((turned, y, x))
+          else None
+        case _ => None
+      if all.contains(Expr.Invalid) then Expr.Invalid
+      else comparison match
+        case None =>
+          bodies.invalid(s"the condition of 'joinLatest' has any number of '==' and one '>=', '>', '<=' or '<' between a value of each side, joined by '&&', as in '$example'", condition.span)
+        case Some((op, mine, theirs)) =>
+          val key1 = together(keys.map((left, _) => OnRow(a, left)), first)
+          val key2 = together(keys.map((_, right) => OnRow(b, right)), second)
+          val time = mine.tpe
+          def test(op: CompareOp, swapped: Boolean = false) =
+            val List(x, y) = List("time", "other").map(Variable(_, time, mutable = false))
+            val (l, r) = if swapped then (y, x) else (x, y)
+            Expr.Lambda(List(x, y), Expr.Compare(op, Expr.Read(l), Expr.Read(r)))
+          // The partner is the closest one, so the rows that are far from it come first.
+          val isLater = op == CompareOp.Less || op == CompareOp.LessOrEqual
+          val value = Variable("time", time, mutable = false)
+          val isTime = Expr.Lambda(List(value), Expr.Compare(CompareOp.LessOrEqual, Expr.Read(value), Expr.Read(value)))
+          val functions = List(
+            function(key1), function(key2), function(OnRow(a, mine)), function(OnRow(b, theirs)),
+            test(op), test(CompareOp.Less, swapped = isLater), isTime
+          )
+          val name = "_latestJoined" + (if isChunked(data.tpe) then "InChunks" else "")
+          val made = helper(name, List(first, second, key1.body.tpe, time), data :: right :: functions, span)
+          withNames(made, Some(under(0, namesOf(data, first))), None)
+    }
 
   private def conditions(test: Expr): List[Expr] = test match
     case Expr.Both(left, right)  => conditions(left) ++ conditions(right)

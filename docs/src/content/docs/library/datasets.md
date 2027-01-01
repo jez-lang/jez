@@ -159,7 +159,7 @@ Dataset((Bob, 1), (Eve, 1))
 Dataset((Ann, 12), (Bob, 1), (Eve, 7))
 ```
 
-`rowNumber()`, `rank()`, `lag(points)`, `lead(points)` and the functions of `agg` work with a window. `lag` and `lead` give the value from the row before or after, as an optional. As in Spark, `sum` and the others count only up to the current row and its equals if the window has an `orderBy`, and the whole group otherwise.
+`rowNumber()`, `rank()`, `lag(points)`, `lead(points)`, `lastKnown(points)` and the functions of `agg` work with a window. For rows with a time, see [time series](/jez/library/time-series/). `lag` and `lead` give the value from the row before or after, as an optional. As in Spark, `sum` and the others count only up to the current row and its equals if the window has an `orderBy`, and the whole group otherwise.
 
 ## All cores
 
