@@ -53,7 +53,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Network](/jez/library/network/) | `jez.net`: connections over TCP, listeners, time limits, TLS | |
 | [HTTP](/jez/library/http/) | `jez.http`: `Server` with functions for paths and controllers with annotations, `Client`, JSON, limits, HTTP/1.1 and HTTP/2, https, steps, files, forms, cookies, gzip, bodies as streams, server-sent events, WebSockets, a clean end, OpenAPI | |
 | [Logs](/jez/library/logging/) | `jez.logging`: levels, fields, lines of JSON, `AsyncLog` | |
-| [Traces and counters](/jez/library/telemetry/) | `jez.telemetry`: `Span`, `traceparent`, OTLP over HTTP, counters for Prometheus | Gauges, histograms and labels |
+| [Traces and metrics](/jez/library/telemetry/) | `jez.telemetry`: `Span`, `traceparent`, counters, gauges and histograms with labels, for Prometheus, and OTLP over HTTP | Exemplars and summaries, and sending on a timer |
 | [SQL](/jez/library/sql/) | `jez.sql` and the packages `postgres`, `sqlite` and `mysql`: safe values in queries, queries from code on fields, rows as records, `COPY`, messages, transactions, results as streams, TLS, migrations, `jez sql check` | |
 | [Dates and time](/jez/library/time/) | `jez.time` | |
 | [Units](/jez/library/units/) | `jez.units`: `200m / 10s`, `speed.to(km/h)`, types such as `Speed`, `unit mile = 1609.344m`, `@unit("km/h")` for files | Quantities in databases |

@@ -194,3 +194,236 @@ class LoggingSuite extends WorkerChecks:
     "Err('é' can't be the name of a counter)",
     "Err(a counter can't go down)"
   )
+
+  testProgram(
+    "gauges, histograms and labels",
+    """import jez.telemetry.*
+      |import jez.time.*
+      |fn main(): Unit = {
+      |  vl metrics = Metrics()
+      |  metrics.increment("old_total")
+      |  vl requests = metrics.counter("http_requests_total", "Requests by method and status", "method", "status")
+      |  requests.increment("GET", "200")
+      |  requests.add(5L, "GET", "200")
+      |  requests.increment("p\"o\\s\nt", "")
+      |  vl open = metrics.gauge("connections", "Open \"connections\" \\ now\nand then")
+      |  open.set(3.0)
+      |  open.add(-1.0)
+      |  vl limits = metrics.gauge("limits", "", "kind")
+      |  limits.set(1.0 / 0.0, "high")
+      |  limits.set(-1.0 / 0.0, "low")
+      |  limits.set(0.0 / 0.0, "none")
+      |  vl sizes = metrics.histogramWithBuckets("sizes", "", Vector(1.0, 2.5), "kind")
+      |  for (size : Vector(0.5, 1.0, 2.0, 2.5, 7.0)) sizes.observe(size, "a")
+      |  sizes.observe(0.0 / 0.0, "b")
+      |  metrics.histogram("took", "Time")
+      |  metrics.counter("none_yet", "", "label")
+      |  metrics.counter("ready")
+      |  print(metrics.prometheus.trim)
+      |  // The same name gives the same metric.
+      |  metrics.counter("http_requests_total", "", "method", "status").increment("GET", "200")
+      |  metrics.counter("old_total").increment()
+      |  metrics.increment("ready", 3L)
+      |  metrics.gauge("connections").add(1.0)
+      |  metrics.histogramWithBuckets("sizes", "", Vector(1.0, 2.5), "kind").observe(1.0, "b")
+      |  vl text = metrics.prometheus.split("\n")
+      |  print(text.filter(l => l.startsWith("old_total ") || l.startsWith("ready ") || l.startsWith("connections ") || l.startsWith("http_requests_total{method=\"GET\"") || l.startsWith("sizes_count{kind=\"b\"")))
+      |  vl other = Metrics()
+      |  vl slow = other.histogramWithBuckets("slow", "", Vector(0.001, 100.0), "route")
+      |  print(slow.time({
+      |    sleep(5.milliseconds)
+      |    "done"
+      |  }, "/a"))
+      |  vl found = other.prometheus.split("\n")
+      |  print(found.filter(l => l.startsWith("slow_bucket")))
+      |  print(other.prometheus.contains("slow_count{route=\"/a\"} 1"))
+      |  for (name : Vector("connections", "http_requests_total", "sizes", "sizes_sum")) print(metrics.tryIncrement(name).mapErr(e => e.message))
+      |  print(metrics.tryIncrement("connections", -1L).mapErr(e => e.message))
+      |}""".stripMargin
+  )(
+    "# TYPE old_total counter",
+    "old_total 1",
+    "# HELP http_requests_total Requests by method and status",
+    "# TYPE http_requests_total counter",
+    """http_requests_total{method="GET",status="200"} 6""",
+    """http_requests_total{method="p\"o\\s\nt",status=""} 1""",
+    """# HELP connections Open "connections" \\ now\nand then""",
+    "# TYPE connections gauge",
+    "connections 2.0",
+    "# TYPE limits gauge",
+    """limits{kind="high"} +Inf""",
+    """limits{kind="low"} -Inf""",
+    """limits{kind="none"} NaN""",
+    "# TYPE sizes histogram",
+    """sizes_bucket{kind="a",le="1.0"} 2""",
+    """sizes_bucket{kind="a",le="2.5"} 4""",
+    """sizes_bucket{kind="a",le="+Inf"} 5""",
+    """sizes_sum{kind="a"} 13.0""",
+    """sizes_count{kind="a"} 5""",
+    """sizes_bucket{kind="b",le="1.0"} 0""",
+    """sizes_bucket{kind="b",le="2.5"} 0""",
+    """sizes_bucket{kind="b",le="+Inf"} 1""",
+    """sizes_sum{kind="b"} NaN""",
+    """sizes_count{kind="b"} 1""",
+    "# HELP took Time",
+    "# TYPE took histogram",
+    """took_bucket{le="0.005"} 0""",
+    """took_bucket{le="0.01"} 0""",
+    """took_bucket{le="0.025"} 0""",
+    """took_bucket{le="0.05"} 0""",
+    """took_bucket{le="0.1"} 0""",
+    """took_bucket{le="0.25"} 0""",
+    """took_bucket{le="0.5"} 0""",
+    """took_bucket{le="1.0"} 0""",
+    """took_bucket{le="2.5"} 0""",
+    """took_bucket{le="5.0"} 0""",
+    """took_bucket{le="10.0"} 0""",
+    """took_bucket{le="+Inf"} 0""",
+    "took_sum 0.0",
+    "took_count 0",
+    "# TYPE none_yet counter",
+    "# TYPE ready counter",
+    "ready 0",
+    """Vector(old_total 2, http_requests_total{method="GET",status="200"} 7, connections 3.0, sizes_count{kind="b"} 2, ready 3)""",
+    "done",
+    """Vector(slow_bucket{route="/a",le="0.001"} 0, slow_bucket{route="/a",le="100.0"} 1, slow_bucket{route="/a",le="+Inf"} 1)""",
+    "true",
+    "Err('connections' is a gauge, so it can't be a counter)",
+    "Err('http_requests_total' has the labels (method, status), not ())",
+    "Err('sizes' is a histogram, so it can't be a counter)",
+    "Err('sizes_sum' is already a part of the histogram 'sizes')",
+    "Err(a counter can't go down)"
+  )
+
+  private def testStops(name: String, body: String)(message: String)(using munit.Location): Unit =
+    test(name) {
+      val source = "import jez.telemetry.*\nfn main(): Unit = {\n  vl m = Metrics()\n" + body + "\n  print(\"went on\")\n}"
+      for mode <- BuildMode.values; outcome <- runWith(source, mode, List(1)) do
+        assertEquals(outcome.status, 1, outcome.toString)
+        assertEquals(outcome.output, "")
+        assert(outcome.errors.contains(s": $message\n"), outcome.errors)
+    }
+
+  testStops("another kind", "m.counter(\"a\")\nm.gauge(\"a\")")("'a' is a counter, so it can't be a gauge")
+  testStops("other labels", "m.gauge(\"a\", \"\", \"x\")\nm.gauge(\"a\", \"\", \"y\")")("'a' has the labels (x), not (y)")
+  testStops("other buckets", "m.histogram(\"a\")\nm.histogramWithBuckets(\"a\", \"\", Vector(1.0))")("'a' has other buckets")
+  testStops("increment of a gauge", "m.gauge(\"a\")\nm.increment(\"a\")")("'a' is a gauge, so it can't be a counter")
+  testStops("a wrong name", "m.gauge(\"1a\")")("'1a' can't be the name of a gauge")
+  testStops("a wrong label", "m.counter(\"a\", \"\", \"b-c\")")("'b-c' can't be the name of a label of a counter")
+  testStops("a reserved label", "m.counter(\"a\", \"\", \"__b\")")("'__b' can't be the name of a label of a counter")
+  testStops("le in a histogram", "m.histogram(\"a\", \"\", \"le\")")("'le' can't be the name of a label of a histogram")
+  testStops("a label twice", "m.counter(\"a\", \"\", \"b\", \"b\")")("'a' has the label 'b' twice")
+  testStops("buckets that don't increase", "m.histogramWithBuckets(\"a\", \"\", Vector(1.0, 1.0))")("the buckets of 'a' have to be finite and increase, but are (1.0, 1.0)")
+  testStops("an infinite bucket", "m.histogramWithBuckets(\"a\", \"\", Vector(1.0 / 0.0))")("the buckets of 'a' have to be finite and increase, but are (Infinity)")
+  testStops("a histogram over a name", "m.increment(\"a_count\")\nm.histogram(\"a\")")("the histogram 'a' needs the name 'a_count', which is already taken")
+  testStops("too few label values", "m.counter(\"a\", \"\", \"x\").increment()")("wrong number of label values for 'a' with the labels (x): 0")
+  testStops("too many label values", "m.gauge(\"a\").set(1.0, \"x\")")("wrong number of label values for 'a' with the labels (): 1")
+  testStops("label values of a time", "m.histogram(\"a\", \"\", \"x\").time(print(\"ran\"))")("wrong number of label values for 'a' with the labels (x): 0")
+  testStops("a counter that goes down", "m.counter(\"a\").add(-1L)")("a counter can't go down")
+  testStops("a negative increment", "m.increment(\"a\", -1L)")("a counter can't go down")
+
+  private val counting =
+    """import jez.telemetry.*
+      |fn main(): Unit = {
+      |  vl metrics = Metrics()
+      |  vl requests = metrics.counter("requests", "", "kind")
+      |  vl open = metrics.gauge("open")
+      |  vl took = metrics.histogramWithBuckets("took", "", Vector(1.0))
+      |  vl reader = Future {
+      |    // Each snapshot of a histogram agrees with itself.
+      |    mt isRight = true
+      |    for (i : 1 to 100) {
+      |      vl lines = metrics.prometheus.split("\n")
+      |      vl all = lines.filter(l => l.startsWith("took_bucket{le=\"+Inf\"}")).map(l => l.split(" ")[1])
+      |      vl count = lines.filter(l => l.startsWith("took_count")).map(l => l.split(" ")[1])
+      |      vl sum = lines.filter(l => l.startsWith("took_sum")).map(l => l.split(" ")[1] + ".")
+      |      isRight = isRight && all == count && sum.size == 1 && sum[0].startsWith("${count[0]}.0")
+      |    }
+      |    isRight
+      |  }
+      |  vl work = (1 to 4).toVector.map(i => Future {
+      |    for (n : 1 to 2000) {
+      |      metrics.increment("plain")
+      |      requests.increment("a")
+      |      metrics.counter("requests", "", "kind").add(2L, "kind $i")
+      |      open.add(1.0)
+      |      took.observe(1.0)
+      |    }
+      |  })
+      |  for (one : work) one.await()
+      |  print(reader.await())
+      |  print(metrics.prometheus.trim)
+      |}""".stripMargin
+  private val counted = lined(
+    List("true", "# TYPE requests counter", """requests{kind="a"} 8000""") ++
+      List("# TYPE open gauge", "open 8000.0", "# TYPE took histogram", """took_bucket{le="1.0"} 8000""", """took_bucket{le="+Inf"} 8000""", "took_sum 8000.0", "took_count 8000", "# TYPE plain counter", "plain 8000")*
+  )
+
+  // The order of the series from different threads can differ.
+  private def withoutKinds(outcome: Outcome): Outcome =
+    val (kinds, rest) = outcome.output.linesIterator.toList.partition(_.startsWith("requests{kind=\"kind "))
+    assertEquals(kinds.sorted, (1 to 4).toList.map(i => s"requests{kind=\"kind $i\"} 4000"), outcome.toString)
+    outcome.copy(output = lines(rest))
+
+  test("metrics from several Futures") {
+    for mode <- BuildMode.values; outcome <- runWith(counting, mode, List(1, 4)) do assertEquals(withoutKinds(outcome), counted, mode.toString)
+  }
+
+  test("no races in metrics") {
+    for outcome <- runWith(counting, BuildMode.Release, List(4), List("-fsanitize=thread")) do assertEquals(withoutKinds(outcome), counted)
+  }
+
+  test("metrics for a collector") {
+    val source =
+      """import jez.http.*
+        |import jez.json.*
+        |import jez.telemetry.*
+        |fn main(): Result[Unit, Error] = {
+        |  vl server = Server(port = 0)
+        |  vl kept = Shared(MtVector[String]())
+        |  server.post("/v1/metrics") { request =>
+        |    vl text = request.text.getOrElse("")
+        |    vl count = kept.use(all => {
+        |      all.add(text)
+        |      all.size
+        |    })
+        |    if (count == 2) Response.ofText("{\"partialSuccess\":{\"rejectedDataPoints\":\"3\",\"errorMessage\":\"no room\"}}")
+        |    else if (count == 3) Response(503)
+        |    else Response.ofText("{}")
+        |  }
+        |  vl address = server.open()?
+        |  vl running = Future { server.run() }
+        |  vl otlp = Otlp("shop", "http://$address")
+        |  vl metrics = Metrics()
+        |  print(otlp.sendMetrics(metrics))
+        |  metrics.counter("unused", "", "x")
+        |  print(otlp.sendMetrics(metrics))
+        |  vl requests = metrics.counter("requests", "By status", "status")
+        |  requests.add(3000000000L, "200")
+        |  metrics.gauge("open").set(2.5)
+        |  metrics.gauge("odd", "", "k").set(0.0 / 0.0, "v")
+        |  vl took = metrics.histogramWithBuckets("took", "", Vector(0.5, 1.0), "route")
+        |  for (value : Vector(0.25, 0.75, 0.75, 4.0)) took.observe(value, "/a")
+        |  print(otlp.sendMetrics(metrics))
+        |  print(otlp.sendMetrics(metrics).mapErr(e => e.message))
+        |  print(otlp.sendMetrics(metrics).mapErr(e => e.message))
+        |  print(kept.use(all => all.size))
+        |  print(kept.use(all => all[0]))
+        |  server.stop()
+        |  running.await()?
+        |  Ok(())
+        |}""".stripMargin
+    val request =
+      """{"resourceMetrics":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"shop"}}]},"scopeMetrics":[{"scope":{"name":"jez.telemetry"},"metrics":[""" +
+        """{"name":"requests","description":"By status","sum":{"dataPoints":[{"attributes":[{"key":"status","value":{"stringValue":"200"}}],"startTimeUnixNano":"T","timeUnixNano":"T","asInt":"3000000000"}],"aggregationTemporality":2,"isMonotonic":true}},""" +
+        """{"name":"open","gauge":{"dataPoints":[{"attributes":[],"startTimeUnixNano":"T","timeUnixNano":"T","asDouble":2.5}]}},""" +
+        """{"name":"odd","gauge":{"dataPoints":[{"attributes":[{"key":"k","value":{"stringValue":"v"}}],"startTimeUnixNano":"T","timeUnixNano":"T","asDouble":"NaN"}]}},""" +
+        """{"name":"took","histogram":{"dataPoints":[{"attributes":[{"key":"route","value":{"stringValue":"/a"}}],"startTimeUnixNano":"T","timeUnixNano":"T","count":"4","sum":5.75,"bucketCounts":["1","2","1"],"explicitBounds":[0.5,1.0]}],"aggregationTemporality":2}}""" +
+        """]}]}]}"""
+    for mode <- BuildMode.values; outcome <- runWith(source, mode, List(1, 4)) do
+      assertEquals(
+        outcome.copy(output = outcome.output.replaceAll("\"[0-9]{19}\"", "\"T\"")),
+        lined("Ok(())", "Ok(())", "Ok(())", "Err(the collector has rejected 3 data points: no room)", "Err(POST /v1/metrics: 503 Service Unavailable)", "3", request),
+        mode.toString
+      )
+  }

@@ -1,11 +1,11 @@
-// The package 'jez.telemetry': how long the parts of a request take, also across several programs, and counters.
+// The package 'jez.telemetry': how long the parts of a request take, also across several programs, and metrics.
 
 import jez.http.*
 import jez.json.*
 import jez.random.Random
 import jez.time.*
 
-// A span or a counter that can't be sent or counted.
+// A span or a metric that can't be sent or counted.
 record TelemetryError(message: String) extends Error
 
 // A piece of work that has started, as a part of a trace. The numbers are those of the W3C Trace Context, in hexadecimal.
@@ -62,6 +62,19 @@ private record _OtlpRequest(resourceSpans: Vector[_OtlpService])
 private record _OtlpPartial(rejectedSpans: String = "0", errorMessage: String = "")
 private record _OtlpAnswer(partialSuccess: _OtlpPartial+ = None)
 
+// A point of a metric. Each kind of metric fills only its own fields, and the others are 'None', which is left out.
+// So they have no defaults, because a field with one is written as 'null'.
+private record _OtlpPoint(attributes: Vector[_OtlpAttribute], startTimeUnixNano: String, timeUnixNano: String, asInt: String+, asDouble: Json+, count: String+, sum: Json+, bucketCounts: Vector[String]+, explicitBounds: Vector[Double]+)
+private record _OtlpSum(dataPoints: Vector[_OtlpPoint], aggregationTemporality: Int, isMonotonic: Bool)
+private record _OtlpGauge(dataPoints: Vector[_OtlpPoint])
+private record _OtlpHistogram(dataPoints: Vector[_OtlpPoint], aggregationTemporality: Int)
+private record _OtlpMetric(name: String, description: String+, sum: _OtlpSum+, gauge: _OtlpGauge+, histogram: _OtlpHistogram+)
+private record _OtlpMetricList(scope: _OtlpScope, metrics: Vector[_OtlpMetric])
+private record _OtlpMetricService(resource: _OtlpResource, scopeMetrics: Vector[_OtlpMetricList])
+private record _OtlpMetricRequest(resourceMetrics: Vector[_OtlpMetricService])
+private record _OtlpMetricPartial(rejectedDataPoints: String = "0", errorMessage: String = "")
+private record _OtlpMetricAnswer(partialSuccess: _OtlpMetricPartial+ = None)
+
 private fn _justOne[T](value: T): Vector[T] = Vector(Array.fill(1, value))
 private fn _otlpAttributes(pairs: Vector[(String, String)]): Vector[_OtlpAttribute] = pairs.map(pair => _OtlpAttribute(pair[0], _OtlpValue(pair[1])))
 
@@ -74,7 +87,31 @@ private fn _otlpSpan(done: FinishedSpan): _OtlpSpan = {
   _OtlpSpan(span.trace, span.id, span.parent, span.name, span.start.toString, done.end.toString, _otlpAttributes(done.attributes), status)
 }
 
-// Sends spans to a collector, as JSON with OTLP over HTTP. 'service' is the name of this program, and 'address' that of
+// JSON has no numbers for these, so OTLP writes them as texts.
+private fn _otlpNumber(number: Double): Json =
+  if (number != number) Json.Text("NaN")
+  else if (number == 1.0 / 0.0) Json.Text("Infinity")
+  else if (number == -1.0 / 0.0) Json.Text("-Infinity")
+  else Json.Decimal(number)
+
+// A metric without points is left out.
+private fn _otlpMetric(family: _Family, points: Vector[_Point], now: String): _OtlpMetric = {
+  vl start = family.start.toString
+  vl found = points.map(point => {
+    vl attributes = _otlpAttributes(family.labelNames.zip(point.labels))
+    if (family.kind == "counter") _OtlpPoint(attributes, start, now, Some(point.whole.toString), None, None, None, None, None)
+    else if (family.kind == "gauge") _OtlpPoint(attributes, start, now, None, Some(_otlpNumber(point.number)), None, None, None, None)
+    else _OtlpPoint(attributes, start, now, None, None, Some(point.buckets.sum.toString), Some(_otlpNumber(point.number)),
+      Some(point.buckets.map(count => count.toString)), Some(family.bounds))
+  })
+  vl description = if (family.help.isEmpty) None else Some(family.help)
+  // 2 is the cumulative temporality: each point counts from the start of the metric.
+  if (family.kind == "counter") _OtlpMetric(family.name, description, Some(_OtlpSum(found, 2, true)), None, None)
+  else if (family.kind == "gauge") _OtlpMetric(family.name, description, None, Some(_OtlpGauge(found)), None)
+  else _OtlpMetric(family.name, description, None, None, Some(_OtlpHistogram(found, 2)))
+}
+
+// Sends spans and metrics to a collector, as JSON with OTLP over HTTP. 'service' is the name of this program, and 'address' that of
 // the collector without a path.
 class Otlp(vl service: String, vl address: String = "http://127.0.0.1:4318", vl headers: Headers = Headers._create(), vl timeout: Duration = 10.seconds) {
   vl _client = Client(address, timeout, headers, redirects = 0)
@@ -96,14 +133,192 @@ class Otlp(vl service: String, vl address: String = "http://127.0.0.1:4318", vl 
       }
     }
   }
+
+  // Sends what all metrics have counted so far, in one request. It is an error if the collector doesn't take all
+  // of it.
+  fn sendMetrics(metrics: Metrics): Result[Unit, Error] = {
+    vl now = _nanosNow().toString
+    vl found = metrics._snapshot().filter(one => !one[1].isEmpty).map(one => _otlpMetric(one[0], one[1], now))
+    if (found.isEmpty) Ok(())
+    else {
+      vl resource = _OtlpResource(_otlpAttributes(_justOne(("service.name", service))))
+      vl body = _OtlpMetricRequest(_justOne(_OtlpMetricService(resource, _justOne(_OtlpMetricList(_OtlpScope("jez.telemetry"), found)))))
+      vl answer = _client.post("/v1/metrics", body)?
+      if (!answer.isSuccess) Err(HttpError(answer.status, "the collector answered with the status ${answer.status}", Some(answer)))
+      else answer.json[_OtlpMetricAnswer]()?.partialSuccess match {
+        case Some(part) if part.rejectedDataPoints != "0" => Err(TelemetryError("the collector has rejected ${part.rejectedDataPoints} data points: ${part.errorMessage}"))
+        case _                                            => Ok(())
+      }
+    }
+  }
 }
 
-// Counters that several threads can use at once.
-class Metrics {
-  vl _values = Shared._create(MtMap[String, Long]())
+// The values of one combination of label values. A counter uses 'whole', a gauge 'number', and a histogram counts
+// in 'buckets', one for each bound and one for the rest, and adds up in 'number'.
+private class _Cell(vl buckets: Array[Long]) {
+  mt whole = 0L
+  mt number = 0.0
+}
 
-  // Adds to a counter, which starts at 0. Its name has letters, digits, '_' and ':', and doesn't start with a digit.
-  // Another name or a negative amount stops the program. If they come from outside, use 'tryIncrement'.
+// A copy of a '_Cell' with its label values.
+private record _Point(labels: Vector[String], whole: Long, number: Double, buckets: Vector[Long])
+
+// A metric with all its series. 'kind' is the word of Prometheus for it, and 'start' has nanoseconds since 1970.
+// Each metric has its own lock, so that they don't wait for each other.
+private class _Family(vl name: String, vl help: String, vl kind: String, vl labelNames: Vector[String], vl bounds: Vector[Double], vl start: Long, vl series: Shared[MtMap[Vector[String], _Cell]]) {
+  fn check(labels: Vector[String]): Unit =
+    if (labels.size != labelNames.size) _stop("wrong number of label values for '$name' with the labels ${_listed(labelNames)}: ${labels.size}")
+
+  // Changes the series with these label values, which starts at 0.
+  fn change(labels: Vector[String], f: _Cell => Unit): Unit = {
+    check(labels)
+    vl size = _bucketCount(kind, bounds)
+    series.use { all =>
+      all.get(labels) match {
+        case Some(cell) => f(cell)
+        case None => {
+          vl cell = _Cell(Array.fill(size, 0L))
+          f(cell)
+          all[labels] = cell
+        }
+      }
+    }
+  }
+
+  // Only copies while it has the lock, so that the others don't wait for the text.
+  fn points(): Vector[_Point] = series.use { all =>
+    all.toVector.map(pair => _Point(pair[0], pair[1].whole, pair[1].number, pair[1].buckets.toVector))
+  }
+}
+
+private fn _bucketCount(kind: String, bounds: Vector[Double]): Int = if (kind == "histogram") bounds.size + 1 else 0
+
+private fn _isLetterOrDigit(c: Char): Bool = c == '_' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+private fn _isName(name: String, isRight: Char => Bool): Bool = name.nonEmpty && !(name[0] >= '0' && name[0] <= '9') && _hasOnly(name, isRight)
+
+// 'Vector(...)' takes an array in here.
+private fn _vector[T](items: T*): Vector[T] = items
+
+private fn _listed(names: Vector[String]): String = "(${names.join(", ")})"
+
+// What is wrong with a new metric, if anything.
+private fn _mistake(name: String, kind: String, labelNames: Vector[String], bounds: Vector[Double]): String+ = {
+  mt result: String+ = None
+  if (!_isName(name, c => c == ':' || _isLetterOrDigit(c))) result = Some("'$name' can't be the name of a $kind")
+  for (i : 0 until labelNames.size) {
+    vl label = labelNames[i]
+    if (!_isName(label, c => _isLetterOrDigit(c)) || label.startsWith("__") || kind == "histogram" && label == "le")
+      result = Some("'$label' can't be the name of a label of a $kind")
+    else if (labelNames.take(i).contains(label)) result = Some("'$name' has the label '$label' twice")
+  }
+  mt last = -1.0 / 0.0
+  for (bound : bounds) {
+    if (!(bound > last && bound < 1.0 / 0.0)) result = Some("the buckets of '$name' have to be finite and increase, but are ${_listed(bounds.map(b => "$b"))}")
+    last = bound
+  }
+  result
+}
+
+// A histogram also writes series with these endings, which no other metric can have as its name.
+private fn _clash(all: MtMap[String, _Family], name: String, kind: String): String+ = {
+  mt result: String+ = None
+  for (ending : _vector("_bucket", "_sum", "_count")) {
+    if (name.endsWith(ending) && all.get(name.take(name.size - ending.size)).map(f => f.kind) == Some("histogram"))
+      result = Some("'$name' is already a part of the histogram '${name.take(name.size - ending.size)}'")
+    if (kind == "histogram" && all.contains(name + ending))
+      result = Some("the histogram '$name' needs the name '$name$ending', which is already taken")
+  }
+  result
+}
+
+// A number that only goes up, with one value for each combination of label values. 'Metrics.counter' makes it.
+class CounterMetric(vl _family: _Family) {
+  // Adds 1. The label values are in the order of the names.
+  fn increment(labels: String*): Unit = add(1L, labels*)
+
+  // Adds this much. A negative amount stops the program.
+  fn add(amount: Long, labels: String*): Unit = {
+    if (amount < 0L) _stop("a counter can't go down")
+    _family.change(labels, cell => cell.whole += amount)
+  }
+}
+
+// A number that goes up and down, such as the number of open connections. 'Metrics.gauge' makes it.
+class GaugeMetric(vl _family: _Family) {
+  // Replaces the value. The label values are in the order of the names.
+  fn set(value: Double, labels: String*): Unit = _family.change(labels, cell => cell.number = value)
+  // Adds to the value, which starts at 0. A negative amount takes away.
+  fn add(amount: Double, labels: String*): Unit = _family.change(labels, cell => cell.number += amount)
+}
+
+// How often values fall into which range, such as how long requests take. 'Metrics.histogram' makes it.
+class HistogramMetric(vl _family: _Family) {
+  // Counts a value. The label values are in the order of the names.
+  fn observe(value: Double, labels: String*): Unit = {
+    // A bucket has all values up to its bound, and NaN only fits into the last one.
+    mt place = 0
+    for (bound : _family.bounds) if (!(value <= bound)) place += 1
+    _family.change(labels, cell => {
+      cell.buckets[place] += 1L
+      cell.number += value
+    })
+  }
+
+  // Runs 'work', counts the seconds that it has taken, and gives its result. Work that is cancelled isn't counted.
+  fn time[T](work: => T, labels: String*): T = {
+    _family.check(labels)
+    vl watch = Stopwatch()
+    vl result = work
+    observe(watch.elapsed.ratio(1.seconds), labels*)
+    result
+  }
+}
+
+private fn _number(number: Double): String =
+  if (number != number) "NaN"
+  else if (number == 1.0 / 0.0) "+Inf"
+  else if (number == -1.0 / 0.0) "-Inf"
+  else "$number"
+
+private fn _escapedHelp(text: String): String = text.replace("\\", "\\\\").replace("\n", "\\n")
+private fn _escapedLabel(text: String): String = _escapedHelp(text).replace("\"", "\\\"")
+
+private fn _braced(pairs: Vector[String]): String = if (pairs.isEmpty) "" else "{${pairs.join(",")}}"
+
+private fn _prometheusText(family: _Family, points: Vector[_Point]): String = {
+  vl lines = MtVector[String]()
+  vl name = family.name
+  if (family.help.nonEmpty) lines.add("# HELP $name ${_escapedHelp(family.help)}\n")
+  lines.add("# TYPE $name ${family.kind}\n")
+  for (point : points) {
+    vl labels = family.labelNames.zip(point.labels).map(pair => "${pair[0]}=\"${_escapedLabel(pair[1])}\"")
+    if (family.kind == "counter") lines.add("$name${_braced(labels)} ${point.whole}\n")
+    else if (family.kind == "gauge") lines.add("$name${_braced(labels)} ${_number(point.number)}\n")
+    else {
+      // Each bucket of Prometheus also has what is in the smaller ones.
+      mt count = 0L
+      for (i : 0 until point.buckets.size) {
+        count += point.buckets[i]
+        vl bound = if (i < family.bounds.size) _number(family.bounds[i]) else "+Inf"
+        vl withBound = MtVector[String]()
+        for (label : labels) withBound.add(label)
+        withBound.add("le=\"$bound\"")
+        lines.add("${name}_bucket${_braced(withBound.toVector)} $count\n")
+      }
+      lines.add("${name}_sum${_braced(labels)} ${_number(point.number)}\n")
+      lines.add("${name}_count${_braced(labels)} $count\n")
+    }
+  }
+  lines.toVector.join("")
+}
+
+// Counters, gauges and histograms that several threads can use at once. A metric has one series for each
+// combination of label values, which takes memory for good, so ids and the like don't belong into labels.
+class Metrics {
+  vl _families = Shared._create(MtMap[String, _Family]())
+
+  // Adds to a counter without labels, which starts at 0. Its name has letters, digits, '_' and ':', and doesn't start
+  // with a digit. Another name or a negative amount stops the program. If they come from outside, use 'tryIncrement'.
   fn increment(name: String, amount: Long = 1L): Unit = tryIncrement(name, amount) match {
     case Ok(_)  => ()
     case Err(e) => _stop(e.message)
@@ -111,15 +326,77 @@ class Metrics {
 
   // The same, but a wrong name or a negative amount is an error.
   fn tryIncrement(name: String, amount: Long = 1L): Result[Unit, TelemetryError] = {
-    vl isRight = name.nonEmpty && !(name[0] >= '0' && name[0] <= '9') && _hasOnly(name, c => c == '_' || c == ':' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z')
-    if (!isRight) Err(TelemetryError("'$name' can't be the name of a counter"))
+    // A counter that is already there has a name that is right.
+    vl found = _families.use(all => all.get(name)).filter(f => f.kind == "counter" && f.labelNames.isEmpty)
+    if (found.isEmpty) _mistake(name, "counter", _vector[String](), _vector[Double]()) match {
+      case Some(message)       => Err(TelemetryError(message))
+      case None if amount < 0L => Err(TelemetryError("a counter can't go down"))
+      case None                => _register(name, "", "counter", _vector[String](), _vector[Double]()).map(family => family.change(family.labelNames, cell => cell.whole += amount))
+    }
     else if (amount < 0L) Err(TelemetryError("a counter can't go down"))
     else {
-      _values.use(values => values[name] = values.get(name).getOrElse(0L) + amount)
+      for (family : found) family.change(family.labelNames, cell => cell.whole += amount)
       Ok(())
     }
   }
 
-  // All counters in the text format of Prometheus, for an address such as '/metrics'.
-  fn prometheus: String = _values.use(values => values.toVector).map(pair => "# TYPE ${pair[0]} counter\n${pair[0]} ${pair[1]}\n").join("")
+  // The counter with this name and these label names, which is new or the same as before. Another kind of metric or
+  // other labels with this name stop the program. The help of the first call counts.
+  fn counter(name: String, help: String = "", labelNames: String*): CounterMetric =
+    CounterMetric(_metric(name, help, "counter", labelNames, _vector[Double]()))
+
+  // A gauge, in the same way.
+  fn gauge(name: String, help: String = "", labelNames: String*): GaugeMetric =
+    GaugeMetric(_metric(name, help, "gauge", labelNames, _vector[Double]()))
+
+  // A histogram, in the same way, with the buckets that are usual for Prometheus. They fit durations in seconds.
+  fn histogram(name: String, help: String = "", labelNames: String*): HistogramMetric = {
+    vl bounds = _vector(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
+    HistogramMetric(_metric(name, help, "histogram", labelNames, bounds))
+  }
+
+  // A histogram with its own buckets. Each number is the largest value of its bucket, and one more for all larger
+  // values is always there. Numbers that don't increase, or aren't finite, stop the program.
+  fn histogramWithBuckets(name: String, help: String, buckets: Vector[Double], labelNames: String*): HistogramMetric =
+    HistogramMetric(_metric(name, help, "histogram", labelNames, buckets))
+
+  // All metrics in the text format of Prometheus, for an address such as '/metrics'.
+  fn prometheus: String = _snapshot().map(one => _prometheusText(one[0], one[1])).join("")
+
+  fn _snapshot(): Vector[(_Family, Vector[_Point])] =
+    _families.use(all => all.toVector).map(pair => (pair[1], pair[1].points()))
+
+  fn _metric(name: String, help: String, kind: String, labelNames: Vector[String], bounds: Vector[Double]): _Family =
+    _register(name, help, kind, labelNames, bounds) match {
+      case Ok(family) => family
+      case Err(e)     => _fail(e.message)
+    }
+
+  fn _register(name: String, help: String, kind: String, labelNames: Vector[String], bounds: Vector[Double]): Result[_Family, TelemetryError] = {
+    vl wrong = _mistake(name, kind, labelNames, bounds)
+    vl start = _nanosNow()
+    _families.use { all =>
+      all.get(name) match {
+        case _ if !wrong.isEmpty                           => Err(TelemetryError(wrong.getOrElse("")))
+        case Some(found) if found.kind != kind             => Err(TelemetryError("'$name' is a ${found.kind}, so it can't be a $kind"))
+        case Some(found) if found.labelNames != labelNames => Err(TelemetryError("'$name' has the labels ${_listed(found.labelNames)}, not ${_listed(labelNames)}"))
+        case Some(found) if found.bounds != bounds         => Err(TelemetryError("'$name' has other buckets"))
+        case Some(found)                                   => Ok(found)
+        case None => _clash(all, name, kind) match {
+          case Some(message) => Err(TelemetryError(message))
+          case None => {
+            vl series = Shared._create {
+              vl start = MtMap[Vector[String], _Cell]()
+              // A metric without labels is there from the start, with 0.
+              if (labelNames.isEmpty) start[labelNames] = _Cell(Array.fill(_bucketCount(kind, bounds), 0L))
+              start
+            }
+            vl family = _Family(name, help, kind, labelNames, bounds, start, series)
+            all[name] = family
+            Ok(family)
+          }
+        }
+      }
+    }
+  }
 }
