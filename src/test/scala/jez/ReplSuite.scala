@@ -3,7 +3,7 @@ package jez
 import java.nio.file.{Files, Path}
 
 import jez.llvm.Threads
-import jez.repl.Session
+import jez.repl.{Colors, History, Input, LineEditor, Session, Terminal}
 
 class ReplSuite extends munit.FunSuite:
 
@@ -184,6 +184,126 @@ class ReplSuite extends munit.FunSuite:
         (part.linesIterator.next() :: more.map(_.drop(3))).mkString("\n") -> output.mkString("\n")
       }
       assertEquals(parts.map(_._1).zip(results(parts.map(_._1))), parts)
+  }
+
+  test("the tab key") {
+    val folder = Files.createTempDirectory("jez-repl-test")
+    val session = Session(Compiler(), Packages.none, folder, _ => (), message => fail(message), _.start().waitFor())
+    val exports = Map(List("jez", "time") -> List("Duration", "Date"), List("jez", "http") -> List("Server"))
+    /** The names for the place of the `|`, without what is there already. */
+    def after(text: String): List[String] = session.completed(text.replace("|", ""), text.indexOf('|'), exports) match
+      case (known, names) => names.map(_.drop(known))
+    try
+      for entry <- List("record Order(name: String, count: Int)", "vl orders = Vector(Order(\"tea\", 2))", "mt total = 1", "fn discount(n: Int): Int = n") do session.enter(entry)
+      assertEquals(after("ord|"), List("ers"))
+      assertEquals(after("tot|"), List("al"))
+      assertEquals(after("1 + disc|"), List("ount"))
+      assertEquals(after("Ord|"), List("er", "ered"))
+      assertEquals(after("orders[0].na|"), List("me"))
+      assertEquals(after("orders[0].co| + 1"), List("py", "unt"))
+      assertEquals(after("orders.map(one => one.cou|"), List("nt"))
+      assertEquals(after("orders.map(one => one.cou|)"), List("nt"))
+      assert(after("orders[0].|").contains("count"))
+      assertEquals(after("vl first = orders[0]\nfir|"), List("st"))
+      assertEquals(after("fn f(order: Order): Int = order.cou|"), List("nt"))
+      assertEquals(after("import jez.ti|"), List("me"))
+      assertEquals(after("import jez.time.D|"), List("ate", "uration"))
+      assertEquals(after("import jez.time.{Date, Du|"), List("ration"))
+      assertEquals(after("|"), Nil)
+      assertEquals(after("12|"), Nil)
+      assertEquals(after("entry|"), Nil)
+    finally
+      Files.list(folder).forEach(Files.delete(_))
+      Files.delete(folder)
+  }
+
+  test("names in columns") {
+    assertEquals(LineEditor.commonStart(List("toSet", "toVector", "to")), "to")
+    assertEquals(LineEditor.commonStart(Nil), "")
+    assertEquals(LineEditor.inColumns(List("a", "bb", "c", "d", "e"), 12), List("a   c   e", "bb  d"))
+    assertEquals(LineEditor.inColumns(List("longer than this"), 10), List("longer than this"))
+  }
+
+  /** What the editor gives for keys, and what it prints. */
+  private def typed(keys: String, earlier: List[String] = Nil, hasColors: Boolean = false): (List[Input.Line], String) =
+    val bytes = keys.getBytes("UTF-8").iterator.map(_ & 255)
+    val terminal = new Terminal:
+      def begin() = Some(40)
+      def end() = ()
+      def read() = bytes.nextOption().getOrElse(-1)
+    val history = History()
+    earlier.foreach(history.add)
+    val editor = LineEditor(terminal, history, hasColors)
+    val output = java.io.ByteArrayOutputStream()
+    val lines = Console.withOut(output) {
+      Iterator.continually(editor.line("> ", (line, at) => (at, List("total", "totals").filter(_.startsWith(line.take(at)))))).takeWhile(_ != Input.Line.End).toList
+    }
+    lines -> output.toString("UTF-8")
+
+  private def checkTyped(keys: String, expected: String*)(using munit.Location): Unit =
+    val earlier = List("vl price = 3", "print(1)", "price * 2", "print(1)", "done")
+    assertEquals(typed(keys, earlier)._1, expected.toList.map(line => if line == null then Input.Line.Cancelled else Input.Line.Text(line)))
+
+  test("keys") {
+    checkTyped("ab\u001b[Dx\r", "axb")
+    checkTyped("one two\u0017three\r", "one three")
+    checkTyped("äö\u007fü😀\r", "äü😀")
+    checkTyped("x\u0003y\r", null, "y")
+    checkTyped("to\t\r", "total")
+    checkTyped("\u001b[A\u001b[A\r", "print(1)")
+    checkTyped("new\u001b[A\u001b[B\r", "new")
+  }
+
+  test("search in the history") {
+    checkTyped("\u0012pri\r", "print(1)")
+    // The same line doesn't come twice.
+    checkTyped("\u0012pri\u0012\r", "price * 2")
+    checkTyped("\u0012pri\u0012\u0012\r", "print(1)")
+    checkTyped("\u0012price\u0012\r", "vl price = 3")
+    // At the oldest one, nothing changes.
+    checkTyped("\u0012vl\u0012\r", "vl price = 3")
+    checkTyped("\u0012price\u001b[C\u0005 + 1\r", "price * 2 + 1")
+    checkTyped("\u0012price\u007f\u007f\u007f\u007f\u007fdo\r", "done")
+    checkTyped("mine\u0012price\u0003\r", "mine")
+    checkTyped("mine\u0012nothing\r", "mine")
+    checkTyped("mine\u0012done\u001b[A\r", "print(1)")
+    checkTyped("mine\u0012done\u001b[B\r", "mine")
+  }
+
+  test("colors") {
+    def shown(code: String) = Colors.highlighted(code, 0, code.length).replaceAll("\u001b\\[0m", ">").replaceAll("\u001b\\[(\\d+)m", "<$1:")
+    assertEquals(shown("vl x1 = Order(12.5, \"a\\\"b\", 'c') // vl"), "<35:vl> x1 = <33:Order>(<36:12.5>, <32:\"a\\\"b\">, <32:'c'>) <2:// vl>")
+    assertEquals(shown("xs.map(_ + 1).size \"open vl"), "xs.map(_ + <36:1>).size <32:\"open vl>")
+    assertEquals(shown("/* vl"), "<2:/* vl>")
+    assertEquals(Colors.highlighted("vl x", 1, 4), "\u001b[35ml\u001b[0m x")
+    assertEquals(typed("vl\r")._2.count(_ == 'm'), 0)
+    assert(typed("vl\r", hasColors = true)._2.contains("\u001b[35mvl\u001b[0m"))
+    assert(!Colors.areWanted(Map("NO_COLOR" -> "1")) && !Colors.areWanted(Map("TERM" -> "dumb")) && Colors.areWanted(Map("TERM" -> "xterm")))
+  }
+
+  test("the history stays") {
+    val folder = Files.createTempDirectory("jez-repl-test")
+    val file = folder.resolve("jez").resolve("history")
+    try
+      val first = History(Some(file))
+      for line <- List("1 + 2", "1 + 2", "", " secret", "ä") do first.add(line)
+      assertEquals((0 until first.length).map(first(_)).toList, List("1 + 2", " secret", "ä"))
+      val second = History(Some(file))
+      assertEquals((0 until second.length).map(second(_)).toList, List("1 + 2", "ä"))
+      if !Platform.isWindows then assertEquals(java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)), "rw-------")
+      Files.writeString(file, (1 to 3000).map(n => s"$n\n").mkString)
+      assertEquals(History(Some(file))(0), "2001")
+      assertEquals(Files.readAllLines(file).size, 1000)
+      // A folder is no file, and everything still works.
+      val without = History(Some(folder))
+      without.add("x")
+      assertEquals(without.length, 1)
+      assertEquals(History.usual(Map("JEZ_HISTORY" -> "off")), None)
+      assertEquals(History.usual(Map("XDG_STATE_HOME" -> "/a")), Some(Path.of("/a/jez/history")))
+    finally
+      Files.deleteIfExists(file)
+      Files.deleteIfExists(file.getParent)
+      Files.delete(folder)
   }
 
   test("entries that go on") {

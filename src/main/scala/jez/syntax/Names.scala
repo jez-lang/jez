@@ -8,6 +8,8 @@ final case class NamePlace(name: String, span: Span, isAnnotation: Boolean, afte
 /** The names in a file, also those of the code in its strings. */
 object Names:
 
+  def isKeyword(word: String): Boolean = Lexer.keywords(word)
+
   /** `start` is as in `Source`. The names are in the order of the text. */
   def in(source: String, start: Int): Vector[NamePlace] =
     val result = Vector.newBuilder[NamePlace]

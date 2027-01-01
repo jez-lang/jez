@@ -79,6 +79,7 @@ jobs:
 | Variable | Meaning |
 | --- | --- |
 | `JEZ_CACHE` | The folder for compiled C code and packages, instead of `~/Library/Caches/jez` or `~/.cache/jez` |
+| `JEZ_HISTORY` | The file with the earlier lines of [`jez repl`](/jez/start/repl/#commands), or `off` |
 | `JEZ_SERVER` | With `off`, no compiler [waits in the background](#the-compiler-in-the-background) |
 | `JEZ_INDEX` | The Git address of another [index](/jez/start/packages/#publish-a-package) |
 | `DATABASE_URL` | The database for `jez sql` |

@@ -263,7 +263,7 @@ private final class LoopChecks(program: Program, quickTypes: QuickTypes, allowsC
   /** Whether an expression surely gives no array or object another reference than before. */
   private def isQuiet(expr: Expr): Boolean = !exists(expr) {
     case Expr.Call(name, _)           => !allowsChecks(name)
-    case _: (Expr.Append | Expr.AppendTo | Expr.Take | Expr.Put | Expr.Resize) => true
+    case _: (Expr.Append | Expr.AppendTo | Expr.Take | Expr.Put | Expr.Vacate | Expr.Resize) => true
     case Expr.Assign(name, _)         => !types.get(name).exists(!program.isCounted(_))
     case Expr.SetElement(place, _, _) => !typeOf(Expr.Element(place, Expr.Int32Const(0))()).exists(!program.isCounted(_))
     case Expr.Store(place, caseIndex, index, _) => !typeOf(Expr.Field(place, caseIndex, index)).exists(!program.isCounted(_))

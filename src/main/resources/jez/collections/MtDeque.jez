@@ -1,22 +1,32 @@
 // A part of the package 'jez.collections'.
 
-// The front is in reverse order, so both ends grow at the end of an array.
+// The elements are in an array as in a ring: after its last place comes the first one. The places without an element are
+// empty, so the array must never leave this class.
 
 // A row of elements that can grow and shrink at both ends. With a 'limit', a new element at one end
 // pushes out the one at the other end once it is full.
 class MtDeque[T](vl limit: Int = 2147483647) extends _Collection[T], _Changeable {
   if (limit < 1) _stop("the limit of an MtDeque must be at least 1")
-  private mt _front = _room[T](0)
-  private mt _back = _room[T](0)
+  private mt _items = _room[T](0)
+  private mt _first = 0
+  private mt _count = 0
 
-  fn size: Int = _front.size + _back.size
-  fn _expected: Int = size
-  fn isEmpty: Bool = size == 0
+  fn size: Int = _count
+  fn _expected: Int = _count
+  fn isEmpty: Bool = _count == 0
   fn _fresh: Array[T] = {
-    mt result = _room[T](size)
-    for (i : _front.size - 1 to 0 by -1) _push(result, _get(_front, i))
-    for (x : _back) _push(result, x)
+    mt result = _room[T](_count)
+    vl rest = _items.size - _first
+    vl before = if (_count < rest) _count else rest
+    for (i : 0 until before) _push(result, _get(_items, _first + i))
+    for (i : 0 until _count - before) _push(result, _get(_items, i))
     result
+  }
+
+  // The place of the element at a position, or the one behind the last element.
+  private fn _placeOf(position: Int): Int = {
+    vl rest = _items.size - _first
+    if (position < rest) _first + position else position - rest
   }
 
   fn head: T = if (isEmpty) _fail("'head' needs at least one element") else this[0]
@@ -24,58 +34,50 @@ class MtDeque[T](vl limit: Int = 2147483647) extends _Collection[T], _Changeable
   fn last: T = if (isEmpty) _fail("'last' needs at least one element") else this[-1]
 
   // The element at an index, where -1 is the last one.
-  fn [](index: Int): T = {
-    vl position = _position(index, size)
-    vl front = _front.size
-    if (position < front) _get(_front, front - 1 - position) else _get(_back, position - front)
-  }
+  fn [](index: Int): T = _get(_items, _placeOf(_position(index, _count)))
 
   // Puts another element at an index.
-  fn []=(index: Int, value: T): Unit = {
-    vl position = _position(index, size)
-    vl front = _front.size
-    if (position < front) {
-      if (!_isOnly(_front)) _front = _roomyCopy(_front)
-      _set(_front, front - 1 - position, value)
-    }
-    else {
-      if (!_isOnly(_back)) _back = _roomyCopy(_back)
-      _set(_back, position - front, value)
-    }
-  }
+  fn []=(index: Int, value: T): Unit = _set(_items, _placeOf(_position(index, _count)), value)
 
   // Puts an element at the end.
   fn add(value: T): Unit = {
-    if (size == limit) { removeHead(); () }
-    if (!_isOnly(_back)) _back = _roomyCopy(_back)
-    _push(_back, value)
+    if (_count == limit) { _takeHead(); () }
+    if (_count == _items.size) _grow()
+    _put(_items, _placeOf(_count), value)
+    _count += 1
   }
 
   // Puts an element at the front.
   fn addFirst(value: T): Unit = {
-    if (size == limit) { removeLast(); () }
-    if (!_isOnly(_front)) _front = _roomyCopy(_front)
-    _push(_front, value)
+    if (_count == limit) { _takeLast(); () }
+    if (_count == _items.size) _grow()
+    _first = if (_first == 0) _items.size - 1 else _first - 1
+    _put(_items, _first, value)
+    _count += 1
+  }
+
+  private fn _grow(): Unit = {
+    _items = _largerRing(_items, _first, limit)
+    _first = 0
   }
 
   private fn _takeHead(): T = {
-    if (_front.size == 0) {
-      vl (front, back) = _splitDeque(_back)
-      _front = front
-      _back = back
-    }
-    if (!_isOnly(_front)) _front = _roomyCopy(_front)
-    _popDeque(_front)
+    vl items = _items
+    vl place = _first
+    vl result = _take(items, place)
+    _vacate(items, place)
+    _first = if (place + 1 == items.size) 0 else place + 1
+    _count -= 1
+    result
   }
 
   private fn _takeLast(): T = {
-    if (_back.size == 0) {
-      vl (back, front) = _splitDeque(_front)
-      _back = back
-      _front = front
-    }
-    if (!_isOnly(_back)) _back = _roomyCopy(_back)
-    _popDeque(_back)
+    vl items = _items
+    vl place = _placeOf(_count - 1)
+    vl result = _take(items, place)
+    _vacate(items, place)
+    _count -= 1
+    result
   }
 
   // Takes out the first element. Stops the program if there is none.
@@ -89,8 +91,9 @@ class MtDeque[T](vl limit: Int = 2147483647) extends _Collection[T], _Changeable
 
   // Takes out all elements.
   fn clear(): Unit = {
-    _front = _room[T](0)
-    _back = _room[T](0)
+    _items = _room[T](0)
+    _first = 0
+    _count = 0
   }
 
   object {
@@ -103,15 +106,18 @@ class MtDeque[T](vl limit: Int = 2147483647) extends _Collection[T], _Changeable
   }
 }
 
-// Moves half to the empty side, including one element if there is only one.
-private fn _splitDeque[T](items: Array[T]): (Array[T], Array[T]) = {
-  vl count = items.size - items.size / 2
-  (Array.tabulate(count) { i => _get(items, count - 1 - i) }, _part(items, count, items.size))
-}
-
-private fn _popDeque[T](items: Array[T]): T = {
-  vl last = items.size - 1
-  vl result = _take(items, last)
-  _resize(items, last)
+// Moves the elements of a full ring into a larger one, from its start on.
+private fn _largerRing[T](items: Array[T], first: Int, limit: Int): Array[T] = {
+  vl size = items.size
+  vl twice = if (size < 4) 8 else if (size > 1073741823) 2147483647 else size * 2
+  vl wanted = if (twice < limit) twice else limit
+  if (wanted == size) _stop("an MtDeque can't have more than 2147483647 elements")
+  vl result = _room[T](wanted)
+  for (i : 0 until size - first) _put(result, i, _take(items, first + i))
+  for (i : 0 until first) _put(result, size - first + i, _take(items, i))
+  // Its elements have moved.
+  _resize(items, 0)
+  for (i : size until wanted) _vacate(result, i)
+  _resize(result, wanted)
   result
 }

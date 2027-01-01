@@ -1966,6 +1966,7 @@ private final class Bodies(
       case "_set"    => Some(onElement(Operation.Set, changes = true))
       case "_take"   => Some(onElement(Operation.Take, changes = false))
       case "_put"    => Some(onElement(Operation.Put, changes = true))
+      case "_vacate" => Some(made(Operation.Vacate, Type.Unit, value(0), checked(1, Type.Int)))
       case "_resize" => Some(made(Operation.Resize, Type.Unit, value(0), checked(1, Type.Int)))
       case "_room"   => Some(made(Operation.Room, Type.array(typeArgs.get.head), checked(0, Type.Int)))
       case "_push" =>

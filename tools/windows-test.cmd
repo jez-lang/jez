@@ -10,3 +10,6 @@ cd shop
 call ..\%version%\bin\jez.cmd check || exit /b 1
 call ..\%version%\bin\jez.cmd format --check || exit /b 1
 call ..\%version%\bin\jez.cmd run || exit /b 1
+cd ..
+clang -O2 "%GITHUB_WORKSPACE%\tools\windows-repl.c" -o windows-repl.exe || exit /b 1
+windows-repl.exe "%RUNNER_TEMP%\%version%\bin\jez.cmd" || exit /b 1

@@ -6,8 +6,9 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.{Files, Path}
 
-import jez.syntax.{Definition, Expr, Import, Lines, Parser, Pattern, Section, SourceError, Span, Statement}
-import jez.typed.{Program, Typer}
+import jez.lsp.{Analysis, Workspace}
+import jez.syntax.{Definition, Expr, Import, Lines, Names, Parser, Pattern, Section, SourceError, Span, Statement}
+import jez.typed.{Notes, Program, Typer}
 import jez.{Compiler, Loaded, Loader, Packages, Platform}
 
 /** What the entries of `jez repl` have defined so far.
@@ -19,8 +20,9 @@ import jez.{Compiler, Loaded, Loader, Packages, Platform}
   * The code of an entry names the hidden values that its variables had at that time. So `vl x = x + 1` is no problem.
   *
   * `out` gets what an entry defines, and `failed` what is wrong with it. `folder` is for its files. `start` runs a program.
+  * With `hasColors`, the names and types of results are less bright than the values.
   */
-private[jez] final class Session(compiler: Compiler, packages: Packages, folder: Path, out: String => Unit, failed: String => Unit, start: ProcessBuilder => Int = _.inheritIO().start().waitFor()):
+private[jez] final class Session(compiler: Compiler, packages: Packages, folder: Path, out: String => Unit, failed: String => Unit, start: ProcessBuilder => Int = _.inheritIO().start().waitFor(), hasColors: Boolean = false):
   import Session.*
 
   private var state = State()
@@ -59,6 +61,34 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
       case Left(error) => failed(rendered(error, text))
       case Right((planned, added)) =>
         checked(planned, added, Nil).fold(failed, found => for one <- added.shown do out(found.types(one.id)))
+
+  /** The names that could stand before `offset`, which is where someone writes an entry, in their order. The number says
+    * how much of them is there already. `exports` are the names in each package.
+    */
+  def completed(text: String, offset: Int, exports: => Map[List[String], List[String]] = Map.empty): (Int, List[String]) =
+    val from = text.lastIndexWhere(!isPart(_), offset - 1) + 1
+    val word = text.substring(from, offset)
+    val line = text.substring(text.lastIndexOf('\n', offset - 1) + 1, offset)
+    def isAfter(c: Char) = from > 0 && text(from - 1) == c
+    val found =
+      if word.headOption.exists(_.isDigit) then Nil
+      else if line.trim.startsWith("import ") then
+        val path = line.trim.stripPrefix("import").trim.takeWhile(_ != '{').split("\\.", -1).toList.init.map(_.trim)
+        exports.keys.filter(one => one.startsWith(path) && one.length > path.length).map(_(path.length)).toList ++ exports.getOrElse(path, Nil)
+      // Everything would be too much.
+      else if word.isEmpty && !isAfter('.') && !isAfter('@') then Nil
+      else candidates(text.substring(0, offset) + Workspace.marker + text.substring(text.indexWhere(!isPart(_), offset) match { case -1 => text.length; case end => end }))
+    (word.length, found.distinct.filter(name => name.startsWith(word) && !name.contains("__")).sorted)
+
+  /** What fits in the place of the marker. */
+  private def candidates(marked: String): List[String] =
+    val isDefinition = "^\\s*(@|(private |override |infix )*(fn|type|class|record|enum|trait|object|extension|unit)\\b)".r.findFirstIn(marked).isDefined
+    // Any of the names could be the one that is missing, so all of them have to be there.
+    val piece = Piece(s"$marked /* ${state.variables.keys.mkString(" ")} */", "", marked, 1)
+    val source = (if isDefinition then state.copy(definitions = state.definitions :+ Defined(Set.empty, "", piece)) else state.copy(hidden = state.hidden :+ state.hidden("entry__", piece, None))).source(Nil)
+    val loaded = Loader.recover("repl", source.text, packages)
+    val at = loaded.sources.all.head.start + source.text.indexOf(Workspace.marker)
+    Analysis(loaded, Some(Notes.Marker(Workspace.marker, at))).notes.candidates.map(one => if Names.isName(one.name) || one.kind == Notes.Kind.Word then one.name else s"`${one.name}`")
 
   private def rendered(error: SourceError, text: String): String = error.render(s"entry $number", text)
 
@@ -177,7 +207,7 @@ private[jez] final class Session(compiler: Compiler, packages: Packages, folder:
     */
   private def checked(planned: State, added: Added, notes: List[String]): Either[String, Checked] =
     def check(state: State, prints: List[(Shown, String)]) =
-      val source = state.source(prints)
+      val source = state.source(prints, hasColors)
       val loaded = Loader.load("repl", source.text, packages, sections = source.sections)
       (source, loaded, loaded.files.flatMap(Typer.checkAll))
     val (source, loaded, result) = check(planned, Nil)
@@ -240,6 +270,9 @@ private[jez] object Session:
   private final case class Piece(text: String, name: String, whole: String, line: Int):
     def mentions(name: String): Boolean = words(name)
     private lazy val words = wordsIn(text)
+
+  /** Whether a character can be in a name. */
+  private def isPart(c: Char): Boolean = c == '_' || c.isLetterOrDigit
 
   private def wordsIn(text: String): Set[String] = "[\\p{L}_][\\p{L}\\p{Nd}_]*".r.findAllIn(text).toSet
 
@@ -322,7 +355,7 @@ private[jez] object Session:
       if cells.isEmpty then Hidden(id, (start :: names).mkString("\n"), Some(piece), "}")
       else Hidden(id, (start :: (names :+ "vl result__ = {")).mkString("\n"), Some(piece), ("}" :: cells.map((name, variable) => s"${variable.id}.value = $name") ++ List("result__", "}")).mkString("\n"))
 
-    def source(prints: List[(Shown, String)]): Assembled =
+    def source(prints: List[(Shown, String)], hasColors: Boolean = false): Assembled =
       val text = StringBuilder()
       var line = 1
       val sections = List.newBuilder[Section]
@@ -353,7 +386,8 @@ private[jez] object Session:
       write(s"fn shown__(text: String): String = if (text.size > $mostShown) text.take($mostShown) + \"…\" else text")
       write("fn main(): Unit = {")
       for (one, tpe) <- prints do
-        write(if one.isPrintable then s"print(\"${one.name}: $tpe = $${shown__(\"$$${one.id}\")}\")" else s"print(\"${one.name}: $tpe\")")
+        def quiet(text: String) = if hasColors then Colors.colored(text, Colors.Style.Quiet) else text
+        write(if one.isPrintable then s"print(\"${quiet(s"${one.name}: $tpe =")} $${shown__(\"$$${one.id}\")}\")" else s"print(\"${quiet(s"${one.name}: $tpe")}\")")
       write("}")
       Assembled(text.result(), sections.result(), owners.result())
 

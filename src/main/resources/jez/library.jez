@@ -2121,20 +2121,42 @@ class _Table[K, V](mt _groups: Array[Long], mt _keys: Array[K], mt _values: Arra
   }
 
   fn _remove(key: K): Unit = {
-    vl groups = _groups
     vl hash = _hash(key)
     vl slot = _slotOf(key, hash)
-    if (slot >= 0) {
-      if (!_isOnly(_keys)) _keys = _roomyCopy(_keys)
-      if (!_isOnly(_values)) _values = _roomyCopy(_values)
-      vl index = _entryAt(groups, slot)
-      vl last = _keys.size - 1
-      // The last entry moves to the free place.
-      if (index != last) _setEntry(groups, _slotOfEntry(groups, _lastGroup, _hash(_get(_keys, last)), last), index)
-      _free(groups, _lastGroup, hash, slot)
-      _removeFrom(_keys, index)
-      _removeFrom(_values, index)
-    }
+    if (slot >= 0) _removeSlot(slot, hash)
+  }
+
+  // Takes out the entry of a slot, whose key has this hash.
+  fn _removeSlot(slot: Int, hash: Int): Unit = {
+    vl groups = _groups
+    if (!_isOnly(_keys)) _keys = _roomyCopy(_keys)
+    if (!_isOnly(_values)) _values = _roomyCopy(_values)
+    vl index = _entryAt(groups, slot)
+    vl last = _keys.size - 1
+    // The last entry moves to the free place.
+    if (index != last) _setEntry(groups, _slotOfEntry(groups, _lastGroup, _hash(_get(_keys, last)), last), index)
+    _free(groups, _lastGroup, hash, slot)
+    _removeFrom(_keys, index)
+    _removeFrom(_values, index)
+  }
+
+  // Puts a key that is not there yet in the place of the one at this index, so that no other entry moves.
+  fn _replaceAt(index: Int, key: K, hash: Int, value: V): Unit = {
+    vl groups = _groups
+    if (!_isOnly(_keys)) _keys = _roomyCopy(_keys)
+    if (!_isOnly(_values)) _values = _roomyCopy(_values)
+    vl old = _hash(_get(_keys, index))
+    _free(groups, _lastGroup, old, _slotOfEntry(groups, _lastGroup, old, index))
+    _set(_keys, index, key)
+    _set(_values, index, value)
+    _fill(groups, _lastGroup, hash, index)
+  }
+
+  fn _clear(): Unit = {
+    _groups = Array.fill(11, 0L)
+    _keys = _room[K](0)
+    _values = _room[V](0)
+    _lastGroup = 0
   }
 
   fn _copied: _Table[K, V] = _Table(_copy(_groups), _roomyCopy(_keys), _roomyCopy(_values), _lastGroup)

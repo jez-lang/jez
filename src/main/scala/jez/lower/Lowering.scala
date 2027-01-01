@@ -2406,6 +2406,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case Operation.Take   => onElement(Core.Take(_, _))
       case Operation.Set    => changing(Core.SetElement(_, _, _))
       case Operation.Put    => changing(Core.Put(_, _, _))
+      case Operation.Vacate => onElement(Core.Vacate(_, _))
       case Operation.Resize => onElement(Core.Resize(_, _))
       case Operation.Room =>
         val core.Type.Array(element) = coreType(builtin.tpe): @unchecked

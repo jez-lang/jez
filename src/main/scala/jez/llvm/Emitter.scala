@@ -26,7 +26,7 @@ object Emitter:
     val externalsByName = program.externals.map(e => e.name -> e).toMap
     def emitter = FunctionEmitter(program, resultTypes, externalsByName, layouts, texts, checkMemory, threads, places, debug)
     val functions = program.functions.map(f => emitter.emit(f))
-    val counting = List(ownAccess(threads), references(threads), freeLists(threads), emitter.freeing(unique = false)) ++ (if threads.isOne then Nil else List(emitter.sharing, emitter.freeing(unique = true), emitter.freeingApart)) ++ Option.when(checkMemory)(emitter.visiting)
+    val counting = List(ownAccess(threads), references(threads), freeLists(threads, movesData(counted)), emitter.freeing(unique = false)) ++ (if threads.isOne then Nil else List(emitter.sharing, emitter.freeing(unique = true), emitter.freeingApart)) ++ Option.when(checkMemory)(emitter.visiting)
     val externals = program.externals.map { external =>
       def shown(tpe: Type) = if tpe == Type.Bool then "i1 zeroext" else layouts.typeName(tpe)
       val result = external.result match
@@ -187,6 +187,9 @@ object Emitter:
   /** What `Expr.Strong` gives if the data is freed. It counts as a case without fields, so nothing counts its references. */
   private[llvm] val nothing = "inttoptr (i64 1 to ptr)"
 
+  /** Functions of the library that copy many elements, and are seldom called by functions that are called often. */
+  private[llvm] val rareFunctions = List("_roomyCopy", "_Table._grow", "_largerRing")
+
   /** Objects of up to 256 bytes have a size class for every 16 bytes. `runtime.c` relies on this. */
   private[llvm] val largestClass = 16
 
@@ -215,6 +218,9 @@ object Emitter:
              |  %is_own = icmp sgt i32 %old, 0
              |  br i1 %is_own, label %own, label %shared, !prof !16
              |shared:
+             |  %is_constant = icmp slt i32 %old, ${Threads.lastConstant}
+             |  br i1 %is_constant, label %done, label %several
+             |several:
              |$shared
              |own:""".stripMargin
       s"""define internal void $name(ptr %data) alwaysinline {
@@ -234,6 +240,7 @@ object Emitter:
       change("@jez_keep", 1, ""),
       change("@jez_drop", -1, "@jez_free"),
       change("@jez_give_up", -1, "@jez_push_dead"),
+      givingUpLast(threads),
       s"""define internal void @jez_push_dead(ptr %data) alwaysinline {
          |${ownData(threads)}
          |  %top_place = ${ownField(threads, deadTop)}
@@ -254,6 +261,33 @@ object Emitter:
          |}
          |""".stripMargin
     ).mkString("\n") + (if threads.isOne then "" else sharedReferences)
+
+  /** Like `jez_give_up`, but only tells whether the object has to be freed, which the caller then does next. */
+  private def givingUpLast(threads: Threads): String =
+    val old =
+      if threads.isOne then "  %old = load i32, ptr %data"
+      else
+        """  %old = load atomic i32, ptr %data monotonic, align 4
+          |  %is_own = icmp sgt i32 %old, 0
+          |  br i1 %is_own, label %own, label %shared, !prof !16
+          |shared:
+          |  %was_last = call zeroext i1 @jez_drop_shared(ptr %data)
+          |  ret i1 %was_last
+          |own:""".stripMargin
+    s"""define internal i1 @jez_give_up_last(ptr %data) alwaysinline {
+       |  %address = ptrtoint ptr %data to i64
+       |  %is_plain = trunc i64 %address to i1
+       |  br i1 %is_plain, label %none, label %counted
+       |none:
+       |  ret i1 false
+       |counted:
+       |$old
+       |  %new = add i32 %old, -1
+       |  store i32 %new, ptr %data
+       |  %is_dead = icmp eq i32 %new, 0
+       |  ret i1 %is_dead
+       |}
+       |""".stripMargin
 
   /** Counts references to data that several threads use. The count goes down
     * from -1. Whoever gives up the last reference leaves `Threads.dead` behind.
@@ -340,10 +374,29 @@ object Emitter:
          |}
          |""".stripMargin
 
-  /** Hands out and takes back the memory of small objects. Each size class has
-    * a list of free objects, linked through their first bytes.
+  /** Whether one thread can free what another one has made, without counting its references with atomic operations. What
+    * is in a `Shared` and the parts of parallel work can move like that. Everything else that goes to another thread counts as
+    * shared, and `jez_return` gets its memory.
     */
-  private def freeLists(threads: Threads): String =
+  private def movesData(program: Program): Boolean =
+    program.layouts.exists(_.isGuarded) || program.externals.exists(_.name == "jez_parallel_start")
+
+  /** Hands out and takes back the memory of small objects. Each size class has
+    * a list of free objects, linked through their first bytes. Only if data moves to other threads, one of them could
+    * get more and more free memory. `jez_recycle_moved` is for data that certainly has moved.
+    */
+  private def freeLists(threads: Threads, movesData: Boolean): String =
+    def recycle(name: String, counts: Boolean): String =
+      s"""define internal void @$name(ptr %data, i64 %class) alwaysinline {
+         |${ownData(threads)}
+         |  %lists = ${ownField(threads, 0)}
+         |  %list = getelementptr inbounds ptr, ptr %lists, i64 %class
+         |  %first = load ptr, ptr %list
+         |  store ptr %first, ptr %data
+         |  store ptr %data, ptr %list
+         |${if counts then countFreed else ""}  ret void
+         |}
+         |""".stripMargin
     s"""define internal ptr @jez_new(i64 %class) alwaysinline {
        |${ownData(threads)}
        |  %lists = ${ownField(threads, 0)}
@@ -360,16 +413,7 @@ object Emitter:
        |  ret ptr %first
        |}
        |
-       |define internal void @jez_recycle(ptr %data, i64 %class) alwaysinline {
-       |${ownData(threads)}
-       |  %lists = ${ownField(threads, 0)}
-       |  %list = getelementptr inbounds ptr, ptr %lists, i64 %class
-       |  %first = load ptr, ptr %list
-       |  store ptr %first, ptr %data
-       |  store ptr %data, ptr %list
-       |${if threads.isOne then "" else countFreed}  ret void
-       |}
-       |""".stripMargin
+       |""".stripMargin + recycle("jez_recycle", counts = !threads.isOne && movesData) + (if threads.isOne then "" else recycle("jez_recycle_moved", counts = true))
 
   /** Counts freed memory, so that `jez_set_aside` can sort long lists by where the objects are. Counting each object made
     * loops with small objects up to 10% slower. So only the first one in every 16 KB counts, which its address tells.
@@ -760,7 +804,9 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
       s" !dbg !$id"
     val result = expr(function.body, params.map((name, value) => name -> Local.Fixed(value)).toMap)
     line(s"ret ${result.typed}")
-    s"define internal ${typeName(function.result)} ${symbol(function.name)}($signature)${scoped.getOrElse("")} {\nentry:\n$reservations$out}\n"
+    // Changing data that others refer to is rare. Within the functions that do it, the copy would make each call slower.
+    val rare = if Emitter.rareFunctions.exists(name => function.name.contains(s"$name[")) then " cold noinline" else ""
+    s"define internal ${typeName(function.result)} ${symbol(function.name)}($signature)$rare${scoped.getOrElse("")} {\nentry:\n$reservations$out}\n"
 
   // For a debugger
 
@@ -1116,6 +1162,14 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
       val stored = expr(value, locals)
       val array = expr(place, locals)
       line(s"store ${stored.typed}, ptr ${elementAddress(array, stored.tpe, at)}, align ${layouts.sizeOf(stored.tpe)._2}, ${elementTag(stored.tpe)}")
+      unit
+
+    case Expr.Vacate(place, index) =>
+      val at = expr(index, locals)
+      val array = expr(place, locals)
+      val Type.Array(element) = array.tpe: @unchecked
+      // Nothing looks at numbers in an array that is freed.
+      if program.isCounted(element) then line(s"store ${typeName(element)} ${layouts.blank(element)}, ptr ${elementAddress(array, element, at)}, align ${layouts.sizeOf(element)._2}, ${elementTag(element)}")
       unit
 
     case Expr.Length(place) =>
@@ -1513,18 +1567,23 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
         for (slot, index) <- shape.slots.zipWithIndex if program.isCounted(slot) do
           eachReference(register(slot, s"extractvalue ${value.typed}, ${shape.positionOf(index)}"))(use)
 
-  /** Gives back the memory of an object in `jez_free`. Data that several threads used goes to all of them. */
-  private def releaseDead(size: Int): Unit =
-    if !isSmall(size) then line("call void @jez_release(ptr %data)")
-    else if threads.isOne then line(s"call void @jez_recycle(ptr %data, i64 ${sizeClass(size)})")
+  /** Gives back the memory of an object in `jez_free`. Data that several threads used goes to all of them. `moved` says that another thread could have made it. */
+  private def releaseDead(size: Int, after: String, moved: Boolean = false): Unit =
+    if !isSmall(size) then
+      line("call void @jez_release(ptr %data)")
+      line(s"br label %$after")
+    else if threads.isOne then
+      line(s"call void @jez_recycle(ptr %data, i64 ${sizeClass(size)})")
+      line(s"br label %$after")
     else
       val id = freshId()
       line(s"br i1 %was_shared, label %return$id, label %recycle$id")
       startBlock(s"return$id")
       line(s"call void @jez_return(ptr %data, i64 ${sizeClass(size)})")
-      line("br label %next")
+      line(s"br label %$after")
       startBlock(s"recycle$id")
-      line(s"call void @jez_recycle(ptr %data, i64 ${sizeClass(size)})")
+      line(s"call void @jez_recycle${if moved then "_moved" else ""}(ptr %data, i64 ${sizeClass(size)})")
+      line(s"br label %$after")
 
   /** Goes over the elements of the array in `%data`. The labels start with the array's number. */
   private def eachElement(element: Type, number: Int, before: String = "case", from: String = "0", to: Option[String] = None)(use: String => Unit): Unit =
@@ -1732,14 +1791,29 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
     val giveUp = if unique then "@jez_give_up_unique" else "@jez_give_up"
     // The count is read like this because `jez_link_take` can still look at it.
     val cases = boxedCases
+    // The objects that are freed right after the one that had the last reference, and the blocks that lead there.
+    val direct = List.newBuilder[(String, String)]
     for (layout, caseIndex, number) <- cases do
       startBlock(s"case$number")
       end("%data", layout, caseIndex)
+      val references = List.newBuilder[String]
       for (tpe, index) <- layout.cases(caseIndex).zipWithIndex if program.isCounted(tpe) do
-        eachReference(loadField("%data", layout, caseIndex, index))(reference => line(s"call void $giveUp(ptr $reference)"))
-      unlink("%data", layout, caseIndex, giveUp)
-      releaseDead(layouts.boxSize(layout, caseIndex))
-      line("br label %next")
+        eachReference(loadField("%data", layout, caseIndex, index))(references += _)
+      val all = references.result()
+      // The last one would be the first that `next` takes from the others. In a long list, each object would
+      // have to wait until the address of the one before it has gone through memory.
+      val last = if unique || layout.isObserved then None else all.lastOption
+      for reference <- all.dropRight(last.size) do line(s"call void $giveUp(ptr $reference)")
+      last match
+        case None =>
+          unlink("%data", layout, caseIndex, giveUp)
+          releaseDead(layouts.boxSize(layout, caseIndex), "next", unique)
+        case Some(reference) =>
+          line(s"%ends$number = call i1 @jez_give_up_last(ptr $reference)")
+          releaseDead(layouts.boxSize(layout, caseIndex), s"released$number")
+          startBlock(s"released$number")
+          line(s"br i1 %ends$number, label %another, label %next")
+          direct += reference -> s"released$number"
     for element <- program.arrays do
       val number = layouts.arrayNumber(element)
       startBlock(s"case$number")
@@ -1765,8 +1839,7 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
     line(s"call void @jez_release_sized(ptr %data, ${textSize.typed})")
     line("br label %next")
     startBlock(s"case${layouts.linkNumber}")
-    releaseDead(linkSize)
-    line("br label %next")
+    releaseDead(linkSize, "next", unique)
     val numbers = 0 :: cases.map(_._3) ++ program.arrays.map(layouts.arrayNumber) :+ layouts.linkNumber
     s"""define internal void $name(ptr %first) noinline {
        |entry:
@@ -1775,8 +1848,8 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
        |  %start_place = ${Emitter.ownField(threads, Emitter.deadStart)}
        |  br label %loop
        |loop:
-       |  %data = phi ptr [ %first, %entry ], [ %other, %pop ], [ %rest, %aside ]
-       |  %freed = phi i32 [ 0, %entry ], [ %more, %pop ], [ 0, %aside ]
+       |  %data = phi ptr [ %first, %entry ], [ %other, %another ], [ %rest, %aside ]
+       |  %freed = phi i32 [ 0, %entry ], [ %more, %another ], [ 0, %aside ]
        |  %position = getelementptr inbounds { i32, i32 }, ptr %data, i32 0, i32 1
        |  %number = load i32, ptr %position
        |${if threads.isOne then "" else "  %references = load atomic i32, ptr %data monotonic, align 4\n  %was_shared = icmp slt i32 %references, 0"}
@@ -1790,8 +1863,11 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
        |  br i1 %is_last, label %done, label %pop
        |pop:
        |  %place = getelementptr inbounds ptr, ptr %top, i64 -1
-       |  %other = load ptr, ptr %place
+       |  %popped = load ptr, ptr %place
        |  store ptr %place, ptr %top_place
+       |  br label %another
+       |another:
+       |  %other = phi ptr ${(("%popped" -> "pop") :: direct.result()).map((reference, block) => s"[ $reference, %$block ]").mkString(", ")}
        |  %more = add i32 %freed, 1
        |  %is_many = icmp eq i32 %more, 4096
        |  br i1 %is_many, label %aside, label %loop, !prof !20

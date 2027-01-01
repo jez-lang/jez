@@ -54,13 +54,14 @@ record OrderedMap[K, V](
   // to the end.
   fn updated(key: K, value: V): OrderedMap[K, V] = {
     vl first = _first
-    vl index = _table._find(key)
+    vl hash = _hash(key)
+    vl index = _table._indexOf(key, hash)
     vl oldTable = _table
     vl oldSlots = _slots
     mt slots = _owned(oldSlots)
     if (index < 0) {
       vl table = _ownedTable(oldTable)
-      table._put(key, slots.size)
+      table._appendNew(key, hash, slots.size)
       _push(slots, Some((key, value)))
       OrderedMap(table, slots, first)
     }
@@ -75,16 +76,17 @@ record OrderedMap[K, V](
 
   // The same without this key.
   fn removed(key: K): OrderedMap[K, V] = {
-    vl index = _table._find(key)
-    if (index < 0) this
+    vl hash = _hash(key)
+    vl slot = _table._slotOf(key, hash)
+    if (slot < 0) this
     else {
       mt first = _first
-      vl position = _get(_table._values, index)
+      vl position = _get(_table._values, _entryAt(_table._groups, slot))
       vl oldTable = _table
       vl oldSlots = _slots
       vl table = _ownedTable(oldTable)
       vl slots = _owned(oldSlots)
-      table._remove(key)
+      table._removeSlot(slot, hash)
       _set(slots, position, None)
       vl size = table._keys.size
       // Close the gaps when there are more empty slots than entries.

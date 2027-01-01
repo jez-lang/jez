@@ -325,6 +325,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
       case Expr.AppendTo(place, _, _, value)     => all(Type.Unit, place, value)
       case Expr.Take(place, index)               => all(facts(Expr.Element(place, index)()).tpe, place, index)
       case Expr.Put(place, index, value)         => all(Type.Unit, place, index, value)
+      case Expr.Vacate(place, index)             => all(Type.Unit, place, index)
       case Expr.Resize(place, length)            => all(Type.Unit, place, length)
       case Expr.WeakTo(place) =>
         val Type.Data(name) = facts(place).tpe: @unchecked
@@ -488,6 +489,8 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
     case Expr.Put(place, index, value) =>
       val held = after ++ facts(place).owned
       finishing(place, after, Expr.SetElement(place, count(index, held ++ facts(value).owned), count(value, held)))
+    case Expr.Vacate(place, index) =>
+      finishing(place, after, Expr.Vacate(place, count(index, after ++ facts(place).owned)))
     case Expr.Resize(place, length) =>
       finishing(place, after, Expr.Resize(place, count(length, after ++ facts(place).owned)))
 

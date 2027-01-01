@@ -47,15 +47,16 @@ record BiMap[K, V](_forward: _Table[K, V] = _newTable[K, V](0), _backward: _Tabl
 
   // The same without this key and its value.
   fn removed(key: K): BiMap[K, V] = {
-    vl index = _forward._find(key)
-    if (index < 0) this
+    vl hash = _hash(key)
+    vl slot = _forward._slotOf(key, hash)
+    if (slot < 0) this
     else {
       vl oldForward = _forward
       vl oldBackward = _backward
       vl forward = _ownedTable(oldForward)
       vl backward = _ownedTable(oldBackward)
-      backward._remove(_get(forward._values, index))
-      forward._remove(key)
+      backward._remove(_get(forward._values, _entryAt(forward._groups, slot)))
+      forward._removeSlot(slot, hash)
       BiMap(forward, backward)
     }
   }
@@ -88,9 +89,16 @@ private fn _biMapNeedsUpdate[K, V](backward: _Table[V, K], key: K, value: V): Bo
   owner < 0
 }
 
+// The value doesn't belong to a key yet.
 private fn _putBiMap[K, V](forward: _Table[K, V], backward: _Table[V, K], key: K, value: V): Unit = {
-  vl index = forward._find(key)
-  if (index >= 0) backward._remove(_get(forward._values, index))
-  forward._put(key, value)
-  backward._put(value, key)
+  vl hash = _hash(key)
+  vl index = forward._indexOf(key, hash)
+  if (index >= 0) {
+    backward._replaceAt(backward._find(_get(forward._values, index)), value, _hash(value), key)
+    _set(forward._values, index, value)
+  }
+  else {
+    forward._appendNew(key, hash, value)
+    backward._appendNew(value, _hash(value), key)
+  }
 }

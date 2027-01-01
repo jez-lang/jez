@@ -39,7 +39,15 @@ Nothing runs twice. Each entry is compiled to a small program for your computer,
 | `:help` | Prints the commands |
 | `:quit`, or Ctrl-D | Ends the REPL |
 
-The arrow keys go through the line and through earlier ones. Ctrl-C ends an entry that runs for too long, and the REPL goes on.
+The tab key completes the name before the cursor: a variable, a function, a type, a field or method after a dot, or a package in an import. If several names fit, it prints them.
+
+The arrow keys go through the line and through earlier ones, also those of earlier runs. Ctrl-R searches in them: type a part of a line, and Ctrl-R again finds the next older one. Enter runs the line, an arrow key lets you change it, and Ctrl-C goes back to what was there before.
+
+The last 1,000 lines are in `~/.local/state/jez/history`, and on macOS and Linux only you can read that file. A line that starts with a space isn't kept there, which is useful for passwords. The variable `JEZ_HISTORY` chooses another file, and with `JEZ_HISTORY=off` there is none.
+
+With the variable `NO_COLOR`, there are no colors.
+
+Ctrl-C ends an entry that runs for too long, and the REPL goes on.
 
 ## Change something
 

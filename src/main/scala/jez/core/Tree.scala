@@ -271,6 +271,9 @@ enum Expr:
   /** Moves `value` into an element that was taken or that `Resize` has added. */
   case Put(place: Expr, index: Expr, value: Expr)
 
+  /** Gives an element that was taken or that `Resize` has added a value without references, which nothing may read. */
+  case Vacate(place: Expr, index: Expr)
+
   /** Changes the number of elements of the array at `place`, up to its capacity.
     * It neither frees the elements that this cuts off nor sets those that it adds.
     */
@@ -413,6 +416,7 @@ enum Expr:
     case AppendTo(place, caseIndex, index, value) => AppendTo(change(place), caseIndex, index, change(value))
     case Take(place, index)                   => Take(change(place), change(index))
     case Put(place, index, value)             => Put(change(place), change(index), change(value))
+    case Vacate(place, index)                 => Vacate(change(place), change(index))
     case Resize(place, length)                => Resize(change(place), change(length))
     case IsOnly(place)                        => IsOnly(change(place))
     case AddressOf(place)                     => AddressOf(change(place))

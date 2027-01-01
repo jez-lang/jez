@@ -41,15 +41,15 @@ What is still open from finished plans and reviews, whose results are in the [ch
 - **More for debuggers:** the extensions for editors could start one with a click, and gdb could show values of texts, collections and enums as lldb does. The live tests in `DebugSuite` only run where lldb may start programs, so not on a Mac without the mode for developers.
 - **More for repeatable tests:** a network between simulated tasks that loses and delays messages, random values of quantities and of types with rules of their own, and a list of the switches between tasks when a test fails.
 - **x86-64:** compare the levels of optimization, LLVM 23, and newer instructions. All of this was only measured on ARM.
-- **More for the REPL:** completion with the tab key, a history that stays, colors, leading dots as in `.map(…)` in the next line, and a REPL on the website, which needs its own way to keep values in JavaScript.
-- **Counting references in programs with threads:** such programs are up to 16% slower in loops with many small objects, and 0% to 5% in most others. The check for shared data takes only a small part of that, so a proof that data stays with one worker isn't worth its risk. Most of the rest is finding the memory of the worker. A register of its own for that, as Go has, would make `benchmarks/trees.jez` 8% faster but hardly any other.
+- **More for the REPL:** leading dots as in `.map(…)` in the next line, and a REPL on the website, which needs its own way to keep values in JavaScript.
+- **Counting references in programs with threads:** such programs are up to 9% slower in loops with many small objects, and 0% to 5% in most others. Other kinds of atomic access, and calls that save the registers, brought nothing. Most of the rest is finding the memory of the worker. A register of its own for that, as Go has, would make `benchmarks/trees.jez` 8% faster but hardly any other.
 
 ## 5. Library
 
 - **A shared description of records and enums** for all formats, and a supported interface for packages with C from others.
 - **One form of a query** for both checking and running it.
-- **Moving work that wakes up to another core:** new connections of `jez.http` go to the worker with the fewest, but a `Future` that has waited goes on where it was. If the work of some connections grows later, their worker stays the busy one.
-- **Fewer workers for small routes:** since connections are spread evenly, every worker sleeps and wakes up for almost each request, which doubles the processor time of routes that do almost nothing. Filling a few workers first, and using more only when those are busy, could have both.
+- **Moving work that wakes up to another core:** new connections of `jez.http` go to the worker with the fewest, but a `Future` that has waited goes on where it was. With many requests, connections also change their worker between two answers if one has clearly more of them than another. But that only counts connections, not how much work each of them brings.
+- **When short answers become long ones:** with many short answers, only a few workers have connections. If a route then starts to calculate for milliseconds, the requests that wait on these workers are late once, until their connections move. In a test with 64 connections and 3 ms for each answer, the slowest 1% took 108 instead of 26 ms in the first half second. Waiting connections without a stack of their own could go to any free worker.
 - **Unicode:** normal forms, and steps through what a reader sees as one character.
 
 ## 6. Windows

@@ -355,6 +355,9 @@ class ServerSuite extends WorkerChecks:
        |}
        |""".stripMargin
 
+  /** With the second one, each connection goes on with other work after every answer. */
+  private val moves = List(Map.empty[String, String], Map("JEZ_MOVES" -> "1"))
+
   test("servers and clients together") {
     val source = talk +
       """|fn main(): Result[Unit, Error] = {
@@ -369,8 +372,62 @@ class ServerSuite extends WorkerChecks:
          |}
          |""".stripMargin
     val expected = Outcome(0, s"Vector(${List.fill(8)("Ok(true)").mkString(", ")})\nOk(())\nfalse\n", "")
-    for mode <- BuildMode.values; outcome <- runWith(source, mode, List(1, 4)) do assertEquals(outcome, expected)
-    for outcome <- runWith(source, BuildMode.Release, List(4), List("-fsanitize=thread")) do assertEquals(outcome, expected)
+    for mode <- BuildMode.values; outcome <- runWith(source, mode, List(1, 4), environments = moves) do assertEquals(outcome, expected)
+    for outcome <- runWith(source, BuildMode.Release, List(4), List("-fsanitize=thread"), environments = moves) do assertEquals(outcome, expected)
+  }
+
+  test("after many short answers, long ones get all workers again") {
+    val source =
+      """|import jez.http.*
+         |import jez.net.*
+         |import jez.time.*
+         |
+         |class Count {
+         |  mt now = 0
+         |  mt most = 0
+         |}
+         |
+         |fn main(): Result[Unit, Error] = {
+         |  vl count = Shared(Count())
+         |  vl server = Server(port = 0)
+         |  server.get("/") { () => "ok" }
+         |  server.get("/work") { () =>
+         |    count.use { c =>
+         |      c.now += 1
+         |      if (c.now > c.most) c.most = c.now
+         |    }
+         |    vl watch = Stopwatch()
+         |    while (watch.elapsed < 100.milliseconds) ()
+         |    count.use { c => c.now -= 1 }
+         |    "done"
+         |  }
+         |  vl address = server.open()?
+         |  vl work = Future { server.run() }
+         |  vl all = MtVector[Connection]()
+         |  for (i : 1 to 8) {
+         |    vl one = Connection.open(address.host, address.port)?
+         |    one.write("GET / HTTP/1.1\r\nHost: a\r\n\r\n")?
+         |    one.readBytes(1000)?
+         |    all.add(one)
+         |  }
+         |  vl watch = Stopwatch()
+         |  while (watch.elapsed < 1500.milliseconds) {
+         |    for (one : all) one.write("GET / HTTP/1.1\r\nHost: a\r\n\r\n")?
+         |    for (one : all) one.readBytes(1000)?
+         |  }
+         |  for (round : 1 to 2) {
+         |    count.use { c => c.most = 0 }
+         |    for (one : all) one.write("GET /work HTTP/1.1\r\nHost: a\r\n\r\n")?
+         |    for (one : all) one.readBytes(1000)?
+         |  }
+         |  print(count.use(c => c.most))
+         |  server.stop()
+         |  work.await()?
+         |  Ok(())
+         |}
+         |""".stripMargin
+    for outcome <- runWith(source, BuildMode.Release, List(4, 4)) do assertEquals(outcome, Outcome(0, "4\n", ""))
+    for outcome <- runWith(source, BuildMode.Release, List(4), List("-fsanitize=thread")) do assertEquals(outcome, Outcome(0, "4\n", ""))
   }
 
   test("connections spread over all workers") {
@@ -430,6 +487,6 @@ class ServerSuite extends WorkerChecks:
          |  Ok(())
          |}
          |""".stripMargin
-    val outcomes = runWith(source, BuildMode.Development, List(1, 4), environments = (0 to 80).map(at => Map("JEZ_CANCEL_AT" -> at.toString)).toList)
+    val outcomes = runWith(source, BuildMode.Development, List(1, 4), environments = for more <- moves; at <- (0 to 80).toList yield more + ("JEZ_CANCEL_AT" -> at.toString))
     assertEquals(outcomes.distinct, List(Outcome(0, "", "")))
   }

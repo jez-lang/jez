@@ -25,4 +25,6 @@ for options in [[], ["-DJEZ_CHECK_MEMORY"], ["-DJEZ_THREADS"]]:
 (target / "source/zones.bin").write_bytes((folder / "time/zones.bin").read_bytes())
 (target / "zones.c").write_bytes((folder / "time/zones.c").read_bytes())
 status |= subprocess.call(["clang", "-O2", "-Wall", "-Wextra", "-c", "zones.c"], cwd=target)
+(target / "console.c").write_bytes((folder / "repl/console.c").read_bytes())
+status |= subprocess.call(["clang", "-O2", "-Wall", "-Wextra", "-static", "console.c", "-o", "console.exe"], cwd=target)
 sys.exit(status)

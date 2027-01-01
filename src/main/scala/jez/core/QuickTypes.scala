@@ -66,9 +66,17 @@ private[core] final class QuickTypes(program: Program):
     visit(function.body)
     found
 
-  /** Whether an expression itself, and not one inside it, can change which references an array or an object holds. */
+  /** Whether the elements of an array could be references or have some. */
+  private def holdsReferences(array: Expr, locals: String => Option[Type]): Boolean =
+    !of(Expr.Element(array, Expr.Int32Const(0))(), locals).exists(!program.isCounted(_))
+
+  /** Whether an expression itself, and not one inside it, can take away a reference that an array or an object holds. */
   def changesReferences(expr: Expr, locals: String => Option[Type]): Boolean = expr match
     case Expr.Store(place, caseIndex, index, _) => !fieldOf(place, caseIndex, index, locals).exists(!program.isCounted(_))
-    case Expr.SetElement(place, _, _)           => !of(Expr.Element(place, Expr.Int32Const(0))(), locals).exists(!program.isCounted(_))
-    case _: (Expr.Append | Expr.AppendTo | Expr.Take | Expr.Put | Expr.Resize) => true
+    case Expr.SetElement(place, _, _)           => holdsReferences(place, locals)
+    case Expr.Take(place, _)                    => holdsReferences(place, locals)
+    case Expr.Resize(place, _)                  => holdsReferences(place, locals)
+    // These two only write where there is no reference.
+    case _: (Expr.Put | Expr.Vacate)            => false
+    case _: (Expr.Append | Expr.AppendTo)       => true
     case _ => false

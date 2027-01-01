@@ -156,7 +156,7 @@ private final class ProgramUnpacking(program: Program):
     def size(expr: Expr): Int = 1 + expr.parts.map(size).sum
     // What these do depends on the function that they are in.
     def isBound(expr: Expr): Boolean = (expr match
-      case _: (Expr.Return | Expr.Take | Expr.Put | Expr.Resize)                                                => true
+      case _: (Expr.Return | Expr.Take | Expr.Put | Expr.Vacate | Expr.Resize)                                   => true
       case Expr.Call(Cancelling.isCancelled | Cancelling.hold | Cancelling.release | Cancelling.border, _) => true
       case _                                                                                                    => false
     ) || expr.parts.exists(isBound)

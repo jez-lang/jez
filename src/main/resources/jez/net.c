@@ -408,6 +408,15 @@ void jez_net_spread(void) {
 #endif
 }
 
+// A server asks after each answer whether the connection goes on with another `Future`, on another worker.
+bool jez_net_moves(void) {
+#ifdef JEZ_THREADS
+  return should_move(own->worker);
+#else
+  return false;
+#endif
+}
+
 // Names of hosts
 
 static void look_up(void *data) {

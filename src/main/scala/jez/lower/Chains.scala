@@ -121,6 +121,7 @@ private final class Effects(functions: List[core.Function], externals: List[core
         case Core.SetElement(place, _, _) => !isOwn(place)
         case Core.Put(place, _, _)        => !isOwn(place)
         case Core.Take(place, _)          => !isOwn(place)
+        case Core.Vacate(place, _)        => !isOwn(place)
         case Core.Resize(place, _)        => !isOwn(place)
         case _: (Core.Store | Core.AppendTo | Core.Share | Core.Strong) => true
         case _ => false

@@ -241,6 +241,9 @@ enum Operation:
   /** Like `Get` and `Set`, but the element moves out of the array and back in. */
   case Take, Put
 
+  /** Leaves an element empty that was taken or that `Resize` has added. So the array can be freed or kept, but nothing may read the element. */
+  case Vacate
+
   /** Sets the size of an array, without looking at the elements that this adds or cuts off. */
   case Resize
 

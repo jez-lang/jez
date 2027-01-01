@@ -208,6 +208,11 @@ object Checker:
         for element <- elementAt(place, locals) do expect(value, element, locals, "new element")
         Some(Type.Unit)
 
+      case Expr.Vacate(place, index) =>
+        expect(index, Type.Int32, locals, "index")
+        elementAt(place, locals): Unit
+        Some(Type.Unit)
+
       case Expr.Resize(place, length) =>
         expect(length, Type.Int32, locals, "length")
         elementAt(place, locals): Unit

@@ -36,6 +36,25 @@ final class Clang(wanted: String = Clang.usual, cache: Option[ObjectCache] = Obj
     else if jez.Platform.isWindows && wanted == "clang" && !version.exists(_.contains("windows-gnu")) then Left(Clang.neededOnWindows(version))
     else build(llvmText, executable, options, sources, record, debugs, splits)
 
+  /** Makes a small program of its own from one C file, or takes the one from an earlier time. Returns clang's error output if it fails. */
+  def tool(name: String, source: Array[Byte], executable: Path): Either[String, Unit] =
+    val options = List("-O2") ++ Option.when(jez.Platform.isWindows)("-static")
+    val key = version.map(version => ObjectCache.key((circumstances(version, options) :+ name).map(_.getBytes(UTF_8)) :+ source))
+    key.flatMap(key => cache.flatMap(_.get(key))) match
+      case Some(found) =>
+        Files.write(executable, found)
+        executable.toFile.setExecutable(true): Unit
+        Right(())
+      case None =>
+        val folder = Files.createTempDirectory("jez")
+        try
+          Files.write(folder.resolve(name), source)
+          finish(start(folder, "log", options ++ List("-o", executable.toAbsolutePath.toString, name))).map { _ =>
+            for key <- key; cache <- cache do cache.put(key, Files.readAllBytes(executable))
+          }
+        catch case e: IOException => Left(s"could not run $command: ${e.getMessage}")
+        finally Using.resource(Files.walk(folder))(_.sorted(Comparator.reverseOrder).forEach(Files.delete(_)))
+
   private def build(llvmText: String, executable: Path, options: List[String], sources: Map[String, Array[Byte]], record: Option[String => Unit], debugs: Boolean, splits: Boolean): Either[String, Unit] =
     val folder = Files.createTempDirectory("jez")
     try

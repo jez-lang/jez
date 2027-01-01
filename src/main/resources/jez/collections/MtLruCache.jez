@@ -4,12 +4,14 @@
 // has used for the longest time. Its entries are in this order, with that one first.
 class MtLruCache[K, V](vl capacity: Int) extends _Collection[(K, V)], _Keyed[K], _Changeable {
   if (capacity < 1) _stop("the capacity of an MtLruCache must be at least 1")
-  private mt _table = _newTable[K, V](0)
+  private vl _table = _newTable[K, V](0)
   // For each entry of the table, those that were used before and after it, or -1.
   private mt _before = _room[Int](0)
   private mt _after = _room[Int](0)
   private mt _oldest = -1
   private mt _newest = -1
+  // How often a key has come or gone.
+  private mt _changes = 0L
 
   fn size: Int = _table._keys.size
   fn _expected: Int = size
@@ -43,27 +45,40 @@ class MtLruCache[K, V](vl capacity: Int) extends _Collection[(K, V)], _Keyed[K],
 
   // The value of a key. If there is none, 'make' gives it, and it stays here for the next time.
   fn getOrAdd(key: K, make: () => V): V = {
-    vl index = _table._find(key)
+    vl hash = _hash(key)
+    vl index = _table._indexOf(key, hash)
     if (index >= 0) _usedValue(index)
     else {
-      // 'make' can change this cache, so the key is looked up again.
+      vl before = _changes
       vl value = make()
-      this[key] = value
+      // 'make' can change this cache. Then the key is looked up again.
+      if (_changes == before) _insertNew(key, hash, value) else this[key] = value
       value
     }
   }
 
   // Sets the value of a key, which counts as used now.
   fn []=(key: K, value: V): Unit = {
-    vl index = _table._find(key)
+    vl hash = _hash(key)
+    vl index = _table._indexOf(key, hash)
     if (index >= 0) {
       _set(_table._values, index, value)
       _touch(index)
     }
+    else _insertNew(key, hash, value)
+  }
+
+  // Adds a key that is not there yet.
+  private fn _insertNew(key: K, hash: Int, value: V): Unit = {
+    _changes += 1L
+    if (size == capacity) {
+      vl place = _oldest
+      _table._replaceAt(place, key, hash, value)
+      _touch(place)
+    }
     else {
-      if (size == capacity) _removeEntry(_oldest)
       vl place = size
-      _table._put(key, value)
+      _table._appendNew(key, hash, value)
       _push(_before, _newest)
       _push(_after, -1)
       _link(place, _newest, -1)
@@ -78,7 +93,8 @@ class MtLruCache[K, V](vl capacity: Int) extends _Collection[(K, V)], _Keyed[K],
 
   // Takes out all keys.
   fn clear(): Unit = {
-    _table = _newTable[K, V](0)
+    _changes += 1L
+    _table._clear()
     _before = _room[Int](0)
     _after = _room[Int](0)
     _oldest = -1
@@ -110,6 +126,7 @@ class MtLruCache[K, V](vl capacity: Int) extends _Collection[(K, V)], _Keyed[K],
   }
 
   private fn _removeEntry(index: Int): Unit = {
+    _changes += 1L
     vl last = size - 1
     _unlink(index)
     // The table moves its last entry to the free place.

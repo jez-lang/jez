@@ -128,18 +128,19 @@ class Server(vl port: Int = 8080, vl host: String = "127.0.0.1", vl limits: Http
     vl listener = _state.use { s => s.listener }
     if (!_state.use { s => s.isStopped }) listener match {
       case Some(l) =>
-        // Something has to refer to the 'Future's, or they would be cancelled. The
-        // number of a socket is only used again when the work for it has ended.
-        vl running = _newTable[Long, Future[Unit]](0)
+        state.use { s => s.running = Some(MtMap[Long, Future[Unit]]()) }
         mt isOpen = true
         while (isOpen) l.accept() match {
-          case Err(_) => isOpen = false
-          case Ok(connection) =>
-            _net_spread()
-            running._put(connection._socket._id, Future._create({ _answerAll(connection, site, state, most, allowed) }))
+          case Err(_)         => isOpen = false
+          case Ok(connection) => vl _ = _startWork(connection, state, () => _answerAll(connection, site, state, most, allowed))
         }
         _finishAll(state)
-        // Now the rest is cancelled, because 'running' ends here.
+        // Nothing refers to the rest any more, so it is cancelled.
+        vl _ = state.use { s =>
+          vl rest = s.running.map(all => all.values.toVector)
+          s.running = None
+          rest
+        }
       case None => ()
     }
     Ok(())
@@ -177,6 +178,28 @@ class _ServerState(mt certificate: Certificate+) {
   // only to their work, so that they close when that is cancelled.
   mt open: MtSet[Long] = MtSet[Long]()
   mt sockets: MtMap[Long, _SocketCore] = MtMap[Long, _SocketCore]()
+  // The work for each of them, or 'None' if the server doesn't run. Something has to refer to it, or it would be
+  // cancelled. The number of a socket is only used again when the work for it has ended.
+  mt running: MtMap[Long, Future[Unit]]+ = None
+}
+
+// Starts work for a connection on a worker with few of them. Returns false if the server has ended. If this runs in
+// the earlier work for the same connection, that is cancelled, so it has to be done.
+private fn _startWork(connection: Connection, state: Shared[_ServerState], work: () => Unit): Bool = {
+  vl id = connection._socket._id
+  vl nothing: Future[Unit]+ = None
+  // The new work can already be over or replaced when this goes on, so all of it needs the lock.
+  vl (isStarted, _) = state.use { s =>
+    s.running match {
+      case Some(running) =>
+        vl before = running.get(id)
+        _net_spread()
+        running[id] = Future._create({ work() })
+        (true, before)
+      case None => (false, nothing)
+    }
+  }
+  isStarted
 }
 
 private fn _stopServer(state: Shared[_ServerState], grace: Duration): Unit = state.use { s =>
@@ -242,6 +265,7 @@ private fn _answerAll(connection: Connection, site: _Site, state: Shared[_Server
     // The connection ends in any case.
     if (certificate.isEmpty) { vl _ = connection.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") }
     connection.close()
+    _forget(connection, state)
   } else {
     vl http = HttpConnection(connection, limits)
     http._remote = connection.remote.host
@@ -251,30 +275,52 @@ private fn _answerAll(connection: Connection, site: _Site, state: Shared[_Server
       two._begin()
       two._run(http._rest, r => site._answer(r), r => site._isStreamed(r))
     }
-    mt goesOn = !isTwo
-    mt isSocket = false
-    while (goesOn) http._readRequest(r => site._isStreamed(r)) match {
-      case Ok(Some(request)) =>
-        // A request that comes after 'stop' gets no answer, also if it was there without waiting.
-        Future.check()
-        vl response = site._answer(request)
-        response._stream.flatMap(s => s._upgrade) match {
-          case Some(upgrade) if http._canUpgrade =>
-            if (http._writeUpgrade(response).isOk) _useSocket(connection, limits, state, upgrade, http._rest)
-            isSocket = true
-            goesOn = false
-          case Some(_) => goesOn = http.write(HttpError(426, "this address only speaks WebSocket").toResponse).isOk && http.isOpen && connection._rest()
-          case None    => goesOn = http.write(response).isOk && http.isOpen && connection._rest()
-        }
-      case Ok(None) => goesOn = false
-      case Err(e) =>
-        http.reject(e)
-        goesOn = false
-    }
-    if (isSocket) connection.close() else if (!isTwo) http.close()
+    if (!isTwo) _answerRest(http, connection, site, state, limits)
+    else _forget(connection, state)
   }
+}
+
+private fn _forget(connection: Connection, state: Shared[_ServerState]): Unit = {
   state.use { s => s.open.remove(connection._socket._id) }
   ()
+}
+
+// Answers the requests that are still to come, until the connection ends or other work goes on with it.
+private fn _answerRest(http: HttpConnection, connection: Connection, site: _Site, state: Shared[_ServerState], limits: HttpLimits): Unit = {
+  mt goesOn = true
+  mt isSocket = false
+  mt hasMoved = false
+  while (goesOn) http._readRequest(r => site._isStreamed(r)) match {
+    case Ok(Some(request)) =>
+      // A request that comes after 'stop' gets no answer, also if it was there without waiting.
+      Future.check()
+      vl response = site._answer(request)
+      response._stream.flatMap(s => s._upgrade) match {
+        case Some(upgrade) if http._canUpgrade =>
+          if (http._writeUpgrade(response).isOk) _useSocket(connection, limits, state, upgrade, http._rest)
+          isSocket = true
+          goesOn = false
+        case Some(_) => goesOn = http.write(HttpError(426, "this address only speaks WebSocket").toResponse).isOk && http.isOpen && connection._rest()
+        case None    => goesOn = http.write(response).isOk && http.isOpen && connection._rest()
+      }
+      if (goesOn && _net_moves() && http._rest.isEmpty) {
+        vl remote = http._remote
+        hasMoved = _startWork(connection, state, () => {
+          vl next = HttpConnection(connection, limits)
+          next._remote = remote
+          _answerRest(next, connection, site, state, limits)
+        })
+        goesOn = !hasMoved
+      }
+    case Ok(None) => goesOn = false
+    case Err(e) =>
+      http.reject(e)
+      goesOn = false
+  }
+  if (!hasMoved) {
+    if (isSocket) connection.close() else http.close()
+    _forget(connection, state)
+  }
 }
 
 private fn _useSocket(connection: Connection, limits: HttpLimits, state: Shared[_ServerState], upgrade: _Upgrade, rest: Bytes): Unit = {

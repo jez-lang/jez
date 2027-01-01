@@ -120,8 +120,11 @@ struct Worker {
 
   _Atomic int64_t load;     // how many fibers it has, also those in `placed`
   _Atomic bool is_running;  // one of them
+  _Atomic int64_t spent;    // nanoseconds in which fibers ran, if `gathering.is_on`
+  _Atomic int64_t answers;  // of servers
 
   // Only for the thread itself.
+  int64_t began;  // when it let the current fiber go on, if `gathering.is_on`
   bool spreads;  // the next work that it starts
   Fiber *current;
   Fiber *finished;
@@ -165,6 +168,27 @@ static struct {
 } pool = {.idle_lock = PTHREAD_MUTEX_INITIALIZER, .end_lock = PTHREAD_MUTEX_INITIALIZER};
 
 #define ACTIVE ((int64_t)1 << 32)
+
+// How many workers have the connections of servers, see `gather`.
+static struct {
+  _Atomic bool is_on;        // after the first answer
+  _Atomic bool has_moved;    // Without it, all workers have had them since the start.
+  _Atomic int count;         // the workers from 1 to this one, or 0 for all
+  _Atomic bool is_long;      // A fiber has run for long since the last look.
+  _Atomic int64_t looks_at;  // the time of the next look
+  bool always_moves;         // for tests
+  pthread_mutex_t lock;      // for the rest
+  int64_t since, spent, answers;  // when this part began, and what the workers had then
+  int looks;                 // in this part
+  int before;                // the number before the one that is tried now, or 0
+  double rate;               // with that number, or at the last try
+  bool wants_more;           // whether the next try is with more workers
+  int rests, waits;          // how many parts to wait after the next try that fails, and until the next one
+  int64_t pause, pauses_until;
+} gathering = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+// More than this at a time holds up the other connections of a worker.
+#define LONG_RUN ((int64_t)2000000)
 
 // Only the tests with '@simulated' have this. One worker runs all fibers, including the one of the test itself,
 // and chooses each time which one goes on. When all of them wait, its clock jumps to the next time that one waits for.
@@ -433,7 +457,16 @@ static void run(Worker *worker, Fiber *fiber) {
   __tsan_switch_to_fiber(fiber->race_fiber, 0);
 #endif
   worker->is_running = true;
+  int64_t start = worker->began = gathering.is_on ? clock_steady() : 0;
   jez_switch(&worker->position, fiber->position);
+  if (start != 0) {
+    int64_t time = clock_steady() - start;
+    atomic_fetch_add_explicit(&worker->spent, time, memory_order_relaxed);
+    if (time > LONG_RUN) {
+      gathering.is_long = true;
+      gathering.looks_at = 0;
+    }
+  }
   worker->is_running = false;
   worker->current = NULL;
   if (worker->finished != NULL) {
@@ -1058,10 +1091,11 @@ static void call_idle(void) {
 // that is done with something takes the work, as for any other.
 static bool place(Task task) {
   Worker *best = NULL;
-  // The first one only runs `main`.
-  for (int i = 1; i < pool.count; i++) {
+  int few = gathering.count;
+  // The first one only runs `main`. If only a few have connections, nothing there takes long.
+  for (int i = 1; i < (few == 0 ? pool.count : few + 1); i++) {
     Worker *worker = &pool.workers[i];
-    bool is_free = worker == own->worker || !worker->is_running;
+    bool is_free = few != 0 || worker == own->worker || !worker->is_running;
     if (is_free && (best == NULL || worker->load < best->load)) best = worker;
   }
   if (best == NULL) return false;
@@ -1078,6 +1112,104 @@ static bool place(Task task) {
   ring(best);
   pthread_mutex_unlock(&best->lock);
   return true;
+}
+
+static void use_workers(int count) {
+  int all = pool.count - 1;
+  gathering.count = count >= all ? 0 : count;
+  gathering.has_moved = true;
+}
+
+// With many short answers on all workers, each of them sleeps and wakes up for almost every request, and they get in
+// each other's way in the system. That can take more time than the answers. How much depends on the system, so this
+// tries it: with fewer workers as long as they answer as much, and with more if that helps. At least two have
+// connections. As soon as something runs for long, all have them again for a while, because it would hold up too many others.
+static void gather(int64_t now) {
+  enum { LOOK = 20000000, LOOKS = 5, MANY = 10000, FEW = 2000 };  // `MANY` and `FEW` are answers per second.
+  if (pthread_mutex_trylock(&gathering.lock) != 0) return;
+  gathering.looks_at = now + LOOK;
+  int all = pool.count - 1, count = gathering.count == 0 ? all : gathering.count;
+  if (atomic_exchange(&gathering.is_long, false)) {
+    if (count < all) gathering.pause = gathering.pause == 0 ? 10000000000 : gathering.pause < 3600000000000 ? gathering.pause * 2 : gathering.pause;
+    gathering.pauses_until = now + (gathering.pause == 0 ? 1000000000 : gathering.pause);
+    if (count < all) use_workers(all);
+    gathering.looks = gathering.before = 0;
+  }
+  // The first look of a part is when the connections have moved. After a break, a new part begins.
+  bool begins = gathering.looks == 0 || now - gathering.since > 2 * LOOKS * (int64_t)LOOK;
+  if (!begins && ++gathering.looks <= LOOKS) goto end;
+  int64_t spent = 0, answers = 0;
+  for (int i = 1; i <= all; i++) {
+    spent += pool.workers[i].spent;
+    answers += pool.workers[i].answers;
+  }
+  if (!begins) {
+    double time = (double)(now - gathering.since), busy = (double)(spent - gathering.spent) / time;
+    double rate = (double)(answers - gathering.answers) * 1e9 / time;
+    bool is_short = busy * 1e9 < 100000 * rate;
+    begins = true;
+    if (now < gathering.pauses_until || !is_short || rate < (count == all ? MANY : FEW)) {
+      if (count < all) use_workers(all);
+      gathering.before = gathering.rests = gathering.waits = 0;
+      gathering.wants_more = false;
+    } else if (gathering.before != 0) {
+      bool helps = rate >= gathering.rate * (count > gathering.before ? 1.05 : 0.97);
+      if (helps) gathering.rests = 0;
+      else {
+        use_workers(gathering.before);
+        gathering.wants_more = !gathering.wants_more;
+        gathering.rests = gathering.rests == 0 ? 4 : gathering.rests < 100 ? gathering.rests * 2 : gathering.rests;
+        gathering.waits = gathering.rests;
+      }
+      gathering.before = 0;
+      // The next part shows the rate to compare the next try with.
+    } else if (gathering.waits > 0 && rate < gathering.rate * 1.25 && rate > gathering.rate * 0.75) gathering.waits--;
+    else {
+      gathering.waits = 0;
+      if (gathering.wants_more && (count == all || busy < 0.8 * count)) gathering.wants_more = false;
+      int next = gathering.wants_more ? count * 3 / 2 : count * 2 / 3;
+      if (next < 2) next = 2;
+      if (next > all) next = all;
+      if (next == count) gathering.wants_more = true;
+      else {
+        gathering.before = count;
+        gathering.rate = rate;
+        use_workers(next);
+      }
+    }
+    if (gathering.before != 0 || gathering.waits == gathering.rests) {
+      gathering.looks = 0;
+      goto end;
+    }
+  }
+  gathering.since = now;
+  gathering.spent = spent;
+  gathering.answers = answers;
+  gathering.looks = 1;
+end:
+  pthread_mutex_unlock(&gathering.lock);
+}
+
+// A server calls this after each answer. Returns whether the rest of the connection's work belongs on another worker.
+static bool should_move(Worker *worker) {
+  if (IS_SIMULATED || worker == NULL || worker == &pool.workers[0] || pool.count <= 2) return false;
+  if (gathering.always_moves) return true;
+  if (!gathering.is_on) gathering.is_on = true;
+  atomic_fetch_add_explicit(&worker->answers, 1, memory_order_relaxed);
+  int64_t now = clock_steady();
+  // The others that wait here can't wait until the end of this run.
+  if (worker->began != 0 && now - worker->began > LONG_RUN) {
+    gathering.is_long = true;
+    gathering.looks_at = 0;
+  }
+  if (now >= gathering.looks_at) gather(now);
+  if (!gathering.has_moved) return false;
+  int count = gathering.count == 0 ? pool.count - 1 : gathering.count;
+  if (worker - pool.workers > count) return true;
+  int64_t least = INT64_MAX;
+  for (int i = 1; i <= count; i++)
+    if (pool.workers[i].load < least) least = pool.workers[i].load;
+  return worker->load > least + least / 4 + 1;
 }
 
 static Task pop_placed(Worker *worker) {
@@ -1447,6 +1579,8 @@ static void start_workers(void) {
   for (int i = 0; i < STATE_LOCKS; i++) pthread_mutex_init(&state_locks[i], NULL);
   pool.main.worker = &pool.workers[0];
   pool.main.place = -1;
+  // For tests: connections get another 'Future' after each answer.
+  gathering.always_moves = getenv("JEZ_MOVES") != NULL;
   const char *cancels_at = getenv("JEZ_CANCEL_AT");
   if (cancels_at != NULL) pool.cancels_at = atoll(cancels_at);
   pool.workers[0].current = &pool.main;

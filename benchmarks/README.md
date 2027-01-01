@@ -18,49 +18,49 @@ jez builds with `--release`, Rust with `opt-level=3` as Cargo does, and Go and J
 
 ## Results
 
-Milliseconds for a round, so less is better. Apple M4 Pro, macOS 27.3, Rust 1.101.0, Go 1.27.5, Java 25.0.5 (Temurin), on 2027-01-01. Load average before the run: 2.3.
+Milliseconds for a round, so less is better. Apple M4 Pro, macOS 27.3, Rust 1.101.0, Go 1.27.5, Java 25.0.5 (Temurin), on 2027-01-01. Load average before the run: 2.7.
 
 | | jez | Rust | Go | Java |
 |---|---:|---:|---:|---:|
-| trees | 5.82 | 17.82 | 9.58 | 5.92 |
-| chain | 10.42 | 41.01 | 20.23 | 11.62 |
-| pipelines | 0.56 | 0.51 | 0.86 | 6.44 |
-| balanced | 8.21 | 33.88 | 17.69 | 8.92 |
-| planets | 20.07 | 20.89 | 44.51 | 28.10 |
-| steps | 8.47 | 8.42 | 12.09 | 13.15 |
-| shapes | 11.33 | 7.03 | 6.48 | 13.45 |
-| functions | 5.60 | 15.71 | 10.20 | 5.22 |
-| sieve | 12.80 | 11.93 | 11.91 | 13.19 |
-| matrix | 2.08 | 2.09 | 4.86 | 4.40 |
-| words | 0.50 | 0.54 | 0.52 | 0.65 |
-| numbers | 0.75 | 1.31 | 1.97 | 4.03 |
-| tables | 5.92 | 6.81 | 7.64 | 6.76 |
-| sorting | 1.32 | 2.91 | 10.57 | 10.69 |
-| queues | 5.40 | 5.45 | 25.19 | 19.16 |
-| results | 1.31 | 1.32 | 1.37 | 1.39 |
-| datasets | 4.38 | 9.29 | 31.82 | 14.31 |
-| sorted | 10.75 | 11.98 | 17.18 | 22.50 |
-| counters | 2.96 | 5.91 | 5.16 | 7.58 |
-| multimaps | 3.00 | 2.72 | 5.88 | 3.11 |
-| bimaps | 3.66 | 3.98 | 5.90 | 3.52 |
-| deques | 3.02 | 1.69 | 3.34 | 2.91 |
-| orderedmaps | 2.85 | 2.58 | 4.23 | 2.72 |
-| keyedqueues | 2.38 | 1.79 | 4.87 | 3.85 |
-| lrucaches | 3.14 | 5.18 | 7.09 | 3.03 |
-| disjointsets | 3.24 | 4.54 | 6.53 | 2.87 |
-| rangesets | 11.85 | 14.71 | 17.11 | 27.56 |
-| rangemaps | 21.11 | 25.78 | 29.68 | 46.74 |
-| intervals | 6.21 | 6.43 | 6.66 | 8.45 |
-| bitsets | 1.53 | 1.48 | 2.30 | 1.61 |
-| prefixes | 8.91 | 7.27 | 9.47 | 10.49 |
-| graphs | 6.18 | 6.98 | 12.65 | 18.47 |
-| **geometric mean, jez = 1** | 1.00 | 1.27 | 1.76 | 1.66 |
+| trees | 5.05 | 16.65 | 9.02 | 5.64 |
+| chain | 7.88 | 37.46 | 18.84 | 10.90 |
+| pipelines | 0.51 | 0.47 | 0.82 | 6.20 |
+| balanced | 7.37 | 31.55 | 16.31 | 8.39 |
+| planets | 17.82 | 18.54 | 39.87 | 26.80 |
+| steps | 7.48 | 7.47 | 10.75 | 12.03 |
+| shapes | 10.09 | 6.22 | 6.16 | 13.42 |
+| functions | 4.41 | 14.76 | 9.67 | 5.05 |
+| sieve | 11.62 | 10.67 | 10.61 | 12.26 |
+| matrix | 2.05 | 2.05 | 4.56 | 4.29 |
+| words | 0.51 | 0.52 | 0.50 | 0.51 |
+| numbers | 0.70 | 1.21 | 1.88 | 3.93 |
+| tables | 5.72 | 6.61 | 7.28 | 6.59 |
+| sorting | 1.28 | 2.78 | 10.03 | 10.42 |
+| queues | 5.31 | 5.13 | 24.22 | 18.49 |
+| results | 1.25 | 1.25 | 1.34 | 1.39 |
+| datasets | 4.25 | 9.06 | 29.92 | 13.82 |
+| sorted | 10.26 | 11.30 | 15.97 | 21.36 |
+| counters | 2.71 | 5.79 | 4.97 | 7.47 |
+| multimaps | 2.79 | 2.66 | 5.44 | 2.94 |
+| bimaps | 2.99 | 3.85 | 5.76 | 3.50 |
+| deques | 3.01 | 1.62 | 3.13 | 2.81 |
+| orderedmaps | 2.55 | 2.52 | 4.07 | 2.63 |
+| keyedqueues | 2.15 | 1.73 | 4.61 | 3.78 |
+| lrucaches | 2.17 | 5.09 | 6.83 | 3.03 |
+| disjointsets | 3.03 | 4.44 | 6.19 | 2.83 |
+| rangesets | 11.37 | 13.84 | 15.62 | 26.10 |
+| rangemaps | 20.34 | 24.39 | 27.39 | 44.51 |
+| intervals | 5.97 | 6.07 | 6.30 | 8.12 |
+| bitsets | 1.62 | 1.35 | 2.12 | 1.54 |
+| prefixes | 8.74 | 7.05 | 9.03 | 10.24 |
+| graphs | 6.03 | 6.81 | 11.92 | 16.92 |
+| **geometric mean, jez = 1** | 1.00 | 1.31 | 1.80 | 1.73 |
 
 The last row is the geometric mean of the times, compared with jez.
 
-- **jez is the fastest in 18 of 32 programs,** Rust in 8, Java in 4 and Go in 2. Differences of a few percent mean little.
-- **Rust is ahead of jez** most clearly in `deques` (1.8 times as fast), `shapes` (1.6), `keyedqueues` (1.3) and `prefixes` (1.2).
-- **Java is ahead of jez** in `functions`, `bimaps`, `deques`, `orderedmaps`, `lrucaches` and `disjointsets`, by up to 13%.
+- **jez is the fastest in 19 of 32 programs** (in `matrix` and `results` together with Rust), Rust in 9, Go in 3 and Java in 1. Differences of a few percent mean little.
+- **Rust is ahead of jez** most clearly in `deques` (1.9 times as fast), `shapes` (1.6), `keyedqueues`, `prefixes` and `bitsets` (1.2 each).
+- **Java is ahead of jez** in `deques`, `disjointsets` and `bitsets`, by 5 to 7%.
 - **Programs with many small objects** decide much of Rust's mean: `trees`, `chain`, `balanced` and `functions` take it about 3 to 4 times as long as jez. A large part of that is the memory allocator of macOS, which Rust uses by default. jez has one of its own. Another allocator for Rust, or an arena, would change these numbers, and Linux may too.
 
 ## What to keep in mind
