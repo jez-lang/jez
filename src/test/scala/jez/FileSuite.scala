@@ -3,7 +3,6 @@ package jez
 import java.nio.file.{Files, Path}
 
 import scala.jdk.CollectionConverters.*
-import scala.util.Using
 
 import jez.lower.BuildMode
 
@@ -12,7 +11,7 @@ class FileSuite extends ProgramChecks:
 
   private val folder = FunFixture[Path](
     _ => Files.createTempDirectory("jez-files"),
-    folder => Using.resource(Files.walk(folder))(_.iterator.asScala.toList).reverse.foreach(Files.delete(_))
+    TestFolders.delete(_)
   )
 
   /** Runs the code in `main` with a function that gives the path of a file in the folder. */

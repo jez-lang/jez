@@ -147,7 +147,9 @@ class MessagingSuite extends WorkerChecks:
     assume(library.isDefined, "this test needs librdkafka")
     val code = source(kafka)
     // The library writes notes to the errors.
-    for (mode, options) <- builds; outcome <- runWith(code, mode, List(1, 4), options, environments = List(Map("JEZ_LIBRDKAFKA" -> library.get))) do
+    // On Linux, librdkafka starts its threads with `thrd_create`. ThreadSanitizer doesn't know that, and crashes in the first one.
+    val possible = if Platform.isMac then builds else builds.filter(!_._2.contains("-fsanitize=thread"))
+    for (mode, options) <- possible; outcome <- runWith(code, mode, List(1, 4), options, environments = List(Map("JEZ_LIBRDKAFKA" -> library.get))) do
       assertEquals((outcome.status, outcome.output.linesIterator.toList), (0, output.toList), s"$mode $options ${outcome.errors}")
 
   test("kafka: work that is cancelled loses no messages") {

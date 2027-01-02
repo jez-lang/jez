@@ -715,7 +715,8 @@ int64_t jez_net_accept(int64_t id) {
 #ifdef __APPLE__
     file = accept(listener->file, &there.any, &size);
 #elif defined _WIN32
-    file = win_accept(listener->file, &there.any, &size);
+    // For a socket with a path, Windows writes 110 bytes, however little room there is.
+    file = listener->local != NULL ? win_accept(listener->file, NULL, NULL) : win_accept(listener->file, &there.any, &size);
 #else
     file = accept4(listener->file, &there.any, &size, SOCK_NONBLOCK | SOCK_CLOEXEC);
 #endif

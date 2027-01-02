@@ -39,7 +39,7 @@ trait ProgramChecks extends munit.FunSuite:
       Outcome(status, Files.readString(output), Files.readString(errors))
     finally
       // The program can have written files too.
-      scala.util.Using.resource(Files.walk(folder))(_.sorted(java.util.Comparator.reverseOrder).forEach(Files.delete(_)))
+      TestFolders.delete(folder)
 
   /** Waits for a program and returns its status. One that doesn't end counts as wrong, and ends with all that it has started. */
   protected def statusOf(builder: ProcessBuilder, outputs: List[Path] = Nil, seconds: Int = 200, name: String = "the program")(using munit.Location): Int =
