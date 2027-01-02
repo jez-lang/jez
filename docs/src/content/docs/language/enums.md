@@ -141,7 +141,7 @@ add, remove, quit
 what?
 ```
 
-What a hole gives is always a `String`, and can be empty. It ends where the text behind it comes first: `"$a-$b"` splits `"1-2-3"` into `1` and `2-3`. The last text has to be at the end. For more than that, use [regular expressions](/jez/library/regex/).
+What a hole gives is always a `String`, and can be empty. It ends where the text behind it comes first: `"$a-$b"` splits `"1-2-3"` into `1` and `2-3`. The last text has to be at the end. For more than that, use [regular expressions](/docs/library/regex/).
 
 A missing case is an error:
 

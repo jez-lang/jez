@@ -85,7 +85,7 @@ true
 
 There is no arithmetic on characters, such as `c + 1`.
 
-A reader can see several characters as one, such as a letter with a mark. [Long texts and Unicode](/jez/library/text/) tells more.
+A reader can see several characters as one, such as a letter with a mark. [Long texts and Unicode](/docs/library/text/) tells more.
 
 ## Comparing
 
@@ -120,7 +120,7 @@ włóż
 
 ## Methods
 
-**On strings:** `toUpperCase`, `toLowerCase`, `trim`, `split`, `contains`, `startsWith`, `endsWith`, `indexOf`, `replace`, `take`, `drop`, `isEmpty`, `nonEmpty`, `map`, `filter`, `toInt`, `toLong`, `toDouble` and [`toDecimal`](/jez/library/decimal/).
+**On strings:** `toUpperCase`, `toLowerCase`, `trim`, `split`, `contains`, `startsWith`, `endsWith`, `indexOf`, `replace`, `take`, `drop`, `isEmpty`, `nonEmpty`, `map`, `filter`, `toInt`, `toLong`, `toDouble` and [`toDecimal`](/docs/library/decimal/).
 
 - `split(",")` gives a `Vector`.
 - `"42".toInt` gives an `Int+`, because the text may not be a number.
@@ -167,7 +167,7 @@ Vector(97, 98, 99)
 
 ## Bytes
 
-`Bytes` is another name for `Vector[Byte]`, so all methods of a [`Vector`](/jez/library/collections/) work. A `Byte` goes from 0 to 255 and takes one byte of memory. A few methods are only for bytes:
+`Bytes` is another name for `Vector[Byte]`, so all methods of a [`Vector`](/docs/library/collections/) work. A `Byte` goes from 0 to 255 and takes one byte of memory. A few methods are only for bytes:
 
 ```jez
 vl bytes = "Zoë".toBytes
@@ -186,11 +186,11 @@ Wm/Dqw==
 Err(these bytes are not text in UTF-8)
 ```
 
-- `toText` gives a [`Result`](/jez/language/errors/), because not all bytes are text in UTF-8.
+- `toText` gives a [`Result`](/docs/language/errors/), because not all bytes are text in UTF-8.
 - `toBase64(forUrl = true)` uses `-` and `_`, and leaves out `=` at the end, so the result can stand in an address.
 - `Bytes.fromHex` and `Bytes.fromBase64` go the other way and give a `Result` too. `fromBase64` reads both forms.
 
-[`File`](/jez/library/files/) reads and writes bytes.
+[`File`](/docs/library/files/) reads and writes bytes.
 
 ## Input
 
@@ -211,4 +211,4 @@ Here the input was empty. The question can be left out. The end of the line isn'
 
 ## All functions
 
-The API has everything about [`String`](/jez/api/jez/string/) and [`Char`](/jez/api/jez/char/).
+The API has everything about [`String`](/docs/api/jez/string/) and [`Char`](/docs/api/jez/char/).

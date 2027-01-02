@@ -74,7 +74,7 @@ true
 
 ## Methods and slices
 
-Arrays have the methods that all [collections](/jez/library/collection-methods/) share, and [slices](/jez/library/collection-methods/#indexes-and-slices). Both give a new array.
+Arrays have the methods that all [collections](/docs/library/collection-methods/) share, and [slices](/docs/library/collection-methods/#indexes-and-slices). Both give a new array.
 
 ```jez
 vl xs = Array(3, 1, 2)
@@ -91,4 +91,4 @@ Array(1, 2)
 
 ## All functions
 
-The API has everything about [`Array`](/jez/api/jez/array/).
+The API has everything about [`Array`](/docs/api/jez/array/).

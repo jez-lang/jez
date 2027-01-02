@@ -21,7 +21,7 @@ fn main(): Result[Unit, Error] = {
 }
 ```
 
-Values in a query are always apart from its text. [SQLite and MySQL](https://jez-lang.github.io/jez/library/sqlite-mysql/) describes what is different from PostgreSQL.
+Values in a query are always apart from its text. [SQLite and MySQL](https://jezlang.org/docs/library/sqlite-mysql/) describes what is different from PostgreSQL.
 
 ## Changes
 
@@ -29,7 +29,7 @@ In 0.1.1, a second statement after a comment makes `run` fail before either stat
 
 The source is in [`packages/sqlite`](https://github.com/jez-lang/jez/tree/main/packages/sqlite) of jez, together with its tests. This repository has the published versions, so please open issues and pull requests there.
 
-This is a [native package](https://jez-lang.github.io/jez/start/packages/#native-packages). `native = 2` in `project.jp` is the version of the interface to the compiler that it needs.
+This is a [native package](https://jezlang.org/docs/start/packages/#native-packages). `native = 2` in `project.jp` is the version of the interface to the compiler that it needs.
 
 ## License
 

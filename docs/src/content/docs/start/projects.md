@@ -19,11 +19,11 @@ This makes a folder with these files:
 | `src/main.jez` | The program |
 | `.gitignore` | Keeps the executable out of Git |
 
-Inside the folder, the commands need no file: `jez run`, `jez build`, `jez check`, `jez test`, `jez format` and `jez doc` work on the whole project. [Commands](/jez/reference/commands/) describes them all.
+Inside the folder, the commands need no file: `jez run`, `jez build`, `jez check`, `jez test`, `jez format` and `jez doc` work on the whole project. [Commands](/docs/reference/commands/) describes them all.
 
 ## `project.jp`
 
-The file is written in [HOCON](/jez/library/hocon/):
+The file is written in [HOCON](/docs/library/hocon/):
 
 ```text
 name = shop
@@ -38,9 +38,9 @@ folders { source = src, test = test }
 | `name` | Small letters, digits, `-` and `_`. The only one that every project needs. |
 | `version` | Three numbers. `0.1.0` if there is none. |
 | `main` | The file with the `main` to start from. `src/main.jez` if it exists. Without one, the project is only for others to use. |
-| `dependencies` | [Packages of others](/jez/start/packages/) |
-| `sql` | The [database](/jez/library/migrations/#migrations) for `jez sql`, as in `sql { database = "postgres://...", migrations = migrations }` |
-| `native` | Only for [native packages](/jez/start/packages/#native-packages), which contain C |
+| `dependencies` | [Packages of others](/docs/start/packages/) |
+| `sql` | The [database](/docs/library/migrations/#migrations) for `jez sql`, as in `sql { database = "postgres://...", migrations = migrations }` |
+| `native` | Only for [native packages](/docs/start/packages/#native-packages), which contain C |
 | `description`, `license` | For people who look at the project |
 | `folders` | Where the source files and the tests are. `src` and `test` are the usual ones. |
 
@@ -48,11 +48,11 @@ folders { source = src, test = test }
 
 ## Packages
 
-The [packages](/jez/language/files-and-packages/) of a project start in `src`, so `src/orders/Order.jez` belongs to the package `orders`. Files in `test/orders` belong to it too, and can use what is `private` there. The program can't use anything from `test`.
+The [packages](/docs/language/files-and-packages/) of a project start in `src`, so `src/orders/Order.jez` belongs to the package `orders`. Files in `test/orders` belong to it too, and can use what is `private` there. The program can't use anything from `test`.
 
 ## Pages about the code
 
-`jez doc` writes a page in Markdown for each package of the project, and one for each type with methods. They have everything that isn't private, with links between the types. The [API of the library](/jez/api/jez/) is made the same way.
+`jez doc` writes a page in Markdown for each package of the project, and one for each type with methods. They have everything that isn't private, with links between the types. The [API of the library](/docs/api/jez/) is made the same way.
 
 The comment right above a declaration is its description, and can use Markdown. A name in single quotes becomes code:
 

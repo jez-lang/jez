@@ -13,7 +13,7 @@ version=${version#jez-}
 case $version in *[!0-9.]* | '') echo "'$archive' isn't an archive such as jez-0.6.0.tar.gz" >&2; exit 1 ;; esac
 
 summary="Compiler and tools of the jez programming language"
-page=https://jez-lang.github.io/jez/
+page=https://jezlang.org/
 contact="jez <jez@users.noreply.github.com>"
 
 work=$(mktemp -d)

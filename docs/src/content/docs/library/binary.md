@@ -41,4 +41,4 @@ Numbers start with their highest byte, as in most protocols. `ByteWriter(littleE
 
 `write` adds bytes without their count. `take` reads some without copying them: the `ByteRange` only knows where they are, and keeps all of the bytes in memory. Its `toBytes` makes a copy, which is better for a small part of something large.
 
-The API has everything about [`jez.binary`](/jez/api/jez.binary/). For Protocol Buffers, there is the package [`protobuf`](https://github.com/jez-lang/protobuf).
+The API has everything about [`jez.binary`](/docs/api/jez.binary/). For Protocol Buffers, there is the package [`protobuf`](https://github.com/jez-lang/protobuf).

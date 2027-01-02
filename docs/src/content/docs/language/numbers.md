@@ -3,7 +3,7 @@ title: Numbers
 description: Whole numbers, decimals, conversions, small types, and what happens when a number gets too big.
 ---
 
-`Int` has 32 bits and `Long` has 64. `ULong` also has 64, but no numbers below 0. `Float` and `Double` are for decimals. For amounts of money and other exact numbers, there is [`Decimal`](/jez/library/decimal/). Types that need less memory, such as `Byte`, are described [below](#small-numbers).
+`Int` has 32 bits and `Long` has 64. `ULong` also has 64, but no numbers below 0. `Float` and `Double` are for decimals. For amounts of money and other exact numbers, there is [`Decimal`](/docs/library/decimal/). Types that need less memory, such as `Byte`, are described [below](#small-numbers).
 
 | Written | Type |
 | --- | --- |
@@ -11,8 +11,8 @@ description: Whole numbers, decimals, conversions, small types, and what happens
 | `5L` | `Long` |
 | `1.5`, `1e9` | `Double` |
 | `1.5f` | `Float` |
-| `10s`, `1.5h`, `1 day` | a [length of time](/jez/library/time/#units-behind-a-number), with `import jez.time.*` |
-| `200m`, `20km/h` | a number with a [unit](/jez/library/units/), with `import jez.units.*` |
+| `10s`, `1.5h`, `1 day` | a [length of time](/docs/library/time/#units-behind-a-number), with `import jez.time.*` |
+| `200m`, `20km/h` | a number with a [unit](/docs/library/units/), with `import jez.units.*` |
 
 Written numbers adapt to the type that is needed, and so does a calculation made only of written numbers. A variable needs a conversion:
 
@@ -65,7 +65,7 @@ These rules hold in both kinds of builds:
 - `Float`, `Double` and `Half` follow IEEE 754. They hold binary fractions, so `0.1 + 0.2` is `0.30000000000000004`. A result that is too big is `Infinity`, and `0.0 / 0.0` is `NaN`, for which `==` is always `false`.
 - As the key of a map, in `distinct`, and inside records, enums and collections that are compared, `NaN` equals itself, and `0.0` equals `-0.0`.
 
-Where a program needs one behavior in both builds, [`jez.math`](/jez/library/math/#results-that-are-too-big) has functions such as `wrappingAdd`, `checkedAdd` and `saturatingAdd`. The collections and packages of jez follow the same rules: `sum` stops a development build at the place of the call.
+Where a program needs one behavior in both builds, [`jez.math`](/docs/library/math/#results-that-are-too-big) has functions such as `wrappingAdd`, `checkedAdd` and `saturatingAdd`. The collections and packages of jez follow the same rules: `sum` stops a development build at the place of the call.
 
 ## Numbers without a sign
 
@@ -135,7 +135,7 @@ print(color >> 24)
 255
 ```
 
-`Half` has 16 bits after the standard IEEE 754. It is common in models for machine learning, where a list of a million numbers matters more than their digits. A conversion of a larger number gives `Infinity`, as for `Float`. [`jez.math.vector`](/jez/library/math/) converts whole arrays at once.
+`Half` has 16 bits after the standard IEEE 754. It is common in models for machine learning, where a list of a million numbers matters more than their digits. A conversion of a larger number gives `Infinity`, as for `Float`. [`jez.math.vector`](/docs/library/math/) converts whole arrays at once.
 
 ```jez
 vl weight: Half = 0.1

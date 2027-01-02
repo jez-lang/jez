@@ -3,7 +3,7 @@ title: HTTP servers
 description: Routes as functions or controllers, steps, files, cookies and OpenAPI.
 ---
 
-`jez.http` has servers and clients. The routes of a server are functions for paths, or classes with annotations. Both speak HTTP/1.1 and [HTTP/2](/jez/library/http-details/#http2), also as [https](/jez/library/http-details/#https).
+`jez.http` has servers and clients. The routes of a server are functions for paths, or classes with annotations. Both speak HTTP/1.1 and [HTTP/2](/docs/library/http-details/#http2), also as [https](/docs/library/http-details/#https).
 
 This is a whole server. Every request to `/hello/…` gets an answer, and all others a 404:
 
@@ -96,7 +96,7 @@ A program that is only a server needs neither `open` nor a `Future`: `server.run
 | `server.files(path, folder)` | Answers with the [files](#files) of a folder |
 | `server.openApi(title)` | Answers with a [description](#openapi) of all routes |
 | `server.run(grace = None)` | Answers requests until `stop`. It is an error if the port isn't free |
-| `server.renew(certificate)` | Uses another certificate for [https](/jez/library/http-details/#https) from now on |
+| `server.renew(certificate)` | Uses another certificate for [https](/docs/library/http-details/#https) from now on |
 | `server.stop(grace = Duration.zero)` | Ends `run` and all connections, after [this time](#a-clean-end) for requests that aren't answered yet |
 | `server.answer(request)` | What the server would answer, without a connection. This is useful for tests |
 
@@ -120,7 +120,7 @@ The server answers these itself, with JSON such as `{"title":"Not Found","status
 
 Over the limit of `connections`, a new one gets 503 and ends.
 
-Many requests run at the same time, so a route can only use what can't change, and `Shared`. That is the rule of a [`Future`](/jez/library/concurrency/). A stop of the program in a route, for example for a wrong index, ends the whole server. Return a `Result` for errors that you expect.
+Many requests run at the same time, so a route can only use what can't change, and `Shared`. That is the rule of a [`Future`](/docs/library/concurrency/). A stop of the program in a route, for example for a wrong index, ends the whole server. Return a `Result` for errors that you expect.
 
 ## Parameters
 
@@ -188,7 +188,7 @@ fn main(): Unit = {
 
 A controller is a class that extends `Controller`, and only a class can be one. Its routes are the methods with one of the annotations `@get`, `@post`, `@put`, `@patch` and `@delete`. They have a path, or answer at the path of the class. `@path("/users")` before the class is what all of its paths start with.
 
-What the class needs are its arguments, as in `Users(store)`, so `main` shows how the parts of a program belong together. With [`@service`](/jez/language/services/) before the classes, the compiler does this, and `server.add` can take all controllers of the project at once. One object answers all requests, also at the same time. So it can't have fields that change, only `Shared`, and the compiler checks that.
+What the class needs are its arguments, as in `Users(store)`, so `main` shows how the parts of a program belong together. With [`@service`](/docs/language/services/) before the classes, the compiler does this, and `server.add` can take all controllers of the project at once. One object answers all requests, also at the same time. So it can't have fields that change, only `Shared`, and the compiler checks that.
 
 `Controller` is also a type like others, so a function can choose one, and a list can hold several:
 
@@ -309,4 +309,4 @@ log: GET /openapi.json 200
 
 ## All functions
 
-The API has everything about [`jez.http`](/jez/api/jez.http/).
+The API has everything about [`jez.http`](/docs/api/jez.http/).

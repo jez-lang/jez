@@ -37,7 +37,7 @@
 
           meta = {
             description = "Compiler and tools of the jez programming language";
-            homepage = "https://jez-lang.github.io/jez/";
+            homepage = "https://jezlang.org/";
             license = pkgs.lib.licenses.mpl20;
             mainProgram = "jez";
             platforms = systems;

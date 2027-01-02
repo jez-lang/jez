@@ -3,7 +3,7 @@ title: Your first program
 description: Install the compiler, then compile and run a jez program.
 ---
 
-To try jez first, use the [playground](/jez/playground/), which needs nothing but a browser.
+To try jez first, use the [playground](/docs/playground/), which needs nothing but a browser.
 
 ## What you need
 
@@ -164,8 +164,8 @@ test.jez:3:3: 'count' can't be changed. Only an 'mt' can
 
 ## What comes next
 
-- [A tour of jez](/jez/start/tour/) shows most of the language in ten minutes.
-- [Coming from Scala](/jez/start/from-scala/) lists what is different.
-- [Projects](/jez/start/projects/) are for everything larger than a file.
-- An [editor](/jez/start/editors/) shows errors while you type.
-- [Commands](/jez/reference/commands/) has everything that `jez` can do, such as starting a debugger.
+- [A tour of jez](/docs/start/tour/) shows most of the language in ten minutes.
+- [Coming from Scala](/docs/start/from-scala/) lists what is different.
+- [Projects](/docs/start/projects/) are for everything larger than a file.
+- An [editor](/docs/start/editors/) shows errors while you type.
+- [Commands](/docs/reference/commands/) has everything that `jez` can do, such as starting a debugger.

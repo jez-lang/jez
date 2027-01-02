@@ -3,7 +3,7 @@ title: Time series
 description: Rows with a time, such as prices, measurements and log lines, in a Dataset.
 ---
 
-Prices, measurements and log lines are rows with a time. They are [Datasets](/jez/library/datasets/) like any other, with a few steps for the time. The types of times are in [`jez.time`](/jez/library/time/).
+Prices, measurements and log lines are rows with a time. They are [Datasets](/docs/library/datasets/) like any other, with a few steps for the time. The types of times are in [`jez.time`](/docs/library/time/).
 
 ## Groups by interval
 
@@ -60,7 +60,7 @@ The result has each row on the left once, in the same order. The right side of a
 
 The condition has any number of `==` and exactly one of `>=`, `>`, `<=` and `<` between a value of each side. `>=` and `>` find the closest earlier row, `<=` and `<` the closest later one. If several rows on the right have the same time, the last one of them counts. Neither side has to be sorted.
 
-The left side can be a [`ChunkedDataset`](/jez/library/dataset-files/). To leave out partners that are too old, use `filter` or `map` behind it.
+The left side can be a [`ChunkedDataset`](/docs/library/dataset-files/). To leave out partners that are too old, use `filter` or `map` behind it.
 
 ## Gaps
 
@@ -90,7 +90,7 @@ The time is an `Instant`, a `DateTime` or a `Date`, and the step a `Duration`, s
 
 ## The last value that is there
 
-`lastKnown` takes an optional value in a [window](/jez/library/datasets/#windows) with `orderBy`. It gives the value of the row, or of the closest row before it that has one:
+`lastKnown` takes an optional value in a [window](/docs/library/datasets/#windows) with `orderBy`. It gives the value of the row, or of the closest row before it that has one:
 
 ```jez
 fn main(): Unit = {

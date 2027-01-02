@@ -9,13 +9,17 @@ npm run dev     # shows the site while you edit it
 npm run build   # writes it to `dist` and checks the links between pages
 ```
 
-Links between pages start with `/jez/`, as in `/jez/language/basics/`, because GitHub Pages serves the site from there. Every change to `main` that passes the tests is published at https://jez-lang.github.io/jez/.
+Links between pages start with `/docs/`, as in `/docs/language/basics/`, because the website has them there. Every change to `main` that passes the tests is published at https://jezlang.org/docs/: `ci.yml` puts the pages into the branch `docs` of [`landing-page`](https://github.com/jez-lang/landing-page), which uploads them. It needs the secret `WEBSITE_KEY`, which [Publishing a version](../tools/RELEASE.md#the-stores) tells how to make.
+
+`src/styles/website.css` and two components for the top of the page make them look like the website.
+
+GitHub Pages had them before. It still serves `moved`, so that old links lead to the new place.
 
 `../editors/vscode/syntaxes/jez.tmLanguage.json` is the grammar that colors jez code. The extension for VS Code uses it too.
 
 ## The playground
 
-`/jez/playground/` runs programs in the browser, and samples have a "Run" button. Both need the files that this writes, which aren't in Git. Without them, the samples have no buttons:
+`/docs/playground/` runs programs in the browser, and samples have a "Run" button. Both need the files that this writes, which aren't in Git. Without them, the samples have no buttons:
 
 ```
 node web/build.mjs docs/public/playground   # in the folder above
@@ -29,7 +33,7 @@ It needs `clang` and `wasm-ld`, a part of LLVM (`lld` on Ubuntu). The one that c
 - The runtime in C becomes WebAssembly, with a small C library in `web/libc`. `web/page/runtime.js` has what a page lacks, above all waiting: it is `futures.c` for one thread, with generators.
 - `web/page/sample.js` decides which samples have a button. The test fails if one of them needs a file or the network.
 
-`/jez/browser-repl/` is `jez repl` in a page. `web/src/Repl.scala` has the same `Session` as on a computer, and `keep.c` writes the values of each entry into memory instead of a file. One worker compiles the entries and another runs them, so that the page can end a program without losing what is defined. `web/repl.txt` has more entries for the test.
+`/docs/browser-repl/` is `jez repl` in a page. `web/src/Repl.scala` has the same `Session` as on a computer, and `keep.c` writes the values of each entry into memory instead of a file. One worker compiles the entries and another runs them, so that the page can end a program without losing what is defined. `web/repl.txt` has more entries for the test.
 
 A new function in C that `futures.c` or `input.c` has for the system may need a version in `runtime.js`. The test then says "there is no function …".
 

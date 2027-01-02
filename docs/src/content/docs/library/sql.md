@@ -3,9 +3,9 @@ title: SQL and PostgreSQL
 description: Queries with safe values, rows as records, and transactions.
 ---
 
-`jez.sql` has queries and what comes back from them. The package `postgres` connects to PostgreSQL, from version 14 on. The driver is written in jez, so nothing has to be installed for it. There are also packages for [SQLite and MySQL](/jez/library/sqlite-mysql/).
+`jez.sql` has queries and what comes back from them. The package `postgres` connects to PostgreSQL, from version 14 on. The driver is written in jez, so nothing has to be installed for it. There are also packages for [SQLite and MySQL](/docs/library/sqlite-mysql/).
 
-It is a [package of its own](/jez/start/packages/#native-packages), which doesn't come with the compiler. Add it to a [project](/jez/start/projects/):
+It is a [package of its own](/docs/start/packages/#native-packages), which doesn't come with the compiler. Add it to a [project](/docs/start/projects/):
 
 ```sh
 jez add postgres
@@ -43,7 +43,7 @@ Vector(User(1, Miles O'Brien, Some(41)), User(2, Ann, None))
 | `db.first[T](query)` | The first row, or `None` |
 | `db.one[T](query)` | The only row. None or several are an error |
 | `db.all[T](query)` | All rows, as a `Vector` |
-| `db.stream[T](query)` | The rows as they arrive, as a [`Stream`](/jez/library/streams/) |
+| `db.stream[T](query)` | The rows as they arrive, as a [`Stream`](/docs/library/streams/) |
 | `db.run(query)` | How many rows a command has changed, as a `Long` |
 | `db.runScript(text)` | Runs several commands with `;` between them |
 
@@ -93,7 +93,7 @@ a = $1 or b = $2
 
 ## Queries without SQL
 
-`db.from[User]` stands for the table of a record. The steps after it use the names of its fields, as those of a [`Dataset`](/jez/library/datasets/) do, and the compiler translates them to SQL. Nothing is sent before `all()` or another method at the end:
+`db.from[User]` stands for the table of a record. The steps after it use the names of its fields, as those of a [`Dataset`](/docs/library/datasets/) do, and the compiler translates them to SQL. Nothing is sent before `all()` or another method at the end:
 
 ```jez
 import jez.sql.*
@@ -242,7 +242,7 @@ Err(column "nothing" does not exist, at: nothing)
 
 ## Transactions
 
-`db.transaction` gives its function a database whose queries count together. They count if the function ends with `Ok`. After an `Err` of the function, or if the `Future` around it is cancelled while it runs, nothing of it has happened. That also holds if a [`within` or a `Scope`](/jez/library/cancelling/#limits-for-a-piece-of-work) ends it. MySQL and MariaDB can only stop a query in the middle by ending its connection. So if that happens in a transaction inside of another one, the outer one fails too.
+`db.transaction` gives its function a database whose queries count together. They count if the function ends with `Ok`. After an `Err` of the function, or if the `Future` around it is cancelled while it runs, nothing of it has happened. That also holds if a [`within` or a `Scope`](/docs/library/cancelling/#limits-for-a-piece-of-work) ends it. MySQL and MariaDB can only stop a query in the middle by ending its connection. So if that happens in a transaction inside of another one, the outer one fails too.
 
 ```jez
 import jez.sql.*
@@ -300,4 +300,4 @@ postgres://user:password@host:5432/database?sslmode=require&application_name=sho
 
 ## All functions
 
-The API has everything about [`jez.sql`](/jez/api/jez.sql/) and [`postgres`](/jez/api/postgres/).
+The API has everything about [`jez.sql`](/docs/api/jez.sql/) and [`postgres`](/docs/api/postgres/).

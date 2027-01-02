@@ -3,9 +3,9 @@ title: Avro
 description: Schemas from records, files that Java and other programs read, changed schemas, and single messages.
 ---
 
-The package `avro` reads and writes Apache Avro, a compact format that always goes with a schema. The compiler makes the schema from a type, so there is nothing to generate and nothing to keep in step. All types that work with [JSON](/jez/library/json/) work here too, with the same annotations, apart from the few cases [below](#types).
+The package `avro` reads and writes Apache Avro, a compact format that always goes with a schema. The compiler makes the schema from a type, so there is nothing to generate and nothing to keep in step. All types that work with [JSON](/docs/library/json/) work here too, with the same annotations, apart from the few cases [below](#types).
 
-It is a [package of its own](/jez/start/packages/#native-packages), which doesn't come with the compiler. Add it to a [project](/jez/start/projects/):
+It is a [package of its own](/docs/start/packages/#native-packages), which doesn't come with the compiler. Add it to a [project](/docs/start/projects/):
 
 ```sh
 jez add avro
@@ -44,7 +44,7 @@ Dataset(Sale(Coffee, 7.25, 2026-12-25, Some(gift)))
 | Function | What it does |
 | --- | --- |
 | `Dataset.readAvro[T](path)` | Reads a file, or all that fit a path with `*` |
-| `Dataset.readAvro[T](path, inChunks = true)` | Gives a `ChunkedDataset`, for files [larger than memory](/jez/library/dataset-files/#files-that-dont-fit-in-memory) |
+| `Dataset.readAvro[T](path, inChunks = true)` | Gives a `ChunkedDataset`, for files [larger than memory](/docs/library/dataset-files/#files-that-dont-fit-in-memory) |
 | `sales.writeAvro(path)` | Writes a file, also from a `ChunkedDataset` |
 | `Avro.schemaIn(path)` | The schema in a file |
 
@@ -135,7 +135,7 @@ Err(the message was written with an unknown schema, whose fingerprint is -458164
 | Record, tuple | `record` |
 | Enum without fields | `enum` |
 | Enum with fields | A union with a `record` for each case |
-| `Char`, `Duration`, `Period`, other types of `jez.time`, and [quantities](/jez/library/units/#files) | `string`, or a number for a field with `@unit` |
+| `Char`, `Duration`, `Period`, other types of `jez.time`, and [quantities](/docs/library/units/#files) | `string`, or a number for a field with `@unit` |
 
 - A `Decimal` needs the annotation `@decimal(10, 2)` before its field: how many digits there are in all, at most 38, and how many of them behind the point. A number with more digits isn't rounded, but is a mistake when writing. A list or a map of `Decimal` takes the annotation too.
 - Times have microseconds. Smaller parts of a second are cut off.
@@ -188,4 +188,4 @@ fn main(): Unit = run() match {
 
 ## All functions
 
-The API has everything about [`avro`](/jez/api/avro/).
+The API has everything about [`avro`](/docs/api/avro/).

@@ -27,7 +27,7 @@ object ApiSite:
     val texts = added.map(file => file.path -> file.text.linesIterator.takeWhile(_.startsWith("//")).map(_.stripPrefix("//").stripPrefix(" ")).mkString("\n")).toMap
     Api.read(library ++ added ++ external, isLibrary = true).map(one => one.copy(comment = texts.getOrElse(one.path, "")))
 
-  def pages: List[Pages.Page] = Pages.of(packages, Pages.Options(Pages.absolute("/jez/api/"), Docs.core, lacks = (tpe, name) => jez.typed.Library.lacks(tpe.name, tpe.isUnordered, name)))
+  def pages: List[Pages.Page] = Pages.of(packages, Pages.Options(Pages.absolute("/docs/api/"), Docs.core, lacks = (tpe, name) => jez.typed.Library.lacks(tpe.name, tpe.isUnordered, name)))
 
   def main(args: Array[String]): Unit =
     if Files.exists(folder) then Using.resource(Files.walk(folder))(_.iterator.asScala.toList).reverse.foreach(Files.delete)

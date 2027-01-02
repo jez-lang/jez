@@ -12,7 +12,7 @@ fn print[T](value: T): Unit = _native
 // Shows a value without a line end behind it.
 fn printil[T](value: T): Unit = _native
 // Creates an object of a class with `@service`, and everything that it needs. `values` are used as they are. The
-// [guide](/jez/language/services/) has the rules.
+// [guide](/docs/language/services/) has the rules.
 fn inject[T](values: Service*): T = _native
 
 // In a function with `@test`: tells what has to be true. If it isn't, `jez test` shows the values on both sides.
@@ -221,47 +221,47 @@ class Window {
   }
 }
 // === jez.binary
-// Numbers and texts in the bytes of files and messages. The [guide](/jez/library/binary/) has examples.
+// Numbers and texts in the bytes of files and messages. The [guide](/docs/library/binary/) has examples.
 
 // === jez.collections
-// Collections for special purposes. The [guide](/jez/library/more-collections/) helps to choose one. Those that begin
+// Collections for special purposes. The [guide](/docs/library/more-collections/) helps to choose one. Those that begin
 // with `Mt` can be changed. The others stay as they are, and give a new one with the change.
 
 // === jez.diff
 // What has changed between two versions of a map, a vector or a text, and how to put two changes together. The
-// [guide](/jez/library/diff/) has examples.
+// [guide](/docs/library/diff/) has examples.
 
 // === jez.graph
 // Graphs, and what is usually asked about them: the shortest way, an order for tasks, groups that belong together.
-// The [guide](/jez/library/graphs/) has examples.
+// The [guide](/docs/library/graphs/) has examples.
 
 // === jez.hocon
-// Reads configuration files in HOCON, and changes them without losing their comments. The [guide](/jez/library/hocon/)
+// Reads configuration files in HOCON, and changes them without losing their comments. The [guide](/docs/library/hocon/)
 // has examples.
 
 // === jez.http
-// Servers and clients for HTTP, with JSON, streams, server-sent events and WebSockets. The [guide](/jez/library/http/)
+// Servers and clients for HTTP, with JSON, streams, server-sent events and WebSockets. The [guide](/docs/library/http/)
 // has examples.
 
 // === jez.io
-// Paths, files and folders. The [guide](/jez/library/files/) has examples.
+// Paths, files and folders. The [guide](/docs/library/files/) has examples.
 
 // === jez.json
 // Values of the program as JSON and back, JSON without a type, paths, schemas, and texts that are too large to keep.
-// The [guide](/jez/library/json/) has examples.
+// The [guide](/docs/library/json/) has examples.
 
 // === jez.logging
-// Messages about what a program does, one line of JSON each. The [guide](/jez/library/logging/) has examples.
+// Messages about what a program does, one line of JSON each. The [guide](/docs/library/logging/) has examples.
 
 // === jez.math
-// Functions for numbers. The [guide](/jez/library/math/) has examples. A function without a result for its
+// Functions for numbers. The [guide](/docs/library/math/) has examples. A function without a result for its
 // argument, such as `sqrt(-1.0)`, stops the program.
 
 // === jez.math.complex
-// Complex numbers, and the fast Fourier transform. The [guide](/jez/library/math/#complex-numbers-and-waves) has examples.
+// Complex numbers, and the fast Fourier transform. The [guide](/docs/library/math/#complex-numbers-and-waves) has examples.
 
 // === jez.math.polynomial
-// Polynomials, their roots, and curves through points. The [guide](/jez/library/math/#polynomials) has examples.
+// Polynomials, their roots, and curves through points. The [guide](/docs/library/math/#polynomials) has examples.
 
 // === jez.math.precise
 // The functions of `jez.math` that are not exact in every programming language. Here, each result is the `Double` or
@@ -269,38 +269,38 @@ class Window {
 // `tan` of a `Double`.
 
 // === jez.math.statistics
-// Mean, median, spread, correlation and histograms of collections. The [guide](/jez/library/math/#statistics) has examples.
+// Mean, median, spread, correlation and histograms of collections. The [guide](/docs/library/math/#statistics) has examples.
 
 // === jez.math.tensor
-// Numbers with several axes, matrices and linear algebra. The [guide](/jez/library/tensors/) has examples.
+// Numbers with several axes, matrices and linear algebra. The [guide](/docs/library/tensors/) has examples.
 
 // === jez.math.vector
 // Functions for whole arrays, which calculate several numbers at once. A result can differ from the closest one in the
 // last digit, but is the same on every system.
 
 // === jez.nearest
-// Finds the closest places and the most similar vectors. The [guide](/jez/library/nearest/) has examples.
+// Finds the closest places and the most similar vectors. The [guide](/docs/library/nearest/) has examples.
 
 // === jez.net
-// Connections over TCP and TLS. Most programs use [`jez.http`](/jez/api/jez.http/) instead. The
-// [guide](/jez/library/network/) has examples.
+// Connections over TCP and TLS. Most programs use [`jez.http`](/docs/api/jez.http/) instead. The
+// [guide](/docs/library/network/) has examples.
 
 // === jez.process
-// Runs other programs. The [guide](/jez/library/processes/) has examples.
+// Runs other programs. The [guide](/docs/library/processes/) has examples.
 
 // === jez.regex
-// Regular expressions. The [guide](/jez/library/regex/) has examples.
+// Regular expressions. The [guide](/docs/library/regex/) has examples.
 
 // === jez.random
-// Random numbers and choices. The [guide](/jez/library/random/) has examples. The numbers come from ChaCha8.
+// Random numbers and choices. The [guide](/docs/library/random/) has examples. The numbers come from ChaCha8.
 
 // === jez.sketches
 // Estimates in little memory, for more values than fit in it. Two sketches of the same size can be joined with `+`. The
-// [guide](/jez/library/sketches/) has examples.
+// [guide](/docs/library/sketches/) has examples.
 
 // === jez.sql
-// Queries, their results and transactions, the same for all databases. The packages [`postgres`](/jez/api/postgres/),
-// [`sqlite`](/jez/api/sqlite/) and [`mysql`](/jez/api/mysql/) connect to one. The [guide](/jez/library/sql/) has examples.
+// Queries, their results and transactions, the same for all databases. The packages [`postgres`](/docs/api/postgres/),
+// [`sqlite`](/docs/api/sqlite/) and [`mysql`](/docs/api/mysql/) connect to one. The [guide](/docs/library/sql/) has examples.
 
 trait _Runnable[T] {
   // Only the rows for which a condition is true.
@@ -338,46 +338,46 @@ class QueryGroups[K, T] {
 }
 // === jez.stream
 // Values that arrive over time, such as the parts of a file from a server, with steps as for collections. The
-// [guide](/jez/library/streams/) has examples.
+// [guide](/docs/library/streams/) has examples.
 
 // === jez.tables
 // Rows of a `Dataset` whose columns are only known while the program runs. The
-// [guide](/jez/library/dataset-files/#rows-without-a-known-type) has examples.
+// [guide](/docs/library/dataset-files/#rows-without-a-known-type) has examples.
 
 // === jez.telemetry
-// How long the parts of a request take, also across several programs, and counters. The [guide](/jez/library/telemetry/)
+// How long the parts of a request take, also across several programs, and counters. The [guide](/docs/library/telemetry/)
 // has examples.
 
 // === jez.terminal
-// Single keys as soon as somebody types them, and the size of the terminal. The [guide](/jez/library/terminal/) has an example.
+// Single keys as soon as somebody types them, and the size of the terminal. The [guide](/docs/library/terminal/) has an example.
 
 // === jez.text
-// Texts for editors, and the rules of Unicode. The [guide](/jez/library/text/) has examples.
+// Texts for editors, and the rules of Unicode. The [guide](/docs/library/text/) has examples.
 
 // === jez.time
-// Dates, times, lengths of time and time zones. The [guide](/jez/library/time/) has examples, and lists the letters for
+// Dates, times, lengths of time and time zones. The [guide](/docs/library/time/) has examples, and lists the letters for
 // patterns.
 
 // === jez.units
-// Numbers with units, such as `200m` and `20m/s`. The [guide](/jez/library/units/) has examples, and lists the units.
+// Numbers with units, such as `200m` and `20m/s`. The [guide](/docs/library/units/) has examples, and lists the units.
 
 // === jez.yaml
-// Reads YAML, and changes it without losing its comments. The [guide](/jez/library/yaml/) has examples.
+// Reads YAML, and changes it without losing its comments. The [guide](/docs/library/yaml/) has examples.
 
 // === avro
-// Reads and writes Avro. `jez add avro` adds this package to a project. The [guide](/jez/library/avro/) has examples.
+// Reads and writes Avro. `jez add avro` adds this package to a project. The [guide](/docs/library/avro/) has examples.
 
 // === mysql
 // Connects to MySQL from version 8.0 on and to MariaDB from 10.5 on. `jez add mysql` adds this package to a project. The
-// [guide](/jez/library/sqlite-mysql/) has examples, and [`jez.sql`](/jez/api/jez.sql/) has the queries.
+// [guide](/docs/library/sqlite-mysql/) has examples, and [`jez.sql`](/docs/api/jez.sql/) has the queries.
 
 // === postgres
 // Connects to PostgreSQL from version 14 on. `jez add postgres` adds this package to a project. The
-// [guide](/jez/library/sql/) has examples, and [`jez.sql`](/jez/api/jez.sql/) has the queries.
+// [guide](/docs/library/sql/) has examples, and [`jez.sql`](/docs/api/jez.sql/) has the queries.
 
 // === sqlite
 // Databases in a file or in memory. `jez add sqlite` adds this package to a project. The
-// [guide](/jez/library/sqlite-mysql/) has examples, and [`jez.sql`](/jez/api/jez.sql/) has the queries.
+// [guide](/docs/library/sqlite-mysql/) has examples, and [`jez.sql`](/docs/api/jez.sql/) has the queries.
 
 // === kafka
 // Sends messages to Apache Kafka and reads them, with librdkafka. `jez add kafka` adds this package to a project.

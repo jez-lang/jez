@@ -79,4 +79,4 @@ fn main(): Result[Unit, Error] = {
 
 Up to 1024 lines wait for the disk, or as many as `capacity` says. If there are more, the logger waits too, so no line gets lost. `close()` waits until all lines are written, and gives the first error of that. Without it, the last lines can be missing when the program ends.
 
-The API has everything about [`jez.logging`](/jez/api/jez.logging/).
+The API has everything about [`jez.logging`](/docs/api/jez.logging/).

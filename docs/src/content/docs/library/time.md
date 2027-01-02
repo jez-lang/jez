@@ -112,7 +112,7 @@ PT3S
 | `10 seconds`, `1 minute`, `2 hours`, and the other names | `Duration` |
 | `1d`, `1 day`, `2 weeks`, `1 month`, `3 years` | `Period`, for whole numbers |
 
-A short unit stands directly behind its number. A name can have a space in front of it. `10s/x` without spaces is an error, because [units](/jez/library/units/) such as `km/h` are written like that: `10s / x` divides.
+A short unit stands directly behind its number. A name can have a space in front of it. `10s/x` without spaces is an error, because [units](/docs/library/units/) such as `km/h` are written like that: `10s / x` divides.
 
 The unit only belongs to a written number. For a variable there are `n.days` and `n * 1 day`. Units have names of their own, so a program can still have a variable `s` or `h`.
 
@@ -317,4 +317,4 @@ The other fields are `shortMonths`, `weekdays`, `shortWeekdays` and `halves`.
 
 ## All functions
 
-The API has everything about [`jez.time`](/jez/api/jez.time/).
+The API has everything about [`jez.time`](/docs/api/jez.time/).

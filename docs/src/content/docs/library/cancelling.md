@@ -3,7 +3,7 @@ title: Time limits and cleaning up
 description: Cancelling work, limits with within, and closing things with using.
 ---
 
-Work that nobody needs any more should end, and what it has opened has to be closed. `cancel()` ends the work of a `Future` as soon as it waits: at `await`, `sleep`, `input`, or `send` and `receive` of a [channel](/jez/library/sharing/#channels). Everything that it holds is freed. Work that calculates for a long time without waiting can call `Future.check()`, which ends it there:
+Work that nobody needs any more should end, and what it has opened has to be closed. `cancel()` ends the work of a `Future` as soon as it waits: at `await`, `sleep`, `input`, or `send` and `receive` of a [channel](/docs/library/sharing/#channels). Everything that it holds is freed. Work that calculates for a long time without waiting can call `Future.check()`, which ends it there:
 
 ```jez
 import jez.time.*
@@ -89,7 +89,7 @@ Ok(page of Ann, page of Bob)
 Err(took longer than PT0.03S)
 ```
 
-- It covers everything that waits inside, also in functions that know nothing of it: `sleep`, `await`, channels, the network, [processes](/jez/library/processes/) and databases. Their own limits still count if they are shorter.
+- It covers everything that waits inside, also in functions that know nothing of it: `sleep`, `await`, channels, the network, [processes](/docs/library/processes/) and databases. Their own limits still count if they are shorter.
 - Of several `within` inside each other, the one whose time is up first ends its block.
 - `Future`s that only the block uses are cancelled with it. One that is stored elsewhere goes on.
 - `Deadline.left` tells how much time is left, such as to skip work that wouldn't be done in time. It is `None` without a limit.

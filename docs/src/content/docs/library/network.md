@@ -3,7 +3,7 @@ title: Network
 description: Connections over TCP to other programs, on this computer or another one.
 ---
 
-`jez.net` sends and receives bytes over TCP. A `Listener` waits for connections, and a `Connection` is one of them. [HTTP](/jez/library/http/) builds on it.
+`jez.net` sends and receives bytes over TCP. A `Listener` waits for connections, and a `Connection` is one of them. [HTTP](/docs/library/http/) builds on it.
 
 ```jez
 import jez.net.*
@@ -99,7 +99,7 @@ A client only accepts a certificate that is for `host`, not too old, and signed 
 can't connect to localhost:8443: the certificate can't be trusted: certificate has expired
 ```
 
-- **OpenSSL 3 has to be installed,** but only for programs that use TLS. On Linux it almost always is. On a Mac, `brew install openssl@3` installs it. On Windows, it comes with Git, or its two DLLs lie [next to the program](/jez/start/first-program/#windows). Without it, the error says so.
+- **OpenSSL 3 has to be installed,** but only for programs that use TLS. On Linux it almost always is. On a Mac, `brew install openssl@3` installs it. On Windows, it comes with Git, or its two DLLs lie [next to the program](/docs/start/first-program/#windows). Without it, the error says so.
 - **The system's certificates** are those of the installed OpenSSL. On a Mac, that isn't the keychain. On Windows, they are those that Windows itself trusts. The variables `SSL_CERT_FILE` and `SSL_CERT_DIR` name others.
 - **Versions:** TLS 1.3 and 1.2.
 - **An end without a word:** with TLS, each side says when it has finished. If the connection ends without that, `readBytes` gives an error instead of `None`, because someone could have cut off the rest.
@@ -144,4 +144,4 @@ Nothing can wait for the network inside `use` of a `Shared`, because the others 
 
 ## All functions
 
-The API has everything about [`jez.net`](/jez/api/jez.net/).
+The API has everything about [`jez.net`](/docs/api/jez.net/).

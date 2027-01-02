@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 final class Jez {
   static final String PROJECT_FILE = "project.jp";
 
-  static final String INSTALL_PAGE = "https://jez-lang.github.io/jez/start/first-program/";
+  static final String INSTALL_PAGE = "https://jezlang.org/docs/start/first-program/";
 
   /** An error is `src/main.jez:3:9: what is wrong`. */
   static final Pattern PLACE = Pattern.compile("^\\s*(\\S.*?\\.(?:jez|jp)):(\\d+):(\\d+)(?:: (.*))?");

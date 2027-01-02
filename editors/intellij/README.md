@@ -1,6 +1,6 @@
 # jez for IntelliJ IDEA
 
-Knows `.jez` files and `project.jp`, and builds, runs and tests programs and projects. It also shows errors, types and definitions, completes and renames names, offers fixes, and formats the code. The `jez` command does the work, so [install it](https://jez-lang.github.io/jez/start/first-program/) too. It has to be on your `PATH` or at `~/.local/bin/jez`, or in **Settings | Languages & Frameworks | jez**.
+Knows `.jez` files and `project.jp`, and builds, runs and tests programs and projects. It also shows errors, types and definitions, completes and renames names, offers fixes, and formats the code. The `jez` command does the work, so [install it](https://jezlang.org/docs/start/first-program/) too. It has to be on your `PATH` or at `~/.local/bin/jez`, or in **Settings | Languages & Frameworks | jez**.
 
 Each [release](https://github.com/jez-lang/jez/releases) has the plugin as `jez-intellij-….zip`. To build it from this folder, you need Python, IntelliJ IDEA 2026.3 or newer, and a JDK that is at least as new as the Java in it, which is 25 for 2026.3:
 

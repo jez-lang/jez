@@ -3,7 +3,7 @@ title: More about functions
 description: Arguments that run later, calls without a dot, under, and types inside functions.
 ---
 
-Most programs get by with what [Functions](/jez/language/functions/) describes. This page has what makes some code shorter, and helps to write functions that feel like a part of the language.
+Most programs get by with what [Functions](/docs/language/functions/) describes. This page has what makes some code shorter, and helps to write functions that feel like a part of the language.
 
 ## Arguments that may not be needed
 
@@ -73,7 +73,7 @@ Ok(10 x mint)
 
 - `tap` calls a function with the value and gives the value itself, for example to print it between two steps.
 - `?` between two steps passes an error on, as everywhere.
-- If a type has its own `pipe` or `tap`, that one counts, as `tap` of a [stream](/jez/library/streams/), which sees each element.
+- If a type has its own `pipe` or `tap`, that one counts, as `tap` of a [stream](/docs/library/streams/), which sees each element.
 
 ## There and back
 

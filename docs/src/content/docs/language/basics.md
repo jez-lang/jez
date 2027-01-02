@@ -123,7 +123,7 @@ print("c")
 abc
 ```
 
-`"$name"` and `"${a + b}"` put values into a string. [Strings and characters](/jez/library/strings/) has more about them.
+`"$name"` and `"${a + b}"` put values into a string. [Strings and characters](/docs/library/strings/) has more about them.
 
 ## Tuples
 
@@ -144,4 +144,4 @@ print("$id is $name")
 
 ## What comes next
 
-[Numbers](/jez/language/numbers/) and [comparisons](/jez/language/comparisons/) can do more than in most languages, and [strings](/jez/library/strings/) have a page of their own.
+[Numbers](/docs/language/numbers/) and [comparisons](/docs/language/comparisons/) can do more than in most languages, and [strings](/docs/library/strings/) have a page of their own.

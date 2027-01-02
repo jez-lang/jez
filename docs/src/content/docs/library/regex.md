@@ -34,7 +34,7 @@ From then to then
 | `replace(text, "new")`, `replaceBy(text, f)` | The text with something else there. `f` gets each `Match`. |
 | `split(text)` | The parts between those that fit |
 
-For a fixed text, `contains`, `replace` and `split` of a [String](/jez/library/strings/#methods) are simpler and faster.
+For a fixed text, `contains`, `replace` and `split` of a [String](/docs/library/strings/#methods) are simpler and faster.
 
 ## Groups
 

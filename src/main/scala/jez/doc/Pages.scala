@@ -9,7 +9,7 @@ object Pages:
   final case class Page(file: String, title: String, summary: String, text: String)
 
   /** Where the pages of the library are, which others can link to. */
-  val site = "https://jez-lang.github.io/jez/api/"
+  val site = "https://jezlang.org/docs/api/"
 
   /** `link` turns the path of a page and a heading in it, which can be empty, into an address. It also gets the page that has the link.
     * `rootName` stands for the package without a name. `others` are the types of other pages, with their addresses.

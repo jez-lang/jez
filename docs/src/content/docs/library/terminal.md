@@ -61,4 +61,4 @@ true
 
 ## All functions
 
-The API has everything about [`jez.terminal`](/jez/api/jez.terminal/).
+The API has everything about [`jez.terminal`](/docs/api/jez.terminal/).

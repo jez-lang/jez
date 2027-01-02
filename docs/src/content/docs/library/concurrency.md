@@ -8,10 +8,10 @@ description: Running work at the same time, with futures, scopes and parallel co
 | run something at the same time | [`Future`](#futures) |
 | do several things that only count together | [`Scope`](#work-that-belongs-together), or `Future.all` for a collection |
 | do the same for each element of a large collection | [`xs.parallel`](#parallel-collections) |
-| end work after some time | [`within`](/jez/library/cancelling/#limits-for-a-piece-of-work) |
-| close something, whatever happens | [`using`](/jez/library/cancelling/#cleaning-up) |
-| change the same data in several places | [`Shared`](/jez/library/sharing/#sharing-changeable-data) |
-| hand over values | [`Channel`](/jez/library/sharing/#channels), or a [stream](/jez/library/streams/) |
+| end work after some time | [`within`](/docs/library/cancelling/#limits-for-a-piece-of-work) |
+| close something, whatever happens | [`using`](/docs/library/cancelling/#cleaning-up) |
+| change the same data in several places | [`Shared`](/docs/library/sharing/#sharing-changeable-data) |
+| hand over values | [`Channel`](/docs/library/sharing/#channels), or a [stream](/docs/library/streams/) |
 
 ## Futures
 
@@ -145,7 +145,7 @@ true
 
 - `start` takes work that gives a `Result`, and gives back a `Task`. Its `await()` gives the value without the `Ok`, because with an `Err`, the scope ends there.
 - The first `Err` of a task or of the function itself cancels everything else in the scope, and is the result of `run`.
-- `run` waits for all tasks, also for those that nobody awaits, and for their [cleaning up](/jez/library/cancelling/#cleaning-up). So nothing goes on after it.
+- `run` waits for all tasks, also for those that nobody awaits, and for their [cleaning up](/docs/library/cancelling/#cleaning-up). So nothing goes on after it.
 - A task can start more tasks in the same scope, or have a scope of its own.
 - Put `within(5.seconds) { … }` around a scope to limit all of it.
 
@@ -201,4 +201,4 @@ For work that mostly waits, start one `Future` for each element instead. Only as
 
 ## All functions
 
-The API has everything about [`Future`](/jez/api/jez/future/), [`Shared`](/jez/api/jez/shared/) and [`Channel`](/jez/api/jez/channel/).
+The API has everything about [`Future`](/docs/api/jez/future/), [`Shared`](/docs/api/jez/shared/) and [`Channel`](/docs/api/jez/channel/).

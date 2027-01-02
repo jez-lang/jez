@@ -9,34 +9,34 @@ An annotation starts with `@` and stands before what it is about. The compiler k
 
 | Annotation | Before | Meaning |
 | --- | --- | --- |
-| `@name("e-mail")` | A field, a case, a parameter of a route | Its [name in files](/jez/language/names-in-files/), tables and requests |
+| `@name("e-mail")` | A field, a case, a parameter of a route | Its [name in files](/docs/language/names-in-files/), tables and requests |
 | `@names(snakeCase)` | A record, an enum | A rule for all names in it. Also `kebabCase`, `camelCase` and `upperCase` |
 | `@alias("mail")` | A field, a case | One more name to accept when reading |
 | `@skip` | A field with a default value | Leaves it out of files |
-| `@tag("kind")` | An enum | The [key that tells the cases apart](/jez/library/json/#writing), instead of `type` |
-| `@decimal(10, 2)` | A field with a `Decimal` | Its digits in [Avro](/jez/library/avro/#types), in all and behind the point |
-| `@unit("km/h")` | A field with a quantity or a `Duration` | Its [unit in files](/jez/library/units/#files), which then only have the number |
-| `@text` | A field with a `Decimal` | Makes it a [text in files](/jez/library/decimal/#in-files), such as `"0.10"` |
-| `@table("users")` | A record | Its [table](/jez/library/sql/#queries-without-sql) in a database |
+| `@tag("kind")` | An enum | The [key that tells the cases apart](/docs/library/json/#writing), instead of `type` |
+| `@decimal(10, 2)` | A field with a `Decimal` | Its digits in [Avro](/docs/library/avro/#types), in all and behind the point |
+| `@unit("km/h")` | A field with a quantity or a `Duration` | Its [unit in files](/docs/library/units/#files), which then only have the number |
+| `@text` | A field with a `Decimal` | Makes it a [text in files](/docs/library/decimal/#in-files), such as `"0.10"` |
+| `@table("users")` | A record | Its [table](/docs/library/sql/#queries-without-sql) in a database |
 
 ## Servers
 
 | Annotation | Before | Meaning |
 | --- | --- | --- |
-| `@path("/users")` | A class that extends `Controller` | What the paths of [all its routes](/jez/library/http/#controllers) start with |
+| `@path("/users")` | A class that extends `Controller` | What the paths of [all its routes](/docs/library/http/#controllers) start with |
 | `@get`, `@post`, `@put`, `@patch`, `@delete` | A method of a controller | Answers these requests. `@get("/{id}")` adds to the path |
-| `@header("X-Reason")`, `@cookie("session")` | A parameter of a route | [Takes its value](/jez/library/http/#parameters) from there |
+| `@header("X-Reason")`, `@cookie("session")` | A parameter of a route | [Takes its value](/docs/library/http/#parameters) from there |
 
 ## Parts of a program
 
 | Annotation | Before | Meaning |
 | --- | --- | --- |
-| `@service` | A class, an object, a function | [`inject`](/jez/language/services/) creates it, and passes it to those who need it |
-| `@test`, `@test("large orders")` | A function | A [test](/jez/start/tests/) |
-| `@simulated` | A function with `@test` | Tries [many orders of its tasks](/jez/start/tests/#tests-with-time-and-tasks), with a clock that jumps |
-| `@open`, `@close` | A method | What [`using`](/jez/library/cancelling/#cleaning-up) calls before and after its block |
-| `@noAllocation`, `@noWaiting` | A function | The compiler checks that it [never asks for memory, or never waits](/jez/language/memory/#functions-that-never-ask-for-memory) |
-| `@inverse(toCelsius)` | A function | The one that undoes it, for [`under`](/jez/language/more-functions/#there-and-back) |
+| `@service` | A class, an object, a function | [`inject`](/docs/language/services/) creates it, and passes it to those who need it |
+| `@test`, `@test("large orders")` | A function | A [test](/docs/start/tests/) |
+| `@simulated` | A function with `@test` | Tries [many orders of its tasks](/docs/start/tests/#tests-with-time-and-tasks), with a clock that jumps |
+| `@open`, `@close` | A method | What [`using`](/docs/library/cancelling/#cleaning-up) calls before and after its block |
+| `@noAllocation`, `@noWaiting` | A function | The compiler checks that it [never asks for memory, or never waits](/docs/language/memory/#functions-that-never-ask-for-memory) |
+| `@inverse(toCelsius)` | A function | The one that undoes it, for [`under`](/docs/language/more-functions/#there-and-back) |
 
 ## Several at once
 

@@ -112,4 +112,4 @@ Map(stock -> 5, price -> 12)
 
 ## All functions
 
-The API has everything about [`jez.diff`](/jez/api/jez.diff/).
+The API has everything about [`jez.diff`](/docs/api/jez.diff/).

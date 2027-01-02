@@ -3,7 +3,7 @@ title: More collections
 description: Collections for special jobs, in the package jez.collections.
 ---
 
-These collections need an import from `jez.collections`. `for`, `size`, `foldLeft`, `exists` and most other methods work as for the [collections](/jez/library/collections/) that are always there. `map` gives a `Vector`.
+These collections need an import from `jez.collections`. `for`, `size`, `foldLeft`, `exists` and most other methods work as for the [collections](/docs/library/collections/) that are always there. `map` gives a `Vector`.
 
 | Type | Good at |
 | --- | --- |
@@ -520,7 +520,7 @@ The other set has to be a `BitSet` too. `BitSet.from` makes one from any collect
 
 ## Keys that start the same
 
-A `PrefixMap` is a [sorted map](/jez/library/collections/#sorted-maps-and-sets) with strings as keys, which also finds them by how they start:
+A `PrefixMap` is a [sorted map](/docs/library/collections/#sorted-maps-and-sets) with strings as keys, which also finds them by how they start:
 
 ```jez
 import jez.collections.PrefixMap
@@ -587,8 +587,8 @@ Vector(circle, box) false
 | `canUndo`, `canRedo`, `undoCount`, `redoCount` | Whether there are steps, and how many |
 | `past`, `next` | The states before and after, for a list to choose from |
 
-It keeps 1000 steps, or as many as `History(state, limit = 50)` says. Each state is a whole value. If it is large, take a record with a `SortedMap` or a [`Rope`](/jez/library/text/) inside, because their versions share what is the same. A `Vector` or a `Map` is copied for each step.
+It keeps 1000 steps, or as many as `History(state, limit = 50)` says. Each state is a whole value. If it is large, take a record with a `SortedMap` or a [`Rope`](/docs/library/text/) inside, because their versions share what is the same. A `Vector` or a `Map` is copied for each step.
 
 ## All functions
 
-The API has everything about [`jez.collections`](/jez/api/jez.collections/).
+The API has everything about [`jez.collections`](/docs/api/jez.collections/).

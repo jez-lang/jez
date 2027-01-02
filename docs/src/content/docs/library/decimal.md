@@ -99,7 +99,7 @@ fn main(): Unit = {
 
 ## In files
 
-In JSON, YAML and HOCON, a `Decimal` is a number, and all of its digits are kept in both directions. In [Avro](/jez/library/avro/#types), its field needs `@decimal(10, 2)`. In a CSV file it is a column like other numbers, and `sum` and `avg` of a [Dataset](/jez/library/datasets/) give a `Decimal`.
+In JSON, YAML and HOCON, a `Decimal` is a number, and all of its digits are kept in both directions. In [Avro](/docs/library/avro/#types), its field needs `@decimal(10, 2)`. In a CSV file it is a column like other numbers, and `sum` and `avg` of a [Dataset](/docs/library/datasets/) give a `Decimal`.
 
 ```jez
 import jez.json.{Json, toJson}
@@ -122,4 +122,4 @@ Ok(Payment(2, 12345678901234567890.10))
 
 ## All functions
 
-The API has everything about [`Decimal`](/jez/api/jez/decimal/).
+The API has everything about [`Decimal`](/docs/api/jez/decimal/).

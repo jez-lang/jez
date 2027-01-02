@@ -3,7 +3,7 @@ title: SQLite and MySQL
 description: The packages sqlite and mysql, and what is different from PostgreSQL.
 ---
 
-The packages `sqlite` and `mysql` open other databases for [`jez.sql`](/jez/library/sql/). Queries with safe values, rows as records, queries without SQL, transactions, streams, migrations and `jez sql check` work as they do with PostgreSQL. This page has the differences.
+The packages `sqlite` and `mysql` open other databases for [`jez.sql`](/docs/library/sql/). Queries with safe values, rows as records, queries without SQL, transactions, streams, migrations and `jez sql check` work as they do with PostgreSQL. This page has the differences.
 
 ```sh
 jez add sqlite
@@ -61,12 +61,12 @@ fn shop(): Result[Database, SqlError] = Mysql.open("mysql://me:secret@localhost:
 fn main(): Unit = ()
 ```
 
-TLS, `sslmode`, `trust`, `timeout` and `connections` are the same as for [PostgreSQL](/jez/library/sql/#connections). Each query has a connection for itself while it runs.
+TLS, `sslmode`, `trust`, `timeout` and `connections` are the same as for [PostgreSQL](/docs/library/sql/#connections). Each query has a connection for itself while it runs.
 
 - `"name"` in double quotes is a name, as in standard SQL, and not a text. `'a' || 'b'` joins texts. Names in backticks work too.
 - The time zone of a connection is UTC.
 - MySQL compares texts without case unless a column says otherwise, so `name == "ann"` also finds `Ann`.
-- MySQL and MariaDB commit before commands such as `create table` and `alter table`. Jez marks **every** migration as pending before running it. If a file creates a table and then fails to insert rows, the table can still exist. Stop other runners, inspect the table and the row in `jez_migrations`, then follow the [recovery steps](/jez/library/migrations/#migrations) before retrying.
+- MySQL and MariaDB commit before commands such as `create table` and `alter table`. Jez marks **every** migration as pending before running it. If a file creates a table and then fails to insert rows, the table can still exist. Stop other runners, inspect the table and the row in `jez_migrations`, then follow the [recovery steps](/docs/library/migrations/#migrations) before retrying.
 
 ## Types
 
@@ -104,4 +104,4 @@ A query as text is in the language of its database. Those from code, such as `db
 
 ## All functions
 
-The API has everything about [`sqlite`](/jez/api/sqlite/) and [`mysql`](/jez/api/mysql/).
+The API has everything about [`sqlite`](/docs/api/sqlite/) and [`mysql`](/docs/api/mysql/).

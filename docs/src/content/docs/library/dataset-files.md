@@ -3,18 +3,18 @@ title: Tables in files
 description: CSV and JSON files as Datasets, files with unknown columns, and those larger than the memory.
 ---
 
-A [`Dataset`](/jez/library/datasets/) comes from a file and goes to one with a single call. All of them give a [`Result`](/jez/language/errors/), because a file can be missing or wrong.
+A [`Dataset`](/docs/library/datasets/) comes from a file and goes to one with a single call. All of them give a [`Result`](/docs/language/errors/), because a file can be missing or wrong.
 
 | Files | Reading | Writing |
 | --- | --- | --- |
 | [CSV](#csv-files) | `Dataset.readCsv[Sale](path)` | `sales.writeCsv(path)` |
 | [JSON, a value on each line](#json-files) | `Dataset.readJsonl[Sale](path)` | `sales.writeJsonl(path)` |
 | [Avro](#avro-files), with a package | `Dataset.readAvro[Sale](path)` | `sales.writeAvro(path)` |
-| Arrow and Parquet | with the packages for [column files](/jez/packages/column-files/) | |
+| Arrow and Parquet | with the packages for [column files](/docs/packages/column-files/) | |
 
 ## CSV files
 
-`readCsv` reads a file into a `Dataset` of records. All cores work on a large one. It takes a path or a [`File`](/jez/library/files/). It can fail, so it gives a [`Result`](/jez/language/errors/).
+`readCsv` reads a file into a `Dataset` of records. All cores work on a large one. It takes a path or a [`File`](/docs/library/files/). It can fail, so it gives a [`Result`](/docs/language/errors/).
 
 ```jez
 record Person(name: String, age: Int, city: String+)
@@ -32,11 +32,11 @@ can't read 'people.csv': No such file or directory
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `delimiter` | `","` | What stands between two values |
-| `header` | `true` | The first line has the names of the columns. They are matched with the names of the fields, in any order. [Annotations](/jez/language/names-in-files/) can give a field another name. With `false`, the columns are in the order of the fields. |
+| `header` | `true` | The first line has the names of the columns. They are matched with the names of the fields, in any order. [Annotations](/docs/language/names-in-files/) can give a field another name. With `false`, the columns are in the order of the fields. |
 | `nullValue` | `""` | The text that stands for a missing value |
 | `ignoreInvalidRows` | `false` | Leave out rows that don't fit the record, instead of giving an `Err` |
 
-The fields can be numbers, also [`Decimal`](/jez/library/decimal/), `Bool`, `Char`, `String`, types of [`jez.time`](/jez/library/time/) such as `Date`, [quantities](/jez/library/units/#files), enums without fields, and optional ones of these.
+The fields can be numbers, also [`Decimal`](/docs/library/decimal/), `Bool`, `Char`, `String`, types of [`jez.time`](/docs/library/time/) such as `Date`, [quantities](/docs/library/units/#files), enums without fields, and optional ones of these.
 
 A missing value is `None` in an optional field such as `String+`. A `String` field keeps the text as it is, and any other field makes the row invalid. Text in quotes is never a missing value. Empty lines and columns without a field are skipped.
 
@@ -81,7 +81,7 @@ The file only gets its name once all of it is written. If something goes wrong, 
 
 ## JSON files
 
-`readJsonl` and `writeJsonl` are for files with a value in [JSON](/jez/library/json/) on each line, as many logs and exports have them. A row can be anything that `Json.read` can read, so records can have lists and other records in them:
+`readJsonl` and `writeJsonl` are for files with a value in [JSON](/docs/library/json/) on each line, as many logs and exports have them. A row can be anything that `Json.read` can read, so records can have lists and other records in them:
 
 ```jez
 import jez.io.*
@@ -111,7 +111,7 @@ Dataset(Visit(/shop, List(), Some(ann)))
 
 ## Avro files
 
-`readAvro` and `writeAvro` are for files in [Avro](/jez/library/avro/), which are compressed and have their schema with them. They need the package `avro`, and `import avro.*` in the file.
+`readAvro` and `writeAvro` are for files in [Avro](/docs/library/avro/), which are compressed and have their schema with them. They need the package `avro`, and `import avro.*` in the file.
 
 ## Rows without a known type
 
@@ -151,7 +151,7 @@ Dataset(Visit(Cy, 17, Some(Rome)))
 
 | Use | Meaning |
 | --- | --- |
-| `r["age"].as[Int]` | The value as this type, or `None` if it is missing or doesn't fit. Every type that [JSON](/jez/library/json/) can hold works, such as `Date`. |
+| `r["age"].as[Int]` | The value as this type, or `None` if it is missing or doesn't fit. Every type that [JSON](/docs/library/json/) can hold works, such as `Date`. |
 | `r["age"].or(0)` | The value, or this one if it is missing or doesn't fit |
 | `r["age"] > 18`, `r["city"] == "Oslo"` | Compares with a number, a `String` or a `Bool`. If the value is missing, only `!=` is true, and the same goes for `NaN`. Asking for the order of a text and a number stops the program. |
 | `r["age"] == r["limit"]` | Compares two cells. Two missing ones are equal, as `None == None` is, and so are `1` and `1.0`. |
@@ -170,7 +170,7 @@ The steps of a `Dataset` take functions such as `r => r["age"]` here, because th
 | `to[Visit]` | A `Dataset` of records, or an error that says what doesn't fit in the first wrong row. Other columns don't matter. |
 
 - `readCsv` finds out the types: `Int`, `Long`, `Double` or `Bool` if all values of a column fit, otherwise `String`. Numbers that would lose something stay texts, such as `0150`, and so do dates. With `types = false`, all columns are texts.
-- `readJsonl[Row]` makes a column of each key. Lists and objects in it have the type `Json`, and so do columns with several kinds of values, or with whole numbers that a `Double` next to them can't hold. For [Avro](/jez/library/avro/), `Dataset.readAvro[Json](path)?.toRows` does the same.
+- `readJsonl[Row]` makes a column of each key. Lists and objects in it have the type `Json`, and so do columns with several kinds of values, or with whole numbers that a `Double` next to them can't hold. For [Avro](/docs/library/avro/), `Dataset.readAvro[Json](path)?.toRows` does the same.
 - `writeCsv` and `writeJsonl` work too.
 - `inChunks` doesn't, because the types depend on the whole file.
 

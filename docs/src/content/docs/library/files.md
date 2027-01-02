@@ -3,7 +3,7 @@ title: Files
 description: Paths, files, folders and temporary files.
 ---
 
-`File` is in `jez.io`. Reading and writing can fail, so both give a [`Result`](/jez/language/errors/) with an `Error`.
+`File` is in `jez.io`. Reading and writing can fail, so both give a [`Result`](/docs/language/errors/) with an `Error`.
 
 ```jez
 import jez.io.File
@@ -64,11 +64,11 @@ A path that doesn't start with `/` counts from the folder in which the program w
 
 ## Reading
 
-`read()` gives the whole text. The file has to be in UTF-8. To read or write a table, use [`Dataset.readCsv` and `writeCsv`](/jez/library/dataset-files/#csv-files).
+`read()` gives the whole text. The file has to be in UTF-8. To read or write a table, use [`Dataset.readCsv` and `writeCsv`](/docs/library/dataset-files/#csv-files).
 
-`readBytes()` accepts any file, such as an image, and gives its [`Bytes`](/jez/library/strings/#bytes).
+`readBytes()` accepts any file, such as an image, and gives its [`Bytes`](/docs/library/strings/#bytes).
 
-For a large file, `lines()` gives its lines as a [stream](/jez/library/streams/), and `stream()` its bytes in parts. Only a part of the file is in memory at a time:
+For a large file, `lines()` gives its lines as a [stream](/docs/library/streams/), and `stream()` its bytes in parts. Only a part of the file is in memory at a time:
 
 ```jez
 import jez.io.*
@@ -229,8 +229,8 @@ vl pages = embedFolder("site")
 
 `embedText` gives a `String`, `embedBytes` gives `Bytes`, and `embedFolder` a `Map` from the path of each file in the folder to its `Bytes`, such as `"css/main.css"`, without files and folders whose names start with a point. The path counts from the folder of the source file, and can't lead out of it. It has to stand there as a plain text, because the compiler reads the file. If the file is missing, that is a compiler error. One call can take 100 MB at most.
 
-To run other programs, see [processes](/jez/library/processes/).
+To run other programs, see [processes](/docs/library/processes/).
 
 ## All functions
 
-The API has everything about [`jez.io`](/jez/api/jez.io/).
+The API has everything about [`jez.io`](/docs/api/jez.io/).

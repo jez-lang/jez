@@ -79,4 +79,4 @@ The index is in memory only. Keep the vectors in a file or a database, and add t
 
 ## All functions
 
-The API has everything about [`jez.nearest`](/jez/api/jez.nearest/).
+The API has everything about [`jez.nearest`](/docs/api/jez.nearest/).

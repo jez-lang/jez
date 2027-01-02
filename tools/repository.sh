@@ -58,5 +58,5 @@ touch .nojekyll # GitHub Pages takes the files as they are
 cat > index.html << END
 <!doctype html>
 <title>Packages of jez</title>
-<p>apt and dnf download <a href="https://jez-lang.github.io/jez/start/first-program/">jez</a> from here.
+<p>apt and dnf download <a href="https://jezlang.org/docs/start/first-program/">jez</a> from here.
 END

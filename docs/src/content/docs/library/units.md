@@ -55,7 +55,7 @@ Units have names of their own, so a program can still have variables such as `m`
 | Length | `m`, `km`, `dm`, `cm`, `mm`, `um`, `nm` |
 | Volume | `l`, `dl`, `cl`, `ml`, and `m3` or `cm3` |
 | Mass | `g`, `kg`, `mg`, `ug`, `ng`, `t` |
-| Time | those of [`jez.time`](/jez/library/time/#units-behind-a-number), but `d` only stands alone |
+| Time | those of [`jez.time`](/docs/library/time/#units-behind-a-number), but `d` only stands alone |
 | Mechanics | `N`, `J`, `W`, `Wh`, `Pa`, `hPa`, `bar`, `mbar`, `Hz` |
 | Electricity | `A`, `C`, `V`, `ohm`, `F` |
 | Data | `B`, `kB`, `MB`, `GB`, `TB`, `KiB`, `MiB`, `GiB`, `TiB`, and the same with `bit` |
@@ -187,7 +187,7 @@ As with `*` and `/`, a result without a unit is a plain number, and one that onl
 
 ## Files
 
-In [JSON](/jez/library/json/), CSV, [YAML](/jez/library/yaml/), [HOCON](/jez/library/hocon/) and [Avro](/jez/library/avro/), a quantity is a text with its basic unit. Reading takes every unit from the list above that fits, with or without a space:
+In [JSON](/docs/library/json/), CSV, [YAML](/docs/library/yaml/), [HOCON](/docs/library/hocon/) and [Avro](/docs/library/avro/), a quantity is a text with its basic unit. Reading takes every unit from the list above that fits, with or without a space:
 
 ```jez
 import jez.json.*
@@ -213,4 +213,4 @@ A number without a unit is an error, because nothing says what it means. If a fi
 
 An exact quantity is rounded to the 38 digits of a `Decimal` where its unit needs more, just like a division: `"1 km/h"` becomes 0.27777777777777777777777777777777777778 m/s. A number that is too large is an error, and so is one that isn't whole for a `Quantity[m, Int]`.
 
-A [database](/jez/library/sql/) has no units, so a column can't be a quantity. Store a number instead, such as `way.in(m)`.
+A [database](/docs/library/sql/) has no units, so a column can't be a quantity. Store a number instead, such as `way.in(m)`.

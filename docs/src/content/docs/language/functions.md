@@ -172,7 +172,7 @@ test.jez:6:23: 'age' is a field of Person, but also defined outside of it. Name 
                       ^
 ```
 
-In the operations of a [`Dataset`](/jez/library/datasets/#columns), the field wins instead.
+In the operations of a [`Dataset`](/docs/library/datasets/#columns), the field wins instead.
 
 ### Taking parameters apart
 
@@ -317,7 +317,7 @@ Got 0 arguments
 
 With `jez run hello.jez one two`, the program gets `one` and `two`.
 
-`main` can also return a `Result[Unit, ...]`, so that [`?`](/jez/language/errors/) works in it. For an `Err`, the program prints the `message` of the error, or the value if it has none, and ends with the status 1:
+`main` can also return a `Result[Unit, ...]`, so that [`?`](/docs/language/errors/) works in it. For an `Err`, the program prints the `message` of the error, or the value if it has none, and ends with the status 1:
 
 ```jez
 fn parse(text: String): Result[Int, String] = text.toInt match {

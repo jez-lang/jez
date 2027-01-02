@@ -3,17 +3,17 @@ title: Commands
 description: Everything that the jez command can do, its options and variables.
 ---
 
-In the folder of a [project](/jez/start/projects/) and all folders inside it, the commands work on the project. With a file behind them, they work on the program that starts there.
+In the folder of a [project](/docs/start/projects/) and all folders inside it, the commands work on the project. With a file behind them, they work on the program that starts there.
 
 | Command | In a project | With a file |
 | --- | --- | --- |
-| `jez run` | Compiles the program and runs it. What follows a `--` are [its arguments](/jez/language/functions/#arguments-and-errors-of-a-program): `jez run -- fast` | `jez run fib.jez fast` |
+| `jez run` | Compiles the program and runs it. What follows a `--` are [its arguments](/docs/language/functions/#arguments-and-errors-of-a-program): `jez run -- fast` | `jez run fib.jez fast` |
 | `jez debug` | Runs the program in a [debugger](#debugging) | `jez debug fib.jez fast` |
 | `jez build` | Writes the executable to `build/shop` | Writes `fib` to the current folder |
 | `jez check` | Looks for errors in all files, also in those that the program doesn't use, and in [what only shows later](#what-check-finds) | Only in this program |
-| `jez check --services` | Shows what each call of [`inject`](/jez/language/services/) creates | The same |
-| `jez test` | Runs all [tests](/jez/start/tests/). `jez test discount` runs those with this text in their name | Runs the tests in this file |
-| `jez format` | Writes all files in [one style](/jez/start/editors/#formatting) | Only this file |
+| `jez check --services` | Shows what each call of [`inject`](/docs/language/services/) creates | The same |
+| `jez test` | Runs all [tests](/docs/start/tests/). `jez test discount` runs those with this text in their name | Runs the tests in this file |
+| `jez format` | Writes all files in [one style](/docs/start/editors/#formatting) | Only this file |
 
 A file can also be a second program of a project, as in `jez run src/tools/clean.jez`. It then has the packages of the project.
 
@@ -22,19 +22,19 @@ These only make sense in a project:
 | Command | What it does |
 | --- | --- |
 | `jez new shop` | Starts a project in the new folder `shop` |
-| `jez add money`, `jez remove money` | Adds or removes a [package](/jez/start/packages/) |
+| `jez add money`, `jez remove money` | Adds or removes a [package](/docs/start/packages/) |
 | `jez update`, `jez update money` | Gets the newest versions of the packages, or of one, that fit |
-| `jez sql check`, `jez sql migrate` | Compares the queries with the [database](/jez/library/migrations/), and brings that up to date |
-| `jez doc`, `jez doc pages` | Writes [pages about the code](/jez/start/projects/#pages-about-the-code) to `build/doc`, or to this folder |
+| `jez sql check`, `jez sql migrate` | Compares the queries with the [database](/docs/library/migrations/), and brings that up to date |
+| `jez doc`, `jez doc pages` | Writes [pages about the code](/docs/start/projects/#pages-about-the-code) to `build/doc`, or to this folder |
 
 And these work everywhere:
 
 | Command | What it does |
 | --- | --- |
-| `jez repl` | Runs code [line by line](/jez/start/repl/), and keeps what it defines |
+| `jez repl` | Runs code [line by line](/docs/start/repl/), and keeps what it defines |
 | `jez tree fib.jez` | Prints the syntax tree |
-| `jez lsp` | Answers the questions of an [editor](/jez/start/editors/#other-editors) |
-| `jez index folder` | Looks for mistakes in the files of an [index](/jez/start/packages/#publish-a-package) |
+| `jez lsp` | Answers the questions of an [editor](/docs/start/editors/#other-editors) |
+| `jez index folder` | Looks for mistakes in the files of an [index](/docs/start/packages/#publish-a-package) |
 | `jez stop` | Ends the compilers that [wait in the background](#the-compiler-in-the-background) |
 | `jez version`, `jez help` | Print the version, and the list of commands |
 
@@ -45,13 +45,13 @@ And these work everywhere:
 | `--release` | `run`, `build` | Makes a [release build](#development-and-release-builds) |
 | `--report` | `build` | Says [why a loop is slow](#why-is-this-loop-slow) |
 | `--debug` | `build` | Makes a program for [another debugger](#in-an-editor) |
-| `--services` | `check` | Shows what each call of [`inject`](/jez/language/services/) creates |
-| `--memory` | `run` | Tells how many objects were [never freed](/jez/language/memory/#objects-that-refer-to-each-other), and which fields keep them alive |
+| `--services` | `check` | Shows what each call of [`inject`](/docs/language/services/) creates |
+| `--memory` | `run` | Tells how many objects were [never freed](/docs/language/memory/#objects-that-refer-to-each-other), and which fields keep them alive |
 | `--check` | `format` | Changes nothing, and ends with the status 1 if a file isn't in the style |
 | `--sequential` | `test` | Runs one test after the other |
-| `--runs 1000` | `test` | How often tests with [random inputs](/jez/start/tests/#random-inputs) or `@simulated` run, instead of 100 times |
+| `--runs 1000` | `test` | How often tests with [random inputs](/docs/start/tests/#random-inputs) or `@simulated` run, instead of 100 times |
 | `--seed 1` | `test` | Repeats the random inputs and orders of an earlier run |
-| `--locked` | all with packages | Stops if [`project.lock`](/jez/start/packages/#the-lock-file) would have to change |
+| `--locked` | all with packages | Stops if [`project.lock`](/docs/start/packages/#the-lock-file) would have to change |
 | `--offline` | all with packages | Only uses packages that are on this computer already |
 
 ### On a server
@@ -72,16 +72,16 @@ jobs:
       - run: jez test --locked
 ```
 
-`with: { version: 0.8.0 }` chooses a version, from 0.8.0 on. Elsewhere, such as in GitLab, the [image for Docker](/jez/start/first-program/#docker) has all that these commands need.
+`with: { version: 0.8.0 }` chooses a version, from 0.8.0 on. Elsewhere, such as in GitLab, the [image for Docker](/docs/start/first-program/#docker) has all that these commands need.
 
 ## Variables
 
 | Variable | Meaning |
 | --- | --- |
 | `JEZ_CACHE` | The folder for compiled C code and packages, instead of `~/Library/Caches/jez` or `~/.cache/jez` |
-| `JEZ_HISTORY` | The file with the earlier lines of [`jez repl`](/jez/start/repl/#commands), or `off` |
+| `JEZ_HISTORY` | The file with the earlier lines of [`jez repl`](/docs/start/repl/#commands), or `off` |
 | `JEZ_SERVER` | With `off`, no compiler [waits in the background](#the-compiler-in-the-background) |
-| `JEZ_INDEX` | The Git address of another [index](/jez/start/packages/#publish-a-package) |
+| `JEZ_INDEX` | The Git address of another [index](/docs/start/packages/#publish-a-package) |
 | `DATABASE_URL` | The database for `jez sql` |
 
 ## The compiler in the background
@@ -149,7 +149,7 @@ If the program stops because of a mistake, such as an index that doesn't exist, 
 
 ### In an editor
 
-With the [extension or the plugin](/jez/start/editors/) for your editor, click next to a line to stop there, and then choose **Debug**:
+With the [extension or the plugin](/docs/start/editors/) for your editor, click next to a line to stop there, and then choose **Debug**:
 
 - **VS Code:** above `main` and each test, or **jez: Debug this file** behind the button with the triangle. F5 works too.
 - **IntelliJ IDEA:** in the menu of the arrow next to `main`, a test or the name in `project.jp`.

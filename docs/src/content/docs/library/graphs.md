@@ -160,4 +160,4 @@ Both are the same for an undirected graph.
 
 ## All functions
 
-The API has everything about [`jez.graph`](/jez/api/jez.graph/).
+The API has everything about [`jez.graph`](/docs/api/jez.graph/).

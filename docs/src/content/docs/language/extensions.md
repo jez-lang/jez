@@ -29,7 +29,7 @@ Some(5)
 - The type can be any type, such as `Int`, `Int => Int`, `(Int, Int)` or a trait. An extension of `List[Int]` is only for lists of `Int`, and one of `[T: Ordered](x: T)` is for every type with an order.
 - An extension sees a type from outside, so it can't use what is private.
 - It can't replace what a type already has. If two extensions fit, the one for the more exact type counts.
-- Other files import the methods by their names, as in [`import text.shout`](/jez/language/files-and-packages/#imports).
+- Other files import the methods by their names, as in [`import text.shout`](/docs/language/files-and-packages/#imports).
 
 ## Adding a trait
 

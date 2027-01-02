@@ -65,9 +65,9 @@ fn main(): Unit = {
 | Numbers, `Bool` | A number, `true` or `false` |
 | `String`, `Char` | A text |
 | `Bytes` | A text in Base64 |
-| [`Decimal`](/jez/library/decimal/) | A number with all of its digits: `0.10`, or a text for a field with `@text`: `"0.10"` |
+| [`Decimal`](/docs/library/decimal/) | A number with all of its digits: `0.10`, or a text for a field with `@text`: `"0.10"` |
 | Types of `jez.time`, such as `Date` and `Duration` | A text, as `print` writes it: `"2026-03-05"`, `"PT1H30M"` |
-| [Quantities](/jez/library/units/#files) | A text with the unit, `"20.0 m/s"`, or a number for a field with `@unit("km/h")` |
+| [Quantities](/docs/library/units/#files) | A text with the unit, `"20.0 m/s"`, or a number for a field with `@unit("km/h")` |
 | `Int+` | The value, or `null` |
 | A record | An object |
 | An enum whose cases have no fields | The name of the case, `"Red"` |
@@ -96,7 +96,7 @@ fn main(): Unit = print(Car("Polonez", Engine(80)).toJson)
                         ^
 ```
 
-[Annotations](/jez/language/names-in-files/) give fields and cases other names, leave fields out, and choose another key than `type`:
+[Annotations](/docs/language/names-in-files/) give fields and cases other names, leave fields out, and choose another key than `type`:
 
 ```jez
 import jez.json.*
@@ -200,7 +200,7 @@ Vector(123, 34, 97, 34, 58, 49, 125)
 Ok(Map(a -> 1))
 ```
 
-A file with a value on each line becomes a `Dataset` with [`Dataset.readJsonl`](/jez/library/dataset-files/#json-files).
+A file with a value on each line becomes a `Dataset` with [`Dataset.readJsonl`](/docs/library/dataset-files/#json-files).
 
 ### Text from strangers
 
@@ -223,4 +223,4 @@ Err([0][0]: nested more than 2 deep (line 1, column 3))
 
 ## All functions
 
-The API has everything about [`jez.json`](/jez/api/jez.json/).
+The API has everything about [`jez.json`](/docs/api/jez.json/).

@@ -3,7 +3,7 @@ title: Kafka and Pub/Sub
 description: Sending messages to other programs with Apache Kafka or Google Cloud Pub/Sub.
 ---
 
-With both, one program sends messages and others work on them later. For messages inside one program, there are [channels](/jez/library/sharing/#channels) and [topics](/jez/library/streams/#one-sender-many-readers), and PostgreSQL has [messages of its own](/jez/library/sql-streams/#messages).
+With both, one program sends messages and others work on them later. For messages inside one program, there are [channels](/docs/library/sharing/#channels) and [topics](/docs/library/streams/#one-sender-many-readers), and PostgreSQL has [messages of its own](/docs/library/sql-streams/#messages).
 
 ## Kafka
 
@@ -54,7 +54,7 @@ fn main(): Result[Unit, Error] = {
 - **Settings** of librdkafka go into `options`, such as `Map("security.protocol" -> "SASL_SSL", "sasl.mechanism" -> "PLAIN", "sasl.username" -> name, "sasl.password" -> password)`. Without them, the connection has no encryption.
 - **Not in it yet:** several messages in one call, and several topics for one consumer.
 
-The API has everything about [`kafka`](/jez/api/kafka/).
+The API has everything about [`kafka`](/docs/api/kafka/).
 
 ## Google Cloud Pub/Sub
 
@@ -79,4 +79,4 @@ fn main(): Result[Unit, Error] = {
 - **`modifyAckDeadline("jobs", ids, 60)`** asks for another minute, and 0 gives the messages back at once.
 - **Not in it yet:** streams of messages, and asking for more time by itself. The package hasn't been tried with the real service yet, only with a server in its tests.
 
-The API has everything about [`pubsub`](/jez/api/pubsub/).
+The API has everything about [`pubsub`](/docs/api/pubsub/).

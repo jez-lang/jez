@@ -38,7 +38,7 @@ fn main(): Unit = {
 | `lerp(start, end, part)` | `Double` and `Float` |
 | `erf`, `erfc`, `gamma`, `logGamma` | `Double` and `Float` |
 
-The result has the type of the arguments, so `sqrt` of a `Float` is a `Float`. Only `round` always gives a `Long`. A whole number that isn't written out needs `.toDouble` first: `sqrt(n.toDouble)`. `sqrt` and `cbrt` also take [quantities](/jez/library/units/#functions-for-all-units), such as `9m2`.
+The result has the type of the arguments, so `sqrt` of a `Float` is a `Float`. Only `round` always gives a `Long`. A whole number that isn't written out needs `.toDouble` first: `sqrt(n.toDouble)`. `sqrt` and `cbrt` also take [quantities](/docs/library/units/#functions-for-all-units), such as `9m2`.
 
 ## Rounding
 
@@ -97,7 +97,7 @@ test.jez:5:9: 'sqrt' has no result for -4.0
 
 If an argument is already `NaN` (not a number), so is the result, also for `min` and `max`. Only `round` stops then, because a `Long` can't be `NaN`. `log(0)` is `-Infinity`.
 
-`abs`, `gcd` and `lcm` can give a whole number that is too big. That works as in [other calculations](/jez/language/basics/): development builds stop, and release builds go on with a wrong number.
+`abs`, `gcd` and `lcm` can give a whole number that is too big. That works as in [other calculations](/docs/language/basics/): development builds stop, and release builds go on with a wrong number.
 
 ## Results that are too big
 
@@ -184,7 +184,7 @@ Array(1.0, 2.0, 3.0)
 
 The price is a little precision: a `Double` can be one step of its last digit away from the closest result, and two steps for `tanh`. `sqrt` is exact. `sum` and `dot` round differently than adding from the first number to the last. The results are still the same on every system. The program stops if a number has no result, as in `jez.math`.
 
-For matrices and numbers with more axes, see [Tensors](/jez/library/tensors/).
+For matrices and numbers with more axes, see [Tensors](/docs/library/tensors/).
 
 ## Statistics
 
@@ -259,4 +259,4 @@ Vector(2.0, -2.0)
 
 ## All functions
 
-The API has everything about [`jez.math`](/jez/api/jez.math/), [`jez.math.vector`](/jez/api/jez.math.vector/) and [`jez.math.precise`](/jez/api/jez.math.precise/).
+The API has everything about [`jez.math`](/docs/api/jez.math/), [`jez.math.vector`](/docs/api/jez.math.vector/) and [`jez.math.precise`](/docs/api/jez.math.precise/).

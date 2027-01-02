@@ -44,7 +44,7 @@ print(counts.await()["a"])
 
 An `mt` variable keeps the value that it has when the `Future` starts.
 
-A [`weak vl`](/jez/language/memory/#objects-that-refer-to-each-other) field can be used too. It becomes `None` once no thread uses the object any more, which can happen between two reads. So read it once, and work with what it gave:
+A [`weak vl`](/docs/language/memory/#objects-that-refer-to-each-other) field can be used too. It becomes `None` once no thread uses the object any more, which can happen between two reads. So read it once, and work with what it gave:
 
 ```jez
 class Shop(vl name: String)

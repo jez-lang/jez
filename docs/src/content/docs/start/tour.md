@@ -3,7 +3,7 @@ title: A tour of jez
 description: Most of the language in ten minutes, with links to the details.
 ---
 
-Each part of this page is a program of its own. [Your first program](/jez/start/first-program/) tells how to run them, and **Run** below a program does it here, if it needs no files or network.
+Each part of this page is a program of its own. [Your first program](/docs/start/first-program/) tells how to run them, and **Run** below a program does it here, if it needs no files or network.
 
 ## Values and functions
 
@@ -28,7 +28,7 @@ Hello, Ann!
 Hello again, Ann!
 ```
 
-More: [Basics](/jez/language/basics/), [numbers](/jez/language/numbers/), [functions](/jez/language/functions/)
+More: [Basics](/docs/language/basics/), [numbers](/docs/language/numbers/), [functions](/docs/language/functions/)
 
 ## Data
 
@@ -65,7 +65,7 @@ with the card ending in 1234
 within 14 days
 ```
 
-More: [Records](/jez/language/records/), [enums and match](/jez/language/enums/), [classes](/jez/language/classes/), [traits](/jez/language/traits/)
+More: [Records](/docs/language/records/), [enums and match](/docs/language/enums/), [classes](/docs/language/classes/), [traits](/docs/language/traits/)
 
 ## Collections
 
@@ -126,7 +126,7 @@ no long visits
 2 minutes
 ```
 
-More: [Collections](/jez/library/collections/), [working with them](/jez/library/collection-methods/), [loops](/jez/language/loops/), [one step after another](/jez/language/more-functions/#one-step-after-another), [extensions](/jez/language/extensions/)
+More: [Collections](/docs/library/collections/), [working with them](/docs/library/collection-methods/), [loops](/docs/language/loops/), [one step after another](/docs/language/more-functions/#one-step-after-another), [extensions](/docs/language/extensions/)
 
 ## Errors
 
@@ -156,7 +156,7 @@ Err(the port 'http' is no number)
 Err(there is no port 70000)
 ```
 
-More: [Errors and missing values](/jez/language/errors/)
+More: [Errors and missing values](/docs/language/errors/)
 
 ## Numbers that mean something
 
@@ -186,7 +186,7 @@ true
 2027-01-01T00:15
 ```
 
-More: [Exact numbers](/jez/library/decimal/), [time](/jez/library/time/), [units](/jez/library/units/)
+More: [Exact numbers](/docs/library/decimal/), [time](/docs/library/time/), [units](/docs/library/units/)
 
 ## Files and formats
 
@@ -216,7 +216,7 @@ Err(price_eur: expected a number, found "cheap" (line 1, column 31))
 Dataset((2, 9.80))
 ```
 
-More: [Files](/jez/library/files/), [JSON](/jez/library/json/), [datasets](/jez/library/datasets/)
+More: [Files](/docs/library/files/), [JSON](/docs/library/json/), [datasets](/docs/library/datasets/)
 
 ## At the same time
 
@@ -249,7 +249,7 @@ Ok(900)
 Err('pots' is no page)
 ```
 
-More: [Concurrency](/jez/library/concurrency/), [time limits](/jez/library/cancelling/), [sharing data](/jez/library/sharing/)
+More: [Concurrency](/docs/library/concurrency/), [time limits](/docs/library/cancelling/), [sharing data](/docs/library/sharing/)
 
 ## A web server
 
@@ -287,7 +287,7 @@ fn main(): Unit = {
 
 This one answers three requests by itself, to show what happens. A real one ends with `server.run()`.
 
-More: [HTTP servers](/jez/library/http/), [clients](/jez/library/http-client/), [services](/jez/language/services/), [SQL](/jez/library/sql/)
+More: [HTTP servers](/docs/library/http/), [clients](/docs/library/http-client/), [services](/docs/language/services/), [SQL](/docs/library/sql/)
 
 ## Tests
 
@@ -310,6 +310,6 @@ ok      shortensNames
 1 passed, 0 failed
 ```
 
-A test with parameters, such as `fn keepsTheSize(xs: Vector[Int])`, runs 100 times with [random inputs](/jez/start/tests/#random-inputs). `jez debug` starts a program in a [debugger](/jez/reference/commands/#debugging).
+A test with parameters, such as `fn keepsTheSize(xs: Vector[Int])`, runs 100 times with [random inputs](/docs/start/tests/#random-inputs). `jez debug` starts a program in a [debugger](/docs/reference/commands/#debugging).
 
-More: [Tests](/jez/start/tests/), [projects](/jez/start/projects/)
+More: [Tests](/docs/start/tests/), [projects](/docs/start/projects/)

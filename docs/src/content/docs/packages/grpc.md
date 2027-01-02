@@ -44,13 +44,13 @@ Point(150, A)
 - **`sint32` and `sint64`** need `Proto.zigZag(n)` for writing and `Proto.signed(n)` for reading.
 - **Not in it yet:** reading `.proto` files.
 
-The API has everything about [`protobuf`](/jez/api/protobuf/).
+The API has everything about [`protobuf`](/docs/api/protobuf/).
 
 ## gRPC
 
 `jez add grpc` adds the package. It uses libcurl with HTTP/2, which macOS and most kinds of Linux have. The variable `JEZ_LIBCURL` can name another one. Windows needs that: the libcurl of Git may lack HTTP/2, and the one from [curl.se](https://curl.se/windows/) or MSYS2 has it.
 
-A method is a route of a [server](/jez/library/http/). Three functions say how to read the message, what to do, and how to write the answer. This one answers with the bytes in reverse:
+A method is a route of a [server](/docs/library/http/). Three functions say how to read the message, what to do, and how to write the answer. This one answers with the bytes in reverse:
 
 ```jez title="Needs libcurl"
 import grpc.*
@@ -79,4 +79,4 @@ With a `Codec`, `codec.decode` and `codec.encode` take the places of `same`.
 - **Errors** are a `GrpcError` with the `code` of gRPC.
 - **Not in it yet:** several messages in one request, and compressed ones.
 
-The API has everything about [`grpc`](/jez/api/grpc/).
+The API has everything about [`grpc`](/docs/api/grpc/).

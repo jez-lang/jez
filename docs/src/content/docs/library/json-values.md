@@ -39,7 +39,7 @@ Something else: true
 
 `print` writes a `Json` as JSON. `5.0` and `5e0` are decimals, and so is `-0`.
 
-`==` compares two values as they are written in this enum: `Whole(1)` and `Decimal(1.0)` differ, and so do objects with their keys in another order. [Patches](/jez/library/json-tools/#comparing-and-patching), `diff` and schemas compare what the values mean, so there both pairs are the same.
+`==` compares two values as they are written in this enum: `Whole(1)` and `Decimal(1.0)` differ, and so do objects with their keys in another order. [Patches](/docs/library/json-tools/#comparing-and-patching), `diff` and schemas compare what the values mean, so there both pairs are the same.
 
 ## Reaching in
 

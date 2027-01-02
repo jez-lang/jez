@@ -7,28 +7,30 @@ import linksValidator from 'starlight-links-validator';
 const grammar = JSON.parse(readFileSync(new URL('../editors/vscode/syntaxes/jez.tmLanguage.json', import.meta.url), 'utf8'));
 
 export default defineConfig({
-  // GitHub Pages serves the site from here, so links in the pages start with `/jez/`.
-  site: 'https://jez-lang.github.io',
-  base: '/jez',
+  // The website has the documentation in this folder, so links in the pages start with `/docs/`.
+  site: 'https://jezlang.org',
+  base: '/docs',
   // Pages that have been split or renamed.
   redirects: {
-    '/language/classes-and-traits': '/jez/language/classes/',
-    '/language/records-and-enums': '/jez/language/records/',
-    '/library/random-math': '/jez/library/math/',
-    '/library/time-random-math': '/jez/library/math/',
+    '/language/classes-and-traits': '/docs/language/classes/',
+    '/language/records-and-enums': '/docs/language/records/',
+    '/library/random-math': '/docs/library/math/',
+    '/library/time-random-math': '/docs/library/math/',
   },
   integrations: [
     starlight({
       title: 'jez',
       description: 'The documentation of the jez programming language.',
-      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/jez-lang/jez' }],
+      // They make the pages look like the rest of the website.
+      customCss: ['./src/styles/website.css'],
+      components: { SiteTitle: './src/components/SiteTitle.astro', SocialIcons: './src/components/Links.astro' },
       editLink: { baseUrl: 'https://github.com/jez-lang/jez/edit/main/docs/' },
       expressiveCode: { shiki: { langs: [grammar] } },
       plugins: [linksValidator()],
       // `node web/build.mjs docs/public/playground` makes these. Without them, the samples have no buttons.
       head: [
-        { tag: 'link', attrs: { rel: 'stylesheet', href: '/jez/playground/playground.css' } },
-        { tag: 'script', attrs: { type: 'module', src: '/jez/playground/samples.js' } },
+        { tag: 'link', attrs: { rel: 'stylesheet', href: '/docs/playground/playground.css' } },
+        { tag: 'script', attrs: { type: 'module', src: '/docs/playground/samples.js' } },
       ],
       sidebar: [
         {
