@@ -98,6 +98,9 @@ static int next_key(char *to) {
 int main(void) {
   _setmode(0, _O_BINARY);
   _setmode(1, _O_BINARY);
+  // Java gives this program an invisible console of its own, where no key ever arrives. The real one is that of Java.
+  FreeConsole();
+  if (!AttachConsole(ATTACH_PARENT_PROCESS)) return 1;
   // Ctrl-C is for the program of an entry.
   SetConsoleCtrlHandler(NULL, TRUE);
   input = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
