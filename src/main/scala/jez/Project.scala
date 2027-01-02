@@ -6,7 +6,7 @@ import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-import jez.ProjectFile.{Field, Fields, Text, Value, fail}
+import jez.ProjectFile.{Field, Fields, Items, Text, Value, fail}
 import jez.syntax.SourceError
 
 /** What `project.jp` says. `folder` holds that file, and the others are inside `folder`. `text` is the whole file. */
@@ -22,7 +22,11 @@ final case class Project(
     database: Option[String] = None,
     migrations: Option[Path] = None,
     /** The version of the native interface that it needs, if it is a native package. */
-    native: Option[Int] = None
+    native: Option[Int] = None,
+    /** The version of `jez-c.h` that its functions in C need, if it can have some. */
+    c: Option[Int] = None,
+    /** The addresses of the packages with C that the user trusts, if they come from others. */
+    allowsC: Set[String] = Set.empty
 ):
 
   /** The files of its programs and tests, with their packages. Those of a native package are a part of the library instead. */
@@ -51,7 +55,7 @@ object Project:
     }
 
   private def from(folder: Path, all: Fields): Project =
-    onlyKnown(all, "a project", "name", "version", "description", "license", "main", "folders", "dependencies", "sql", "native")
+    onlyKnown(all, "a project", "name", "version", "description", "license", "main", "folders", "dependencies", "sql", "native", "c", "allow-c")
     for name <- List("description", "license") do all.get(name).foreach(textOf)
     val name = all.get("name").map(textOf).getOrElse(fail("a project needs a name, as in 'name = shop'", all.span.copy(end = all.span.start)))
     if !isName(name.text) then fail("a name has small letters, digits, '-' and '_', and starts with a letter", name.span)
@@ -71,7 +75,14 @@ object Project:
     sql.foreach(onlyKnown(_, "'sql'", "database", "migrations"))
     val native = all.get("native").map(textOf).map(value => value.text.toIntOption.filter(_ > 0).getOrElse(fail("this needs the version of the native interface, as in 'native = 1'", value.span)))
     if native.isDefined then
-      for name <- List("main", "dependencies"); value <- all.get(name) do fail(s"a native package can't have '$name'", value.span)
+      for name <- List("main", "dependencies", "c"); value <- all.get(name) do fail(s"a native package can't have '$name'", value.span)
+    val c = all.get("c").map(textOf).map(value => value.text.toIntOption.filter(_ > 0).getOrElse(fail("this needs the version of 'jez-c.h', as in 'c = 1'", value.span)))
+    if c.isDefined && name.text.startsWith("jez") then fail("a project with C can't have a name that starts with 'jez', because such names in C belong to jez", name.span)
+    val allowsC = all.get("allow-c").toList.flatMap {
+      case Items(values, _) => values.map(textOf)
+      case other            => fail("'allow-c' needs the addresses of packages, as in 'allow-c = [\"https://github.com/ann/zip\"]'", other.span)
+    }
+    for one <- allowsC; problem <- problemWith(one.text) do fail(problem, one.span)
     val main = all.get("main").map { value =>
       val file = inside(folder, value)
       if !file.toString.endsWith(".jez") then fail("the name of a source file ends in .jez", value.span)
@@ -79,7 +90,7 @@ object Project:
       file
     }
     Project(folder, name.text, version.fold("0.1.0")(_.text), main.orElse(Some(source.resolve("main.jez")).filter(file => native.isEmpty && Files.isRegularFile(file))), source, folderOf("test", "test"), dependenciesOf(folder, source, all),
-      database = sql.flatMap(_.get("database")).map(textOf(_).text), migrations = sql.flatMap(_.get("migrations")).map(inside(folder, _)), native = native)
+      database = sql.flatMap(_.get("database")).map(textOf(_).text), migrations = sql.flatMap(_.get("migrations")).map(inside(folder, _)), native = native, c = c, allowsC = allowsC.map(one => address(one.text)).toSet)
 
   private def dependenciesOf(folder: Path, source: Path, all: Fields): List[Dependency] =
     all.get("dependencies").toList.flatMap {

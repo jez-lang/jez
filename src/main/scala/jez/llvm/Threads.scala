@@ -30,7 +30,8 @@ enum Threads:
   private[jez] def options: List[String] =
     val several = if isOne then Nil else List("-DJEZ_THREADS", "-pthread")
     val slot = Option.when(!isOne && Threads.hasSlots)("-DJEZ_OWN_SLOT")
-    several ++ slot ++ Option.when(this == AllShared)("-DJEZ_ALL_SHARED")
+    val moves = Option.when(!isOne && Threads.movesWork)("-DJEZ_MOVES_WORK")
+    several ++ slot ++ moves ++ Option.when(this == AllShared)("-DJEZ_ALL_SHARED")
 
 object Threads:
   /** Set `JEZ_THREADS` to `several` to compile every program for several threads. The tests use this. */
@@ -47,3 +48,8 @@ object Threads:
 
   /** Whether the data of a thread is read through a register, as `runtime.c` explains. */
   private[llvm] val hasSlots: Boolean = jez.Platform.isMac && sys.props("os.arch") == "aarch64"
+
+  /** Whether a `Future` can go on with another thread after it has waited. Then every function has to look again where the
+    * data of its thread is after everything that can wait. On other systems, clang gives no way to do that.
+    */
+  private[jez] val movesWork: Boolean = hasSlots || jez.Platform.isLinux

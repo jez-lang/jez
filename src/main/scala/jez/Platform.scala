@@ -11,6 +11,7 @@ object Platform:
 
   val isMac: Boolean = name.startsWith("Mac")
   val isWindows: Boolean = name.startsWith("Windows")
+  val isLinux: Boolean = name.startsWith("Linux")
 
   /** The end of the name of a program. */
   val programEnd: String = if isWindows then ".exe" else ""

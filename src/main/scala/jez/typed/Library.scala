@@ -2,7 +2,7 @@ package jez.typed
 
 import scala.collection.mutable
 
-import jez.syntax.{Import, Lines, Parser, Source, SourceError, Sources, Span}
+import jez.syntax.{Import, Parser, Source, SourceError, Sources, Span}
 import jez.typed.Typer.LibraryFile
 
 /** The part of jez that is written in jez. Every program can use what is in
@@ -28,13 +28,20 @@ final class Library private (core: LibraryFile):
   /** A function of a package. */
   def function(path: List[String], name: String): Signature = filesIn(path).flatMap(_.functions.get(name)).head
 
+  /** All functions in the files of a package, and all types. Without a path, it is `library.jez`. */
+  private[jez] def functionsOf(path: List[String]): Map[String, Signature] = allIn(path).flatMap(_.functions).toMap
+  private[jez] def typesOf(path: List[String]): Map[String, DataType] = allIn(path).flatMap(_.types).toMap
+  private[jez] def packagePaths: List[List[String]] = Library.packageFiles.keys.toList
+
+  private def allIn(path: List[String]): List[LibraryFile] = if path.isEmpty then List(core) else filesIn(path)
+
   /** The names in a package that programs can import, and whether they are private. Empty if there is no such package. */
   def definitions(path: List[String]): Option[Map[String, Boolean]] =
     Option(filesIn(path)).filter(_.nonEmpty).map(_.flatMap(file => file.extensionMethods ++ file.definitions).groupMapReduce(_._1)(_._2)(_ && _))
 
   /** The packages that something has imported so far. */
   private val packages = mutable.LinkedHashMap.empty[List[String], Library.Package]
-  private val stops = mutable.Map.empty[Set[List[String]], Stops]
+  private val stops = Kept.Latest[Set[List[String]], Stops](Library.stopsKept)
 
   private[typed] def filesIn(path: List[String]): List[LibraryFile] = Library.synchronized {
     if !packages.contains(path) && Library.hasPackage(path) then load(path)
@@ -45,10 +52,10 @@ final class Library private (core: LibraryFile):
     * mistake, nothing of them stays, because an editor tries the same again and again.
     */
   private def load(path: List[String]): Unit =
-    val before = Library.nextStart
+    val before = Library.kept.mark
     try loadAll(path)
     catch case failure: Throwable =>
-      Library.forgetSince(before, packages.contains)
+      Library.kept.forgetSince(before, packages.contains)
       throw failure
 
   private def loadAll(path: List[String]): Unit =
@@ -75,7 +82,7 @@ final class Library private (core: LibraryFile):
   /** Gives up a native package. */
   private def forget(path: List[String]): Unit =
     packages.remove(path)
-    stops.keys.filter(_(path)).toList.foreach(stops.remove)
+    stops.removeIf(_(path))
 
   /** Tells what can stop a program that imports these packages. */
   def stopsWith(imported: List[List[String]]): Stops = Library.synchronized {
@@ -183,94 +190,51 @@ object Library:
       path.split('.').toList -> file
     }.groupMap(_._1)(_._2)
 
-  /** The native packages that programs have used so far, with the one from last time at the end. */
-  private val natives = mutable.LinkedHashMap.empty[List[String], NativePackage]
-  private var added = 0
+  /** What stays from one program to the next, and how long. */
+  private val kept = Kept()
+  private val stopsKept = 32
 
   /** Makes a native package a part of the library, and returns its path. Each version of its files has a path of its own. */
-  def add(one: NativePackage): List[String] = synchronized {
-    val path = natives.collectFirst { case (path, known) if known == one => path }.getOrElse {
-      added += 1
-      List("jez", s"${one.name}${jez.Dependencies.mark}$added")
-    }
-    natives.remove(path)
-    natives(path) = one
-    path
-  }
+  def add(one: NativePackage): List[String] = synchronized(kept.add(one))
 
-  /** Gives up old versions of native packages. An editor calls this, because each change of a file makes a new version.
-    * The newest ones stay, as several projects can use different ones.
+  /** Gives up what nobody needs any more. Whoever compiles many programs calls this after each, because every change of a
+    * file of a native package makes a new version.
     */
-  def forgetOld(): Unit = synchronized {
-    for (_, versions) <- natives.toList.groupBy(_._2.name); (path, _) <- versions.dropRight(versionsKept) do
-      natives.remove(path)
-      standard.forget(path)
-      parsed.remove(path).toList.flatten.foreach(forget)
-  }
-
-  private def forget(old: Source): Unit =
-    sources -= old
-    linesOf -= old
-    notes.definitions.values.removeIf(one => old.start <= one.span.start && one.span.start < old.next): Unit
-
-  /** Gives up the files from this offset on whose packages didn't get ready. */
-  private def forgetSince(start: Int, isReady: List[String] => Boolean): Unit =
-    for (path, files) <- parsed.toList if !isReady(path) do
-      val (failed, others) = files.partition(_.start >= start)
-      failed.foreach(forget)
-      if others.isEmpty then parsed -= path else parsed(path) = others
-    // Another package can have got ready in between, and its places stay.
-    nextStart = sources.lastOption.fold(start)(_.next.max(start))
-
-  private val versionsKept = 4
-
-  /** The files of packages that have been read. */
-  private val parsed = mutable.Map.empty[List[String], List[Source]]
+  def forgetOld(): Unit = synchronized(kept.nextRequest().foreach(standard.forget))
 
   /** The native packages among some imports. */
-  def nativesIn(imported: List[List[String]]): List[NativePackage] = synchronized(imported.distinct.flatMap(natives.get))
+  def nativesIn(imported: List[List[String]]): List[NativePackage] = synchronized(imported.distinct.flatMap(kept.native))
 
-  private def hasPackage(path: List[String]): Boolean = natives.contains(path) || packageFiles.contains(path)
+  private def hasPackage(path: List[String]): Boolean = kept.native(path).isDefined || packageFiles.contains(path)
 
-  private def sourcesOf(path: List[String]): List[ProgramFile] = natives.get(path) match
+  private def sourcesOf(path: List[String]): List[ProgramFile] = kept.native(path) match
     case Some(one) => one.sources.map((name, text) => parse(name, text, path))
     case None      => packageFiles(path).map(file => parse(file, textOf(file), path))
 
-  /** The files that have been read. */
-  private val sources = mutable.ListBuffer.empty[Source]
-  private var nextStart = 0
-
   private def parse(file: String, text: String, path: List[String]): ProgramFile =
-    val source = Source(file, text, nextStart)
-    nextStart = source.next
-    sources += source
-    parsed(path) = source :: parsed.getOrElse(path, Nil)
+    val source = kept.read(file, text, path)
     Parser.parse(text, source.start).fold(error => fail(List(error)), ProgramFile(_, path.mkString("."), path))
 
   /** An error in the library is one of the compiler, except in a native package. */
   private def fail(errors: List[SourceError]): Nothing =
-    val all = Sources(sources.toList)
+    val sources = kept.sources
+    val all = Sources(sources)
     val message = errors.map(all.render).mkString("\n\n")
-    val own = natives.values.flatMap(_.sources.map(_._1)).toSet
+    val own = kept.allNatives.flatMap(_.sources.map(_._1)).toSet
     if errors.exists(error => sources.findLast(_.start <= error.span.start).exists(source => own(source.name))) then throw BrokenPackage(message)
     else throw IllegalStateException(message)
 
   /** Where the definitions of the library are. */
-  private[jez] val notes: Notes = Notes(onlyDefinitions = true)
+  private[jez] def notes: Notes = kept.notes
 
   /** Shows a place in the library as `file:line:column`. */
   def place(span: Span): String =
-    val (source, lines) = synchronized {
-      val found = sources.findLast(_.start <= span.start).get
-      (found, linesOf.getOrElseUpdate(found, Lines(found.text)))
-    }
+    val (source, lines) = synchronized(kept.at(span))
     val (line, column) = lines.position(span.start - source.start)
     s"${source.name}:$line:$column"
 
-  private val linesOf = mutable.Map.empty[Source, Lines]
-
   /** The files that have been read so far. */
-  private[jez] def readSources: List[Source] = synchronized(sources.toList)
+  private[jez] def readSources: List[Source] = synchronized(kept.sources)
 
   /** The packages with the texts of their files. */
   private[jez] def packageTexts: Map[List[String], List[String]] = packageFiles.view.mapValues(_.map(textOf)).toMap

@@ -270,7 +270,7 @@ private final class SqlQueries(bodies: Bodies, datasets: Datasets, errors: Error
             name match
               case "countDistinct" => result(Type.Long, ("count(distinct " :: pieces) :+ ")"*)
               case "min" | "max" =>
-                if !bodies.isOrdered(tpe) || tpe == Type.Bool then wrong(s"doesn't extend Ordered[${tpe.show}]") else result(made(tpe), (s"$name(" :: pieces) :+ ")"*)
+                if !bodies.calls.isOrdered(tpe) || tpe == Type.Bool then wrong(s"doesn't extend Ordered[${tpe.show}]") else result(made(tpe), (s"$name(" :: pieces) :+ ")"*)
               case _ if !tpe.isNumber && !tpe.isExact && !tpe.onlyStores => wrong("is not a number")
               case "sum" =>
                 if tpe.isExact then result(made(tpe), ("sum(" :: pieces) :+ ")"*)
@@ -327,7 +327,10 @@ private final class SqlQueries(bodies: Bodies, datasets: Datasets, errors: Error
     else if set.exists(_.isEmpty) || twice.isDefined then Expr.Invalid
     else
       val texts = Expr.MakeArray(Type.String, set.flatten.map((name, _) => Expr.Text(name)))
-      Expr.Block(List(setup), callOf("_updated", List(element), Expr.Read(query), texts, sqlsOf(set.flatten.map(_._2))))
+      val made = callOf("_updated", List(element), Expr.Read(query), texts, sqlsOf(set.flatten.map(_._2))).copy()(span)
+      for case Statement.Define(variable, value) <- List(setup) do bodies.typer.shared.queryParts(variable) = value
+      bodies.typer.shared.queries += made
+      Expr.Block(List(setup), made)
 
   // Translating
 

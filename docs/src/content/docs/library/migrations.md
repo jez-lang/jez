@@ -36,4 +36,4 @@ src/main.jez:19:9: column "nam" of relation "users" does not exist, at: nam = $1
         ^
 ```
 
-It looks at names, at the types of columns and values, and at the records behind `db.from`. Queries that are put together while the program runs can only be checked then, so it says how many there are. Without `DATABASE_URL`, both commands use `sql.database` of [`project.jp`](/docs/start/projects/).
+It checks the same SQL that the program sends later: what is written as a text, and what `db.from`, `insert` and the others make out of records, with their `where`, `join` and `groupBy`. So it finds wrong names, and wrong types of columns and values. Queries that are put together while the program runs can only be checked then, so it says how many there are. Without `DATABASE_URL`, both commands use `sql.database` of [`project.jp`](/docs/start/projects/).

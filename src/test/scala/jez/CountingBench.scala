@@ -4,6 +4,7 @@ import java.nio.file.{Files, Path}
 
 import scala.collection.mutable
 
+import jez.core.{Phase, Step}
 import jez.lower.{BuildMode, Lowering}
 import jez.typed.Typer
 
@@ -14,8 +15,8 @@ object CountingBench:
     val loaded = Loader.load(file, Files.readString(Path.of(file)), Packages.around(Path.of(file).toAbsolutePath))
     val typed = loaded.files.flatMap(Typer.checkAll(_, None)).fold(error => sys.error(error.toString), identity)
     val lowered = Lowering.lower(typed, BuildMode.Development, loaded.sources).fold(sys.error, identity)
-    val step = Compiler.steps().find(_.name == "Counting").get
-    val before = Compiler.steps().takeWhile(_.name != "Counting").foldLeft(lowered)((program, step) => step.change(program))
+    val step = Step.all().find(_.phase == Phase.Counting).get
+    val before = Step.all().takeWhile(_.phase != Phase.Counting).foldLeft(lowered)((program, step) => step.change(program))
     for _ <- 1 to 150 do step.change(before)
     val threads = java.lang.management.ManagementFactory.getThreadMXBean.asInstanceOf[com.sun.management.ThreadMXBean]
     val allocated = threads.getCurrentThreadAllocatedBytes

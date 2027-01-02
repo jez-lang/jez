@@ -27,14 +27,20 @@ object NativePackage:
     */
   val versions: Set[Int] = Set(1, 2)
 
+  /** The versions of `jez-c.h`, for projects that aren't a part of the library. A program that fits one of them has to keep working, so they never lose anything. */
+  val versionsForAll: Set[Int] = Set(1)
+
+  /** Only the files in C in the folder of a project that isn't a part of the library. */
+  def codeOf(name: String, folder: Path): NativePackage = NativePackage(name, Nil, codeIn(folder).map(codeFile(folder, _)))
+
   /** Reads the files in a folder. An editor can have newer texts of them. */
   def in(name: String, folder: Path, read: Path => String, isOwn: Boolean = false): NativePackage =
     val (code, others) = files(folder).partition(isCode)
     val sources = others.map(file => jez.Platform.written(file.toAbsolutePath.normalize) -> read(file))
-    val inC = code.map { file =>
-      CodeFile(folder.relativize(file).iterator.asScala.mkString("/"), file.toAbsolutePath.normalize, Files.size(file), Files.getLastModifiedTime(file))
-    }
-    NativePackage(name, sources, inC, isOwn)
+    NativePackage(name, sources, code.map(codeFile(folder, _)), isOwn)
+
+  private def codeFile(folder: Path, file: Path) =
+    CodeFile(folder.relativize(file).iterator.asScala.mkString("/"), file.toAbsolutePath.normalize, Files.size(file), Files.getLastModifiedTime(file))
 
   /** The files of a native package in C. */
   def codeIn(folder: Path): List[Path] = files(folder).filter(isCode)

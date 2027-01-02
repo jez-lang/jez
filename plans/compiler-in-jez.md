@@ -106,7 +106,7 @@ Each stage ends with its check. All files means every `.jez` file in Git (162 on
 
 ### Stage 0
 
-- **`jez dump tokens|tree|typed|lowered|core|llvm file.jez`** in the Scala compiler. `lowered` is what stage 2 reads, before any pass, and `core` can show the tree after each pass. It is a format for programs, with a version: the files, the options, a number for each definition, exact numbers, who owns what, and the C code that it needs. What is read and written again has to be the same, and the checker has to accept it.
+- **`jez dump tokens|tree|typed|lowered|core|llvm file.jez`** in the Scala compiler. `lowered` is what stage 2 reads, before any pass, and `core` can show the tree after each pass. The list of all passes, with their order, their options and what has to hold after each, is in `core/Phase.scala`. A `Watch` there sees the result of each one. It is a format for programs, with a version: the files, the options, a number for each definition, exact numbers, who owns what, and the C code that it needs. What is read and written again has to be the same, and the checker has to accept it.
 - **Tests that any compiler can run.** Most suites call `Compiler` in Scala. Their programs become files with the options, the input, and what has to come out: output, errors and status apart, and the whole message with its line and not only the first line. Both a compiler in the same process and a command can then run them. Tests of single passes stay in Scala.
 - **Expected results are written down,** and not only compared between the two. Otherwise a bug that both have would pass.
 

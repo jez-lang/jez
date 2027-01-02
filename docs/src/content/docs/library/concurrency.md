@@ -89,7 +89,7 @@ Some(2)
 
 Each one that waits takes about 16 KB of memory. On macOS, 100,000 can wait at once. On Linux, it is about 32,000, or more if the system is new.
 
-A `Future` stays on the core that started it. If another one there calculates for a long time without waiting, it only goes on after that.
+After a `Future` has waited, it goes on with the same core as before. If another one calculates there for more than about a millisecond, a free core takes it over. On Windows and on Macs with an Intel processor, it only goes on after the other one.
 
 ## Mistakes
 

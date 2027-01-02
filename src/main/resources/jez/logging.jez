@@ -34,13 +34,13 @@ record Logger(least: Level = Level.Info, fields: Map[String, String] = Map[Strin
 
   // Writes a message with the level 'Debug'. The first line of the program that can't be written, for example because
   // the disk is full, is reported on the error output. 'log' gives the error of each line.
-  fn debug(message: String, more: (String, String)*): Unit = _write(Level.Debug, message, more)
+  fn debug(message: String, more: (String, String)*): Unit = _tell(Level.Debug, message, more)
   // Writes a message with the level 'Info'.
-  fn info(message: String, more: (String, String)*): Unit = _write(Level.Info, message, more)
+  fn info(message: String, more: (String, String)*): Unit = _tell(Level.Info, message, more)
   // Writes a message with the level 'Warn'.
-  fn warn(message: String, more: (String, String)*): Unit = _write(Level.Warn, message, more)
+  fn warn(message: String, more: (String, String)*): Unit = _tell(Level.Warn, message, more)
   // Writes a message with the level 'Error'.
-  fn error(message: String, more: (String, String)*): Unit = _write(Level.Error, message, more)
+  fn error(message: String, more: (String, String)*): Unit = _tell(Level.Error, message, more)
   // Writes a message with any level. A field in 'more' replaces one of the logger with the same name. Unlike
   // the others, it gives the error if that fails.
   fn log(level: Level, message: String, more: (String, String)*): Result[Unit, Error] = _log(level, message, more)
@@ -48,7 +48,7 @@ record Logger(least: Level = Level.Info, fields: Map[String, String] = Map[Strin
   // Whether messages with this level are written.
   fn writes(level: Level): Bool = level._rank >= least._rank
 
-  fn _write(level: Level, message: String, more: Vector[(String, String)]): Unit = _log(level, message, more) match {
+  fn _tell(level: Level, message: String, more: Vector[(String, String)]): Unit = _log(level, message, more) match {
     case Ok(_)  => ()
     case Err(e) => _log_failed(e.message)
   }

@@ -24,7 +24,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Errors and missing values](/docs/language/errors/) | `User+`, `Result`, `?`, loops over them, their methods, `Error` | |
 | [Files and packages](/docs/language/files-and-packages/) | Imports of definitions, whole packages and what is in types | |
 | [Projects](/docs/start/projects/) | `project.jp`, `jez new`, `run`, `build`, `check`, `test` and `doc`, `jez check --services`, `jez run --memory`, a compiler in the background, reports on loops with `jez build --report`, [debugging](/docs/reference/commands/#debugging) with `jez debug` | |
-| [Packages of others](/docs/start/packages/) | From Git and folders, with a lock file, and from an index | The [index](https://github.com/jez-lang/index) includes `arrow`, `avro`, `compression`, `duckdb`, `grpc`, `kafka`, `mysql`, `parquet`, `postgres`, `protobuf`, `pubsub`, `redis`, `s3` and `sqlite` |
+| [Packages of others](/docs/start/packages/) | From Git and folders, with a lock file, and from an index, also with [functions in C](/docs/start/packages/#functions-in-c) | The [index](https://github.com/jez-lang/index) includes `arrow`, `avro`, `compression`, `duckdb`, `grpc`, `kafka`, `mysql`, `parquet`, `postgres`, `protobuf`, `pubsub`, `redis`, `s3` and `sqlite` |
 | [Tests](/docs/start/tests/) | `@test`, `check`, `given`, `when`, `then`, random inputs, `@simulated` for time and tasks | |
 | [Playground](/docs/playground/) | Programs in the browser, with everything but files, network, processes, databases and packages | |
 | [REPL](/docs/start/repl/) | `jez repl` runs entries one by one and keeps their values, and so does the [one in the browser](/docs/browser-repl/) | |

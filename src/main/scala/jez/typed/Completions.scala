@@ -42,8 +42,8 @@ private final class Completions(
         case _                       => SqlQueries.operationsOf(definition)
       ).toList.map(Candidate(_, Kind.Method, ""))
       val copy = Option.when(definition.isRecord && !definition.isObject && !definition.isLibrary)(Candidate("copy", Kind.Method, s"fn copy(...): ${data.show}"))
-      (operations ++ recordFields ++ objectFields ++ inObject ++ methods ++ copy).filter(one => !bodies.isHidden(definition, one.name))
-    val own = Members.dataOf(tpe).toList.flatMap(inData) ++ bodies.methodsOf(tpe).toList.flatMap(data => inData(data.self))
+      (operations ++ recordFields ++ objectFields ++ inObject ++ methods ++ copy).filter(one => !bodies.meanings.isHidden(definition, one.name))
+    val own = Members.dataOf(tpe).toList.flatMap(inData) ++ bodies.meanings.methodsOf(tpe).toList.flatMap(data => inData(data.self))
     val conversions =
       if tpe.isNumeric then (Bodies.conversions.toList.map((name, to) => Candidate(name, Kind.Method, to.show)) :+ Candidate("toDecimal", Kind.Method, "Decimal")).filter(_.detail != tpe.show)
       else if tpe.known == Type.Char then List(Candidate("toInt", Kind.Method, "Int"))
@@ -51,7 +51,7 @@ private final class Completions(
       else Nil
     val added = for
       name <- typer.extensionNames if isVisible(name)
-      method <- extensions(name).flatten.find(one => bodies.extensionOf(one).exists(bodies.fits(_, tpe, strictly = false)))
+      method <- extensions(name).flatten.find(one => bodies.meanings.extensionOf(one).exists(bodies.meanings.fits(_, tpe, strictly = false)))
     yield of(method, Kind.Method)
     val fromTraits = for
       one <- types.values.toList if one.isTrait && one.added.nonEmpty

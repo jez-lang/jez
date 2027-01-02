@@ -281,6 +281,9 @@ class Window {
 // === jez.nearest
 // Finds the closest places and the most similar vectors. The [guide](/docs/library/nearest/) has examples.
 
+// === jez.native
+// What functions in C need in a package of your own. The [guide](/docs/start/packages/#functions-in-c) tells how to write them.
+
 // === jez.net
 // Connections over TCP and TLS. Most programs use [`jez.http`](/docs/api/jez.http/) instead. The
 // [guide](/docs/library/network/) has examples.

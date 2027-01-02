@@ -36,14 +36,71 @@ class SqlToolSuite extends Databases, DatabaseCommands:
       |}
       |""".stripMargin
 
+  /** The queries of a program for a database with this dialect, with the number of the call that each comes from. */
+  private def queriesOf(code: String, dialect: Int = 0, open: Int = 0)(using munit.Location): List[(Int, String)] =
+    val (found, queries) = DatabaseTools.queriesIn(Loader.load("check.jez", code, Packages.none), dialect).fold(fail(_), identity)
+    assertEquals(found.open, open)
+    queries
+
+  test("the queries to check are those that run") {
+    def all(body: String, dialect: Int = 0, open: Int = 0)(using munit.Location) =
+      queriesOf(s"""import jez.sql.*
+                   |record Person(id: Int, name: String, cityId: Int+)
+                   |record City(id: Int, name: String)
+                   |record NewCity(name: String)
+                   |fn read(db: Database, n: Int, name: String, isOpen: Bool): Result[Unit, Error] = {
+                   |$body
+                   |  Ok(())
+                   |}""".stripMargin, dialect, open).map((index, line) => s"$index ${line.replace("\\\"", "'").replace("\\u0001", "?")}")
+    val many = """  db.from[Person].where(id > n && name.startsWith("A")).orderBy(name).take(n).all()?
+                 |  db.from[Person].where(cityId.isEmpty).count()?
+                 |  db.from[Person].join(db.from[City], (p, c) => p.id == c.id).map(both => (both[0].name, both[1].name)).first()?
+                 |  db.from[Person].groupBy(cityId).agg(count()).stream()
+                 |  db.from[City].where(id == n).delete()?
+                 |  db.from[City].where(id == n).update(name = name)?
+                 |  db.from[City].exists()?
+                 |  vl named = db.from[City].where(c => c.name == name)
+                 |  named.one()?
+                 |  vl condition: Sql = "id = $n"
+                 |  db.all[City]("select * from city where $condition and name = $name")?
+                 |  db.insert(City(n, name))?
+                 |  db.into[City].insert(NewCity(name))?
+                 |  db.transaction { tx => tx.run("delete from city") }?""".stripMargin
+    val person = "w - Int id\\ns - String name\\nw n Int+ city_id"
+    val city = "w - Int id\\ns - String name"
+    def expected(starts: String, delete: String, update: String, into: List[String]) = List(
+      s"""0 ["select t1.'id', t1.'name', t1.'city_id' from 'person' t1 where (t1.'id' > ?) and $starts order by t1.'name' limit ?","$person","w - Int ","s - String ","w - Long "]""",
+      """1 ["select count(*) from 'person' t1 where t1.'city_id' is null","w - Long "]""",
+      """2 ["select t1.'name', t2.'name' from 'person' t1 join 'city' t2 on t1.'id' = t2.'id' limit ?","s - String \ns - String ","w - Long "]""",
+      """3 ["select count(*) from 'person' t1 group by t1.'city_id'","w - Long "]""",
+      s"""4 ["$delete where t1.'id' = ?","","w - Int "]""",
+      s"""5 ["$update set 'name' = t1.'name' where t1.'id' = ?","","w - Int "]""",
+      """6 ["select exists(select t1.'id', t1.'name' from 'city' t1 limit ?)","b - Bool ","w - Long "]""",
+      s"""7 ["select t1.'id', t1.'name' from 'city' t1 where t1.'name' = ? limit ?","$city","s - String ","w - Long "]""",
+      s"""8 ["select * from city where id = ? and name = ?","$city","w - Int ","s - String "]""",
+      """9 ["insert into 'city' ('id', 'name') values (?, ?)","","w - Int id","s - String name"]"""
+    ) ++ into :+ """11 ["delete from city",""]"""
+    val insertion = "10 [\"insert into 'city' ('name') values (?)"
+    assertEquals(all(many), expected("starts_with(t1.'name', ?)", "delete from 'city' t1", "update 'city' t1", List(s"""$insertion returning 'id', 'name'","$city","s - String name"]""")))
+    assertEquals(
+      all(many, 2),
+      expected("(instr(t1.'name', ?) = 1)", "delete t1 from 'city' as t1", "update 'city' as t1", List(s"""$insertion","","s - String name"]""", s"""10 ["select 'id', 'name' from 'city'","$city"]"""))
+    )
+    // Only the program knows these. Still, each table has to have the columns.
+    assertEquals(all("""  mt q = db.from[City]
+                       |  if (isOpen) q = q.where(id > 1)
+                       |  q.all()?
+                       |  vl more = if (isOpen) Sql.raw("1 = 1") else Sql.raw("1 = 2")
+                       |  db.run("delete from city where $more")?""".stripMargin, open = 1), List(s"""0 ["select t1.'id', t1.'name' from 'city' t1","$city"]"""))
+  }
+
   test("SQL checking keeps parameter markers distinct from quoted text and comments") {
     val code =
       """import jez.sql.*
         |fn read(db: Database, n: Int): Unit = {
         |  vl _ = db.one[String]("select '\$10' as \"col\$1\" where $n > 0 /* \$1 */")
         |}""".stripMargin
-    val queries = Compiler().queriesIn(Loader.load("check.jez", code, Packages.none)).fold(fail(_), identity)
-    assertEquals(queries.flatMap(_.text), List("select '$10' as \"col$1\" where \u0001 > 0 /* $1 */"))
+    assertEquals(queriesOf(code), List(0 -> """["select '$10' as \"col$1\" where \u0001 > 0 /* $1 */","s - String ","w - Int "]"""))
   }
 
   project.test("migrations and checks") { folder =>
@@ -69,7 +126,7 @@ class SqlToolSuite extends Databases, DatabaseCommands:
         "src/main.jez:18:3: the column 'name' is text, which can't be Int",
         "src/main.jez:19:3: column \"nam\" of relation \"users\" does not exist, at: nam = $1",
         "src/main.jez:20:3: the value $1 is String, but the query needs integer there",
-        "src/main.jez:21:3: relation \"lost\" does not exist, at: \"lost\""
+        "src/main.jez:21:3: relation \"lost\" does not exist, at: \"lost\" t1"
       )
     )
   }

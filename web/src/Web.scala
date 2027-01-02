@@ -3,7 +3,7 @@ package jez
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSExportTopLevel
 
-import jez.core.{Cancelling, Counting, Exits, Inlining, Pass, Program, Views}
+import jez.core.{Pass, Program, Step}
 import jez.lower.{BuildMode, Lowering}
 import jez.syntax.SourceError
 import jez.typed.{LibraryFiles, Notes, Typer}
@@ -22,9 +22,7 @@ object Web:
   // This is for machine code, or takes longer than it saves here.
   private[jez] val leftOut = Set(Pass.Unpacking, Pass.Loops, Pass.Reuse)
 
-  /** The steps of `Compiler`, without those that only help machine code. */
-  private[jez] def steps(program: Program): Program =
-    List(Inlining.inline, Views.insert, Cancelling.insert, Exits.remove, Counting.insert).foldLeft(program)((program, step) => step(program))
+  private[jez] def steps(program: Program): Program = Step.run(program, Step.all(leftOut)).fold(sys.error, identity)
 
   private def translate(source: String): Either[String, String] =
     val loaded = Loader.load("main.jez", source, Packages.none)

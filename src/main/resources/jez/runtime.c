@@ -11,6 +11,9 @@
 Own jez_own;
 #elif !defined JEZ_OWN_SLOT
 _Thread_local Own jez_own;
+#ifdef JEZ_MOVES_WORK
+int32_t jez_own_moves;  // never changes, see `own` in 'jez.h'
+#endif
 #else
 static pthread_key_t own_key;
 int64_t jez_own_offset;

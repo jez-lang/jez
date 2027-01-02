@@ -29,4 +29,4 @@ package typed:
 
 package llvm:
   object NativeCode:
-    def of(@unused packages: List[typed.NativePackage]): Map[String, Array[Byte]] = Map.empty
+    def of(@unused packages: List[typed.NativePackage], @unused functions: List[typed.CFunction]): Map[String, Array[Byte]] = Map.empty

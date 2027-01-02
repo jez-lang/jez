@@ -63,11 +63,59 @@ If the files of a version aren't those that the lock file names, the build stops
 
 A project can only import what its own `project.jp` names, not what its packages use themselves. What is `private` in a package can't be used outside of it.
 
-Building never runs code of a package. A package can only have code in jez, apart from native ones.
+Building never runs code of a package. A package can have [functions in C](#functions-in-c), which run in the program without the checks that keep jez safe. So jez only takes C from an address that your own `project.jp` allows:
+
+```text title="project.jp"
+dependencies {
+  zip { git = "https://github.com/ann/zip", version = "1.2" }
+}
+allow-c = ["https://github.com/ann/zip"]
+```
+
+Only the project that is built can allow it, not one of its packages. Folders on this computer and packages of `github.com/jez-lang` need no permission.
+
+## Functions in C
+
+With `c = 1` in `project.jp`, the functions of a project can be written in C. In jez, such a function has `_native` instead of a body:
+
+```text title="src/tally.jez"
+fn sum(all: Vector[Double]): Double = _native
+```
+
+The C file lies next to it. The name there starts with that of the project, and has `_` for each `-`:
+
+```c title="src/tally.c"
+double tally_sum(const JezVector *all) {
+  const double *at = jez_c_vector_start(all);
+  double sum = 0;
+  for (int64_t i = 0; i < jez_c_vector_size(all); i++) sum += at[i];
+  return sum;
+}
+```
+
+| In jez | In C |
+| --- | --- |
+| `Int`, `Long` | `int32_t`, `int64_t` |
+| `Float`, `Double`, `Bool` | `float`, `double`, `bool` |
+| `String` | `const JezText *`. The result is a `JezText *`. |
+| `Vector` of `Byte`, `Int`, `Long`, `Float` or `Double` | `const JezVector *`. The result is a `JezNewVector *`. |
+| `Handle` from `jez.native` | `const JezHandle *`. The result is a `JezNewHandle *`. |
+| `Unit`, only as the result | `void` |
+
+[`jez-c.h`](https://github.com/jez-lang/jez/blob/main/src/main/resources/jez/native/jez-c.h) has the functions for these types. It is there without an `#include`. The number after `c` is its version, so a package goes on working with later versions of jez.
+
+A `Handle` stands for something that lives in C, such as an open file. `jez_c_new_handle(value, end)` makes one, and `end` runs once nothing in jez refers to it any more, or after `close()`.
+
+- What a function gets is only there until it returns, and C must not change it.
+- A function in C holds up the processor core that it runs on, also for other `Future`s there. So it should not wait for something, such as the network.
+- Two calls of the same `Future` can run on different threads. So C must not keep anything for a thread between them.
+- The functions are outside of types, have no type parameters, and are best `private`, with a function in jez around each that checks what it gets.
+- Another library can be part of the package as C files, or C opens it with `dlopen`.
+- A program can have only one version of a package with C.
 
 ## Native packages
 
-Some parts of jez follow something outside of it, such as a database, so they are packages with versions of their own: `postgres`, `sqlite`, `mysql`, `duckdb`, `avro`, `arrow`, `parquet`, `compression`, `kafka`, `grpc` and `s3`. They contain C, and use functions of the library that nobody else can, because those skip checks that keep programs safe. `native = 2` in `project.jp` allows both. The number is the version of what the compiler offers them, and a compiler without that version says so.
+Some parts of jez follow something outside of it, such as a database, so jez has packages for them, with versions of their own: `postgres`, `sqlite`, `mysql`, `duckdb`, `avro`, `arrow`, `parquet`, `compression`, `kafka`, `grpc` and `s3`. They contain C, and use functions of the library that nobody else can, because those skip checks that keep programs safe. `native = 2` in `project.jp` allows both. What the compiler offers them can change with each version of jez, so for your own packages, use [`c = 1`](#functions-in-c).
 
 - jez only takes them from a folder on this computer and from `github.com/jez-lang`.
 - A program can have only one version of each.

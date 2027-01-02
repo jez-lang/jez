@@ -4,7 +4,7 @@ import java.nio.file.{Files, Path}
 
 import jez.lower.BuildMode
 import jez.syntax.SourceError
-import jez.typed.{DatabaseQuery, JsonCode}
+import jez.typed.DatabaseQueries
 
 /** The commands `jez sql`. A package has the driver, so they compile a small program that uses it. */
 object DatabaseTools:
@@ -14,13 +14,16 @@ object DatabaseTools:
     Console.err.println(message)
     1
 
-  /** Runs the program, and returns its status and what it has printed. Its errors go to the terminal. */
-  private def run(project: Project, modules: Modules, command: String, data: Path): Either[String, (Int, List[String])] =
+  /** The address of the database, and the package for it. */
+  private def address(project: Project): Either[String, (String, String)] =
     sys.env.get("DATABASE_URL").filter(_.nonEmpty).orElse(project.database) match
       case None => Left(s"'jez sql' needs the address of a database, in the variable DATABASE_URL or as 'sql.database = \"postgres://...\"' in ${Project.fileName}")
-      case Some(address) => driverFor(address).flatMap { name =>
-        modules.driver(name).toRight(s"'jez sql' needs the driver of the database. Add it to the project with 'jez add $name'")
-      }.flatMap { driver =>
+      case Some(address) => driverFor(address).map(address -> _)
+
+  /** Runs the program, and returns its status and what it has printed. Its errors go to the terminal. */
+  private def run(project: Project, modules: Modules, command: String, data: Path): Either[String, (Int, List[String])] =
+    address(project).flatMap { (address, name) =>
+      modules.driver(name).toRight(s"'jez sql' needs the driver of the database. Add it to the project with 'jez add $name'").flatMap { driver =>
         val executable = Files.createTempFile("jez-sql", Platform.programEnd)
         try
           Compiler().compile("sql.jez", program, BuildMode.Release, executable, driver).map { _ =>
@@ -35,6 +38,7 @@ object DatabaseTools:
           }
         finally Files.deleteIfExists(executable): Unit
       }
+    }
 
   /** The package for an address. An error doesn't show the address, because it can have a password. */
   private def driverFor(address: String): Either[String, String] = address.takeWhile(_ != ':') match
@@ -50,34 +54,48 @@ object DatabaseTools:
       status
     })
 
+  /** Each query of these files as JSON, with its index in `places`, in the form of a database with this dialect. */
+  private[jez] def queriesIn(loaded: Loaded, dialect: Int): Either[String, (DatabaseQueries, List[(Int, String)])] =
+    val executable = Files.createTempFile("jez-queries", Platform.programEnd)
+    try
+      Compiler().queriesIn(loaded, dialect, executable).flatMap { found =>
+        if found.places.isEmpty then Right((found, Nil))
+        else
+          val process = ProcessBuilder(executable.toString).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+          process.getOutputStream.close()
+          val lines = String(process.getInputStream.readAllBytes(), "UTF-8").linesIterator.toList
+          if process.waitFor() != 0 then Left("could not put the queries of the project together")
+          else Right((found, lines.map(_.split(" ", 2)).collect { case Array(index, query) => index.toInt -> query }))
+      }
+    finally Files.deleteIfExists(executable): Unit
+
   def check(project: Project, modules: Modules): Int =
     val loaded = Loader.loadAll(modules.files(withTests = true), project.files.map(_._2).distinct)
-    Compiler().queriesIn(loaded) match
+    address(project).flatMap((_, name) => queriesIn(loaded, dialects(name))) match
       case Left(errors) => failure(errors)
-      case Right(all) =>
-        val known = all.filter(_.text.isDefined)
-        val open = all.length - known.length
-        val note = if open == 0 then "" else s". ${counted(open)} put together while the program runs, so nobody can check ${if open == 1 then "it" else "them"} before"
-        if known.isEmpty then
+      case Right((found, queries)) =>
+        val note = if found.open == 0 then "" else s". ${counted(found.open)} put together while the program runs, so nobody can check ${if found.open == 1 then "it" else "them"} before"
+        if queries.isEmpty then
           println(s"no queries to check$note")
           0
         else
           val data = Files.createTempFile("jez-sql", ".json")
           try
-            Files.writeString(data, known.map(json).mkString("[", ",\n", "]"))
+            Files.writeString(data, queries.map(_._2).mkString("[", ",\n", "]"))
             run(project, modules, "check", data).fold(failure, { (status, lines) =>
               val problems = lines.flatMap(line => line.split(" ", 2) match
-                case Array(index, message) => index.toIntOption.flatMap(known.lift).map(query => SourceError(message, query.span))
+                case Array(index, message) => index.toIntOption.flatMap(queries.lift).map((place, _) => SourceError(message, found.places(place)))
                 case _                     => None
-              )
+              ).distinct
               if problems.nonEmpty then failure(problems.map(loaded.sources.render).mkString("\n\n"))
               else if status != 0 then status
               else
-                println(s"${counted(known.length)} fine$note")
+                println(s"${counted(found.places.length)} fine$note")
                 0
             })
           finally Files.deleteIfExists(data): Unit
 
-  private def counted(count: Int): String = if count == 1 then "1 query is" else s"$count queries are"
+  /** How each driver writes queries, as in `_Driver` of `jez.sql`. */
+  private val dialects = Map("postgres" -> 0, "sqlite" -> 1, "mysql" -> 2)
 
-  private def json(query: DatabaseQuery): String = (query.text.get :: query.fields :: query.values).map(JsonCode.quoted).mkString("[", ", ", "]")
+  private def counted(count: Int): String = if count == 1 then "1 query is" else s"$count queries are"

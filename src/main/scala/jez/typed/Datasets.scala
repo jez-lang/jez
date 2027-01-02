@@ -205,7 +205,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         case Some(Entry.Defined(variable)) => variable.tpe.known.isInstanceOf[Type.Function]
         case Some(_: Entry.Function)       => true
         case Some(_)                       => false
-        case None                          => bodies.isFunctionName(name, expr.span)
+        case None                          => bodies.meanings.isFunctionName(name, expr.span)
     case _ => false
 
   /** Types an argument that is evaluated for each row. It is an expression with columns, or a function of a row. */
@@ -392,7 +392,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       if code.body != Expr.Invalid then
         typer.whenKnown {
           val tpe = code.body.tpe
-          if !bodies.isOrdered(tpe) && tpe.known != Type.Unknown then errors.report(s"${tpe.show} doesn't extend Ordered[${tpe.show}]", value.span)
+          if !bodies.calls.isOrdered(tpe) && tpe.known != Type.Unknown then errors.report(s"${tpe.show} doesn't extend Ordered[${tpe.show}]", value.span)
         }
       (code, goesDown)
     }
@@ -620,11 +620,11 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
   /** Types a call of a function such as `max`, if the surroundings give it a meaning. */
   def functionCall(name: String, args: List[syntax.Argument], span: Span, scope: Scope): Option[Expr] = scope.rows match
     // `jez.math` has a `max` too, but that takes two numbers.
-    case Some(_) if args.length == 2 && Set("min", "max")(name) && bodies.isFromLibrary(name, scope) => None
+    case Some(_) if args.length == 2 && Set("min", "max")(name) && bodies.meanings.isFromLibrary(name, scope) => None
     case Some(RowScope.InQuery(groups)) if SqlQueries.aggregates(name) => Some(groups.call(name, args, span))
     case Some(RowScope.InAgg(aggregates)) if Datasets.aggregates(name)              => Some(aggregateCall(name, args, span, aggregates))
-    case Some(RowScope.InAgg(_)) if windowOnly(name) && bodies.isFree(name, scope) => Some(bodies.invalid(s"'$name' needs a window, so it can't be used in 'agg'", span))
-    case Some(RowScope.InMap(_)) if (Datasets.aggregates(name) || windowOnly(name)) && bodies.isFree(name, scope) =>
+    case Some(RowScope.InAgg(_)) if windowOnly(name) && bodies.meanings.isFree(name, scope) => Some(bodies.invalid(s"'$name' needs a window, so it can't be used in 'agg'", span))
+    case Some(RowScope.InMap(_)) if (Datasets.aggregates(name) || windowOnly(name)) && bodies.meanings.isFree(name, scope) =>
       Some(bodies.invalid(s"'$name' needs a window here, as in '$name(...).over(Window.partitionBy(...))'", span))
     case _ => None
 
@@ -654,9 +654,9 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         val mergedSum = Option.when(tpe.isWhole)(Aggregates.Merge(wraps = true, plus))
         def added(code: OnRow) =
           val merge =
-            if aggregates.isSliding then Some(Aggregates.Merge(wraps = false, (first, second) => bodies.calculated("+", first, second, span)))
+            if aggregates.isSliding then Some(Aggregates.Merge(wraps = false, (first, second) => bodies.writtenNumbers.calculated("+", first, second, span)))
             else mergedSum.filter(_ => code.body.tpe.known == tpe)
-          state("sum", code, merge)(before => code.copy(body = bodies.calculated("+", before, code.body, span)))
+          state("sum", code, merge)(before => code.copy(body = bodies.writtenNumbers.calculated("+", before, code.body, span)))
         def choosing(isBefore: (Expr, Expr) => Expr) =
           def choice(before: Expr, value: Expr) = Expr.If(isBefore(value, before), value, before)
           // A type of the program could have an order that isn't one.
@@ -681,20 +681,20 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
           name match
             case "sum" | "avg" if tpe.onlyStores              => wrong(s"only stores numbers. Add '.to${tpe.calculated.show}' to it")
             case "sum" | "avg" if !tpe.isNumber && !tpe.isExact             => wrong("is not a number")
-            case "min" | "max" if !bodies.isOrdered(tpe)      => wrong(s"doesn't extend Ordered[${tpe.show}]")
+            case "min" | "max" if !bodies.calls.isOrdered(tpe)      => wrong(s"doesn't extend Ordered[${tpe.show}]")
             case "sum"                                        => added(code)
             case "min"                                        => choosing(less)
             case "max"                                        => choosing((value, before) => less(before, value))
             case "first"                                      => state(name, code, Some(Aggregates.Merge(wraps = false, (first, _) => first)))(constant)
             case "last"                                       => state(name, code, Some(Aggregates.Merge(wraps = false, (_, last) => last)))(_ => code)
-            case "avg" if tpe.isExact => bodies.calculated("/", added(code), counted, span)
+            case "avg" if tpe.isExact => bodies.writtenNumbers.calculated("/", added(code), counted, span)
             case "avg" =>
               val total = added(if tpe == Type.Double then code else code.copy(body = Expr.Convert(code.body, Type.Double)(span)))
               Expr.Arithmetic(ArithmeticOp.Divide, total, Expr.Convert(counted, Type.Double)(span))(span)
             case "approxCountDistinct" =>
               typer.whenKnown(typer.checkKey(tpe, args.head.span))
               sketch("_hashesCount", Nil, List(estimated("_hashes")))
-            case "approxQuantile" if !bodies.isOrdered(tpe) => wrong(s"doesn't extend Ordered[${tpe.show}]")
+            case "approxQuantile" if !bodies.calls.isOrdered(tpe) => wrong(s"doesn't extend Ordered[${tpe.show}]")
             case "approxQuantile" => sketch("_levelsQuantile", List(tpe), List(estimated("_levels"), option(Type.Double)))
             case "approxTop" =>
               typer.whenKnown(typer.checkKey(tpe, args.head.span))
@@ -729,7 +729,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
         case _ => Nil
       if fields.isEmpty then arg else arg.copy(value = fields.foldLeft(arg.value)((value, field) => syntax.Expr.Select(value, field)(using value.span)))(using arg.span)
     }
-    bodies.arguments(name, options, options.map(_.variable.tpe), args, Some(name), span, scope)
+    bodies.calls.arguments(name, options, options.map(_.variable.tpe), args, Some(name), span, scope)
 
   private def texts(values: List[String]): Expr = Expr.MakeArray(Type.String, values.map(Expr.Text(_)))
 
@@ -755,7 +755,7 @@ private final class Datasets(bodies: Bodies, typer: Typer, errors: Errors, infer
       case Some(List(element)) if element.known == Type.Unknown => Expr.Invalid
       case Some(List(element)) if Datasets.isOfTables(element, "Row") =>
         def wrong(message: String) =
-          bodies.ignoreArguments(others, scope)
+          bodies.iteration.ignoreArguments(others, scope)
           bodies.invalid(message, call.span)
         if inChunks then wrong("rows without a known type need the whole file, so 'inChunks' doesn't work with Row")
         else if name == "readAvro" then wrong("'readAvro' can't read a Row directly. Use 'Dataset.readAvro[Json](path)?.toRows'")

@@ -58,6 +58,7 @@ jez.math.tensor tensor/signals.jez
 jez.math.tensor tensor/sparse.jez
 jez.math.tensor tensor/tensor.jez
 jez.math.vector vector.jez
+jez.native native.jez
 jez.nearest nearest.jez
 jez.net net.jez
 jez.process process.jez
@@ -65,6 +66,7 @@ jez.random random.jez
 jez.regex regex/patterns.jez
 jez.regex regex/regex.jez
 jez.sketches sketches.jez
+jez.sql sql/checks.jez
 jez.sql sql/migrations.jez
 jez.sql sql/queries.jez
 jez.sql sql/sql.jez

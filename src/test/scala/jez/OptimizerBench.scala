@@ -2,7 +2,7 @@ package jez
 
 import java.nio.file.{Files, Path}
 
-import jez.core.Program
+import jez.core.{Program, Step}
 import jez.lower.{BuildMode, Lowering}
 import jez.typed.Typer
 
@@ -32,7 +32,7 @@ object OptimizerBench:
       val ms = samples.map(_._1).sorted.apply(runs / 2) / 1e6
       val mb = samples.map(_._2).sorted.apply(runs / 2) / 1e6
       println(f"$name $ms%.3f ms" + allocations.fold("")(_ => f" $mb%.3f MB"))
-    Compiler.steps().foldLeft(lowered) { (program, step) =>
+    Step.all().foldLeft(lowered) { (program, step) =>
       measure(step.name, step.change(program))
       step.change(program)
     }: Unit

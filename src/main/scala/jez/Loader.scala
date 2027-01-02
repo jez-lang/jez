@@ -5,7 +5,7 @@ import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 
 import jez.syntax.{Annotation, Expr, Import, ImportSelector, Node, Parser, Section, Source, SourceError, SourceFile, Sources, Span, TextPiece}
-import jez.typed.{Library, ProgramFile, TypeImport, UnreadFile}
+import jez.typed.{Library, NativePackage, ProgramFile, TypeImport, UnreadFile}
 
 /** Where a program finds its other files. */
 trait Packages:
@@ -20,6 +20,9 @@ trait Packages:
 
   /** Whether a file with this name belongs to the tests of the program. */
   def isTest(@unused name: String): Boolean = false
+
+  /** The files in C of the project that this package belongs to, if it can have some. */
+  def codeOf(@unused path: List[String]): Option[NativePackage] = None
 
 object Packages extends PackagesOnDisk:
   /** For a program in a single file. */
@@ -180,7 +183,7 @@ private final class Loader(packages: Packages, recovers: Boolean = false):
         usedBy(file) = byName ++ byMention
         val problems = Option.when(isExtra)(errors.drop(before).toList)
         if isExtra then errors.dropRightInPlace(errors.length - before)
-        result += ProgramFile(tree, file.source.name, file.path, unread, packages = whole.toMap, fromTypes = fromTypes, source = Some(file.source), isTest = packages.isTest(file.source.name), extra = problems)
+        result += ProgramFile(tree, file.source.name, file.path, unread, packages = whole.toMap, fromTypes = fromTypes, source = Some(file.source), isTest = packages.isTest(file.source.name), extra = problems, c = packages.codeOf(file.path))
 
     look(isExtra = false)
     if looked.exists((file, names, _) => names("inject") && injects(file.readable) && !usedBy(file).exists(_.defines("inject", file.path))) then

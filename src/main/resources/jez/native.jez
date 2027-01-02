@@ -1,0 +1,60 @@
+// The package 'jez.native': what functions in C need that a project can have with 'c = 1' in 'project.jp'.
+
+// Stands for something in C, such as an open file. It ends once nothing refers to it any more. Only one thread at a time
+// can use it, so for several, it has to be in a 'Shared'.
+class Handle(mt _held: _Handle) {
+  // Whether C had nothing to give, or it is closed.
+  fn isEmpty: Bool = _held._at == 0L
+
+  // Ends it now.
+  fn close(): Unit = _held = _Handle(0L)
+}
+
+// For the compiler.
+
+fn _handleAt(at: Long): Handle = Handle(_Handle(at))
+fn _heldBy(handle: Handle): _Handle = handle._held
+
+// The bytes of a vector from C come in a text. There is a function for each type of its elements.
+fn _bytesFrom(data: String): Vector[Byte] = {
+  vl result = _roomFor[Byte](data, 1)
+  _native_copy_bytes(data, result)
+  Vector(result)
+}
+fn _intsFrom(data: String): Vector[Int] = {
+  vl result = _roomFor[Int](data, 4)
+  _native_copy_ints(data, result)
+  Vector(result)
+}
+fn _longsFrom(data: String): Vector[Long] = {
+  vl result = _roomFor[Long](data, 8)
+  _native_copy_longs(data, result)
+  Vector(result)
+}
+fn _floatsFrom(data: String): Vector[Float] = {
+  vl result = _roomFor[Float](data, 4)
+  _native_copy_floats(data, result)
+  Vector(result)
+}
+fn _doublesFrom(data: String): Vector[Double] = {
+  vl result = _roomFor[Double](data, 8)
+  _native_copy_doubles(data, result)
+  Vector(result)
+}
+
+// 'width' is how many bytes an element has.
+private fn _roomFor[T](data: String, width: Int): Array[T] = {
+  if (_native_width(data) != width) _fail("C returned a vector whose elements have another size")
+  vl size = _native_size(data) / width
+  vl result = _room[T](size)
+  _resize(result, size)
+  result
+}
+
+private fn _native_size(data: String): Int = _native("local", "ends")
+private fn _native_width(data: String): Int = _native("local", "ends")
+private fn _native_copy_bytes(data: String, to: Array[Byte]): Unit = _native("local", "runs")
+private fn _native_copy_ints(data: String, to: Array[Int]): Unit = _native("local", "runs")
+private fn _native_copy_longs(data: String, to: Array[Long]): Unit = _native("local", "runs")
+private fn _native_copy_floats(data: String, to: Array[Float]): Unit = _native("local", "runs")
+private fn _native_copy_doubles(data: String, to: Array[Double]): Unit = _native("local", "runs")

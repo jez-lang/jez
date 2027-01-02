@@ -12,6 +12,7 @@ import jez.syntax.{Definition, Import, ImportSelector, Lifting, LocalType, Modif
   * names that it gives them. `uses` are the starts of the files that it needs.
   * `extra` is set for a file that is only here because it has services. Its
   * errors, and those in `extra`, only matter if `inject` takes one of them.
+  * `c` has the files in C of its project, if it can have some.
   */
 final case class ProgramFile(
     tree: SourceFile,
@@ -24,7 +25,8 @@ final case class ProgramFile(
     source: Option[Source] = None,
     uses: List[Int] = Nil,
     isTest: Boolean = false,
-    extra: Option[List[SourceError]] = None
+    extra: Option[List[SourceError]] = None,
+    c: Option[NativePackage] = None
 ):
   /** The imports of definitions in packages. */
   def imports: List[Import] =
@@ -55,8 +57,9 @@ object Typer:
   /** Also writes down where everything is. */
   private[jez] def checkAll(files: List[ProgramFile], notes: Option[Notes]): Either[List[SourceError], Program] =
     var all = List.empty[Typer]
-    checked(files, _.main(), typers => all = typers, notes).flatMap((main, imported, errors) => main.map(Program(_, imported, promising = promisingIn(all), values = all.flatMap(_.allValues))).toRight(errors))
+    checked(files, _.main(), typers => all = typers, notes).flatMap((main, imported, errors) => main.map(Program(_, imported, promising = promisingIn(all), values = all.flatMap(_.allValues), inC = functionsInC(all))).toRight(errors))
 
+  private def functionsInC(typers: List[Typer]): List[CFunction] = typers.headOption.fold(Nil)(_.shared.inC.toList)
   private def promisingIn(typers: List[Typer]): List[Signature] = typers.headOption.fold(Nil)(_.shared.promising.toList)
 
   /** Makes a program out of all functions with `@test`. Its first argument is the index of the one to run. */
@@ -66,13 +69,16 @@ object Typer:
       // Packages of others test themselves.
       val own = all.filter(!_.file.path.headOption.exists(_.contains(jez.Dependencies.mark)))
       val tests = own.flatMap(typer => typer.tests.map(test => Test(test.name, test.testText.getOrElse(""), typer.file.path, typer.file.name, hasInputs = test.parameters.nonEmpty, isSimulated = test.isSimulated) -> test))
-      (Program(all.head.startingTests(tests.map(_._2)), imported, promising = promisingIn(all)), tests.map(_._1))
+      (Program(all.head.startingTests(tests.map(_._2)), imported, promising = promisingIn(all), inC = functionsInC(all)), tests.map(_._1))
     }
 
-  /** Checks files too, and returns their queries for a database. */
-  def queriesIn(files: List[ProgramFile]): Either[List[SourceError], List[DatabaseQuery]] =
+  /** Checks files too, and returns their queries for a database with this dialect. */
+  def queriesIn(files: List[ProgramFile], dialect: Int): Either[List[SourceError], DatabaseQueries] =
     var all = List.empty[Typer]
-    checked(files, _ => (), typers => all = typers).map(_ => all.headOption.fold(Nil)(_.shared.queries.toList.sortBy(_.span.start)))
+    checked(files, _ => (), typers => all = typers).map { (_, imported, _) =>
+      val calls = all.flatMap(_.shared.queries).distinctBy(call => (call.span, call.function))
+      SqlChecks(calls, all.headOption.fold(mutable.Map.empty[Variable, Expr])(_.shared.queryParts), dialect).found(imported, functionsInC(all))
+    }
 
   /** Checks files too, and returns what their calls of `inject` create. */
   def injectionsIn(files: List[ProgramFile]): Either[List[SourceError], List[Injection]] =
@@ -90,7 +96,7 @@ object Typer:
       val own = all.filter(!_.file.path.headOption.exists(_.contains(jez.Dependencies.mark)))
       val ofTypes = own.flatMap(_.ownTypes.values).collect { case data: DataType if !data.isTrait => data }.flatMap(_.methods.values)
       val found = (own.flatMap(_.ownFunctions.values) ++ ofTypes).filter(one => one.isFinished && one.typeParams.forall(_.requirement.isEmpty))
-      Program(start, imported, found.map(one => one -> one.typeParams.map(_ => Type.Int)), promisingIn(all))
+      Program(start, imported, found.map(one => one -> one.typeParams.map(_ => Type.Int)), promisingIn(all), inC = functionsInC(all))
     }
 
   /** Checks files, and writes down what an editor wants to know. */
@@ -195,8 +201,9 @@ object Typer:
     /** What can only be checked once every open type is known. */
     val atEnd = ListBuffer.empty[() => Unit]
 
-    /** The queries of the program, which `jez sql check` looks at. */
-    val queries = ListBuffer.empty[DatabaseQuery]
+    /** The calls that `jez sql check` looks at, and the values that hold a part of a query. */
+    val queries = ListBuffer.empty[Expr.Call]
+    val queryParts = mutable.Map.empty[Variable, Expr]
 
     /** The types with `@service`. */
     val services = ListBuffer.empty[Service]
@@ -206,6 +213,9 @@ object Typer:
 
     /** What the calls of `inject` create, which `jez check --services` shows. */
     val injections = ListBuffer.empty[Injection]
+
+    /** The functions of the program in C. */
+    val inC = ListBuffer.empty[CFunction]
 
     /** The functions with a `Promise`. */
     val promising = ListBuffer.empty[Signature]
@@ -590,7 +600,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
         if isTwice then errors.report(s"'${function.name}' is defined twice for ${one.extension.target.show}", function.span)
         else ownExtensions += made.name -> (known :+ made)
         later += { () =>
-          if bodies.alreadyHas(one.extension.target, made.name) then
+          if bodies.meanings.alreadyHas(one.extension.target, made.name) then
             errors.report(s"${one.extension.target.show} already has '${function.name}', which an extension can't replace", function.span)
         }
       for other <- one.source.members if !other.isInstanceOf[Definition.Function] do
@@ -1260,8 +1270,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
     for annotation <- function.annotations.find(_.name == "inverse") do
       val scope = scopeFor(place, typeNames)
       if place.isInstanceOf[Place.Local] then errors.report("a function inside another one can't have an '@inverse'. Pass both to 'under', as in 'x under (f, g) { y => ... }'", annotation.span)
-      else shared.early += (() => bodies.findInverse(signature, annotation, scope))
-      if !isLibrary then later += (() => bodies.checkInverse(signature, annotation, scope))
+      else shared.early += (() => bodies.blocks.findInverse(signature, annotation, scope))
+      if !isLibrary then later += (() => bodies.blocks.checkInverse(signature, annotation, scope))
     for annotation <- function.annotations if annotation.name == "open" || annotation.name == "close" do
       def isMarked(one: Signature) = if annotation.name == "open" then one.opens else one.closes
       later += { () =>
@@ -1269,7 +1279,10 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
           errors.report(s"'${owner.name}' already has '@${annotation.name}' at '${other.name}'", annotation.span)
       }
     for notes <- notes do notes.define(signature, function.name, function.span)
-    later += { () =>
+    val isInC = !isLibrary && function.body.exists(CFunctions.isBody)
+    if isInC then
+      for body <- function.body do later += (() => defineInC(signature, body.span))
+    else later += { () =>
       val locals = entriesOf(signature)
       val ending = Some(Ending(Some(signature.result)))
       // An extension sees a type from outside, and its value only by the name that it gives it.
@@ -1294,6 +1307,13 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
           }
     }
     signature
+
+  private def defineInC(function: Signature, span: Span): Unit =
+    CFunctions.read(function, file.c) match
+      case Left(problem) => errors.report(problem, span)
+      case Right(found) =>
+        shared.inC += found
+        function.body = CFunctions.body(function, found.name, span)
 
   /** Functions next to each other inside another function, which can call each other. Returns the scope for the code after them. */
   def locals(functions: List[Definition.Function], scope: Scope): Scope =
@@ -1581,7 +1601,7 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
         else if parent.definition eq DataType.Sorted then
           whenKnown {
             val key = parent.args.head
-            if key.known != Type.Unknown && !bodies.isOrdered(key) then
+            if key.known != Type.Unknown && !bodies.calls.isOrdered(key) then
               errors.report(s"${key.show} can't be what a ${data.name} is sorted by, because it doesn't extend Ordered[${key.show}]", span)
           }
 

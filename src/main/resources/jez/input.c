@@ -112,11 +112,12 @@ static Line next_line(void) {
   pthread_mutex_lock(&lines.lock);
   if (worker == NULL) read_line(&line);
   else {
-    Waiting waiting = {worker->current, NULL, true};
+    Fiber *fiber = worker->current;
+    Waiting waiting = {fiber, NULL, true};
     Waiting **last = &lines.waiting;
     while (*last != NULL) last = &(*last)->next;
     *last = &waiting;
-    while (!is_cancelled(worker->current)) {
+    while (!is_cancelled(fiber)) {
       if (lines.has_line && lines.waiting == &waiting) {
         line = lines.line;
         lines.has_line = false;
@@ -127,9 +128,9 @@ static Line next_line(void) {
         lines.job = (Job){read_shared_line, NULL, NULL, NULL};
         start_job(&lines.job);
       }
-      begin_wait(worker->current, false);
+      begin_wait(fiber, false);
       pthread_mutex_unlock(&lines.lock);
-      wait_for_call(worker, 0);
+      wait_for_call(fiber, 0);
       pthread_mutex_lock(&lines.lock);
     }
     remove_waiting(&lines.waiting, &waiting);

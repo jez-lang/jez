@@ -54,15 +54,34 @@ typedef struct {
 #ifndef JEZ_THREADS
 extern Own jez_own;
 #define own (&jez_own)
-#elif !defined JEZ_OWN_SLOT
+//
+// With JEZ_MOVES_WORK, a `Future` can go on with another thread after it has waited. So a function must not keep this
+// address while it waits. Clang would do that by itself, because it thinks that a function never changes its thread.
+// The `"m"` is for a variable that any other function could change, so clang reads the address again after each call.
+#elif !defined JEZ_MOVES_WORK
 extern _Thread_local Own jez_own;
 #define own (&jez_own)
+#elif !defined JEZ_OWN_SLOT
+extern int32_t jez_own_moves;
+
+static inline Own *own_data(void) {
+  Own *data;
+#ifdef __x86_64__
+  __asm__("movq jez_own@GOTTPOFF(%%rip), %0\n\taddq %%fs:0, %0" : "=r"(data) : "m"(jez_own_moves) : "cc");
+#else
+  uintptr_t start;
+  __asm__("adrp %0, :gottprel:jez_own\n\tldr %0, [%0, :gottprel_lo12:jez_own]\n\tmrs %1, TPIDR_EL0\n\tadd %0, %0, %1"
+          : "=&r"(data), "=&r"(start) : "m"(jez_own_moves));
+#endif
+  return data;
+}
+#define own own_data()
 #else
 extern int64_t jez_own_offset;
 
 static inline Own *own_data(void) {
   uintptr_t slots;
-  __asm__("mrs %0, TPIDRRO_EL0" : "=r"(slots));
+  __asm__("mrs %0, TPIDRRO_EL0" : "=r"(slots) : "m"(jez_own_offset));
   return *(Own **)((slots & ~(uintptr_t)7) + (uintptr_t)jez_own_offset);
 }
 #define own own_data()

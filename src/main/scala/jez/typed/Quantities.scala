@@ -185,7 +185,7 @@ private final class Quantities(bodies: Bodies, typer: Typer):
 
   def isMeasured(value: Expr): Boolean = Of.unapply(value.tpe).isDefined
 
-  private def isDuration(value: Expr): Boolean = bodies.timeOf(value).contains("Duration")
+  private def isDuration(value: Expr): Boolean = bodies.writtenNumbers.timeOf(value).contains("Duration")
 
   /** Whether `*` or `/` with these values is about units. */
   def canMultiply(symbol: String, left: Expr, right: Expr): Boolean =
@@ -211,18 +211,18 @@ private final class Quantities(bodies: Bodies, typer: Typer):
       case _                                                                => Type.Double
     val typed =
       if scale.powers == Units.time then exactly match
-        case Some(seconds) => bodies.duration(seconds, span)
+        case Some(seconds) => bodies.writtenNumbers.duration(seconds, span)
         case None          => bodies.invalid("a Duration has no parts of a nanosecond", span)
       else if number.isExact then exactly match
         case Some(_) if isRounded            => bodies.invalid(s"'$unit' has no exact size, so it needs a Double", span)
-        case Some(found)                     => bodies.exactly(found.bigDecimal.toPlainString, span)
+        case Some(found)                     => bodies.writtenNumbers.exactly(found.bigDecimal.toPlainString, span)
         case None                            => bodies.invalid(s"$value$unit has no end in ${Units.show(scale.powers)}, so it can't be a Decimal", span)
       else if number == Type.Int then exactly match
         case Some(found) if found.isValidInt => Expr.WholeNumber(found.toInt, Type.Int)
         case Some(found) if !found.isWhole   => bodies.invalid(s"this is ${found.bigDecimal.stripTrailingZeros.toPlainString} ${Units.show(scale.powers)}, which is not a whole number", span)
         case Some(_)                         => bodies.invalid(s"this doesn't fit in an Int of ${Units.show(scale.powers)}", span)
         case None                            => bodies.invalid(s"this is not a whole number of ${Units.show(scale.powers)}", span)
-      else bodies.decimal(value * scale.numerator / scale.denominator, Type.Double, span)
+      else bodies.writtenNumbers.decimal(value * scale.numerator / scale.denominator, Type.Double, span)
     if bodies.isUnknown(typed) || scale.powers == Units.time || scale.powers == Units.nothing then typed else quantity(scale.powers, typed)
 
   // Calculating
@@ -231,13 +231,13 @@ private final class Quantities(bodies: Bodies, typer: Typer):
   def add(symbol: String, left: Expr, right: Expr, span: Span): Expr =
     (left.tpe, right.tpe) match
       case _ if bodies.isUnknown(left) || bodies.isUnknown(right)        => Expr.Invalid
-      case (Of(a, first), Of(b, second)) if a == b && first == second     => quantityOf(a, bodies.calculated(symbol, numberOf(left), numberOf(right), span))
+      case (Of(a, first), Of(b, second)) if a == b && first == second     => quantityOf(a, bodies.writtenNumbers.calculated(symbol, numberOf(left), numberOf(right), span))
       case (Of(a, _), Of(b, _)) if a == b                        => mixed(symbol, left, right, span)
       case _ => bodies.invalid(s"'$symbol' needs the same kind of unit on both sides, but has ${left.tpe.show} and ${right.tpe.show}", span)
 
   def negate(value: Expr, span: Span): Expr =
     val Of(unit, number) = value.tpe: @unchecked
-    val negated = if number.isExact then bodies.callMethod(numberOf(value), Bodies.negation, Nil, span) else Expr.Negate(numberOf(value))(span)
+    val negated = if number.isExact then bodies.meanings.callMethod(numberOf(value), Bodies.negation, Nil, span) else Expr.Negate(numberOf(value))(span)
     quantityOf(unit, negated)
 
   private def mixed(symbol: String, left: Expr, right: Expr, span: Span): Expr =
@@ -254,7 +254,7 @@ private final class Quantities(bodies: Bodies, typer: Typer):
       else if isDuration(value) then
         if number.isExact then Some(ofTime("_exactSeconds", value, span)) else Option.when(number == Type.Double)(ofTime("_secondsOf", value, span))
       else if value.tpe.known == number then Some(value)
-      else if number.isExact then Option.when(value.tpe.holdsWhole)(bodies.toExact(value, span))
+      else if number.isExact then Option.when(value.tpe.holdsWhole)(bodies.writtenNumbers.toExact(value, span))
       else if number == Type.Double then Option.when(value.tpe.isNumeric)(Expr.Convert(value, Type.Double)(span))
       else None
     def unitOf(value: Expr): Type = value.tpe match
@@ -266,7 +266,7 @@ private final class Quantities(bodies: Bodies, typer: Typer):
       (unitOf(left), unitOf(right), plain(left), plain(right)) match
         case (_, _, None, _) | (_, _, _, None) => mixed(symbol, left, right, span)
         case (a, b, Some(first), Some(second)) =>
-          resultOf(Type.product(a, b, if symbol == "*" then 1 else -1), bodies.calculated(symbol, first, second, span), span)
+          resultOf(Type.product(a, b, if symbol == "*" then 1 else -1), bodies.writtenNumbers.calculated(symbol, first, second, span), span)
 
   private def ofTime(name: String, value: Expr, span: Span): Expr =
     val function = Library.standard.function(Bodies.time, name)
@@ -304,10 +304,10 @@ private final class Quantities(bodies: Bodies, typer: Typer):
       // Whole numbers have no rounding of their own, so 20m/s are exactly 72km/h.
       val (by, times) = Units.fraction(scale)
       val isExact = number.tpe.isExact
-      def constant(size: BigInt) = if isExact then bodies.exactly(size.toString, span) else Expr.DecimalNumber(size.toDouble, Type.Double)
+      def constant(size: BigInt) = if isExact then bodies.writtenNumbers.exactly(size.toString, span) else Expr.DecimalNumber(size.toDouble, Type.Double)
       val start = if isExact || number.tpe.known == Type.Double then number else Expr.Convert(number, Type.Double)(span)
       val result = List("*" -> times, "/" -> by).filter(_._2 != 1).foldLeft(start) { case (before, (symbol, size)) =>
-        bodies.calculated(symbol, before, constant(size), span)
+        bodies.writtenNumbers.calculated(symbol, before, constant(size), span)
       }
       if !keepsUnit then result
       else

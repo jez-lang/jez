@@ -19,7 +19,6 @@ What is still open from finished plans and reviews, whose results are in the [ch
 ## 2. Compiler and tools
 
 - **A compiler written in jez:** [the plan](compiler-in-jez.md), with what jez needs before that.
-- **The structure of the compiler (A1 to A3):** smaller parts of `Bodies` and `Lowering`, one description of all steps, a table of the methods that `Lowering` knows by name that a test compares with the library, and a life time for everything that the compiler in the background keeps. Stage 0 of the compiler in jez needs the second one.
 - **The compiler in the background on Windows:** there it would keep the files of jez open, so that an update can't replace them. It needs a way to end it first.
 - **Programs behind a wrapper on Windows:** jez kills only the program that it has started. `sh.exe` in the folder `bin` of Git and the shims of Scoop start the real one as another program, which then goes on. A job of its own for each program could end both.
 - **Compiling only what changed:** development builds do it for the machine code of large programs, so `benchmarks/datasets.jez` takes 0.35 seconds after a change with the compiler in the background. 0.1 of them are `clang` for the changed part, 0.04 the linker, 0.07 the start of the command, and the rest the compiler. All of its steps still go through the whole program, and could keep the results for functions that are the same. `jez.PhaseBench` measures each step.
@@ -28,16 +27,11 @@ What is still open from finished plans and reviews, whose results are in the [ch
 - **x86-64:** compare the levels of optimization, LLVM 23, and newer instructions. All of this was only measured on ARM. `benchmarks/levels.py` does it, and the workflow "Levels" runs that on GitHub.
 - **Counting references in programs with threads:** such programs are up to 9% slower in loops with many small objects, and 0% to 5% in most others. Other kinds of atomic access, and calls that save the registers, brought nothing. Most of the rest is finding the memory of the worker. A register of its own for that, as Go has, would make `benchmarks/trees.jez` 8% faster but hardly any other.
 
-## 3. Library
-
-- **A supported interface for packages with C from others.** `packages/interface-2.txt` lists what those of jez use, and may still change.
-- **One form of a query** for both checking and running it.
-- **Moving work that wakes up to another core:** new connections of `jez.http` go to the worker with the fewest, but a `Future` that has waited goes on where it was. With many requests, connections also change their worker between two answers if one has clearly more of them than another. But that only counts connections, not how much work each of them brings.
-
-## 4. Windows
+## 3. Windows
 
 jez for Windows works, with an installer, Scoop, threads, the network and packages. `clang` with MinGW-w64 compiles, because the one of Visual Studio lacks most functions that the runtime uses. The branch `windows` runs the tests too, for trying something. On a Mac, llvm-mingw and `-Dos.name=Windows` make programs for Windows.
 
+- **A `Future` that moves.** After waiting, it stays on its core, as on Macs with an Intel processor. To move it, the code has to find the data of its thread again after each wait, for which `own` in `jez.h` and `ownAccess` in `Emitter` need a way on Windows.
 - **ARM.** Its rules for calls and its `jez_switch` are separate work.
 - **The console.** `tools/windows-repl.c` types into `jez repl` in a console of Windows. `input` in a program has no such test, so it needs a look by hand.
 - **IntelliJ and Zed.** Only the extension for VS Code has been tried on Windows.

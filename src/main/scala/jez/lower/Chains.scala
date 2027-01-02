@@ -22,15 +22,6 @@ private object Chains:
     /** Can stop before the last element. */
     case Early
 
-  /** Methods that call a function for each element. */
-  val applying = Set("map", "filter", "flatMap", "flatten", "takeWhile", "dropWhile")
-
-  /** Methods that take a number of elements. */
-  val counting = Set("take", "drop")
-
-  /** Methods that add an index. */
-  val numbering = Set("zipWithIndex", "enumerate")
-
   /** Remembers the answers for one program. */
   final class Methods:
     private val known = mutable.Map.empty[Signature, Passing]
@@ -63,7 +54,7 @@ private object Chains:
         def maybe(parts: Any*): Unit = parts.foreach(visit(_, mayEnd = true, isRepeated))
         part match
           case Expr.Call(function, _, Some(Expr.Read(`self`)), args, _) =>
-            if function.name != "_expected" then
+            if !Known.Expected.isNamed(function) then
               passing(function) match
                 case Passing.Never => isOther = true
                 case found         => pass(mayEnd || found == Passing.Early, isRepeated)

@@ -38,6 +38,12 @@ final class Modules(project: Project, packages: Map[String, Modules.Module]):
         case name :: rest if packages.contains(name) && name.nonEmpty => Packages.in(List(packages(name).source)).files(rest)
         case _                                                         => own.files(path)
 
+      private val withC = mutable.Map.empty[String, Option[NativePackage]]
+      override def codeOf(path: List[String]): Option[NativePackage] =
+        val module = path.headOption.filter(packages.contains).getOrElse("")
+        if path.headOption.contains("jez") then None
+        else withC.getOrElseUpdate(module, packages(module).c.map(NativePackage.codeOf(_, packages(module).source)))
+
       override def folders: List[List[String]] = (if project.native.isEmpty then Project.files(project.source) else Nil).map(_._2).distinct
       override def isTest(name: String): Boolean = Path.of(name).toAbsolutePath.normalize.startsWith(project.test.toAbsolutePath.normalize)
 
@@ -66,8 +72,8 @@ final class Modules(project: Project, packages: Map[String, Modules.Module]):
     }
 
 object Modules:
-  /** `native` is the name of a native package, which every program knows it by. */
-  final case class Module(source: Path, names: Map[String, String], native: Option[String] = None)
+  /** `native` is the name of a native package, which every program knows it by. `c` is the one that the functions in C of another project start with. */
+  final case class Module(source: Path, names: Map[String, String], native: Option[String] = None, c: Option[String] = None)
 
 /** Finds the versions of all packages that a project needs: the newest ones
   * that fit all, or those of `project.lock` as long as they fit. Different lines
@@ -146,6 +152,7 @@ final class Dependencies(project: Project, cache: GitCache, index: String, isLoc
             val all = known.getOrElse(key, Set.empty) + requirement
             val (locked, other) = chosen.getOrElseUpdate((key, all), choose(dependency.name, url, all, indexName).fold(problem, identity))
             if other.native.isDefined && !isTrusted(url) then problem(s"'${other.name}' is a native package, and those only come from a folder or from github.com/jez-lang")
+            for message <- distrust(project, other, url) do problem(message)
             for message <- problemWith(other) do problem(message)
             val name = nameFor(key, other.name)
             needed(key) = locked
@@ -167,12 +174,16 @@ final class Dependencies(project: Project, cache: GitCache, index: String, isLoc
           case From.Index(name, requirement) => fromGit(addressOf(name).fold(problem, identity), requirement, Some(name))
         )
       }
-      modules(name) = Modules.Module(one.source, others.toMap, one.native.map(_ => one.name))
+      modules(name) = Modules.Module(one.source, others.toMap, one.native.map(_ => one.name), one.c.map(_ => one.name))
 
     /** What keeps this compiler from using a native package. All of them share the names of their functions in C. */
     def problemWith(one: Project): Option[String] =
       if one.native.exists(!NativePackage.versions(_)) then
         Some(s"'${one.name}' ${one.version} needs version ${one.native.get} of the native interface, and this jez has ${NativePackage.versions.toList.sorted.mkString(" and ")}. Use another version of either")
+      else if one.c.exists(!NativePackage.versionsForAll(_)) then
+        Some(s"'${one.name}' ${one.version} needs version ${one.c.get} of 'jez-c.h', and this jez has ${NativePackage.versionsForAll.toList.sorted.mkString(" and ")}. Use another version of either")
+      else if one.c.isDefined && modules.values.exists(_.c.contains(one.name)) then
+        Some(s"a program can only have one '${one.name}', because it has code in C")
       else Option.when(one.native.isDefined && modules.values.exists(_.native.contains(one.name)))(s"a program can only have one version of '${one.name}', because it is a native package")
 
     for message <- problemWith(project) do throw Problem(message)
@@ -237,6 +248,13 @@ object Dependencies:
   /** Whether a native package can come from this address. Those on this computer are the user's own. */
   private[jez] def isTrusted(url: String): Boolean =
     url.startsWith("file://") || url.matches("(https://|ssh://git@|git@)github\\.com[/:]jez-lang/[\\w.-]+")
+
+  /** Why a project can't use a package from this address yet, if its code in C could do harm. Only the project itself can allow it, and none of its packages. */
+  private[jez] def distrust(project: Project, other: Project, url: String): Option[String] =
+    Option.when(other.c.isDefined && !isTrusted(url) && !project.allowsC(url)) {
+      val allowed = (project.allowsC.toList.sorted :+ url).map(one => s"\"$one\"").mkString(", ")
+      s"'${other.name}' has code in C, which can do anything that you can do on this computer. If you trust it, add this to the ${Project.fileName} of your project: allow-c = [$allowed]"
+    }
 
   private final class Problem(val message: String) extends Exception(message, null, false, false)
 

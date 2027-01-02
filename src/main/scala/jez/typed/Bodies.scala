@@ -1,11 +1,10 @@
 package jez.typed
 
 import scala.annotation.tailrec
-import scala.collection.mutable
 
 import jez.core.Effect
 import jez.syntax
-import jez.syntax.{Definition, Modifier, ParamKind, Span, TextPiece, Variance}
+import jez.syntax.{Definition, Modifier, Span, TextPiece, Variance}
 
 /** What a name in a block stands for. */
 private enum Entry:
@@ -71,24 +70,43 @@ private final case class TestSections(named: List[(Int, String)])
 
 private object Bodies:
 
+  /** What an expression refers to when it names a definition or a member. */
+  enum Meaning:
+    case Value(expr: Expr)
+    case Function(function: Signature, receiver: Option[Expr], isExact: Boolean)
+    case Create(dataCase: DataCase)
+    case Copy(receiver: Expr, data: Type.Data)
+    case Print(endsLine: Boolean)
+
+    /** An operation of a `Dataset`, whose arguments can name columns. */
+    case OnDataset(data: Expr, name: String)
+
+    /** A type such as `List`, whose elements can be written after it. */
+    case NewCollection(definition: DataType)
+
+    /** `Bytes(1, 2)`. */
+    case NewBytes
+
+    /** `Array.fill` or `Array.tabulate`. */
+    case NewArray(function: String)
+
   /** The package with `Duration` and `Period`. */
   val time: List[String] = List("jez", "time")
 
   /** The functions of the library that need no import. */
   val openFunctions = Set("input", "using")
   /** The closest number with 16 bits. */
-  private def asHalf(value: BigDecimal): Double =
+  private[typed] def asHalf(value: BigDecimal): Double =
     val near = jez.Half.bitsOf(value.toFloat)
     // Rounding to a `Float` first can end at a neighbour.
     val choices = List(near.toInt, near - 1, near + 1).map(bits => jez.Half.valueOf(bits.toShort).toDouble)
     val closest = choices.filter(one => !one.isNaN && !one.isInfinite).minByOption(one => (BigDecimal(one) - value).abs)
     if jez.Half.valueOf(near).isInfinite then Double.PositiveInfinity else closest.getOrElse(0.0)
 
-
   /** Stands for a function that gets a line of `then`. No source can have this name. */
   private val line = "line:"
 
-  private val injectForm = "'inject' needs the type to create, and in parentheses what the program itself creates, as in 'inject[App](settings)'"
+  private[typed] val injectForm = "'inject' needs the type to create, and in parentheses what the program itself creates, as in 'inject[App](settings)'"
 
   /** The words that compare with several values at once, and whether they start with a number. */
   val quantifiers: Map[String, Boolean] = Map("any" -> false, "all" -> false, "none" -> false, "atLeast" -> true, "atMost" -> true, "exactly" -> true)
@@ -97,16 +115,16 @@ private object Bodies:
   def quantifierForm(word: String): String = s"'x > $word(${if quantifiers(word) then "2, " else ""}values)'"
 
   /** A comparison with several values, for the message of a test: what runs before it, and what to show. */
-  private final case class Several(setup: List[Statement], value: Expr, shown: List[(String, List[PrintPiece])])
+  private[typed] final case class Several(setup: List[Statement], value: Expr, shown: List[(String, List[PrintPiece])])
 
   /** What only functions with `@test` can call. */
-  private val inTests = Set("given", "when", "then", "check")
+  private[typed] val inTests = Set("given", "when", "then", "check")
 
   /** The internal name of the method that defines `-v`. */
   val negation = "-()"
 
   /** A name for a value that has none in the source. The space keeps it apart from those that do. */
-  private val hidden = "a value"
+  private[typed] val hidden = "a value"
 
   def onlySpread(arg: syntax.Argument): String = arg.value match
     case _: syntax.Expr.Comprehension => "a comprehension can only fill a collection, such as 'List(x for x : xs)', or a parameter with '*'"
@@ -120,7 +138,7 @@ private object Bodies:
 
   private[typed] val conversions = (Type.wholes ++ List(Type.Half, Type.Float, Type.Double)).map(tpe => s"to${tpe.name}" -> tpe).toMap
 
-  private val arithmetic = Map(
+  private[typed] val arithmetic = Map(
     "+" -> ArithmeticOp.Add,
     "-" -> ArithmeticOp.Subtract,
     "*" -> ArithmeticOp.Multiply,
@@ -133,7 +151,7 @@ private object Bodies:
     ">>" -> ArithmeticOp.ShiftRight,
     ">>>" -> ArithmeticOp.ShiftRightUnsigned
   )
-  private val comparisons = Map(
+  private[typed] val comparisons = Map(
     "==" -> CompareOp.Equal,
     "!=" -> CompareOp.NotEqual,
     "<" -> CompareOp.Less,
@@ -182,39 +200,29 @@ private object Bodies:
 
 /** Checks the code inside functions and defaults. */
 private final class Bodies(
-    typer: Typer,
-    errors: Errors,
-    types: Map[String, DataType],
-    functions: Map[String, Signature],
-    values: Map[String, FileValue],
-    extensions: String => List[List[Signature]]
+    private[typed] val typer: Typer,
+    private[typed] val errors: Errors,
+    private[typed] val types: Map[String, DataType],
+    private[typed] val functions: Map[String, Signature],
+    private[typed] val values: Map[String, FileValue],
+    private[typed] val extensions: String => List[List[Signature]]
 ):
   import Bodies.*
 
-  private val inference = Inference(errors)
-  private val datasets = Datasets(this, typer, errors, inference)
-  private val quantities = Quantities(this, typer)
-  private val queries = SqlQueries(this, datasets, errors)
-
-  /** What an expression refers to when it names a definition or a member. */
-  private enum Meaning:
-    case Value(expr: Expr)
-    case Function(function: Signature, receiver: Option[Expr], isExact: Boolean)
-    case Create(dataCase: DataCase)
-    case Copy(receiver: Expr, data: Type.Data)
-    case Print(endsLine: Boolean)
-
-    /** An operation of a `Dataset`, whose arguments can name columns. */
-    case OnDataset(data: Expr, name: String)
-
-    /** A type such as `List`, whose elements can be written after it. */
-    case NewCollection(definition: DataType)
-
-    /** `Bytes(1, 2)`. */
-    case NewBytes
-
-    /** `Array.fill` or `Array.tabulate`. */
-    case NewArray(function: String)
+  private[typed] val inference = Inference(errors)
+  private[typed] val datasets = Datasets(this, typer, errors, inference)
+  private[typed] val quantities = Quantities(this, typer)
+  private[typed] val queries = SqlQueries(this, datasets, errors)
+  private[typed] val meanings = Meanings(this)
+  private[typed] val writtenNumbers = WrittenNumbers(this)
+  private[typed] val calls = Calls(this)
+  private[typed] val newValues = NewValues(this)
+  private[typed] val iteration = LoopBodies(this)
+  private[typed] val json = JsonAccess(this)
+  private[typed] val comparing = Quantifiers(this)
+  private[typed] val blocks = UnderAndUsing(this)
+  private[typed] val matches = Matches(this)
+  private[typed] val places = Places(this)
 
   private[typed] def invalid(message: String, span: Span): Expr =
     errors.report(message, span)
@@ -243,7 +251,7 @@ private final class Bodies(
   def testBody(body: syntax.Expr, result: Type, scope: Scope): Expr =
     val named = List.newBuilder[(Int, String)]
     def isSection(expr: syntax.Statement) = expr match
-      case syntax.Expr.Call(syntax.Expr.Name(name @ ("given" | "when" | "then")), _) => isFree(name, scope)
+      case syntax.Expr.Call(syntax.Expr.Name(name @ ("given" | "when" | "then")), _) => meanings.isFree(name, scope)
       case _                                                                         => false
     val flat = body match
       case syntax.Expr.Block(statements) =>
@@ -276,18 +284,18 @@ private final class Bodies(
       None
 
   /** `given`, `when`, `then` and `check` in a test. Returns nothing for other names. */
-  private def testCall(name: String, call: syntax.Expr.Call, scope: Scope): Option[Expr] = name match
+  private[typed] def testCall(name: String, call: syntax.Expr.Call, scope: Scope): Option[Expr] = name match
     case Bodies.line =>
       val line = call.args.head.value
       val value = inference.completing(infer(line, None, scope))
       Some(if value.tpe.known == Type.Bool then checked(value, line.span, scope) else notForgotten(value, line.span, scope))
-    case "check" if isFree(name, scope) =>
+    case "check" if meanings.isFree(name, scope) =>
       call.args match
         case List(syntax.Argument(None, condition, false)) => Some(checked(check(condition, Type.Bool, scope), condition.span, scope))
         case args =>
-          ignoreArguments(args, scope)
+          iteration.ignoreArguments(args, scope)
           Some(invalid("'check' takes one condition, as in 'check(total == 5)'", call.span))
-    case "then" if isFree(name, scope) =>
+    case "then" if meanings.isFree(name, scope) =>
       sectionParts(name, call.args, call.span).map { (_, inside) =>
         val lines = inside.map {
           case line: syntax.Expr => syntax.Expr.Call(syntax.Expr.Name(Bodies.line)(using line.span), List(syntax.Argument(None, line, spread = false)(using line.span)))(using line.span)
@@ -295,12 +303,12 @@ private final class Bodies(
         }
         block(lines, scope)(infer(_, Some(Type.Unit), _), Type.Unit, call.span)
       }.orElse(Some(Expr.Invalid))
-    case "given" | "when" if isFree(name, scope) =>
+    case "given" | "when" if meanings.isFree(name, scope) =>
       Some(invalid(s"'$name' has to stand directly in the function with '@test'", call.span))
     case _ => None
 
   /** Reports a condition of a test that doesn't hold, with the values of both sides of a comparison. */
-  private def checked(condition: Expr, span: Span, scope: Scope): Expr =
+  private[typed] def checked(condition: Expr, span: Span, scope: Scope): Expr =
     val sections = scope.test.toList.flatMap(_.named).filter(_._1 <= span.start).map(_._2)
     val start = s"${typer.placeOf(span)}: ${typer.codeAt(span)}" + (if sections.isEmpty then "" else sections.mkString("\n  ", ", ", ""))
     def failed(pieces: PrintPiece*) =
@@ -311,11 +319,11 @@ private final class Bodies(
       quote ++ (PrintPiece.Value(value) :: quote)
     condition match
       case _ if isUnknown(condition) => Expr.Invalid
-      case _ if several.exists(_._1 eq condition) =>
-        val parts = several.find(_._1 eq condition).get._2
+      case _ if comparing.several.exists(_._1 eq condition) =>
+        val parts = comparing.several.find(_._1 eq condition).get._2
         val pieces = parts.shown.flatMap((name, pieces) => PrintPiece.Characters(s"\n  ${(name + ":").padTo(6, ' ')} ") :: pieces)
-        after(parts.setup, Expr.If(parts.value, Expr.UnitValue, failed(pieces*)))
-      case Expr.Compare(op, left, right) if canShow(left.tpe) && canShow(right.tpe) =>
+        comparing.after(parts.setup, Expr.If(parts.value, Expr.UnitValue, failed(pieces*)))
+      case Expr.Compare(op, left, right) if comparing.canShow(left.tpe) && comparing.canShow(right.tpe) =>
         val sides = List(Variable("left", left.tpe, mutable = false), Variable("right", right.tpe, mutable = false))
         val List(first, second) = sides.map(Expr.Read(_)): @unchecked
         val pieces = List(PrintPiece.Characters("\n  left:  ")) ++ shown(first) ++ List(PrintPiece.Characters("\n  right: ")) ++ shown(second)
@@ -324,7 +332,7 @@ private final class Bodies(
 
   /** Types a value that is defined outside of functions. */
   def valueOf(expr: syntax.Expr, declared: Option[Type], scope: Scope): Expr =
-    if declared.isEmpty && isFree("Window", scope) && Datasets.window(expr).isDefined then invalid("a window can only be defined in a function, next to the Dataset that uses it", expr.span)
+    if declared.isEmpty && meanings.isFree("Window", scope) && Datasets.window(expr).isDefined then invalid("a window can only be defined in a function, next to the Dataset that uses it", expr.span)
     else inference.completing(define(expr, declared, scope))
 
   /** One of the names in the pattern of a value that is defined outside of functions. */
@@ -350,8 +358,8 @@ private final class Bodies(
   private def checkedAs(expr: syntax.Expr, expected: Type, scope: Scope): Expr =
     val isOpen = expected.known.isInstanceOf[Type.Open]
     expr match
-      case _: (syntax.Expr.Lambda | syntax.Expr.ShortLambda) if JsonCode.isOwn(expected, "JsonPath") => jsonPath(expr, scope)
-      case text: syntax.Expr.Text if SqlCode.isSql(expected) => sql(text, scope)
+      case _: (syntax.Expr.Lambda | syntax.Expr.ShortLambda) if JsonCode.isOwn(expected, "JsonPath") => json.jsonPath(expr, scope)
+      case text: syntax.Expr.Text if SqlCode.isSql(expected) => newValues.sql(text, scope)
       case syntax.Expr.If(condition, thenBranch, Some(elseBranch)) if !isOpen =>
         Expr.If(
           check(condition, Type.Bool, scope),
@@ -359,7 +367,7 @@ private final class Bodies(
           check(elseBranch, expected, scope)
         )
       case syntax.Expr.Match(value, cases) if !isOpen =>
-        matching(value, cases, expr.span, scope)(_.map((body, inner) => check(body, expected, inner)))
+        matches.matching(value, cases, expr.span, scope)(_.map((body, inner) => check(body, expected, inner)))
       case syntax.Expr.Block(statements) if !isOpen => block(statements, scope)(check(_, expected, _), expected, expr.span)
       case _ => conform(infer(expr, Some(expected), scope), expected, expr, scope)
 
@@ -385,7 +393,7 @@ private final class Bodies(
     }
 
   /** Makes a value fit a type that it has or extends. */
-  private def convert(value: Expr, expected: Type): Option[Expr] =
+  private[typed] def convert(value: Expr, expected: Type): Option[Expr] =
     if inference.same(value.tpe, expected) then Some(value)
     else
       (value.tpe.known, expected.known) match
@@ -397,9 +405,9 @@ private final class Bodies(
             .flatMap(convert(_, neededResult))
             .map(body => Expr.Block(List(Statement.Define(function, value)), Expr.Lambda(inputs, body)))
         case (found, Type.Data(DataType.Items, List(needed))) =>
-          elementOf(found).filter(inference.same(_, needed)).map { element =>
+          newValues.elementOf(found).filter(inference.same(_, needed)).map { element =>
             val items = DataType.Items.cases.head
-            Expr.Create(items, List(element), List(Argument(items.parameters.head, callMethod(value, "_toArray", Nil, Span(0, 0)))))
+            Expr.Create(items, List(element), List(Argument(items.parameters.head, meanings.callMethod(value, "_toArray", Nil, Span(0, 0)))))
           }
         case (Type.String, needed: Type.Data) if Datasets.isOfFiles(needed, "Path") =>
           val path = needed.definition.cases.head
@@ -410,7 +418,7 @@ private final class Bodies(
         case _ => None
 
   /** Reports a value that would have to be copied to fit, but can't be. */
-  private def checkCopy(value: Expr, span: Span): Expr =
+  private[typed] def checkCopy(value: Expr, span: Span): Expr =
     value match
       case Expr.AsGeneral(inner, general) =>
         typer.whenKnown {
@@ -466,7 +474,7 @@ private final class Bodies(
   private val unseen = "nothing looks at this Result, so nobody would notice its error. Put '?' behind it to pass the error on, or 'vl _ =' in front of it to ignore it"
 
   /** Whether an argument has an error itself, which is reported already. */
-  private def isBroken(value: Expr): Boolean = value match
+  private[typed] def isBroken(value: Expr): Boolean = value match
     case Expr.Invalid => true
     case _            => isUnknown(value)
 
@@ -490,12 +498,12 @@ private final class Bodies(
     located(expr.span)(if typer.hasJoined then inferJoined(joined(expr, scope), hint, scope) else inferJoined(expr, hint, scope))
 
   /** Puts `orders.Order` and `Config.Item` into one name, if that is what they stand for. */
-  private def joined(expr: syntax.Expr, scope: Scope): syntax.Expr =
+  private[typed] def joined(expr: syntax.Expr, scope: Scope): syntax.Expr =
     given Span = expr.span
     expr match
       case syntax.Expr.Select(target, name) =>
         joined(target, scope) match
-          case syntax.Expr.Name(first) if (typer.isJoined(s"$first.$name") || typer.isPackage(first)) && !scope.names.contains(first) && !scope.self.exists(self => hasMember(self.tpe, first)) =>
+          case syntax.Expr.Name(first) if (typer.isJoined(s"$first.$name") || typer.isPackage(first)) && !scope.names.contains(first) && !scope.self.exists(self => meanings.hasMember(self.tpe, first)) =>
             for notes <- typer.notes; data <- types.get(first) do notes.use(data, target.span, Notes.Position.Last)
             syntax.Expr.Name(s"$first.$name")
           case same if same eq target => expr
@@ -505,29 +513,29 @@ private final class Bodies(
       case _                                             => expr
 
   private def inferJoined(expr: syntax.Expr, hint: Option[Type], scope: Scope): Expr = expr match
-    case number: syntax.Expr.WholeNumber   => wholeNumber(number, hint)
-    case number: syntax.Expr.DecimalNumber => decimalNumber(number, hint)
-    case measure: syntax.Expr.Measure     => this.measure(measure, hint)
+    case number: syntax.Expr.WholeNumber   => writtenNumbers.wholeNumber(number, hint)
+    case number: syntax.Expr.DecimalNumber => writtenNumbers.decimalNumber(number, hint)
+    case measure: syntax.Expr.Measure     => this.writtenNumbers.measure(measure, hint)
     case syntax.Expr.Bool(value)           => Expr.Bool(value)
     case syntax.Expr.UnitValue()           => Expr.UnitValue
     case syntax.Expr.This() =>
       val message =
         if scope.unfinished.isDefined then "'this' can't be used before every field has a value" else "'this' can only be used in a method"
       scope.self.fold(invalid(message, expr.span))(Expr.Read(_))
-    case _: syntax.Expr.Name | _: syntax.Expr.Select => read(expr, None, hint, scope)
-    case brackets: syntax.Expr.Brackets    => this.brackets(brackets, hint, scope)
-    case call: syntax.Expr.Call            => this.call(call, hint, scope)
+    case _: syntax.Expr.Name | _: syntax.Expr.Select => places.read(expr, None, hint, scope)
+    case brackets: syntax.Expr.Brackets    => this.places.brackets(brackets, hint, scope)
+    case call: syntax.Expr.Call            => this.calls.call(call, hint, scope)
     case prefix: syntax.Expr.Prefix        => this.prefix(prefix, hint, scope)
     case infix: syntax.Expr.Infix          => this.infix(infix, hint, scope)
-    case between: syntax.Expr.Between      => this.between(between, scope)
-    case chain: syntax.Expr.Chain          => this.chain(chain, scope)
+    case between: syntax.Expr.Between      => this.comparing.between(between, scope)
+    case chain: syntax.Expr.Chain          => this.comparing.chain(chain, scope)
     case all: syntax.Expr.Comprehension =>
-      val (setup, array) = comprehension(all, inference.open(DataType.Vector.typeParams.head, expr.span), scope)
+      val (setup, array) = iteration.comprehension(all, inference.open(DataType.Vector.typeParams.head, expr.span), scope)
       if isUnknown(array) then Expr.Invalid
       else
-        val made = Expr.FromArray(array, Type.Data(DataType.Vector, List(elementOf(array.tpe).get)))
+        val made = Expr.FromArray(array, Type.Data(DataType.Vector, List(newValues.elementOf(array.tpe).get)))
         if setup.isEmpty then made else Expr.Block(setup, made)
-    case assign: syntax.Expr.Assign        => this.assign(assign, scope)
+    case assign: syntax.Expr.Assign        => this.places.assign(assign, scope)
     case syntax.Expr.Block(statements)     => block(statements, scope)(infer(_, hint, _), Type.Unit, expr.span)
 
     case syntax.Expr.If(condition, thenBranch, None) =>
@@ -535,12 +543,12 @@ private final class Bodies(
 
     case syntax.Expr.If(condition, thenBranch, Some(elseBranch)) =>
       val test = check(condition, Type.Bool, scope)
-      sameType(together(List(thenBranch -> scope, elseBranch -> scope), hint), "the branches of this 'if'", expr.span, List(thenBranch -> scope, elseBranch -> scope)) match
+      sameType(writtenNumbers.together(List(thenBranch -> scope, elseBranch -> scope), hint), "the branches of this 'if'", expr.span, List(thenBranch -> scope, elseBranch -> scope)) match
         case List(thenValue, elseValue) => Expr.If(test, thenValue, elseValue)
         case _                          => Expr.Invalid
 
     case syntax.Expr.Match(value, cases) =>
-      matching(value, cases, expr.span, scope)(bodies => sameType(together(bodies, hint), "the cases of this 'match'", expr.span, bodies))
+      matches.matching(value, cases, expr.span, scope)(bodies => sameType(writtenNumbers.together(bodies, hint), "the cases of this 'match'", expr.span, bodies))
 
     case syntax.Expr.While(condition, body) =>
       Expr.While(check(condition, Type.Bool, scope), check(body, Type.Unit, scope))(Some(expr.span))
@@ -575,15 +583,15 @@ private final class Bodies(
     case syntax.Expr.Character(codePoint)                                => Expr.Character(codePoint)
     case syntax.Expr.Text(Nil)                                           => Expr.Text("")
     case syntax.Expr.Text(List(TextPiece.Characters(text)))              => Expr.Text(text)
-    case _: syntax.Expr.Text                                             => format(expr, scope)
-    case loop: syntax.Expr.For                                           => forLoop(loop, hint, scope)
+    case _: syntax.Expr.Text                                             => newValues.format(expr, scope)
+    case loop: syntax.Expr.For                                           => iteration.forLoop(loop, hint, scope)
     case syntax.Expr.Tuple(elements)                                     => tuple(elements, expr.span, hint, scope)
     case pass: syntax.Expr.PassUp                                        => passUp(pass, hint, scope)
-    case syntax.Expr.Repeated(args)                                      => repeated(args, hint, expr.span, scope)
+    case syntax.Expr.Repeated(args)                                      => newValues.repeated(args, hint, expr.span, scope)
     case _ => notYet(describe(expr), expr.span)
 
   /** Types `value?`. */
-  private def passUp(pass: syntax.Expr.PassUp, hint: Option[Type], scope: Scope): Expr =
+  private[typed] def passUp(pass: syntax.Expr.PassUp, hint: Option[Type], scope: Scope): Expr =
     val before = scope.ending.flatMap(_.result)
     // A written number inside `Some(...)` can adapt to what the surroundings need.
     val needed = hint.filter(_.known != Type.Unit).flatMap { tpe =>
@@ -631,7 +639,7 @@ private final class Bodies(
           if definition eq DataType.Option then ("None", Type.option(known)) else ("an error", Type.Data(definition, List(known, args.last)))
         invalid(s"'?' can end this function with $ends, but its result type is ${known.show}. It could be ${example.show}", span)
 
-  private def tuple(elements: List[syntax.Expr], span: Span, hint: Option[Type], scope: Scope): Expr =
+  private[typed] def tuple(elements: List[syntax.Expr], span: Span, hint: Option[Type], scope: Scope): Expr =
     val size = elements.length
     if size > DataType.largestTuple then invalid(s"a tuple can't have more than ${DataType.largestTuple} values", span)
     else
@@ -655,7 +663,7 @@ private final class Bodies(
     * those whose index is in `later` can also come from the body. `body` gets the
     * parameters, the result type that the surroundings need, and the scope.
     */
-  private def lambda(
+  private[typed] def lambda(
       params: List[(Option[String], Option[Type], Span)],
       hint: Option[Type],
       span: Span,
@@ -717,7 +725,7 @@ private final class Bodies(
       scope.ending.flatMap(_.result).fold(typed)(conform(typed, _, body, scope))
 
   /** Whether an argument is a function value whose parameters get their types from the call. */
-  private def needsTypes(expr: syntax.Expr): Boolean = expr match
+  private[typed] def needsTypes(expr: syntax.Expr): Boolean = expr match
     case syntax.Expr.Lambda(params, _)                              => params.exists(_.tpe.isEmpty)
     case _: syntax.Expr.ShortLambda | _: syntax.Expr.MatchLambda    => true
     case syntax.Expr.Block(List(only: syntax.Expr))                 => needsTypes(only)
@@ -732,7 +740,7 @@ private final class Bodies(
     case _                                                  => None
 
   /** Whether an argument has a name that only a field can explain. Then the other arguments have to tell the type of its owner. */
-  private def canUseFields(expr: syntax.Expr, needed: Type, scope: Scope): Boolean =
+  private[typed] def canUseFields(expr: syntax.Expr, needed: Type, scope: Scope): Boolean =
     fieldOwner(expr, needed).isDefined && syntax.FieldNames.free(expr).keys.exists(!isKnown(_, scope))
 
   /** The fields that code outside of a type can read. Those of the library don't count, because it can get new ones. */
@@ -743,19 +751,19 @@ private final class Bodies(
     case _                                                     => Set.empty
 
   private def hasMethod(tpe: Type, name: String): Boolean =
-    name == "size" && tpe.known == Type.String || !name.startsWith("_") && (Members.dataOf(tpe) ++ methodsOf(tpe).map(_.self)).exists(data => Members.method(data, name).exists(!_.signature.isPrivate) && !isHidden(data.definition, name))
+    name == "size" && tpe.known == Type.String || !name.startsWith("_") && (Members.dataOf(tpe) ++ meanings.methodsOf(tpe).map(_.self)).exists(data => Members.method(data, name).exists(!_.signature.isPrivate) && !meanings.isHidden(data.definition, name))
 
   /** Whether a name means something without the fields. */
   private def isKnown(name: String, scope: Scope): Boolean =
     scope.names.contains(name) || functions.contains(name) || values.contains(name) || types.contains(name)
-      || scope.self.exists(self => hasMember(self.tpe, name))
+      || scope.self.exists(self => meanings.hasMember(self.tpe, name))
       || scope.owner.exists(owner => owner.companion.contains(name) || owner.values.contains(name))
       || typer.memberOf(name).isDefined || name == "print" || name == "printil" || Bodies.openFunctions(name)
 
   /** Types an argument. If it isn't a function but has to be one, the fields of the parameter can be used by their names. A
     * name that is also defined outside keeps that meaning, so that a new field never changes what a program does.
     */
-  private def withFields(expr: syntax.Expr, needed: Type, scope: Scope): Expr =
+  private[typed] def withFields(expr: syntax.Expr, needed: Type, scope: Scope): Expr =
     val fields = fieldOwner(expr, needed).fold(Set.empty[String])(fieldNames)
     def method = fieldOwner(expr, needed).flatMap(owner => syntax.FieldNames.free(expr).toList.sortBy(_._2.start).find((name, _) => !fields(name) && !isKnown(name, scope) && hasMethod(owner, name)).map(owner -> _))
     if typer.notes.isEmpty && method.isDefined then
@@ -779,13 +787,13 @@ private final class Bodies(
           val entries = for
             // An editor also offers the fields that the code doesn't use yet.
             name <- if typer.notes.isDefined then fields.filter(!isKnown(_, scope)) else clear.keySet
-            case Meaning.Value(value) <- member(Expr.Read(params.head), name, expr.span, inner)
+            case Meaning.Value(value) <- meanings.member(Expr.Read(params.head), name, expr.span, inner)
           yield name -> Entry.Column(value)
           lambdaBody(expr, result, inner.copy(names = inner.names ++ entries))
         }
 
   /** Makes a function value of a function's name. */
-  private def functionValue(
+  private[typed] def functionValue(
       function: Signature,
       receiver: Option[Expr],
       isExact: Boolean,
@@ -794,9 +802,9 @@ private final class Bodies(
       hint: Option[Type],
       scope: Scope
   ): Expr =
-    checkAccess(function, span, scope)
+    calls.checkAccess(function, span, scope)
     if !typer.isLibrary && Embedding.isOwn(function) then return invalid(Embedding.form(function.name), span)
-    val (typeArgs, replacements) = instantiate(function, receiver, written, span)
+    val (typeArgs, replacements) = calls.instantiate(function, receiver, written, span)
     val inputs = function.parameters.map(p => Variable(p.name, p.variable.tpe.replace(replacements), mutable = false))
     for needed <- hint do inference.same(Type.Function(inputs.map(_.tpe), function.result.replace(replacements)), needed): Unit
     def value(receiver: Option[Expr]): Expr =
@@ -809,26 +817,26 @@ private final class Bodies(
         Expr.Block(setup, value(Some(read)))
 
   /** Gives a value a name if it has none, so that it can be read several times. */
-  private def named(value: Expr): (List[Statement], Expr) = value match
+  private[typed] def named(value: Expr): (List[Statement], Expr) = value match
     case Expr.Read(variable) if !variable.mutable => (Nil, value)
     case _ =>
       val variable = Variable("value", value.tpe, mutable = false)
       (List(Statement.Define(variable, value)), Expr.Read(variable))
 
   /** Calls a function value. */
-  private def callValue(function: Expr, inputs: List[Type], result: Type, args: List[syntax.Argument], span: Span, scope: Scope): Expr =
+  private[typed] def callValue(function: Expr, inputs: List[Type], result: Type, args: List[syntax.Argument], span: Span, scope: Scope): Expr =
     for arg <- args do
       if arg.name.isDefined then errors.report("the arguments of a function value have no names", arg.span)
       if arg.spread then errors.report(Bodies.onlySpread(arg), arg.span)
     if args.length != inputs.length then
       errors.report(s"this function takes ${count(inputs.length, "argument")}, not ${args.length}", span)
-      ignoreArguments(args, scope)
+      iteration.ignoreArguments(args, scope)
     else Expr.CallValue(function, args.zip(inputs).map((arg, input) => check(arg.value, input, scope)), result)
 
   // Branches
 
   /** Makes the values of several branches fit together. Returns an empty list if they don't. `written` has the code of each. */
-  private def sameType(values: List[Expr], what: String, span: Span, written: List[(syntax.Expr, Scope)]): List[Expr] =
+  private[typed] def sameType(values: List[Expr], what: String, span: Span, written: List[(syntax.Expr, Scope)]): List[Expr] =
     if values.exists(isUnknown) then Nil
     else if values.exists(_.tpe.known == Type.Unit) then
       values.zip(written).map { case (v, (code, scope)) => if v.tpe.known == Type.Unit then v else dropped(notForgotten(v, code.span, scope)) }
@@ -839,1722 +847,10 @@ private final class Bodies(
           errors.report(s"$what have different types, ${values.head.tpe.show} and ${other.tpe.show}", span)
           Nil
 
-  // Written numbers
-
-  /** Whether an expression is a calculation made only of written numbers, which adapts as a whole. */
-  private def isWritten(expr: syntax.Expr): Boolean = expr match
-    case syntax.Expr.WholeNumber(_, _, long)                => !long
-    case syntax.Expr.DecimalNumber(_, precision)            => precision.isEmpty
-    case syntax.Expr.Prefix("-" | "~", operand)             => isWritten(operand)
-    case syntax.Expr.Infix(left, "<<" | ">>" | ">>>", _)    => isWritten(left)
-    case syntax.Expr.Infix(left, op, right)                 => arithmetic.contains(op) && isWritten(left) && isWritten(right)
-    case syntax.Expr.If(_, thenBranch, Some(elseBranch))    => isWritten(thenBranch) && isWritten(elseBranch)
-    case syntax.Expr.Block(List(only: syntax.Expr))         => isWritten(only)
-    case syntax.Expr.Repeated(args)                         => args.nonEmpty && args.forall(arg => !arg.spread && isWritten(arg.value))
-    case _                                                  => false
-
-  private def hasDecimal(expr: syntax.Expr): Boolean = expr match
-    case _: syntax.Expr.DecimalNumber                    => true
-    case syntax.Expr.Prefix(_, operand)                  => hasDecimal(operand)
-    case syntax.Expr.Infix(left, "<<" | ">>" | ">>>", _) => hasDecimal(left)
-    case syntax.Expr.Infix(left, _, right)               => hasDecimal(left) || hasDecimal(right)
-    case syntax.Expr.If(_, thenBranch, Some(elseBranch)) => hasDecimal(thenBranch) || hasDecimal(elseBranch)
-    case syntax.Expr.Block(List(only: syntax.Expr))      => hasDecimal(only)
-    case syntax.Expr.Repeated(args)                      => args.exists(arg => hasDecimal(arg.value))
-    case _                                               => false
-
-  /** Types expressions that should have the same type, so that written numbers adapt to the others. */
-  private def together(parts: List[(syntax.Expr, Scope)], hint: Option[Type], widens: Boolean = false): List[Expr] =
-    val written = parts.map((expr, _) => isWritten(expr))
-    if written.forall(identity) then
-      val common = writtenType(parts.map(_._1), hint)
-      parts.map((expr, scope) => infer(expr, Some(common), scope))
-    else
-      val others = parts.zip(written).map { case ((expr, scope), isWritten) => Option.when(!isWritten)(widened(infer(expr, hint, scope), widens)) }
-      val needed = others.flatten.map(_.tpe).find(tpe => tpe.isNumeric || tpe.isExact).orElse(hint)
-      parts.zip(others).map { case ((expr, scope), typed) => typed.getOrElse(infer(expr, needed, scope)) }
-
-  /** With `calculates`, a type that only stores numbers becomes the one that it calculates as. */
-  private def widened(value: Expr, calculates: Boolean = true): Expr =
-    if calculates && value.tpe.onlyStores then Expr.Convert(value, value.tpe.calculated)(Span(0, 0)) else value
-
-  private def writtenType(numbers: List[syntax.Expr], hint: Option[Type]): Type =
-    val decimal = numbers.exists(hasDecimal)
-    hint.map(_.known).filter(t => t.isExact || t.isNumeric && !(decimal && !t.holdsDecimal)).getOrElse(if decimal then Type.Double else Type.Int)
-
-  private def wholeNumber(number: syntax.Expr.WholeNumber, hint: Option[Type]): Expr =
-    val syntax.Expr.WholeNumber(value, hex, long) = number
-    val tpe = if long then Type.Long else hint.map(_.known).filter(tpe => tpe.isNumeric || tpe.isExact).getOrElse(Type.Int)
-    // As in Scala, hexadecimal digits give the bits, so 0xFFFFFFFF is the Int -1.
-    def fitting(whole: Type.Whole): Option[Long] =
-      if value >= whole.lowest && value <= whole.highest then Some(value.toLong)
-      else if hex && value.signum > 0 && value.bitLength == whole.bits then Some((value - (BigInt(1) << whole.bits)).toLong)
-      else None
-    tpe match
-      case Type.Half | Type.Float | Type.Double => decimal(BigDecimal(value), tpe, number.span)
-      case tpe if tpe.isExact       => exactly(value.toString, number.span)
-      case tpe: Type.Whole =>
-        fitting(tpe) match
-          case Some(fits) => Expr.WholeNumber(fits, tpe)
-          case None =>
-            val advice =
-              if tpe.onlyStores || tpe.isUnsigned then s", which goes from ${tpe.lowest} to ${tpe.highest}"
-              else if tpe == Type.Int && fitting(Type.Long).isDefined then s". Write an 'L' after it to make it a Long"
-              else if fitting(Type.ULong).isDefined then ". It fits in ULong"
-              else ""
-            invalid(s"this number doesn't fit in ${tpe.show}$advice", number.span)
-      case _ => Expr.Invalid
-
-  // Exact numbers
-
-  /** A `Decimal` that the program writes as a text. */
-  private[typed] def exactly(text: String, span: Span): Expr = ExactNumbers.read(text) match
-    case Left(problem) => invalid(problem, span)
-    case Right((size, scale)) =>
-      val made = DataType.Exact.cases.head
-      val values = List(Expr.WholeNumber((size >> 64).toLong, Type.Long), Expr.WholeNumber(size.toLong, Type.Long), Expr.WholeNumber(scale, Type.Int))
-      Expr.Create(made, Nil, made.parameters.zip(values).map(Argument(_, _)))
-
-  /** Turns a whole number into a `Decimal`. Other types stay as they are. */
-  private[typed] def toExact(value: Expr, span: Span): Expr =
-    if value.tpe.holdsWhole then
-      val isLarge = value.tpe.known == Type.ULong
-      val function = Library.standard.function(if isLarge then "_exactOfUnsigned" else "_exactOf")
-      val number = if isLarge then value else Expr.Convert(value, Type.Long)(span)
-      Expr.Call(function, Nil, None, List(Argument(function.parameters.head, number)), isExact = false)(span)
-    else value
-
-  /** `Decimal(...)`. */
-  private def exactNumber(call: syntax.Expr.Call, scope: Scope): Expr = call.args match
-    case List(syntax.Argument(None, value, false)) =>
-      value match
-        case syntax.Expr.Text(List(TextPiece.Characters(text))) => exactly(text, value.span)
-        case _ =>
-          val typed = infer(value, None, scope)
-          def written = value match
-            case number: syntax.Expr.DecimalNumber => s"Write it as a text, as in Decimal(\"${number.value.bigDecimal.toPlainString}\")"
-            case _                                 => "Convert it with '.toDecimal'"
-          if isUnknown(typed) then typed
-          else if typed.tpe.isExact || typed.tpe.holdsWhole then toExact(typed, call.span)
-          else if typed.tpe.holdsDecimal then invalid(s"a ${typed.tpe.show} is not exact. $written", value.span)
-          else if typed.tpe.known == Type.String then
-            invalid("this needs a text that is written here. Convert others with '.toDecimal', which gives None if they are not a number", value.span)
-          else invalid(s"a Decimal can't be made from ${typed.tpe.show}", value.span)
-    case args =>
-      ignoreArguments(args, scope)
-      invalid("'Decimal' takes one number, as in Decimal(\"0.10\")", call.span)
-
-  /** `value.toDecimal`. A `Double` gives the number that it prints. */
-  private def asExact(value: Expr, source: syntax.Expr, span: Span): Expr =
-    if !value.tpe.holdsDecimal then toExact(value, span)
-    else
-      val function = Library.standard.function("_exactFrom")
-      Expr.Call(function, Nil, None, List(Argument(function.parameters.head, text(value, source))), isExact = false)(span)
-
-  /** An operator that has a `Decimal` on one side. A whole number on the other one becomes a `Decimal` too. */
-  private def onExact(symbol: String, left: Expr, right: Expr, span: Span): Expr =
-    val (first, second) = (toExact(left, span), toExact(right, span))
-    if isUnknown(left) || isUnknown(right) then Expr.Invalid
-    else if !first.tpe.isExact || !second.tpe.isExact then differentOperands(symbol, left.tpe, right.tpe, span)
-    else if comparisons.contains(symbol) then Expr.Compare(comparisons(symbol), first, second)
-    else if methodOf(Type.exact, symbol).isEmpty then wrongOperand(symbol, Type.exact, span)
-    else callMethod(first, symbol, List(second), span)
-
-  /** Calculates with values that have the same type, or a `Decimal` and a whole number. */
-  private[typed] def calculated(symbol: String, left: Expr, right: Expr, span: Span): Expr =
-    if left.tpe.isExact || right.tpe.isExact then onExact(symbol, left, right, span) else Expr.Arithmetic(arithmetic(symbol), left, right)(span)
-
-  private def decimalNumber(number: syntax.Expr.DecimalNumber, hint: Option[Type]): Expr =
-    if hint.exists(_.isExact) && number.precision.isEmpty then
-      return invalid(s"this number is not exact. Write Decimal(\"${number.value.bigDecimal.toPlainString}\")", number.span)
-    val tpe = number.precision match
-      case Some(syntax.Precision.Single) => Type.Float
-      case None                          => hint.map(_.known).filter(tpe => tpe == Type.Float || tpe == Type.Half).getOrElse(Type.Double)
-    decimal(number.value, tpe, number.span)
-
-  private[typed] def decimal(value: BigDecimal, tpe: Type, span: Span): Expr =
-    val rounded = tpe match
-      case Type.Half  => Bodies.asHalf(value)
-      case Type.Float => value.toFloat.toDouble
-      case _          => value.toDouble
-    if rounded.isInfinite then invalid(s"this number is too large for ${tpe.show}", span)
-    else if rounded == 0 && value.signum != 0 then invalid(s"this number is too close to 0 for ${tpe.show}", span)
-    else Expr.DecimalNumber(rounded, tpe)
-
-  // Units
-
-  /** A number with a unit, such as `10s`, `1 day` or `200m`. The number is exact, so `0.1s` is too. */
-  private def measure(measure: syntax.Expr.Measure, hint: Option[Type]): Expr =
-    val syntax.Expr.Measure(value, unit) = measure
-    val isTime = isOfTime(unit)
-    typer.noteUnits(unit, measure.span.end)
-    val missing = if syntax.Units.calendar.contains(unit) then None else syntax.Units.parts(unit).map(_._2).find(typer.factor(_).isEmpty)
-    if missing.isDefined then
-      val name = missing.get
-      if !typer.isOwnUnit(name) then
-        val message =
-          if syntax.Units.calendar.contains(name) then s"'$name' has no fixed length, so it can't be a part of a unit"
-          else if unit.contains('/') || unit.contains('*') then s"there is no unit '$name'. With spaces around the symbol, '$name' is a value"
-          else if unit == "D" then "there is no unit 'D'. A Double has a point, as in 2.0"
-          else s"there is no unit '$name'"
-        typer.undefined(name, message, measure.span)
-      Expr.Invalid
-    else if isTime && !typer.usesTime then invalid(s"units of time such as '$unit' need 'import jez.time.*'", measure.span)
-    else if !isTime && !typer.usesUnits then
-      val advice = unit match
-        case "l" => ". A Long has a large 'L'"
-        case "F" => ". A Float has a small 'f'"
-        case _   => ""
-      invalid(s"units such as '$unit' need 'import jez.units.*'$advice", measure.span)
-    else
-      syntax.Units.calendar.get(unit) match
-        case Some((months, days)) =>
-          val sizes = List(months, days).map(value * _)
-          if !value.isWhole then
-            val advice = if months == 0 then ". A day can have 23 or 25 hours. An exact length is written in hours, as in '36h'" else ""
-            invalid(s"a Period needs a whole number$advice", measure.span)
-          else if !sizes.forall(_.isValidInt) then invalid("this is too long for a Period", measure.span)
-          else ofTimePackage("Period", sizes.map(size => Expr.WholeNumber(size.toInt, Type.Int)))
-        case None => quantities.written(value, unit, hint, measure.span)
-
-  private def isOfTime(unit: String): Boolean =
-    syntax.Units.calendar.contains(unit) || syntax.Units.read(unit, typer.factor).exists(_.powers == syntax.Units.time)
-
-  private def ofTimePackage(name: String, numbers: List[Expr]): Expr =
-    val made = Library.standard.requirement(Bodies.time, name).cases.head
-    Expr.Create(made, Nil, made.parameters.zip(numbers).map(Argument(_, _)))
-
-  /** A `Duration` that the program writes. */
-  private[typed] def duration(length: BigDecimal, span: Span): Expr =
-    val nanos = length * 1000000000
-    if !nanos.isWhole then invalid("a Duration has no parts of a nanosecond", span)
-    else
-      val (seconds, rest) = nanos.toBigInt /% BigInt(1000000000)
-      val (whole, part) = if rest.signum < 0 then (seconds - 1, rest + 1000000000) else (seconds, rest)
-      if whole.abs > BigInt("10000000000000") then invalid("this is too long for a Duration", span)
-      else ofTimePackage("Duration", List(Expr.WholeNumber(whole.toLong, Type.Long), Expr.WholeNumber(part.toLong, Type.Int)))
-
-  /** Whether an expression is a calculation made only of written numbers, with a unit in at least one of them. */
-  private def isMeasured(expr: syntax.Expr): Boolean = expr match
-    case syntax.Expr.Measure(_, unit)           => !isOfTime(unit)
-    case syntax.Expr.Prefix("-", operand)       => isMeasured(operand)
-    case syntax.Expr.Infix(left, symbol, right) =>
-      arithmetic.contains(symbol) && (isMeasured(left) && (isMeasured(right) || isWritten(right)) || isWritten(left) && isMeasured(right))
-    case _ => false
-
-  /** What `left` should have as its number. Written quantities adapt to the other side, as written numbers do. */
-  private def quantityHint(left: syntax.Expr, right: syntax.Expr, hint: Option[Type], scope: Scope): Option[Type] =
-    if !isMeasured(left) then None
-    else Some(infer(right, None, scope).tpe).filter(tpe => !isMeasured(right) && Quantities.numberIn(tpe) != tpe.known).orElse(hint)
-
-  /** `Duration` or `Period`, if it is one. */
-  private[typed] def timeOf(value: Expr): Option[String] = value.tpe.known match
-    case Type.Data(definition, _) if definition.isLibrary && definition.origin == Bodies.time.mkString(".") => Some(definition.name).filter(Set("Duration", "Period"))
-    case _                                                                                                 => None
-
-  /** The function for a number times a length of time, as in `2 * 10s`. */
-  private def timesOf(count: Expr, length: Expr): Option[String] = (count.tpe.known, timeOf(length)) match
-    case (Type.Int, Some(name))          => Some(s"_times$name")
-    case (Type.Double, Some("Duration")) => Some("_timesPart")
-    case _                               => None
-
-  /** `*` or `/` behind a length of time. A `Duration` also takes a `Double`, and `/` another `Duration`. */
-  private def ofTime(symbol: String, length: Expr, right: syntax.Expr, span: Span, scope: Scope): Expr =
-    val value = widened(infer(right, None, scope))
-    (value.tpe.known, timeOf(length)) match
-      case _ if isUnknown(value)                                                           => Expr.Invalid
-      case _ if quantities.canMultiply(symbol, length, value)                              => quantities.multiply(symbol, length, value, span)
-      case (Type.Int, _) if methodOf(length.tpe, symbol).isDefined                         => callMethod(length, symbol, List(value), span)
-      case (Type.Double, Some("Duration"))                                                 => callMethod(length, if symbol == "*" then "_part" else "_divided", List(value), span)
-      case _ if symbol == "/" && timeOf(length).contains("Duration") && timeOf(value).contains("Duration") => callMethod(length, "ratio", List(value), span)
-      case _                                                                               => operator(symbol, length, Some(right), span, scope)
-
-  // Names
-
-  /** Finds out what a name or a member refers to. Reports what doesn't exist.
-    * If `hint` is an enum, its cases can be named without it.
-    */
-  private def meaning(expr: syntax.Expr, hint: Option[Type], scope: Scope): Meaning = typer.notes match
-    case None => meaningOf(expr, hint, scope)
-    case Some(notes) =>
-      expr match
-        case syntax.Expr.Name(name) if notes.isMarked(name) => notes.offer(completions.visible(name, hint, scope))
-        case _                                              => ()
-      val result = meaningOf(expr, hint, scope)
-      if expr.isInstanceOf[syntax.Expr.Name | syntax.Expr.Select] then
-        result match
-          case Meaning.Value(value)             => for what <- definitionOf(value) do notes.use(what, expr.span, Notes.Position.Last, Some(value.tpe))
-          case Meaning.Function(function, _, _) => notes.use(function, expr.span, Notes.Position.Last)
-          case Meaning.Create(dataCase)         => notes.use(dataCase.defined, expr.span, Notes.Position.Last)
-          case Meaning.NewCollection(data)      => notes.use(data, expr.span, Notes.Position.Last)
-          case _                                => ()
-      result
-
-  /** The definition that a value reads. */
-  private def definitionOf(value: Expr): Option[AnyRef] = value match
-    case Expr.Read(variable)                      => Some(variable)
-    case Expr.CallValue(Expr.Read(variable), _, _) => Some(variable)
-    case Expr.ReadValue(value, _)                 => Some(value)
-    case Expr.ReadObject(_, field, _)             => Some(field)
-    case Expr.Field(_, dataCase, index, _)        => Some(dataCase.parameters(index).variable)
-    case Expr.Create(dataCase, _, Nil, _)         => Some(dataCase.defined)
-    case _                                        => None
-
-  private lazy val completions = Completions(this, typer, types, functions, values, extensions)
-
-  private def meaningOf(expr: syntax.Expr, hint: Option[Type], scope: Scope): Meaning = expr match
-    case syntax.Expr.Name(name) =>
-      def ownMember = scope.self.flatMap(self => member(Expr.Read(self), name, expr.span, scope))
-      def neededCase = hint.flatMap(caseOf(_, name)).map(Meaning.Create(_))
-      def ownCase = scope.owner.filter(_.isEnum).flatMap(_.findCase(name)).map(Meaning.Create(_))
-      def ownCompanion =
-        if scope.self.isDefined || scope.unfinished.isDefined then None else scope.owner.flatMap(inCompanion(_, name, expr.span, scope))
-      def imported = typer.memberOf(name).map((owner, member) => meaning(syntax.Expr.Select(syntax.Expr.Name(owner)(using expr.span), member)(using expr.span), hint, scope))
-      def single = types.get(name).filter(_.isObject).map(data => Meaning.Value(Expr.Create(data.cases.head, Nil, Nil, expr.span)))
-      def function = functions.get(name).map(Meaning.Function(_, None, isExact = false))
-      def fileValue = values.get(name).map { value =>
-        val tpe = typer.valueType(value, expr.span)
-        Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadValue(value, tpe))
-      }
-      def record = types.get(name).filter(data => (data.isRecord || data.isClass) && (data.isLibrary == typer.isLibrary || data.isImported || data.isFuture || data.isShared || data.isChannel)).map { data =>
-        // Some types of the library check what a program creates.
-        data.companion.get("_create").filter(_ => !typer.isLibrary && data.isLibrary).fold(Meaning.Create(data.cases.head))(Meaning.Function(_, None, isExact = false))
-      }
-      def collection = types.get(name).filter(data => (DataType.writable(data) || (data eq DataType.MtPriorityQueue)) && !typer.isLibrary).map(Meaning.NewCollection(_))
-      def isOwnCase = types.values.exists(data => data.isEnum && !data.isLibrary && data.findCase(name).isDefined)
-      def libraryCase =
-        if isOwnCase then None
-        else DataType.Option.findCase(name).orElse(DataType.Result.findCase(name)).orElse(DataType.List.findCase(name).filter(_ => name == "Nil")).map(Meaning.Create(_))
-      def tooEarly = scope.unfinished.flatMap(_ => scope.owner).flatMap(owner => Members.method(owner.self, name)).map { _ =>
-        Meaning.Value(invalid(s"'$name' can't be used before every field has a value", expr.span))
-      }
-      scope.names.get(name) match
-        case Some(Entry.Column(value)) => Meaning.Value(value)
-        case Some(Entry.Function(signature)) => Meaning.Function(signature, None, isExact = false)
-        case Some(Entry.OnDemand(variable)) =>
-          Meaning.Value(variable.tpe.known match
-            case Type.Function(_, result) => Expr.CallValue(Expr.Read(variable), Nil, result)
-            case _                        => Expr.Invalid
-          )
-        case Some(entry) => Meaning.Value(variable(name, expr.span, entry).fold(Expr.Invalid)(Expr.Read(_)))
-        case None =>
-          ownMember.orElse(tooEarly).orElse(neededCase).orElse(ownCase).orElse(ownCompanion).orElse(function).orElse(fileValue).orElse(single).orElse(record).orElse(imported).orElse(collection).orElse(libraryCase).getOrElse {
-            if name == "print" || name == "printil" then Meaning.Print(endsLine = name == "print")
-            else if Bodies.openFunctions(name) && !typer.isLibrary then Meaning.Function(Library.standard.function(name), None, isExact = false)
-            else if name == "Bytes" then Meaning.NewBytes
-            else if types.contains(name) || typer.isAlias(name) then Meaning.Value(invalid(s"'$name' is a type, not a value", expr.span))
-            else if typer.isOwnUnit(name) then Meaning.Value(invalid(s"'$name' is a unit, so it needs a number, as in '1 $name'", expr.span))
-            else Meaning.Value(undefined(name, hint, expr.span))
-          }
-
-    case syntax.Expr.Select(target, name) if isArrayName(target, scope) && (name == "fill" || name == "tabulate") => Meaning.NewArray(name)
-    case syntax.Expr.Select(target @ syntax.Expr.Name(typeName), name) if isTypeName(typeName, scope) && !types(typeName).isObject =>
-      val data = types(typeName)
-      for notes <- typer.notes do
-        notes.use(data, target.span, Notes.Position.Last)
-        if notes.isMarked(name) then notes.offer(completions.static(data, scope))
-      val dataCase = if data.isEnum then data.findCase(name) else None
-      def values = Option.when(name == "values" && data.isEnum && (!data.isLibrary || data.isImported || JsonCode.hasOnlyNames(data)))(Meaning.Value(valuesOf(data, expr.span)))
-      dataCase.map(Meaning.Create(_)).orElse(Option.when(!isHidden(data, name))(inCompanion(data, name, expr.span, scope)).flatten).orElse(values).getOrElse {
-        Meaning.Value(invalid(s"'$typeName' has no '$name'", expr.span))
-      }
-
-    case syntax.Expr.Select(syntax.Expr.Name("Bytes"), name) if !scope.names.contains("Bytes") && !functions.contains("Bytes") && !values.contains("Bytes") =>
-      DataType.Bytes.companion.get(name).filter(_ => !name.startsWith("_") || typer.isLibrary) match
-        case Some(function) => Meaning.Function(function, None, isExact = false)
-        case None           => Meaning.Value(invalid(s"'Bytes' has no '$name'", expr.span))
-
-    case syntax.Expr.Select(target: syntax.Expr.Super, name) => replaced(target, name, scope)
-
-    case syntax.Expr.Select(target, name) =>
-      // `parallel` is no value of its own, but says how to do what comes after it.
-      val spread = target match
-        case syntax.Expr.Select(source, "parallel") if !typer.isLibrary && !isTypeOf(source, scope) => Some(infer(source, None, scope)).filter(value => isUnknown(value) || canSpread(value.tpe))
-        case _                                                                                       => None
-      val receiver = spread.getOrElse(infer(target, None, scope))
-      for notes <- typer.notes if notes.isMarked(name) && !isUnknown(receiver) do notes.offer(completions.members(receiver.tpe, scope))
-      if isUnknown(receiver) then Meaning.Value(Expr.Invalid)
-      else if spread.isDefined then
-        if parallel.contains(name) then Meaning.Function(collectionMethod(s"_parallel${name.capitalize}"), Some(receiver), isExact = false)
-        else Meaning.Value(invalid(s"'parallel' has no '$name', only ${parallel.init.mkString(", ")} and ${parallel.last}", expr.span))
-      else if name == "parallel" && canSpread(receiver.tpe) then
-        Meaning.Value(invalid("'parallel' needs an operation after it, such as in 'xs.parallel.map(f)'", expr.span))
-      else
-        val conversion =
-          if receiver.tpe.isNumeric && name == "toDecimal" then return Meaning.Value(asExact(receiver, target, expr.span))
-          else if receiver.tpe.isNumeric then conversions.get(name)
-          else if receiver.tpe.known == Type.Char && name == "toInt" then Some(Type.Int)
-          else None
-        conversion.map(tpe => Meaning.Value(Expr.Convert(receiver, tpe)(expr.span)))
-          .orElse(member(receiver, name, expr.span, scope))
-          .orElse(Option.when(name == "size" && receiver.tpe.known == Type.String)(Meaning.Value(Expr.Size(receiver))))
-          .orElse(Option.when(name == "toString")(Meaning.Value(text(receiver, target))))
-          .orElse(withMethods(receiver).flatMap(member(_, name, expr.span, scope)))
-          .orElse(extended(receiver, name, expr.span).map((method, value) => Meaning.Function(method, Some(value), isExact = false)))
-          .orElse(Option.when(steps.canStep(receiver) && !name.startsWith("_"))(Meaning.Value(steps.key(receiver, Expr.Text(name)))))
-          .getOrElse(Meaning.Value(unknownMember(name, expr.span)(Datasets.needsAll(receiver.tpe, name).getOrElse(s"${receiver.tpe.show} has no member '$name'"))))
-
-    case _ => Meaning.Value(infer(expr, None, scope))
-
-  /** A function or a value in the companion of a type. */
-  private def inCompanion(data: DataType, name: String, span: Span, scope: Scope): Option[Meaning] =
-    data.companion.get(name).map(Meaning.Function(_, None, isExact = false)).orElse(data.values.get(name).map(valueIn(data, _, name, span, scope)))
-
-  /** Reads a value of an object or a companion. */
-  private def valueIn(data: DataType, value: FileValue, name: String, span: Span, scope: Scope): Meaning =
-    if value.isPrivate && !scope.owner.contains(data) then errors.report(s"'$name' is private", span)
-    val tpe = typer.valueType(value, span)
-    Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadValue(value, tpe))
-
-  private val parallel = Vector("map", "filter", "flatMap", "reduce", "sum", "count", "foreach")
-
-  /** Whether `parallel` can stand after a value of this type. */
-  private def canSpread(tpe: Type): Boolean =
-    elementOf(tpe).isDefined && !Members.dataOf(tpe).exists(_.definition eq DataType.Dataset) && extensions("parallel").flatten.isEmpty
-
-  private def isTypeOf(expr: syntax.Expr, scope: Scope): Boolean = expr match
-    case syntax.Expr.Name(name) => isTypeName(name, scope)
-    case _                      => false
-
-  /** `Color.values`. */
-  private def valuesOf(data: DataType, span: Span): Expr =
-    data.cases.find(_.params.isDefined) match
-      case Some(one) => invalid(s"'${data.name}' has no 'values', because '${one.name}' has fields", span)
-      case None =>
-        // Without fields, nothing says what a type parameter stands for.
-        val typeArgs = data.typeParams.map(inference.open(_, span))
-        val tpe = Type.Data(data, typeArgs)
-        Expr.FromArray(Expr.MakeArray(tpe, data.cases.map(Expr.Create(_, typeArgs, Nil, span))), Type.Data(DataType.Vector, List(tpe)))
-
-  private def isArrayName(name: syntax.Expr, scope: Scope): Boolean = name match
-    case syntax.Expr.Name(name @ DataType.Array.name) => isTypeName(name, scope)
-    case _                                            => false
-
-  /** The type of the elements, if the type is a collection. */
-  private def elementOf(tpe: Type): Option[Type] = tpe.known match
-    case Type.Data(DataType.Array, List(element)) => Some(element)
-    case other                                    => Members.as(other, DataType.Collection).map(_.args.head)
-
-  /** The array that holds the elements of a collection, if there is one. */
-  private def arrayOf(value: Expr): Option[Expr] = value.tpe.known match
-    case Type.Data(DataType.Array, _) => Some(value)
-    case Type.Data(vector @ (DataType.Vector | DataType.Items), List(element)) => Some(Expr.Field(value, vector.cases.head, 0, Type.array(element)))
-    case Type.Data(DataType.MtVector, List(element)) => Some(Expr.ReadObject(value, DataType.MtVector.fields.head, Type.array(element)))
-    case _                                           => None
-
-  /** A value of a basic type as the data of the library that has its methods. */
-  private def withMethods(value: Expr): Option[Expr] =
-    methodsOf(value.tpe).map(data => Expr.Create(data.cases.head, Nil, List(Argument(data.cases.head.parameters.head, value))))
-
-  private[typed] def methodsOf(tpe: Type): Option[DataType] = tpe.known match
-    case Type.String => Some(DataType.Text)
-    case Type.Char   => Some(DataType.Character)
-    case Type.Int    => Some(DataType.Whole)
-    case Type.Data(DataType.Vector, List(element)) if element.known == Type.Byte => Some(DataType.Bytes)
-    case _           => None
-
-  // Extensions
-
-  private[typed] def extensionOf(method: Signature): Option[Extension] = method.place match
-    case Place.Extended(extension) => Some(extension)
-    case _                         => None
-
-  /** Whether an extension is for a type. With `strictly`, its type parameters must also extend what they require. */
-  private[typed] def fits(extension: Extension, tpe: Type, strictly: Boolean): Boolean =
-    tpe.known match
-      case _: Type.Open | Type.Unknown => false
-      case found =>
-        inference.trying {
-          val opens = extension.typeParams.map(Type.Open(_))
-          val target = extension.target.replace(extension.typeParams.zip(opens).toMap)
-          val isFor = inference.same(target, found) || (target match
-            case needed: Type.Data if needed.definition.isTrait => Members.as(found, needed.definition).exists(inference.same(_, needed))
-            case _                                              => false
-          )
-          isFor && (!strictly || opens.forall(open => open.param.requirement.forall(needed => Members.meets(open.known, needed.definition))))
-        }
-
-  /** The method that a type of the library gets from a trait of the program that this file knows. */
-  private def fromTrait(tpe: Type, name: String): Option[Signature] =
-    if typer.isLibrary then None
-    else
-      types.values.iterator.filter(one => one.isTrait && one.added.nonEmpty).flatMap(Members.as(tpe, _))
-        .flatMap(Members.method(_, name)).map(_.signature).find(!_.isPrivate)
-
-  private[typed] def hasExtension(tpe: Type, name: String): Boolean =
-    fromTrait(tpe, name).isDefined || extensions(name).flatten.flatMap(extensionOf).exists(fits(_, tpe, strictly = false))
-
-  /** Finds the method of an extension for a value, which it returns as the type that the extension names. */
-  private def extended(receiver: Expr, name: String, span: Span): Option[(Signature, Expr)] =
-    def fitting(strictly: Boolean) =
-      extensions(name).map(_.filter(method => extensionOf(method).exists(fits(_, receiver.tpe, strictly)))).find(_.nonEmpty)
-    fromTrait(receiver.tpe, name).map(_ -> receiver).orElse(fitting(strictly = true).orElse(fitting(strictly = false)).map { found =>
-      def target(method: Signature) = extensionOf(method).get.target
-      // One for a `Circle` comes before one for every `Shape`.
-      val closest = found.filter(one => found.forall(other => fits(extensionOf(other).get, target(one), strictly = false)))
-      if closest.length != 1 then
-        val several = if closest.isEmpty then found else closest
-        val targets = several.map(target(_).show).distinct
-        val reason = if targets.length > 1 then s"extensions of ${targets.init.mkString(", ")} and ${targets.last}" else s"several extensions of ${targets.head}"
-        errors.report(s"${reason} have '${shownName(name)}', so it isn't clear which one is meant", span)
-      val method = closest.headOption.getOrElse(found.head)
-      val extension = extensionOf(method).get
-      val opens = extension.typeParams.map(inference.open(_, span))
-      method -> convert(receiver, extension.target.replace(extension.typeParams.zip(opens).toMap)).get
-    })
-
-  /** Whether an operator works on a type without a method for it. */
-  private def isBuiltIn(symbol: String, tpe: Type): Boolean = symbol match
-    case "==" | "!="           => true
-    case Bodies.negation       => tpe.isNumeric && tpe.known != Type.ULong
-    case "+"                   => tpe.isNumeric || tpe.known == Type.String
-    case "[]"                  =>
-      tpe.known match
-        case Type.String | Type.Data(DataType.Array | DataType.Vector | DataType.MtVector, _) => true
-        case Type.Data(definition, _)                                                          => definition.isTuple
-        case _                                                                                 => false
-    case "[]="                 =>
-      tpe.known match
-        case Type.String | Type.Data(DataType.Array | DataType.MtVector, _) => true
-        case _                                                              => false
-    case _ if arithmetic.contains(symbol)  => if arithmetic(symbol).isOnBits || arithmetic(symbol).isShift then tpe.holdsWhole else tpe.isNumeric
-    case _ if comparisons.contains(symbol) => tpe.isOrdered || extendsOrdered(tpe)
-    case _                                 => false
-
-  /** Whether a type has a member, so that nothing would ever use an extension's method with this name. */
-  private[typed] def alreadyHas(tpe: Type, name: String): Boolean =
-    def isSpecial = tpe.known match
-      case Type.String                        => name == "size"
-      case Type.Char                          => name == "toInt"
-      case Type.Data(DataType.Array, _)       => name == "size"
-      case Type.Data(DataType.Dataset, _)     => Datasets.operations(name)
-      case Type.Data(DataType.ChunkedDataset, _) => Datasets.chunkedOperations(name)
-      case known                              => known.isNumeric && (conversions.contains(name) || name == "toDecimal")
-    def inData = Members.dataOf(tpe).orElse(methodsOf(tpe).map(_.self)).exists { data =>
-      !isHidden(data.definition, name) && hasMember(data, name) && !(name == "copy" && data.definition.isLibrary)
-    }
-    tpe.known != Type.Unknown && (name == "toString" || isSpecial || isBuiltIn(name, tpe) || inData)
-
-  /** Calls a method of the library with typed arguments. */
-  private[typed] def callMethod(receiver: Expr, name: String, args: List[Expr], span: Span): Expr =
-    val method = Members.method(Members.dataOf(receiver.tpe).get, name).get.signature
-    Expr.Call(method, Members.ownerArguments(receiver.tpe, method), Some(receiver), method.parameters.zip(args).map(Argument(_, _)), isExact = false)(span)
-
-  /** The finished method that `super` stands for. */
-  private def replaced(target: syntax.Expr.Super, name: String, scope: Scope): Meaning =
-    def wrong(message: String) = Meaning.Value(invalid(message, target.span))
-    (scope.self, scope.owner) match
-      case (Some(self), Some(owner)) =>
-        val found = target.from match
-          case None => Right(Members.inherited(owner.self, name))
-          case Some(parentName) =>
-            owner.parents.find(_.definition.name == parentName)
-              .toRight(s"'${owner.name}' doesn't extend '$parentName' directly")
-              .map(parent => Members.method(parent, name).filter(!_.signature.isPrivate).toList)
-        found.map(_.filter(_.signature.isFinished)) match
-          case Left(message)    => wrong(message)
-          case Right(List(one)) => Meaning.Function(one.signature, Some(Expr.Read(self)), isExact = true)
-          case Right(Nil)       => wrong(s"no trait of '${owner.name}' has a finished '$name'")
-          case Right(several) =>
-            val choices = several.map(one => s"'super[${one.owner.definition.name}].$name'")
-            wrong(s"several traits have a finished '$name'. Write ${choices.mkString(" or ")}")
-      case _ if scope.unfinished.isDefined => wrong("'super' can't be used before every field has a value")
-      case _                               => wrong("'super' can only be used in a method")
-
-  /** Whether nothing in the program has this name. What it imports from the library doesn't count. */
-  private[typed] def isFree(name: String, scope: Scope): Boolean =
-    !scope.names.contains(name) && !functions.get(name).exists(_.isLibrary == typer.isLibrary) && !values.contains(name) && !scope.self.exists(self => hasMember(self.tpe, name))
-
-  /** Whether a name stands for a function that the program imports from the library. */
-  private[typed] def isFromLibrary(name: String, scope: Scope): Boolean = isFree(name, scope) && functions.contains(name)
-
-  /** Whether a name from outside of functions stands for a function or a function value. */
-  private[typed] def isFunctionName(name: String, span: Span): Boolean =
-    functions.contains(name) || values.get(name).exists(typer.valueType(_, span).known.isInstanceOf[Type.Function])
-
-  /** Whether a name refers to a type of the file, which something can hide. */
-  private def isTypeName(name: String, scope: Scope): Boolean =
-    types.contains(name) && !scope.names.contains(name) && !functions.contains(name) && !values.contains(name)
-      && !scope.self.exists(self => hasMember(self.tpe, name))
-
-  private def hasMember(tpe: Type, name: String): Boolean = Members.dataOf(tpe).exists { data =>
-    val definition = data.definition
-    definition.fields.exists(_.name == name) || definition.isObject && definition.values.contains(name) || Members.method(data, name).isDefined
-      || definition.isRecord && !definition.isObject && (name == "copy" || definition.cases.head.parameters.exists(_.name == name))
-  }
-
-  private def member(receiver: Expr, name: String, span: Span, scope: Scope): Option[Meaning] = Members.dataOf(receiver.tpe).flatMap { data =>
-    val Type.Data(definition, args) = data
-    def recordField = definition.cases.headOption.filter(_ => definition.isRecord).flatMap { record =>
-      record.parameters.indexWhere(_.name == name) match
-        case -1    => None
-        case index => Some(Meaning.Value(Expr.Field(receiver, record, index, record.fieldTypes(args)(index))))
-    }
-    def objectField = definition.fields.find(_.name == name).map { field =>
-      if !scope.owner.contains(definition) then
-        field.access match
-          case Access.Public   => ()
-          case Access.Private  => errors.report(s"'$name' is private", span)
-          case Access.Unmarked => errors.report(s"'$name' can only be used inside '${definition.name}', because it isn't marked 'vl' or 'mt'", span)
-      field.isRead = true
-      val tpe = typer.fieldType(definition, field, span).replace(definition.typeParams.zip(args).toMap)
-      Meaning.Value(if tpe.known == Type.Unknown then Expr.Invalid else Expr.ReadObject(receiver, field, tpe))
-    }
-    val isOperation = definition match
-      case DataType.Dataset        => Datasets.operations(name)
-      case DataType.Grouped        => Set("agg", "toMap")(name)
-      case DataType.ChunkedDataset => Datasets.chunkedOperations(name) || name == "sorted"
-      case DataType.ChunkedGroups  => name == "agg"
-      case _                       => SqlQueries.isOperation(definition, name)
-    if isOperation && !typer.isLibrary then Some(Meaning.OnDataset(receiver, name))
-    else if (definition eq DataType.Array) && name == "size" then Some(Meaning.Value(Expr.Size(receiver)))
-    else if isHidden(definition, name) then None
-    else
-      recordField.orElse(objectField)
-        .orElse(definition.values.get(name).filter(_ => definition.isObject).map(valueIn(definition, _, name, span, scope)))
-        .orElse(Members.method(data, name).map(found => Meaning.Function(found.signature, Some(receiver), isExact = false)))
-        .orElse(Option.when(name == "copy" && definition.isRecord && !definition.isObject && !definition.isLibrary)(Meaning.Copy(receiver, data)))
-  }
-
-  /** Whether a record of the library has fields that only the library uses. */
-  private def hidesContent(record: DataType): Boolean =
-    record.isLibrary && (!record.isImported || record.cases.head.parameters.exists(_.variable.name.startsWith("_")))
-
-  /** Whether a program can't use a member of a type of the library. */
-  private[typed] def isHidden(definition: DataType, name: String): Boolean =
-    definition.isLibrary && !typer.isLibrary && (name.startsWith("_") || (definition eq DataType.Dataset) && !Datasets.visible(name) || definition.isUnordered && Bodies.needsPositions(name))
-
-  private def variable(name: String, span: Span, entry: Entry): Option[Variable] = entry match
-    case Entry.Defined(variable) => Some(variable)
-    case Entry.Broken            => None
-    case Entry.Unfinished =>
-      errors.report(s"'$name' can change, so a function can't use it before every field has a value", span)
-      None
-    case Entry.Later =>
-      errors.report(s"'$name' is used before it is defined", span)
-      None
-    case Entry.Unusable(reason) =>
-      errors.report(reason, span)
-      None
-    case Entry.Window(_, _) =>
-      errors.report(s"'$name' is a window, which can only be used in 'over'", span)
-      None
-    case Entry.Function(_) =>
-      errors.report(s"'$name' is a function, so it can't be assigned to", span)
-      None
-    case Entry.OnDemand(_) =>
-      errors.report(s"'$name' can't be changed. Only an 'mt' can", span)
-      None
-    case Entry.Column(_) => None
-
-  /** The case with this name, if the type is an enum that has it. */
-  private def caseOf(tpe: Type, name: String): Option[DataCase] = tpe.known match
-    case Type.Data(definition, _) if definition.isEnum => definition.findCase(name)
-    case _                                                => None
-
-  private def unknownMember(name: String, span: Span)(message: String): Expr =
-    for notes <- typer.notes do notes.undefined += Notes.Undefined(name, span, isMember = true)
-    invalid(message, span)
-
-  private def undefined(name: String, hint: Option[Type], span: Span): Expr =
-    val cases = if typer.isAmbiguous(name) then Nil else types.values.filter(data => data.isEnum && !data.isLibrary).flatMap(_.findCase(name)).map(one => s"'${one.fullName}'").toList.sorted
-    if cases.nonEmpty then
-      // After an error, nothing is known about the type that is needed here.
-      if hint.exists(_.known == Type.Unknown) then Expr.Invalid
-      else
-        for notes <- typer.notes; one <- cases do notes.replacements += Notes.Replacement(s"Write $one", span, one.stripPrefix("'").stripSuffix("'"))
-        invalid(s"'$name' needs the name of its enum here. Write ${cases.mkString(" or ")}", span)
-    else
-      val message = if Bodies.inTests(name) then s"'$name' can only be called in a function with '@test'" else if name == "inject" then Bodies.injectForm else if Bodies.quantifiers.contains(name) then s"'$name' only works on one side of a comparison, as in ${Bodies.quantifierForm(name)}" else s"'$name' is not defined"
-      typer.undefined(name, message, span)
-      Expr.Invalid
-
-  /** The name as the source has it. */
-  private def nameOf(expr: syntax.Expr): String = expr match
-    case syntax.Expr.Name(name)        => name
-    case syntax.Expr.Select(_, name)   => name
-    case _                             => "this"
-
-  /** Types a name or a member that is not called. The name of a function only
-    * becomes a function value where one can be needed.
-    */
-  private def read(
-      expr: syntax.Expr,
-      typeArgs: Option[List[Type]],
-      hint: Option[Type],
-      scope: Scope,
-      canBeFunction: Boolean = false
-  ): Expr =
-    val name = nameOf(expr)
-    meaning(expr, hint, scope) match
-      case Meaning.Value(value) => value
-      case Meaning.Function(function, receiver, isExact) if function.params.isEmpty =>
-        invoke(function, receiver, isExact, typeArgs, None, expr.span, hint, scope)
-      case Meaning.Create(dataCase) if dataCase.params.isEmpty => create(dataCase, typeArgs, None, expr.span, hint, scope)
-      case Meaning.Create(dataCase) =>
-        val what = if dataCase.definition.isEnum then "a case with fields" else "a type"
-        invalid(s"'$name' is $what. Create a value with parentheses", expr.span)
-      // `user.toJson` and `json.as[User]` need no parentheses if they get no arguments.
-      case Meaning.Function(function, receiver @ Some(_), isExact) if function.parameters.forall(_.hasDefault) && function.typeParams.exists(_.requirement.exists(needed => JsonCode.needs(needed.definition).isDefined)) =>
-        invoke(function, receiver, isExact, typeArgs, Some(Nil), expr.span, hint, scope)
-      case Meaning.Function(function, receiver, isExact) if canBeFunction || needsFunction(hint) =>
-        functionValue(function, receiver, isExact, typeArgs, expr.span, hint, scope)
-      case Meaning.NewCollection(_) | Meaning.NewBytes => invalid(s"'$name' is a type. Create a value with parentheses", expr.span)
-      case Meaning.Print(endsLine) if hint.exists(_.known.isInstanceOf[Type.Function]) =>
-        lambda(List((None, None, expr.span)), hint, expr.span, scope) { (params, _, _) =>
-          val value = Expr.Read(params.head)
-          if isUnknown(value) || !isPrintable(value, expr.span) then Expr.Invalid else Expr.Print(List(PrintPiece.Value(value)), endsLine)
-        }
-      case Meaning.OnDataset(data, "toMap") => datasets.operation(data, "toMap", Nil, expr.span, hint, scope)
-      case Meaning.OnDataset(data, "sorted") => datasets.operation(data, "sorted", Nil, expr.span, hint, scope)
-      case Meaning.Function(_, _, _) | Meaning.OnDataset(_, _) | Meaning.Print(_) | Meaning.Copy(_, _) | Meaning.NewArray(_) =>
-        invalid(s"'$name' is a function. Call it with parentheses", expr.span)
-
-  private def needsFunction(hint: Option[Type]): Boolean = hint.map(_.known).exists {
-    case _: Type.Function | _: Type.Open => true
-    case _                               => false
-  }
-
-  private def brackets(brackets: syntax.Expr.Brackets, hint: Option[Type], scope: Scope): Expr =
-    brackets.typeArgs match
-      case Some(typeArgs) if takesTypes(brackets.target, hint, scope) =>
-        read(brackets.target, Some(typeArgs.map(typer.typeOf(_, scope.typeNames))), hint, scope)
-      case _ =>
-        val receiver = infer(brackets.target, None, scope)
-        (brackets.index, receiver.tpe.known) match
-          case (Some(places: syntax.Expr.Places), known) if known != Type.Unknown =>
-            if Tensors.elementOf(known).orElse(Tensors.changeableOf(known)).isDefined then tensorPart(receiver, places, scope)
-            else if brackets.typeArgs.isDefined then invalid("this takes no type arguments", brackets.span)
-            else invalid("only a Tensor takes several indexes", places.span)
-          case (_, Type.Unknown)                            => Expr.Invalid
-          case (None, _)                                    => invalid("this takes no type arguments", brackets.span)
-          case (Some(index), _) if steps.canStep(receiver)  => jsonStep(receiver, index, brackets.span, scope)
-          case (Some(slice: syntax.Expr.Slice), _)          => this.slice(receiver, slice, brackets.span, scope)
-          case (Some(index), Type.String)                   => Expr.Element(receiver, check(index, Type.Int, scope), Type.Char)(brackets.span)
-          case (Some(index), row) if Datasets.isOfTables(row, "Row") =>
-            val place = infer(index, None, scope)
-            place.tpe.known match
-              case Type.Unknown => Expr.Invalid
-              case Type.String  => callMethod(receiver, "_named", List(place), brackets.span)
-              case Type.Int     => callMethod(receiver, "_placed", List(place), brackets.span)
-              case other        => invalid(s"a column of a Row has a name or an index, so this can't be ${other.show}", index.span)
-          case (Some(index), Type.Data(definition, args)) if definition.isTuple =>
-            index match
-              case syntax.Expr.WholeNumber(value, _, _) if value >= 0 && value < args.length =>
-                Expr.Field(receiver, definition.cases.head, value.toInt, args(value.toInt))
-              case _ => invalid(s"the index of this tuple must be a written number from 0 to ${args.length - 1}", index.span)
-          case (Some(index), _) =>
-            arrayOf(receiver) match
-              case Some(array) => Expr.Element(array, check(index, Type.Int, scope), elementOf(receiver.tpe).get)(brackets.span)
-              case None        => operator("[]", receiver, Some(index), brackets.span, scope)
-
-  /** `t[0, 1]` is a number, and with a slice, as in `t[0, 1:3]`, it is a tensor without the axes that have an index. */
-  private def tensorPart(receiver: Expr, places: syntax.Expr.Places, scope: Scope): Expr =
-    if places.places.exists(_.isInstanceOf[syntax.Expr.Slice]) then callMethod(regionOf(receiver, places, scope), "_read", Nil, places.span)
-    else atPlaces(receiver, "_at", places, Nil, scope)
-
-  /** Calls the method for this count of indexes. */
-  private def atPlaces(receiver: Expr, name: String, places: syntax.Expr.Places, more: => List[Expr], scope: Scope): Expr =
-    val indexes = places.places.map(check(_, Type.Int, scope))
-    if indexes.exists(isUnknown) then Expr.Invalid
-    else if indexes.length <= 3 then callMethod(receiver, s"$name${indexes.length}", indexes ++ more, places.span)
-    else invalid(s"use '${name.replace("_", "")}' with a Vector for more than three indexes", places.span)
-
-  /** The places that indexes and slices stand for. Nothing is copied yet. */
-  private def regionOf(receiver: Expr, index: syntax.Expr, scope: Scope): Expr =
-    val places = index match
-      case several: syntax.Expr.Places => several.places
-      case one                         => List(one)
-    places.foldLeft((callMethod(receiver, "_region", Nil, index.span), 0)) {
-      case ((region, axis), slice: syntax.Expr.Slice) =>
-        val isWhole = slice.start.isEmpty && slice.end.isEmpty && slice.step.isEmpty
-        (if isWhole then callMethod(region, "_whole", List(Expr.WholeNumber(axis, Type.Int)), slice.span)
-         else callMethod(region, "_cut", Expr.WholeNumber(axis, Type.Int) :: endsOf(slice, scope), slice.span), axis + 1)
-      case ((region, axis), index) => (callMethod(region, "_only", List(Expr.WholeNumber(axis, Type.Int), check(index, Type.Int, scope)), index.span), axis)
-    }._1
-
-  /** `t[0, 1] = x`, `t[:, 0] = x` and `t[1:] += x` for an `MtTensor`. */
-  private def assignPart(assign: syntax.Expr.Assign, target: syntax.Expr.Brackets, scope: Scope): Expr =
-    def numbersIn(index: syntax.Expr): List[syntax.Expr] = index match
-      case syntax.Expr.Places(places)          => places.flatMap(numbersIn)
-      case syntax.Expr.Slice(start, end, step) => List(start, end, step).flatten
-      case number                              => List(number)
-    def rebuilt(index: syntax.Expr, numbers: Iterator[syntax.Expr]): syntax.Expr = index match
-      case syntax.Expr.Places(places)          => syntax.Expr.Places(places.map(rebuilt(_, numbers)))(using index.span)
-      case syntax.Expr.Slice(start, end, step) =>
-        val List(a, b, c) = List(start, end, step).map(_.map(_ => numbers.next())): @unchecked
-        syntax.Expr.Slice(a, b, c)(using index.span)
-      case _ => numbers.next()
-    reusing(target.target :: numbersIn(target.index.get), scope) { case (owner :: numbers, inner) =>
-      val index = rebuilt(target.index.get, numbers.iterator)
-      val again = syntax.Expr.Brackets(owner, Some(index), None)(using target.span)
-      val receiver = infer(owner, None, inner)
-      def wrong(message: String) =
-        if !isUnknown(receiver) then errors.report(message, target.span)
-        wrongTarget(assign, inner)
-      Tensors.changeableOf(receiver.tpe) match
-        case None if Tensors.elementOf(receiver.tpe).isDefined => wrong("a Tensor can't be changed. Use 'toMtTensor' for one that can, or 'updated' for a single number")
-        case None => wrong(if index.isInstanceOf[syntax.Expr.Slice] then "a slice can't be assigned to" else "only an MtTensor takes several indexes here")
-        case Some(element) =>
-          index match
-            case places: syntax.Expr.Places if !places.places.exists(_.isInstanceOf[syntax.Expr.Slice]) =>
-              atPlaces(receiver, "_set", places, List(check(newValue(assign, again), element, inner)), inner)
-            case _ =>
-              val region = regionOf(receiver, index, inner)
-              val value = infer(newValue(assign, again), Some(element), inner)
-              val numbers =
-                if Tensors.elementOf(value.tpe).exists(inference.same(_, element)) then Some(value)
-                else convert(value, element).map(scalarOf(Tensors.origin, element, _, assign.span))
-              if isUnknown(value) || isUnknown(region) then Expr.Invalid
-              else numbers.fold(invalid(s"this needs a Tensor[${element.show}] or one number, not ${value.tpe.show}", assign.value.span))(found => callMethod(region, "_fill", List(found), assign.span))
-    }
-
-  /** A single number for an operator with a tensor or a complex number on the other side. */
-  private def scalarOf(origin: List[String], element: Type, value: Expr, span: Span): Expr =
-    val made = Library.standard.function(origin, "_scalar")
-    Expr.Call(made, if made.typeParams.isEmpty then Nil else List(element), None, made.parameters.zip(List(value)).map(Argument(_, _)), isExact = false)(span)
-
-  /** An operator between a tensor and another one or a number, on either side. It is the same for complex numbers. */
-  private def onTensor(symbol: String, tensor: Expr, other: Expr, isLeft: Boolean, span: Span): Expr =
-    val Some((element, origin)) = Tensors.mixing(tensor.tpe): @unchecked
-    if isUnknown(tensor) || isUnknown(other) then Expr.Invalid
-    else if methodOf(tensor.tpe, symbol).isEmpty then wrongOperand(symbol, tensor.tpe, span)
-    else
-      (if Tensors.mixing(other.tpe).isDefined then convert(other, tensor.tpe) else convert(other, element).map(scalarOf(origin, element, _, span))) match
-        case Some(value) => if isLeft then callMethod(tensor, symbol, List(value), span) else callMethod(value, symbol, List(tensor), span)
-        case None        => if isLeft then differentOperands(symbol, tensor.tpe, other.tpe, span) else differentOperands(symbol, other.tpe, tensor.tpe, span)
-
-  private def endsOf(slice: syntax.Expr.Slice, scope: Scope): List[Expr] =
-    List(slice.start, slice.end, slice.step).map { part =>
-      def optional(name: String, values: List[Expr]) =
-        val dataCase = DataType.Option.findCase(name).get
-        Expr.Create(dataCase, List(Type.Int), dataCase.parameters.zip(values).map(Argument(_, _)))
-      part.fold(optional("None", Nil))(value => optional("Some", List(check(value, Type.Int, scope))))
-    }
-
-  private def slice(receiver: Expr, slice: syntax.Expr.Slice, span: Span, scope: Scope): Expr =
-    val parts = endsOf(slice, scope)
-    val target = if receiver.tpe.known == Type.String then withMethods(receiver) else Some(receiver)
-    target.filter(found => Members.dataOf(found.tpe).exists(data => data.definition.isSequence || (data.definition eq DataType.Text) || data.definition.isLibrary && !data.definition.isCollection && Members.method(data, "_slice").isDefined)) match
-      case Some(found) if slice.step.isEmpty && Members.dataOf(found.tpe).exists(_.definition eq DataType.Text) => callMethod(found, "_between", parts.take(2), span)
-      case Some(found) => callMethod(found, "_slice", parts, span)
-      case None        => wrongOperand("[:]", receiver.tpe, span)
-
-  /** Whether brackets after this expression hold types, and not an index. */
-  private def takesTypes(target: syntax.Expr, hint: Option[Type], scope: Scope): Boolean = target match
-    case syntax.Expr.Name("_room" | "_zero" | "_hasRank" | "_isText" | "_unitName" | "_columns" | "_canShare" | "_isDecimal" | "_isPlain" | "_isFloat" | "_tooBig" | "_convert" | "_writeJson" | "_readJson" | "_checkJson" | "_readJsonKey" | "_makeJson" | "_takeJson" | "_absentJson" | "_shapeJson" | "_schemaJson" | "_schemaPart" | "_schemaAvro" | "_sqlFields" | "_sqlTable" | "_sqlValues" | "_readRow" | "_writeRow") if typer.isLibrary => true
-    case syntax.Expr.Name(name) if scope.names.contains(name) =>
-      scope.names(name) match
-        case Entry.Function(function) => function.params.isDefined || function.ownTypeParams.nonEmpty
-        case _                        => false
-    case syntax.Expr.Name(name) =>
-      {
-        def ownMethod = scope.self.flatMap(self => Members.dataOf(self.tpe)).flatMap(Members.method(_, name))
-        scope.self.filter(self => hasMember(self.tpe, name)) match
-          case Some(_) => ownMethod.exists(_.signature.ownTypeParams.nonEmpty)
-          case None =>
-            val function = scope.owner.filter(_ => scope.self.isEmpty).flatMap(_.companion.get(name)).orElse(functions.get(name))
-            function.fold(!values.contains(name) && (types.contains(name) || name == "Bytes" || name == "inject" && isFree(name, scope)) || hint.exists(caseOf(_, name).isDefined) || scope.owner.exists(_.findCase(name).isDefined))(f => f.params.isDefined || f.ownTypeParams.nonEmpty)
-      }
-    case syntax.Expr.Select(syntax.Expr.Name(typeName), _) if isTypeName(typeName, scope) => true
-    case syntax.Expr.Select(target, name) =>
-      // Only methods with type parameters of their own take types. The receiver is typed again later.
-      types.values.exists(_.methods.get(name).exists(_.ownTypeParams.nonEmpty)) || extensions(name).flatten.exists(_.ownTypeParams.nonEmpty)
-    case _ => false
-
-  // Calls
-
-  private def call(call: syntax.Expr.Call, hint: Option[Type], scope: Scope): Expr =
-    val (target, typeArgs) = call.target match
-      case syntax.Expr.Brackets(target, _, Some(typeArgs)) if takesTypes(target, hint, scope) =>
-        (target, Some(typeArgs.map(typer.typeOf(_, scope.typeNames))))
-      case target => (target, None)
-    val name = nameOf(target)
-    val known = target match
-      case syntax.Expr.Name(name) if scope.rows.isDefined && typeArgs.isEmpty => datasets.functionCall(name, call.args, call.span, scope)
-      case syntax.Expr.Select(syntax.Expr.Name(typeName @ DataType.Dataset.name), "readCsv" | "readJsonl" | "readAvro")
-          if isTypeName(typeName, scope) && types(typeName).isLibrary && !typer.isLibrary =>
-        Some(datasets.readFile(name, typeArgs, call, hint, scope))
-      case syntax.Expr.Select(syntax.Expr.Call(syntax.Expr.Name(function), args), "over")
-          if (Datasets.aggregates(function) || Datasets.windowOnly(function)) && isFree(function, scope) =>
-        call.args match
-          case List(syntax.Argument(None, window, false)) => Some(datasets.over(function, args, window, call.span, scope))
-          case _                                          => Some(invalid("'over' takes one window", call.span))
-      case syntax.Expr.Select(value, "to" | "in") if typeArgs.isEmpty && (typer.usesUnits || typer.usesTime) =>
-        val unit = call.args match
-          case List(syntax.Argument(None, argument, false)) => quantities.unitIn(argument)
-          case _                                            => None
-        val isValue = value match
-          case syntax.Expr.Name(name) => !isTypeName(name, scope)
-          case _: syntax.Expr.Super   => false
-          case _                      => true
-        for
-          measured <- Option.when(isValue && (unit.isDefined || name == "to"))(infer(value, None, scope))
-          if quantities.canConvert(measured)
-        yield unit match
-          case Some(unit) =>
-            call.args.foreach(one => quantities.note(one.value))
-            quantities.convert(measured, unit, keepsUnit = name == "to", call.span)
-          case None       => invalid("'to' needs a unit, as in 'speed.to(km/h)'", call.span)
-      case syntax.Expr.Name(_) if typer.isLibrary => builtin(name, typeArgs, call, hint, scope)
-      case syntax.Expr.Name("using") if call.args.length <= 2 && !typer.isLibrary && isFree("using", scope) => Some(usingMarked(call, scope))
-      case syntax.Expr.Name("inject") if isFree("inject", scope) => Some(injection(typeArgs, call, scope))
-      case syntax.Expr.Name(word) if isQuantifier(word, scope) =>
-        ignoreArguments(call.args, scope)
-        Some(invalid(s"'$word' only works on one side of a comparison, as in ${Bodies.quantifierForm(word)}", call.span))
-      case syntax.Expr.Name(_) if scope.test.isDefined && typeArgs.isEmpty => testCall(name, call, scope)
-      case _                                      => None
-    known.getOrElse(callFound(call, target, typeArgs, name, hint, scope))
-
-  private def callFound(
-      call: syntax.Expr.Call,
-      target: syntax.Expr,
-      typeArgs: Option[List[Type]],
-      name: String,
-      hint: Option[Type],
-      scope: Scope
-  ): Expr =
-    def called(value: Expr): Option[Expr] = value.tpe.known match
-      case Type.Function(inputs, result) => Some(callValue(value, inputs, result, call.args, call.span, scope))
-      case _                             => None
-    val isJsonObject = target match
-      case syntax.Expr.Name("Json") => !scope.names.contains("Json") && types.get("Json").exists(data => JsonCode.isOwn(data.self, "Json"))
-      case _                        => false
-    if isJsonObject && !typer.isLibrary then return jsonObject(call, scope)
-    val isExactNumber = target match
-      case syntax.Expr.Name(name) => name == DataType.Exact.name && isTypeName(name, scope) && (types(name) eq DataType.Exact)
-      case _                      => false
-    if isExactNumber && !typer.isLibrary && !hint.exists(caseOf(_, name).isDefined) then return exactNumber(call, scope)
-    (target, call.args) match
-      // A receiver that already has a name was looked at before.
-      case (syntax.Expr.Select(value, "in"), List(syntax.Argument(None, values, false)))
-          if typeArgs.isEmpty && (value match
-            case syntax.Expr.Name(name) => !name.startsWith(hidden) && !isTypeName(name, scope)
-            case _: syntax.Expr.Super   => false
-            case _                      => true) =>
-        return isIn(value, values, call.span, isInfix = false, scope) { (receiver, inner) =>
-          val again = syntax.Expr.Select(receiver, "in")(using target.span)
-          callFound(syntax.Expr.Call(again, call.args)(using call.span), again, typeArgs, name, hint, inner)
-        }
-      case _ => ()
-    val found = meaning(target, hint, scope) match
-      // `sorted` can also get what to sort by, and whether to reverse the order, and `join` what to put in between.
-      case Meaning.Function(function, Some(receiver), _) if function.isLibrary && function.owner.isDefined && Set("sorted", "join")(name) =>
-        val form =
-          if name == "join" then "_joinedBy"
-          else if call.args.nonEmpty && call.args.forall(_.name.contains("reverse")) then "_sortedAs"
-          else "_sortedBy"
-        Meaning.Function(collectionMethod(form), Some(receiver), isExact = false)
-      // With a time limit, `await` comes from 'jez.time'.
-      case Meaning.Function(function, Some(receiver), _) if name == "await" && call.args.nonEmpty && function.owner.exists(_.isFuture) =>
-        extended(receiver, "_awaitIn", target.span) match
-          case Some((method, value)) => Meaning.Function(method, Some(value), isExact = false)
-          case None                  => Meaning.Value(invalid("a time limit for 'await' needs an import of 'jez.time'", call.span))
-      case other => other
-    // `sqrt(9m2)`
-    val root = found match
-      case Meaning.Function(function, None, _) if typer.usesUnits && !typer.isLibrary && function.isLibrary && function.origin == "jez.math" =>
-        for
-          degree   <- Map("sqrt" -> 2, "cbrt" -> 3).get(function.name)
-          argument <- call.args match { case List(syntax.Argument(_, value, false)) => Some(value); case _ => None }
-          value = infer(argument, None, scope) if quantities.isMeasured(value)
-        yield quantities.root(function, degree, value, call.span)
-      case _ => None
-    if root.isDefined then return root.get
-    found match
-      case Meaning.Function(function, Some(receiver), _) if !typer.isLibrary && Routes.isServer(function) =>
-        routeCall(function, receiver, call, scope).getOrElse(invoke(function, Some(receiver), isExact = false, typeArgs, Some(call.args), call.span, hint, scope))
-      case Meaning.Function(function, receiver, isExact) if function.params.isDefined =>
-        // In `json.where(_.done == yes)`, the parameter is a `Json` if nothing says something else.
-        val types = typeArgs.orElse(Option.when(receiver.exists(steps.canStep) && (name == "where" || name == "update") && call.args.lastOption.exists(_.value match
-          case _: syntax.Expr.ShortLambda           => true
-          case syntax.Expr.Lambda(List(param), _) => param.tpe.isEmpty
-          case _                                    => false
-        ))(List(steps.json)))
-        invoke(function, receiver, isExact, types, Some(call.args), call.span, hint, scope)
-      case Meaning.Function(function, receiver, isExact) if function.result.known.isInstanceOf[Type.Function] =>
-        called(invoke(function, receiver, isExact, typeArgs, None, target.span, None, scope)).get
-      case Meaning.Create(dataCase) if dataCase.params.isDefined =>
-        create(dataCase, typeArgs, Some(call.args), call.span, hint, scope)
-      case Meaning.Copy(receiver, Type.Data(definition, args)) =>
-        val record = definition.cases.head
-        if call.args.exists(_.name.exists(_.contains('.'))) then copyWithPaths(receiver, call.args, scope)
-        else Expr.Copy(receiver, record, arguments("copy", record.parameters, record.fieldTypes(args), call.args, None, call.span, scope))
-      case Meaning.Print(endsLine) => print(name, endsLine, call, scope)
-      case Meaning.OnDataset(data, name) if SqlQueries.isQuery(data.tpe) => queries.operation(data, name, call.args, call.span, scope)
-      case Meaning.OnDataset(data, name) => datasets.operation(data, name, call.args, call.span, hint, scope)
-      case Meaning.NewArray(function) => filledArray(function, typeArgs, call, hint, scope)
-      case Meaning.NewCollection(DataType.MtPriorityQueue) => newQueue(typeArgs, call, hint, scope)
-      case Meaning.NewBytes => newCollection(DataType.Vector, Some(typeArgs.fold(List(Type.Byte)) { _ =>
-        errors.report("'Bytes' takes no type arguments", call.span)
-        List(Type.Byte)
-      }), call, hint, scope)
-      case Meaning.NewCollection(definition) => newCollection(definition, typeArgs, call, hint, scope)
-      case Meaning.Value(value) =>
-        def report(value: Expr): Unit =
-          val what = value match
-            case _ if steps.isPlace(value) => s"Json has no method '$name'"
-            case _: Expr.Convert | _: Expr.Size | _: Expr.Format => s"'$name' is called without parentheses"
-            case _: Expr.Read | _: Expr.Field | _: Expr.ReadObject => s"'$name' is a value, not a function"
-            case _ => "this is a value, not a function"
-          errors.report(what, if Set("size", "toString")(name) || value.isInstanceOf[Expr.Convert] then call.span else target.span)
-        called(value).getOrElse {
-          if !isUnknown(value) then report(value)
-          ignoreArguments(call.args, scope)
-        }
-      case Meaning.Function(_, _, _) | Meaning.Create(_) =>
-        errors.report(s"'$name' is called without parentheses", call.span)
-        ignoreArguments(call.args, scope)
-
-  // Services
-
-  /** `inject[App](settings, database)` */
-  private def injection(typeArgs: Option[List[Type]], call: syntax.Expr.Call, scope: Scope): Expr =
-    val args = call.args.map(arg => (inference.completing(infer(arg.value, None, scope)), arg.value.span))
-    for arg <- call.args do
-      if arg.name.isDefined then errors.report("the values for 'inject' have no names. Their types say where they go", arg.span)
-      if arg.spread then errors.report(Bodies.onlySpread(arg), arg.span)
-    typeArgs match
-      case Some(List(needed)) =>
-        if args.exists((value, _) => isUnknown(value)) || needed.known == Type.Unknown || call.args.exists(arg => arg.name.isDefined || arg.spread) then Expr.Invalid
-        else
-          val (setups, values) = args.map((value, span) => { val (setup, read) = named(value); (setup, (read, span)) }).unzip
-          val services = typer.shared.services.toList.sortBy(service => (service.file, service.span.start))
-          Services(services, errors, convert(_, _).isDefined, (value, tpe, span) => convert(value, tpe).map(checkCopy(_, span)), typer.takes, one => typer.notes.foreach(_.injected += one)).inject(needed, values, call.span) match
-            case Some((steps, value, injection)) =>
-              typer.shared.injections += injection
-              for notes <- typer.notes do notes.injections += injection
-              if setups.forall(_.isEmpty) && steps.isEmpty then value else Expr.Block(setups.flatten ++ steps, value)
-            case None => Expr.Invalid
-      case _ => invalid(Bodies.injectForm, call.span)
-
-  // Routes of a server
-
-  private val routes = Routes(errors)
-
-  /** `server.get("/users/{id}", find)` and `server.add(Users())`. Empty if the arguments don't fit, which the usual check then reports. */
-  private def routeCall(function: Signature, receiver: Expr, call: syntax.Expr.Call, scope: Scope): Option[Expr] =
-    val names = function.parameters.map(_.name)
-    val (unnamed, named) = call.args.span(_.name.isEmpty)
-    val given_ = (names.zip(unnamed) ++ named.flatMap(arg => arg.name.map(_ -> arg))).toMap
-    val isRight = !call.args.exists(_.spread) && named.forall(_.name.exists(names.contains)) && given_.size == call.args.length
-      && function.parameters.forall(p => p.hasDefault || given_.contains(p.name))
-    def text(name: String): Expr = check(given_(name).value, Type.String, scope)
-    if !isRight then None
-    else if function.name == "add" then
-      val source = given_("controller").value
-      // The elements of a list that is written here can have different classes, and so can the branches.
-      val controller = source match
-        case syntax.Expr.Call(syntax.Expr.Name("List"), _) => infer(source, Some(Type.Data(DataType.List, List(Routes.controller))), scope)
-        case _: (syntax.Expr.If | syntax.Expr.Match)       => check(source, Routes.controller, scope)
-        case _                                             => infer(source, None, scope)
-      val under = given_.get("under").map(arg => check(arg.value, Type.String, scope)).getOrElse(Expr.Text(""))
-      def add(function: Signature) = convert(controller, function.parameters.head.variable.tpe).map { value =>
-        Expr.Call(function, Nil, Some(receiver), function.parameters.zip(List(value, under)).map(Argument(_, _)), isExact = false)(call.span)
-      }
-      Some(
-        if List(receiver, controller, under).exists(isUnknown) then Expr.Invalid
-        else add(function).orElse(add(function.owner.get.methods("_addAll"))).getOrElse {
-          val tpe = controller.tpe
-          val needed = if elementOf(tpe).isDefined then "a controller or a List of them" else "a class that extends Controller"
-          invalid(s"'add' needs $needed, not ${JsonCode.article(tpe)}", call.span)
-        }
-      )
-    else
-      val texts = names.init.map(text)
-      def written(name: String) = names.indexOf(name) match
-        case -1    => None
-        case index => Some(texts(index)).collect { case Expr.Text(value) => value }
-      val method = if function.name == "route" then written("method") else Some(function.name.toUpperCase)
-      val (setup, handler) = routeHandler(given_("answer").value, scope)
-      Some(
-        if (receiver :: texts).exists(isUnknown) then Expr.Invalid
-        else handler.flatMap(routes.answerer(_, method, written("path"), given_("answer").span)).fold(Expr.Invalid) { work =>
-          val made = routes.added(receiver, if texts.length == 2 then texts.head else Expr.Text(function.name.toUpperCase), Expr.Text(""), texts.last, work, call.span)
-          if setup.isEmpty then made else Expr.Block(setup, made)
-        }
-      )
-
-  /** The function that answers requests, and what has to run once before that. */
-  private def routeHandler(source: syntax.Expr, scope: Scope): (List[Statement], Option[Routes.Handler]) =
-    def ofRequest = Some(Type.Function(List(Routes.request), inference.open(TypeParam("_", Variance.Exact), source.span)))
-    def ofValue(value: Expr): (List[Statement], Option[Routes.Handler]) = value.tpe.known match
-      case Type.Unknown => (Nil, None)
-      case Type.Function(inputs, result) =>
-        val params = value match
-          case Expr.Lambda(variables, _) => variables.map(v => Parameter(v, writesDefault = false))
-          case _                         => inputs.map(tpe => Parameter(Variable("_", tpe, mutable = false), writesDefault = false))
-        val (setup, function) = value match
-          case _: Expr.Lambda => (Nil, value)
-          case _              => this.named(value)
-        (setup, Some(Routes.Handler(params, inputs, result, _ => None, args => Expr.CallValue(function, args, result))))
-      case other =>
-        errors.report(s"a route needs a function, not ${JsonCode.article(other)}", source.span)
-        (Nil, None)
-    source match
-      case syntax.Expr.Block(List(only: syntax.Expr)) => routeHandler(only, scope)
-      case syntax.Expr.Lambda(List(param), _) if param.tpe.isEmpty => ofValue(infer(source, ofRequest, scope))
-      case syntax.Expr.ShortLambda(1, _) | _: syntax.Expr.MatchLambda => ofValue(infer(source, ofRequest, scope))
-      case _: syntax.Expr.Name | _: syntax.Expr.Select =>
-        meaning(source, None, scope) match
-          case Meaning.Function(function, receiver, isExact) if function.params.isDefined && function.ownTypeParams.isEmpty && !function.isLibrary =>
-            checkAccess(function, source.span, scope)
-            if receiver.exists(isUnknown) then (Nil, None)
-            else
-              val (setup, read) = receiver.fold((Nil, None))(value => { val (setup, read) = this.named(value); (setup, Some(read)) })
-              (setup, Some(Routes.Handler.of(function, read, isExact, source.span)))
-          case Meaning.Value(value) => ofValue(value)
-          case _                    => ofValue(infer(source, ofRequest, scope))
-      case _ => ofValue(infer(source, None, scope))
-
-  // Arrays and strings
-
-  private def filledArray(
-      name: String,
-      written: Option[List[Type]],
-      call: syntax.Expr.Call,
-      hint: Option[Type],
-      scope: Scope
-  ): Expr =
-    val List(element) = typeArguments(name, DataType.Array.typeParams, written, call.span): @unchecked
-    useHint(Type.array(element), hint)
-    val params = List("size" -> Type.Int, if name == "fill" then "value" -> element else "function" -> Type.Function(List(Type.Int), element))
-      .map((name, tpe) => Parameter(Variable(name, tpe, mutable = false), writesDefault = false))
-    val args = arguments(name, params, params.map(_.variable.tpe), call.args, Some(name), call.span, scope)
-    def index = Variable("index", Type.Int, mutable = false)
-    params.flatMap(param => args.find(_.parameter eq param)).map(_.value) match
-      case List(size, value) if isUnknown(size) || isUnknown(value) => Expr.Invalid
-      case List(size, value) if name == "fill"                      => Expr.FillArray(element, size, index, value)
-      case List(size, Expr.Lambda(List(param), body)) if !canEnd(body) => Expr.FillArray(element, size, param, body)
-      case List(size, function) =>
-        // The function comes from an expression, which must run only once and after the size.
-        val (setup, read) = named(function)
-        val (sizeSetup, readSize) = named(size)
-        val position = index
-        Expr.Block(sizeSetup ++ setup, Expr.FillArray(element, readSize, position, Expr.CallValue(read, List(Expr.Read(position)), element)))
-      case _ => Expr.Invalid
-
-  /** Whether there is a `?` in code that ends the function value around it. */
-  private def canEnd(code: Any): Boolean = code match
-    case _: Expr.PassUp     => true
-    case _: Expr.Lambda     => false
-    case _: (Type | Signature | DataCase | Parameter | Variable) => false
-    case parts: Iterable[?] => parts.exists(canEnd)
-    case part: Product      => part.productIterator.exists(canEnd)
-    case _                  => false
-
-  /** `List(1, 2)` and the like. */
-  private def newCollection(
-      definition: DataType,
-      written: Option[List[Type]],
-      call: syntax.Expr.Call,
-      hint: Option[Type],
-      scope: Scope
-  ): Expr =
-    val typeArgs = typeArguments(definition.name, definition.typeParams, written, call.span)
-    typer.checkKeys(definition, typeArgs, call.span)
-    val tpe = Type.Data(definition, typeArgs)
-    useHint(tpe, hint)
-    val element = elementOf(tpe).get
-    for arg <- call.args do
-      if arg.name.isDefined then errors.report("the elements of a collection have no names", arg.span)
-    val values = call.args.map(_.value)
-    values match
-      // The array is only for this collection, so nothing has to be copied.
-      case List(all: syntax.Expr.Comprehension) =>
-        val (setup, array) = comprehension(all, element, scope)
-        if isUnknown(array) then return Expr.Invalid
-        val made = if definition eq DataType.Array then array else Expr.FromArray(array, tpe)
-        return if setup.isEmpty then made else Expr.Block(setup, made)
-      case _ => ()
-    if call.args.exists(_.spread) then
-      val all = repeated(call.args.map(arg => arg.copy(name = None)(using arg.span)), Some(Type.Data(DataType.Vector, List(element))), call.span, scope)
-      if isUnknown(all) then Expr.Invalid
-      else
-        val array = callMethod(all, "toArray", Nil, call.span)
-        if definition eq DataType.Array then array else Expr.FromArray(array, tpe)
-    else writtenCollection(definition, tpe, element, values, call.span, scope)
-
-  /** The `Vector` that a parameter with `*` gets. `values*` stands for each element of a collection. */
-  private def repeated(args: List[syntax.Argument], hint: Option[Type], span: Span, scope: Scope): Expr =
-    val element = hint.map(_.known) match
-      case Some(Type.Data(DataType.Vector, List(element))) => element
-      case Some(Type.Unknown)                              => Type.Unknown
-      case _                                               => inference.open(DataType.Vector.typeParams.head, span)
-    val tpe = Type.Data(DataType.Vector, List(element))
-    if !args.exists(_.spread) then writtenCollection(DataType.Vector, tpe, element, args.map(_.value), span, scope)
-    else
-      // The collections can tell the type of the elements between them.
-      val spread = args.map { arg =>
-        Option.when(arg.spread) {
-          val value = infer(arg.value, None, scope)
-          elementOf(value.tpe) match
-            case _ if isUnknown(value) => Expr.Invalid
-            case None => invalid(s"only a collection can be passed with '*', and ${value.tpe.show} isn't one", arg.span)
-            case Some(found) if !inference.same(element, found) =>
-              invalid(s"expected elements of the type ${element.show}, found ${found.show}", arg.span)
-            case _ => if value.tpe.known.asInstanceOf[Type.Data].definition eq DataType.Vector then value else callMethod(value, "toVector", Nil, arg.span)
-        }
-      }
-      val parts = args.zip(spread).map((arg, value) => value.getOrElse(writtenCollection(DataType.Vector, tpe, element, List(arg.value), arg.span, scope)))
-      if parts.exists(isUnknown) then Expr.Invalid
-      else if parts.length == 1 then parts.head
-      else
-        val join = Library.standard.function("_joinedParts")
-        Expr.Call(join, List(element), None, List(Argument(join.parameters.head, Expr.MakeArray(tpe, parts))), isExact = false)(span)
-
-  private def writtenCollection(definition: DataType, tpe: Type, element: Type, values: List[syntax.Expr], span: Span, scope: Scope): Expr =
-    val typed =
-      if !element.known.isInstanceOf[Type.Open] then values.map(check(_, element, scope))
-      else if values.isEmpty then Nil
-      else
-        val same = sameType(together(values.map(_ -> scope), None), "the elements of this collection", span, values.map(_ -> scope))
-        for first <- same.headOption do inference.same(element, first.tpe): Unit
-        same
-    if typed.length < values.length || typed.exists(isUnknown) then Expr.Invalid
-    else
-      val array = Expr.MakeArray(element, typed)
-      if definition eq DataType.Array then array else Expr.FromArray(array, tpe)
-
-  /** A priority queue gets its order like `sorted`, and no elements. */
-  private def newQueue(written: Option[List[Type]], call: syntax.Expr.Call, hint: Option[Type], scope: Scope): Expr =
-    val definition = DataType.MtPriorityQueue
-    val List(element) = typeArguments(definition.name, definition.typeParams, written, call.span): @unchecked
-    useHint(Type.Data(definition, List(element)), hint)
-    def made(name: String, others: Signature => List[Type]): Expr =
-      val function = Library.standard.function(name)
-      invoke(function, None, isExact = false, Some(element :: others(function)), Some(call.args), call.span, None, scope)
-    if call.args.forall(_.name.contains("reverse")) then
-      typer.whenKnown {
-        if element.known != Type.Unknown && !isOrdered(element) then
-          errors.report(s"${element.show} doesn't extend Ordered[${element.show}]. Add a function that gives what to sort by", call.span)
-      }
-      made("_queueOf", _ => Nil)
-    else made("_queueBy", function => List(inference.open(function.ownTypeParams.last, call.span)))
-
-  /** Types a call of something that only the library can do. */
-  private def builtin(name: String, typeArgs: Option[List[Type]], call: syntax.Expr.Call, hint: Option[Type], scope: Scope): Option[Expr] =
-    val args = call.args.map(_.value)
-    def value(index: Int): Expr = infer(args(index), None, scope)
-    def checked(index: Int, tpe: Type): Expr = check(args(index), tpe, scope)
-    def element(array: Expr): Type = elementOf(array.tpe).getOrElse(Type.Unknown)
-    /** Something with an array, an index, and perhaps an element. */
-    def onElement(operation: Operation, changes: Boolean): Expr =
-      val array = value(0)
-      val item = element(array)
-      val rest = checked(1, Type.Int) :: (if changes then List(checked(2, item)) else Nil)
-      Expr.Builtin(operation, array :: rest, if changes then Type.Unit else item)
-    def rowOf(columns: Expr): Type = columns.tpe.known.asInstanceOf[Type.Data].args.head.known
-    def made(operation: Operation, tpe: Type, args: Expr*) = Expr.Builtin(operation, args.toList, tpe)
-    name match
-      case "_get"    => Some(onElement(Operation.Get, changes = false))
-      case "_set"    => Some(onElement(Operation.Set, changes = true))
-      case "_take"   => Some(onElement(Operation.Take, changes = false))
-      case "_put"    => Some(onElement(Operation.Put, changes = true))
-      case "_vacate" => Some(made(Operation.Vacate, Type.Unit, value(0), checked(1, Type.Int)))
-      case "_resize" => Some(made(Operation.Resize, Type.Unit, value(0), checked(1, Type.Int)))
-      case "_room"   => Some(made(Operation.Room, Type.array(typeArgs.get.head), checked(0, Type.Int)))
-      case "_push" =>
-        val array = value(0)
-        val added = checked(1, element(array))
-        array match
-          case Expr.Read(variable) if variable.mutable => Some(Expr.Collect(variable, added))
-          case field                                   => Some(made(Operation.Push, Type.Unit, field, added))
-      case "_columns" => Some(made(Operation.MakeColumns, Type.Data(DataType.Columns, typeArgs.get), checked(0, Type.Int)))
-      case "_row"     => Some { val columns = value(0); made(Operation.Row, rowOf(columns), columns, checked(1, Type.Int)) }
-      case "_putRow"  => Some { val columns = value(0); made(Operation.PutRow, Type.Unit, columns, checked(1, Type.Int), checked(2, rowOf(columns))) }
-      case "_resizeColumns" => Some(made(Operation.ResizeColumns, Type.Unit, value(0), checked(1, Type.Int)))
-      case "_copyRows"      => Some(made(Operation.CopyRows, Type.Unit, args.indices.map(value)*))
-      case "_moveRows"      => Some(made(Operation.MoveRows, Type.Unit, args.indices.map(value)*))
-      case "_copyTexts" => Some { val columns = value(0); made(Operation.CopyTexts, columns.tpe, columns, checked(1, Type.Int)) }
-      case "_secondColumns" =>
-        Some { val columns = value(0); made(Operation.SecondColumns, Type.Data(DataType.Columns, List(rowOf(columns).asInstanceOf[Type.Data].args.last)), columns) }
-      case "_pairColumns" =>
-        val all = args.indices.map(value)
-        Some(made(Operation.PairColumns, Type.Data(DataType.Columns, List(Type.tuple(List(rowOf(all(0)), rowOf(all(2)))))), all*))
-      case "_matches" => Some(made(Operation.Matches, Type.Long, value(0), checked(1, Type.Int), checked(2, Type.Int)))
-      case "_firstMatch" => Some(made(Operation.FirstMatch, Type.Int, checked(0, Type.Long)))
-      case "_zeros"  => Some(made(Operation.Zeros, Type.Int, checked(0, Type.Int)))
-      case "_isOnly" => Some(made(Operation.IsOnly, Type.Bool, value(0)))
-      case "_isSafe" => Some(made(Operation.IsSafe, Type.Bool, value(0)))
-      case "_canShare" => Some(made(Operation.CanShare(typeArgs.get.head), Type.Bool))
-      case "_share"  => Some(made(Operation.Share, Type.Unit, value(0)))
-      case "_less"   => Some(made(Operation.Less, Type.Bool, value(0), value(1)))
-      case "_sameValue" => Some { val first = value(0); made(Operation.SameValue, Type.Bool, first, checked(1, first.tpe)) }
-      case "_hash"   => Some(made(Operation.Hash, Type.Int, value(0)))
-      case "_longHash" => Some(made(Operation.LongHash, Type.Long, value(0)))
-      case "_hasRank" => Some(made(Operation.HasRank(typeArgs.get.head), Type.Bool))
-      case "_unitTable" => Some(Expr.Text(syntax.Units.table))
-      case "_unitName" => Some(made(Operation.UnitName(typeArgs.get.head), Type.String))
-      case "_isText"  => Some(made(Operation.IsText(typeArgs.get.head), Type.Bool))
-      case "_asText"  => Some(made(Operation.AsText, Type.String, value(0)))
-      case "_isPlain"   => Some(made(Operation.IsPlain(typeArgs.get.head), Type.Bool))
-      case "_isDecimal" => Some(made(Operation.IsDecimal(typeArgs.get.head), Type.Bool))
-      case "_isFloat"   => Some(made(Operation.IsFloat(typeArgs.get.head), Type.Bool))
-      case "_wraps"     => Some(made(Operation.Wraps, Type.Bool))
-      case "_tooBig"    => Some(made(Operation.TooBig(typeArgs.get.head), Type.Unit))
-      case "_convert"   => Some(Expr.Convert(value(0), typeArgs.get.head)(call.span))
-      case "_rank"   => Some(made(Operation.Rank, Type.Long, value(0)))
-      case "_wrappingAdd" => Some { val first = value(0); made(Operation.WrappingAdd, first.tpe, first, checked(1, first.tpe)) }
-      case "_add"    => Some { val first = value(0); made(Operation.Add, first.tpe, first, checked(1, first.tpe)) }
-      case "_zero"   => Some(made(Operation.Zero, typeArgs.get.head))
-      case "_stop"   => Some(made(Operation.Stop, Type.Unit, checked(0, Type.String)))
-      case "_stopAt" => Some(made(Operation.StopAt, Type.Unit, checked(0, Type.Int), checked(1, Type.Int)))
-      case "_writeJson"   => Some(made(Operation.WriteJson(typeArgs.get.head), Type.Unit, value(0), checked(1, Type.Bool)))
-      case "_readJson"    => Some(made(Operation.ReadJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
-      case "_checkJson"   => Some(made(Operation.CheckJson(typeArgs.get.head), Type.Unit, value(0), value(1)))
-      case "_makeJson"    => Some(made(Operation.MakeJson(typeArgs.get.head), types("Json").self, value(0)))
-      case "_takeJson"    => Some(made(Operation.TakeJson(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
-      case "_absentJson"  => Some(made(Operation.AbsentJson(typeArgs.get.head), Type.option(typeArgs.get.head)))
-      case "_sqlFields"   => Some(made(Operation.SqlFields(typeArgs.get.head), Type.String))
-      case "_sqlTable"    => Some(made(Operation.SqlTable(typeArgs.get.head), Type.String))
-      case "_sqlValues"   => Some(made(Operation.SqlValues(typeArgs.get.head), SqlCode.call("_roomForValues").tpe, value(0)))
-      case "_writeRow"    => Some(made(Operation.WriteRow(typeArgs.get.head), Type.Unit, value(0)))
-      case "_readRow"     => Some(made(Operation.ReadRow(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
-      case "_schemaPart"  => Some(made(Operation.SchemaPart(typeArgs.get.head), Type.String))
-      case "_shapeJson"   => Some(made(Operation.ShapeJson(typeArgs.get.head), Type.String))
-      case "_schemaJson"  => Some(made(Operation.SchemaJson(typeArgs.get.head), Type.String))
-      case "_schemaAvro"  => Some(made(Operation.SchemaAvro(typeArgs.get.head), Type.String))
-      case "_readJsonKey" => Some(made(Operation.ReadJsonKey(typeArgs.get.head), Type.option(typeArgs.get.head), value(0)))
-      case "_fail"   => Some(made(Operation.Fail, typeArgs.map(_.head).orElse(hint).get, checked(0, Type.String)))
-      case "_toChar" => Some(made(Operation.ToChar, Type.Char, checked(0, Type.Int)))
-      case "_from" =>
-        val array = value(0)
-        Some(Expr.FromArray(array, Type.Same(scope.self.get.tpe, element(array))))
-      case "_toMap" =>
-        val array = value(0)
-        Some(Expr.FromArray(array, Type.Same(Type.Data(DataType.Map, List(Type.Unit, Type.Unit)), element(array))))
-      case "_toSortedMap" =>
-        val array = value(0)
-        Some(Expr.FromArray(array, Type.Same(Type.Data(DataType.SortedMap, List(Type.Unit, Type.Unit)), element(array))))
-      case _ => None
-
-  /** A text where a query is expected. Its values go to the database apart from it. */
-  private def sql(text: syntax.Expr.Text, scope: Scope): Expr =
-    val sources = text.parts.collect { case TextPiece.Value(value) => value }
-    val texts = mutable.ListBuffer("")
-    for part <- text.parts do
-      part match
-        case TextPiece.Characters(characters) => texts(texts.length - 1) += characters
-        case _: TextPiece.Value               => texts += ""
-    for index <- SqlCode.hidden(texts.toList) do
-      errors.report("a value in quotes or in a comment is not a value for the database. Leave out the quotes, also for a text", sources(index).span)
-    val pieces = text.parts.map {
-      case TextPiece.Characters(characters) => PrintPiece.Characters(characters)
-      case TextPiece.Value(source) =>
-        val value = infer(source, None, scope)
-        if !isUnknown(value) && !SqlCode.isSql(value.tpe) then
-          typer.whenKnown(for problem <- SqlCode.problem(value.tpe, isRow = false) do errors.report(problem, source.span))
-        PrintPiece.Value(value)
-    }
-    val isBroken = pieces.exists {
-      case PrintPiece.Value(value) => isUnknown(value)
-      case _                       => false
-    }
-    if isBroken then Expr.Invalid else SqlCode.query(pieces)
-
-  /** The text that a string with values in it stands for. */
-  private def format(value: syntax.Expr, scope: Scope): Expr =
-    val pieces = printed(value, scope)
-    val isBroken = pieces.exists {
-      case PrintPiece.Value(value) => isUnknown(value)
-      case _                       => false
-    }
-    if isBroken then Expr.Invalid else Expr.Format(pieces)
-
-  private def text(value: Expr, source: syntax.Expr): Expr =
-    if value.tpe.known == Type.String then value
-    else if isPrintable(value, source.span) then Expr.Format(List(PrintPiece.Value(value)))
-    else Expr.Invalid
-
-  /** Reports a value that can't be written as text. */
-  private def isPrintable(value: Expr, span: Span): Boolean =
-    if value.tpe.known == Type.Unit then errors.report("this has no value to print", span)
-    // The path of `JsonPlaces` can hold one, but only what is there gets printed.
-    val holdsFunction = Members.holdsFunction(value.tpe) && !JsonCode.isOwn(value.tpe, "JsonPlaces")
-    val isChunked = Datasets.isChunked(value.tpe)
-    if holdsFunction then errors.report("a function can't be printed", span)
-    if isChunked then errors.report("a ChunkedDataset can't be printed. Use 'collect()' first, or 'take(n).collect()' for the first rows", span)
-    value.tpe.known != Type.Unit && !holdsFunction && !isChunked
-
-  // Loops
-
-  /** A range that is written out, such as `0 until n by 2`, or nothing if this is something else. */
-  private def range(expr: syntax.Expr, scope: Scope): Option[Expr] =
-    def ends(expr: syntax.Expr, step: Option[syntax.Expr]): Option[Expr] = expr match
-      case syntax.Expr.Infix(start, word @ ("to" | "until"), end) =>
-        val typed = together((start :: end :: step.toList).map(_ -> scope), None)
-        val first = typed.head
-        if typed.exists(isUnknown) then Some(Expr.Invalid)
-        else if Members.dataOf(first.tpe).isDefined then None
-        else
-          typed.find(part => !part.tpe.isWhole || part.tpe.isUnsigned).map(wrong => wrongOperand(word, wrong.tpe, expr.span)).orElse {
-            typed.tail.find(_.tpe.known != first.tpe.known).map(other => differentOperands(word, first.tpe, other.tpe, expr.span))
-          }.orElse(Some(Expr.MakeRange(first, typed(1), includesEnd = word == "to", typed.lift(2))(expr.span)))
-      case _ => None
-    expr match
-      case syntax.Expr.Infix(inner, "by", step) => ends(inner, Some(step))
-      case _                                    => ends(expr, None)
-
-  private def forLoop(loop: syntax.Expr.For, hint: Option[Type], scope: Scope): Expr =
-    loop.orElse match
-      case None => forLoop(loop, hint, scope, identity)
-      case Some(orElse) =>
-        val hasRun = Variable("hasRun", Type.Bool, mutable = true)
-        val all = forLoop(loop, hint, scope, body => Expr.Block(List(Statement.Run(Expr.Assign(hasRun, Expr.Bool(true)))), body))
-        val other = check(orElse, Type.Unit, scope)
-        if isUnknown(all) || isUnknown(other) then Expr.Invalid
-        else Expr.Block(List(Statement.Define(hasRun, Expr.Bool(false)), Statement.Run(all)), Expr.If(Expr.Read(hasRun), Expr.UnitValue, other))
-
-  /** `inRound` adds to the body what a loop without `yield` does in each round. */
-  private def forLoop(loop: syntax.Expr.For, hint: Option[Type], scope: Scope, inRound: Expr => Expr): Expr =
-    val first = loop.sources.head
-    val source = values(first.values, scope)
-    source.tpe.known match
-      case Type.Data(definition @ (DataType.Option | DataType.Result), args) => return overOne(loop, source, definition, args, hint, scope, inRound)
-      case _                                                                 => ()
-    if !loop.yields then loops(loop.sources, Some(source), scope)(inner => inRound(check(loop.body, Type.Unit, inner)))
-    else
-      val neededElement = hint.flatMap(tpe => if tpe.known == Type.String then Some(Type.Char) else elementOf(tpe)).filter(!_.known.isInstanceOf[Type.Open])
-      val (setup, through, collected) = collecting(loop.sources, source, loop.body, neededElement, loop.span, scope)
-      if isUnknown(collected) then Expr.Invalid
-      else
-        val element = elementOf(collected.tpe).get
-        val tpe = through.tpe.known match
-          case Type.Data(DataType.Channel, _) => Type.Data(DataType.Vector, List(element))
-          case kind                           => sameKind(kind, element, loop.span)
-        val made = Expr.FromArray(collected, tpe)
-        if setup.isEmpty then made else Expr.Block(setup, made)
-
-  /** Puts what `body` gives in an array. `source` holds the values of the first of the `sources`. The result
-    * has the statements before the loop, what the first loop goes through, and the array.
-    */
-  private def collecting(sources: List[syntax.ForSource], source: Expr, body: syntax.Expr, needed: Option[Type], span: Span, scope: Scope): (List[Statement], Expr, Expr) =
-    // These go along with the loop, so that no collection holds the pairs.
-    val isPairing = source match
-      case call: Expr.Call => call.function.isLibrary && DataType.pairing(call.function.name)
-      case _               => false
-    // A name makes it possible to ask for the size first. A range in a loop is faster without one.
-    val (setup, through) = if source.isInstanceOf[Expr.MakeRange] || isPairing then (Nil, source) else named(source)
-    var element: Type = Type.Unknown
-    var result = Variable("result", Type.Unknown, mutable = true)
-    val loop = loops(sources, Some(through), scope) { inner =>
-      val value = needed.fold(infer(body, None, inner))(check(body, _, inner))
-      element = needed.getOrElse(value.tpe)
-      if element.known == Type.Unit then errors.report("this has no value to collect", body.span)
-      result = Variable("result", Type.array(element), mutable = true)
-      Expr.Collect(result, value)
-    }
-    if isUnknown(loop) || element.known == Type.Unknown then (Nil, through, Expr.Invalid)
-    else
-      val size = Option.when(!isPairing && sources.length == 1 && sources.head.filters.isEmpty && elementOf(through.tpe).isDefined) {
-        if arrayOf(through).isDefined then Expr.Size(arrayOf(through).get) else callMethod(through, "_expected", Nil, span)
-      }
-      (setup, through, Expr.Collected(result, element, size, loop))
-
-  /** The array for the elements of a comprehension, and the statements before it. */
-  private def comprehension(all: syntax.Expr.Comprehension, element: Type, scope: Scope): (List[Statement], Expr) =
-    val needed = Option.when(!element.known.isInstanceOf[Type.Open])(element)
-    val source = values(all.sources.head.values, scope)
-    val (setup, _, array) = collecting(all.sources, source, all.body, needed, all.span, scope)
-    for found <- elementOf(array.tpe) if needed.isEmpty do inference.same(element, found): Unit
-    (setup, array)
-
-  /** `body` gets the scope inside all the loops. */
-  private def loops(sources: List[syntax.ForSource], first: Option[Expr], scope: Scope)(body: Scope => Expr): Expr = sources match
-    case Nil => body(scope)
-    case source :: others =>
-      val values = first.getOrElse(this.values(source.values, scope))
-      val element = values.tpe.known match
-        case Type.String => Some(Type.Char)
-        case Type.Data(DataType.Range, _) =>
-          values match
-            case range: Expr.MakeRange => Some(range.start.tpe)
-            case _                     => Some(Type.Int)
-        case Type.Unknown => Some(Type.Unknown)
-        case Type.Data(DataType.Channel, List(element)) => Some(element)
-        case tpe =>
-          val found = elementOf(tpe)
-          val hint = tpe match
-            case Type.Data(DataType.Option | DataType.Result, _) if first.isEmpty => " in a loop over a collection. Use 'match' or 'getOrElse' inside the loop"
-            case _                                                               => ""
-          if found.isEmpty then errors.report(s"'for' can't go through ${tpe.show}$hint", source.values.span)
-          found.orElse(Some(Type.Unknown))
-      val errorsBefore = errors.count
-      val (pattern, inner) = patternScope(source.target, element.get, mutable = false, scope)
-      if errors.count == errorsBefore && element.get.known != Type.Unknown && Coverage.missing(List(pattern), element.get).isDefined then
-        errors.report("this pattern doesn't fit every value", source.target.span)
-      // In the library, `if _while(...)` ends the loop as soon as the condition is false.
-      val (ends, otherFilters) = source.filters.partitionMap { filter =>
-        filter.condition match
-          case syntax.Expr.Call(syntax.Expr.Name("_while"), List(condition)) if typer.isLibrary => Left(condition.value)
-          case _                                                                               => Right(filter)
-      }
-      // A `while` in the source. The loop looks at this before it takes another element.
-      val hasMore = Option.when(otherFilters.exists(_.ends))(Variable("hasMore", Type.Bool, mutable = true))
-      val filters = otherFilters.map(filter => (check(filter.condition, Type.Bool, inner), filter.ends))
-      val rest = loops(others, None, inner)(body)
-      val filtered = filters.foldRight(rest) { case ((filter, ends), body) =>
-        Expr.If(filter, body, if ends then Expr.Assign(hasMore.get, Expr.Bool(false)) else Expr.UnitValue)
-      }
-      val (variable, complete) = pattern match
-        case Pattern.Bind(variable, Pattern.Anything) => (variable, filtered)
-        case Pattern.Anything                         => (Variable("_", element.get, mutable = false), filtered)
-        case _ =>
-          val variable = Variable("element", element.get, mutable = false)
-          (variable, Expr.Block(List(Statement.TakeApart(pattern, Expr.Read(variable))), filtered))
-      if isUnknown(values) || element.get.known == Type.Unknown then Expr.Invalid
-      else
-        val goesOn = (ends.map(check(_, Type.Bool, scope)) ++ hasMore.map(Expr.Read(_))).reduceOption(Expr.Both(_, _))
-        val more = hasMore.toList.map(Statement.Define(_, Expr.Bool(true)))
-        val (before, loop) = values.tpe.known match
-          case Type.Data(DataType.Channel, _) =>
-            val (setup, channel) = named(values)
-            (setup ++ more, Expr.ForEach(variable, callMethod(channel, "receive", Nil, source.values.span), complete, goesOn)(Some(source.target.span)))
-          case _ => (more, Expr.ForEach(variable, values, complete, goesOn)(Some(source.target.span)))
-        if before.isEmpty then loop else Expr.Block(before, loop)
-
-  /** A loop over values that can be missing, or over results. It ends with the first one that is `None` or an error. */
-  private def overOne(loop: syntax.Expr.For, first: Expr, definition: DataType, args: List[Type], hint: Option[Type], scope: Scope, inRound: Expr => Expr): Expr =
-    val isOption = definition eq DataType.Option
-    val List(some, other) = definition.cases: @unchecked
-    val needed = hint.map(_.known).collect { case Type.Data(`definition`, args) => args.map(_.known) }
-    val neededElement = needed.map(_.head).filterNot(_.isInstanceOf[Type.Open])
-    val error = needed.map(_.last).filterNot(_.isInstanceOf[Type.Open]).getOrElse(args.last)
-    var result: List[Type] = Nil
-    if !isOption && !loop.yields then errors.report("a loop without 'yield' would lose the error of a Result. Use 'match'", loop.sources.head.values.span)
-
-    def steps(sources: List[syntax.ForSource], known: Option[Expr], scope: Scope): Expr = sources match
-      case Nil if loop.yields =>
-        val value = neededElement.fold(infer(loop.body, None, scope))(check(loop.body, _, scope))
-        if value.tpe.known == Type.Unit then errors.report("this has no value to collect", loop.body.span)
-        result = neededElement.getOrElse(value.tpe) :: (if isOption then Nil else List(error))
-        if isUnknown(value) then Expr.Invalid else Expr.Create(some, result, List(Argument(some.parameters.head, value)))
-      case Nil => inRound(check(loop.body, Type.Unit, scope))
-      case source :: others =>
-        val value = known.getOrElse(infer(source.values, None, scope))
-        val (element, failure) = value.tpe.known match
-          case Type.Unknown                  => (Type.Unknown, Type.Unknown)
-          case Type.Data(`definition`, args) => (args.head, args.last)
-          case found =>
-            val advice = found match
-              case Type.Data(DataType.Option, _) => ". Convert it with '.toResult(error)'"
-              case Type.Data(DataType.Result, _) => ". Convert it with '.toOption'"
-              case _                             => ""
-            errors.report(s"this loop goes through ${first.tpe.show}, so it can't go through ${found.show} too$advice", source.values.span)
-            (Type.Unknown, Type.Unknown)
-        val errorsBefore = errors.count
-        val (pattern, inner) = patternScope(source.target, element, mutable = false, scope)
-        if errors.count == errorsBefore && element.known != Type.Unknown && Coverage.missing(List(pattern), element).isDefined then
-          errors.report("this pattern doesn't fit every value", source.target.span)
-        for filter <- source.filters.find(_.ends) do
-          errors.report(s"a loop over ${first.tpe.show} can't have a 'while', because it has at most one round${if isOption then ". Use 'if'" else ""}", filter.span)
-        for filter <- source.filters.find(!_.ends) if !isOption do
-          errors.report("a loop over results can't have an 'if', because nothing says which error to give", filter.condition.span)
-        val guard = source.filters.map(filter => check(filter.condition, Type.Bool, inner)).reduceOption(Expr.Both(_, _))
-        val rest = steps(others, None, inner)
-        if isUnknown(rest) || element.known == Type.Unknown then Expr.Invalid
-        else
-          val ending =
-            if !loop.yields then Branch(Pattern.Anything, None, Expr.UnitValue)
-            else if isOption then Branch(Pattern.Anything, None, Expr.Create(other, result, Nil))
-            else
-              val variable = Variable("error", failure, mutable = false)
-              val converted = convert(Expr.Read(variable), error).getOrElse {
-                invalid(s"the errors of this loop are ${error.show}, but this one is ${failure.show}. Convert it with '.mapErr(…)'", source.values.span)
-              }
-              Branch(Pattern.Fits(other, List(Pattern.Bind(variable, Pattern.Anything))), None, Expr.Create(other, result, List(Argument(other.parameters.head, converted))))
-          Expr.Match(value, List(Branch(Pattern.Fits(some, List(pattern)), guard, rest), ending))
-
-    steps(loop.sources, Some(first), scope)
-
-  /** The type of a collection like `container` with other elements. */
-  private def sameKind(container: Type, element: Type, span: Span): Type =
-    val result = Type.Same(container, element)
-    checkSame(result, span)
-    result
-
-  /** A copy of a generic function can't decide what kind of collection a type parameter leads to. */
-  private def checkSame(tpe: Type, span: Span): Unit =
-    if !typer.isLibrary then
-      typer.whenKnown {
-        tpe match
-          case Type.Same(container, element) if element.known.isInstanceOf[Type.Param] =>
-            container.known match
-              case Type.Data(DataType.Map | DataType.MtMap | DataType.SortedMap | DataType.Text, _) | Type.String =>
-                errors.report(s"nothing says which collection holds values of the type parameter '${element.show}' from ${container.show}. Use 'toVector' first", span)
-              case _ => ()
-          case _ => ()
-        tpe.known match
-          case Type.Data(definition, args) => typer.checkKeys(definition, args, span)
-          case _                           => ()
-      }
-
-  /** What a `for` goes through. */
-  private def values(expr: syntax.Expr, scope: Scope): Expr = range(expr, scope).getOrElse(infer(expr, None, scope))
-
-  /** Still finds the errors inside the arguments of a call that has one itself. */
-  private[typed] def ignoreArguments(args: List[syntax.Argument], scope: Scope): Expr =
-    args.foreach(arg => infer(arg.value, Some(Type.Unknown), scope))
-    Expr.Invalid
-
-  /** What the type parameters stand for in one use of a definition. */
-  private def typeArguments(name: String, params: List[TypeParam], written: Option[List[Type]], span: Span): List[Type] =
-    written match
-      case Some(types) if types.length == params.length => types
-      case Some(types) =>
-        errors.report(s"'$name' takes ${count(params.length, "type argument")}, not ${types.length}", span)
-        params.map(_ => Type.Unknown)
-      case None => params.map(inference.open(_, span))
-
-  /** Lets the type that the surroundings need decide about type parameters. A
-    * type that doesn't fit is reported later, together with where it is needed.
-    */
-  private def useHint(result: Type, hint: Option[Type]): Unit =
-    for needed <- hint if needed.known != Type.Unit && needed.known != Type.Unknown && !inference.same(result, needed) do
-      needed.known match
-        case Type.Data(definition, _) => Members.as(result, definition).foreach(inference.same(_, needed))
-        case _                        => ()
-
-  private def checkAccess(function: Signature, span: Span, scope: Scope): Unit =
-    if function.isPrivate && function.owner.exists(owner => !scope.owner.contains(owner)) then
-      errors.report(s"'${function.name}' is private", span)
-
-  /** Returns what the function's type parameters stand for in one use, also as a map. */
-  private def instantiate(
-      function: Signature,
-      receiver: Option[Expr],
-      written: Option[List[Type]],
-      span: Span
-  ): (List[Type], Map[TypeParam, Type]) =
-    val own = typeArguments(function.name, function.ownTypeParams, written, span)
-    // A function inside another one sees the type parameters around it as they are.
-    val outer = function.place match
-      case Place.Local(outer) => outer.map(Type.Param(_))
-      case _                  => Nil
-    val typeArgs = outer ++ receiver.fold(Nil)(r => Members.ownerArguments(r.tpe, function)) ++ own
-    val replacements = function.typeParams.zip(typeArgs).toMap
-    typer.checkRequirements(function.ownTypeParams, own, replacements, span)
-    for extension <- extensionOf(function) do typer.checkRequirements(extension.typeParams, typeArgs, replacements, span)
-    (typeArgs, replacements)
-
-  private def invoke(
-      function: Signature,
-      receiver: Option[Expr],
-      isExact: Boolean,
-      written: Option[List[Type]],
-      args: Option[List[syntax.Argument]],
-      span: Span,
-      hint: Option[Type],
-      scope: Scope
-  ): Expr =
-    checkAccess(function, span, scope)
-    if function.isLibrary && function.name == "flatten" && !typer.isLibrary then
-      args match
-        case Some(Nil) =>
-          given Span = span
-          val same = syntax.Expr.Lambda(List(syntax.LambdaParam(Some(hidden), None)), syntax.Expr.Name(hidden))
-          return receiver.flatMap(found => elementOf(found.tpe)) match
-            case Some(inner) if inner.known != Type.Unknown && elementOf(inner).isEmpty =>
-              invalid(s"'flatten' needs a collection of collections, and the elements here are ${inner.show}", span)
-            case _ => invoke(function, receiver, isExact, written, Some(List(syntax.Argument(None, same, spread = false))), span, hint, scope)
-        // The call that is made above.
-        case Some(List(syntax.Argument(None, syntax.Expr.Lambda(List(syntax.LambdaParam(Some(`hidden`), None)), _), false))) => ()
-        case _ => return invalid("'flatten' takes no arguments", span)
-    val (typeArgs, replacements) = instantiate(function, receiver, written, span)
-    useHint(function.result.replace(replacements), hint)
-    val paramTypes = function.parameters.map(_.variable.tpe.replace(replacements))
-    val typedArgs = args.fold(Nil)(arguments(methodName(function), function.parameters, paramTypes, _, Some(methodName(function)), span, scope))
-    if function.isLibrary && !typer.isLibrary then
-      checkLibraryCall(function, replacements, span)
-      if function.owner.exists(_.origin == SqlCode.path.mkString(".")) then
-        val types = receiver.filter(r => SqlCode.isOwn(r.tpe, "Into")).fold(Nil)(r => Members.ownerArguments(r.tpe, function)) ++ typeArgs.takeRight(function.ownTypeParams.length)
-        typer.whenKnown(typer.shared.queries ++= SqlCode.queryIn(function, types, typedArgs, span))
-      checkPattern(function, args.getOrElse(Nil))
-      if Embedding.isOwn(function) then
-        return Embedding.read(function, args.getOrElse(Nil), typer.fileName) match
-          case Right(value)          => value
-          case Left((message, place)) => invalid(message, place.getOrElse(span))
-    val call = Expr.Call(function, typeArgs, receiver, typedArgs, isExact)(span)
-    if typer.isLibrary then call
-    else if !function.isLibrary then quantities.simplified(call, span)
-    else if receiver.exists(steps.canStep) then steps.called(call)
-    else lazily(merged(call))
-
   // Places in a `Json`
 
-  private val steps = JsonSteps(named, typer.isLibrary)
-
-  /** What stands in the brackets after a `Json`. */
-  private def jsonStep(receiver: Expr, index: syntax.Expr, span: Span, scope: Scope): Expr = index match
-    case slice: syntax.Expr.Slice =>
-      val positions = Variable("positions", Type.Data(DataType.Vector, List(Type.Int)), mutable = false)
-      val chosen = this.slice(Expr.Read(positions), slice, span, scope)
-      if isUnknown(chosen) then Expr.Invalid else steps.part(receiver, Expr.Lambda(List(positions), chosen))
-    case _ =>
-      val value = infer(index, None, scope)
-      value.tpe.known match
-        case Type.Unknown => Expr.Invalid
-        case Type.String  => steps.key(receiver, value)
-        case Type.Int     => steps.item(receiver, value)
-        case other        => invalid(s"the index of a Json is a String or an Int, not ${other.show}", index.span)
-
-  /** A path such as `_.user.tags[0]`. */
-  private def jsonPath(expr: syntax.Expr, scope: Scope): Expr =
-    val start = Variable("json", types.get("Json").fold(steps.json)(_.self), mutable = false)
-    val body = expr match
-      case syntax.Expr.ShortLambda(1, body) => Some(infer(body, None, scope.copy(placeholders = List(start))))
-      case syntax.Expr.Lambda(List(param), body) =>
-        Some(infer(body, None, scope.copy(names = scope.names ++ param.name.map(_ -> Entry.Defined(start)))))
-      case _ => None
-    if body.exists(isUnknown) then Expr.Invalid
-    else body.flatMap(steps.path(_, start)).getOrElse(invalid("a path has only keys, '[...]', 'each' and 'where', as in '_.user.tags[0]'", expr.span))
-
-  /** The variable or field with a `Json` that an assignment changes, for a target such as `json.user.age`. */
-  private def jsonRoot(target: syntax.Expr, scope: Scope): Option[syntax.Expr] =
-    def isPlain(expr: syntax.Expr): Boolean = expr match
-      case syntax.Expr.Name(name)        => !isTypeName(name, scope)
-      case syntax.Expr.This()            => true
-      case syntax.Expr.Select(target, _) => isPlain(target)
-      case _                             => false
-    def outer(expr: syntax.Expr): Option[syntax.Expr] = expr match
-      case syntax.Expr.Select(inner, _)            => Some(inner)
-      case syntax.Expr.Brackets(inner, Some(_), _) => Some(inner)
-      case _                                       => None
-    if typer.isLibrary || !JsonSteps.isImported(types) then None
-    // The shortest one, because all that comes after it are keys.
-    else Iterator.unfold(outer(target))(_.map(inner => inner -> outer(inner))).toList.reverse.find(inner => isPlain(inner) && JsonCode.isOwn(infer(inner, None, scope).tpe, "Json"))
-
-  /** `json.user.age = 5` is short for `json = json.set(_.user.age, 5)`. */
-  private def assignJson(assign: syntax.Expr.Assign, root: syntax.Expr, scope: Scope): Expr =
-    given Span = assign.target.span
-    val start = syntax.Expr.Name(hidden)
-    def from(expr: syntax.Expr): syntax.Expr = expr match
-      case found if found eq root                          => start
-      case syntax.Expr.Select(target, name)                => syntax.Expr.Select(from(target), name)(using expr.span)
-      case syntax.Expr.Brackets(target, index, typeArgs) => syntax.Expr.Brackets(from(target), index, typeArgs)(using expr.span)
-      case other                                           => other
-    val path = syntax.Expr.Lambda(List(syntax.LambdaParam(Some(hidden), None)), from(assign.target))
-    val value = newValue(assign, assign.target)
-    val args = List(path, value).map(value => syntax.Argument(None, value, spread = false)(using value.span))
-    this.assign(syntax.Expr.Assign(root, None, syntax.Expr.Call(syntax.Expr.Select(root, "set"), args)(using assign.span))(using assign.span), scope)
-
-  /** `Json("id" -> 1, "tags" -> List("a", "b"))`. The values can have different types. */
-  private def jsonObject(call: syntax.Expr.Call, scope: Scope): Expr =
-    val pairs = call.args.map {
-      case syntax.Argument(None, syntax.Expr.Infix(key, "->", value), false) =>
-        val name = check(key, Type.String, scope)
-        val typed = infer(value, None, scope)
-        for problem <- JsonCode.message(steps.written, typed.tpe) do errors.report(problem, value.span)
-        Option.when(!isUnknown(name) && !isUnknown(typed))(name -> typed)
-      case arg =>
-        errors.report("'Json' takes pairs, as in 'Json(\"id\" -> 1)'. Other values have 'toJsonValue'", arg.span)
-        None
-    }
-    if pairs.exists(_.isEmpty) then Expr.Invalid else steps.objectOf(pairs.flatten)
-
   /** Makes `getOrElse`, `orElse` and `toResult` evaluate their argument only when they need it. */
-  private def lazily(call: Expr): Expr = call match
+  private[typed] def lazily(call: Expr): Expr = call match
     case Expr.Call(function, _, Some(receiver), List(Argument(_, other)), _)
         if function.owner.exists(owner => (owner eq DataType.Option) || (owner eq DataType.Result)) && !isUnknown(receiver) =>
       val found = receiver.tpe.known.asInstanceOf[Type.Data].definition.cases.head
@@ -2581,277 +877,19 @@ private final class Bodies(
   /** Sorts in the opposite order at once, instead of reversing what was sorted.
     * Equal elements are reversed too, which `sorted(reverse = true)` doesn't do.
     */
-  private def merged(call: Expr.Call): Expr = call.receiver match
+  private[typed] def merged(call: Expr.Call): Expr = call.receiver match
     case Some(sorting: Expr.Call) if call.function.isLibrary && call.function.name == "reversed" && sorting.function.isLibrary =>
       val form = sorting.function.name match
         case "sorted" | "_sortedAs" => Some("_sortedReversed")
         case "_sortedBy"            => Some("_sortedByReversed")
         case _                      => None
       form.fold(call) { name =>
-        val function = collectionMethod(name)
+        val function = calls.collectionMethod(name)
         val params = sorting.function.parameters.zip(function.parameters)
         val args = sorting.args.map(arg => arg.copy(parameter = params.find(_._1 eq arg.parameter).get._2))
         Expr.Call(function, sorting.typeArgs, sorting.receiver, args, isExact = false)(sorting.span)
       }
     case _ => call
-
-  /** The name that programs use for a method. */
-  private def methodName(function: Signature): String =
-    if !function.isLibrary then function.name
-    else if function.name.startsWith("_sorted") then "sorted"
-    else if function.name == "_joinedBy" then "join"
-    else if function.name.startsWith("_parallel") then
-      val name = function.name.stripPrefix("_parallel")
-      s"${name.head.toLower}${name.tail}"
-    else if function.name.startsWith("_queue") then DataType.MtPriorityQueue.name
-    else if function.name == "_create" then function.owner.fold(function.name)(_.name)
-    else function.name
-
-  private def collectionMethod(name: String): Signature = DataType.Collection.methods(name)
-
-  /** Checks what a method of a collection needs from the elements. */
-  private def checkLibraryCall(function: Signature, replacements: Map[TypeParam, Type], span: Span): Unit =
-    val sortsBy = function.name.startsWith("_sortedBy") || function.name == "_queueBy"
-    val name = methodName(function)
-    def wrong(reason: String) = errors.report(s"'$name' doesn't work here, because $reason", span)
-    checkSame(function.result match
-      case Type.Same(container, element) => Type.Same(container.replace(replacements), element.replace(replacements))
-      case other                         => other.replace(replacements)
-    , span)
-    typer.whenKnown {
-      val own = function.ownTypeParams.lastOption.map(replacements)
-      val element = function.owner.filter(owner => (owner eq DataType.Collection) || (owner eq DataType.Option)).map(owner => replacements(owner.typeParams.head))
-      for tpe <- if sortsBy then own else element if tpe.known != Type.Unknown do
-        name match
-          case "sorted" | DataType.MtPriorityQueue.name | "min" | "max" | "minOption" | "maxOption" | "toSortedSet" if !isOrdered(tpe) =>
-            wrong(s"${tpe.show} doesn't extend Ordered[${tpe.show}]")
-          case "sum" if tpe.onlyStores => wrong(s"${tpe.show} only stores numbers. Use 'map(_.to${tpe.calculated.show})' first")
-          case "sum" if !Quantities.numberIn(tpe).isNumber && !Quantities.numberIn(tpe).isExact => wrong(s"${tpe.show} is not a number")
-          case "toMap" | "toSortedMap" if !Members.dataOf(tpe).exists(_.definition eq DataType.tuple(2)) => wrong(s"${tpe.show} is not a pair")
-          case "distinct"                                                                => typer.checkKey(tpe, span)
-          case "contains" | "indexOf" if Members.holdsFunction(tpe)                      => errors.report("functions can't be compared", span)
-          case _                                                                         => ()
-    }
-
-  /** Checks a pattern for dates and times that is written in the call. */
-  private def checkPattern(function: Signature, args: List[syntax.Argument]): Unit =
-    for
-      owner <- function.owner if owner.origin == "jez.time" && (function.name == "format" || function.name == "parse")
-      place = function.parameters.indexWhere(_.name == "pattern") if place >= 0
-      argument <- args.find(_.name.contains("pattern")).orElse(args.lift(place).filter(_.name.isEmpty))
-    do
-      argument.value match
-        case text @ syntax.Expr.Text(parts) if parts.nonEmpty && parts.forall(_.isInstanceOf[syntax.TextPiece.Characters]) =>
-          val pattern = parts.collect { case syntax.TextPiece.Characters(value) => value }.mkString
-          Patterns.problem(pattern, owner.name, reads = function.name == "parse").foreach(errors.report(_, text.span))
-        case _ => ()
-
-  /** Whether values of the type have an order. */
-  private[typed] def isOrdered(tpe: Type): Boolean = tpe.known match
-    case Type.Data(definition, args) if definition.isTuple => args.forall(isOrdered)
-    case known                                             => known.isOrdered || extendsOrdered(known)
-
-  private def extendsOrdered(tpe: Type): Boolean =
-    Members.as(tpe, DataType.Ordered).exists(data => Members.isSpecial(tpe, data.args.head))
-
-  private def create(
-      dataCase: DataCase,
-      written: Option[List[Type]],
-      args: Option[List[syntax.Argument]],
-      span: Span,
-      hint: Option[Type],
-      scope: Scope
-  ): Expr =
-    val typeParams = dataCase.definition.typeParams
-    val typeArgs = typeArguments(dataCase.name, typeParams, written, span)
-    typer.checkRequirements(typeParams, typeArgs, typeParams.zip(typeArgs).toMap, span)
-    typer.checkKeys(dataCase.definition, typeArgs, span)
-    useHint(Type.Data(dataCase.definition, typeArgs), hint)
-    // What is inside a type of the library is hidden here too.
-    val isInside = (parameter: Parameter) => dataCase.definition.isLibrary && !typer.isLibrary && parameter.name.startsWith("_")
-    val (params, fieldTypes) = dataCase.parameters.zip(dataCase.fieldTypes(typeArgs)).filterNot((parameter, _) => isInside(parameter)).unzip
-    val typedArgs = args.fold(Nil)(arguments(dataCase.name, params, fieldTypes, _, Some(dataCase.name), span, scope))
-    if dataCase.parameters.exists(parameter => isInside(parameter) && !parameter.hasDefault) then
-      errors.report(s"a ${dataCase.name} can't be created like this", span)
-    Expr.Create(dataCase, typeArgs, typedArgs, span)
-
-  /** `user.copy(address.city = "Warsaw")`. The values are evaluated in the order in which they are written. */
-  private def copyWithPaths(receiver: Expr, args: List[syntax.Argument], scope: Scope): Expr =
-    val errorsBefore = errors.count
-    val changes = scala.collection.mutable.ListBuffer.empty[(List[String], Expr)]
-    val (original, start) = named(receiver)
-    val setups = original.to(scala.collection.mutable.ListBuffer)
-
-    /** The type of what the path leads to from a value of type `tpe`. `before` is the path up to that value. */
-    def typeAt(tpe: Type, path: List[String], before: List[String], span: Span): Option[Type] = (path, tpe.known) match
-      case (Nil, found) => Some(found)
-      case (name :: rest, Type.Data(definition, typeArgs)) if definition.isRecord && !definition.isLibrary =>
-        val record = definition.cases.head
-        record.parameters.indexWhere(_.name == name) match
-          case -1 =>
-            errors.report(if before.isEmpty then s"'copy' has no parameter '$name'" else s"${tpe.show} has no field '$name'", span)
-            None
-          case index =>
-            val fieldType = record.fieldTypes(typeArgs)(index)
-            for notes <- typer.notes do notes.use(record.parameters(index).variable, span, Notes.Position.At(before.length), Some(fieldType))
-            typeAt(fieldType, rest, before :+ name, span)
-      case (name :: _, found) =>
-        if found != Type.Unknown then errors.report(s"'copy' can't change '$name' in '${before.mkString(".")}', because ${found.show} is not a record", span)
-        None
-
-    for (arg, position) <- args.zipWithIndex do
-      val fields = Members.dataOf(receiver.tpe).get.definition.cases.head.parameters.map(_.name)
-      val path = arg.name match
-        case Some(name) => name.split('.').toList
-        case None if position < fields.length && args.take(position).forall(_.name.isEmpty) => List(fields(position))
-        case None =>
-          errors.report("an argument without a name can't follow one with a name", arg.span)
-          Nil
-      if arg.spread then errors.report(Bodies.onlySpread(arg), arg.span)
-      for (other, _) <- changes.find((other, _) => path.nonEmpty && (other.startsWith(path) || path.startsWith(other))) do
-        val (one, two) = (other.mkString("."), path.mkString("."))
-        errors.report(if one == two then s"the parameter '$one' is given twice" else s"'$one' and '$two' can't both be given, because one is a part of the other", arg.span)
-      val tpe = if path.isEmpty then None else typeAt(receiver.tpe, path, Nil, arg.span)
-      val (before, value) = named(check(arg.value, tpe.getOrElse(Type.Unknown), scope))
-      setups ++= before
-      changes += path -> (if tpe.isEmpty then Expr.Invalid else value)
-
-    def copied(place: Expr, changes: List[(List[String], Expr)]): Expr =
-      val Type.Data(definition, typeArgs) = place.tpe.known: @unchecked
-      val record = definition.cases.head
-      val changed = for
-        (parameter, index) <- record.parameters.zipWithIndex
-        inside = changes.collect { case (name :: rest, value) if name == parameter.name => rest -> value }
-        if inside.nonEmpty
-      yield Argument(parameter, inside match
-        case List((Nil, value)) => value
-        case deeper             => copied(Expr.Field(place, record, index, record.fieldTypes(typeArgs)(index)), deeper)
-      )
-      Expr.Copy(place, record, changed)
-    if errors.count > errorsBefore || changes.exists((_, value) => isUnknown(value)) then Expr.Invalid
-    else Expr.Block(setups.toList, copied(start, changes.toList))
-
-  /** Types the arguments of a call. `needsAll` is the name to use when one
-    * without a default is missing, or empty if they can all be left out.
-    */
-  private[typed] def arguments(
-      function: String,
-      params: List[Parameter],
-      paramTypes: List[Type],
-      written: List[syntax.Argument],
-      needsAll: Option[String],
-      span: Span,
-      scope: Scope
-  ): List[Argument] =
-    // In `copy`, a field with `*` gets a whole collection.
-    val packs = needsAll.isDefined && params.lastOption.exists(_.kind == ParamKind.Repeated)
-    val args = if packs then packed(params, written, span) else written
-    var filled = Set.empty[String]
-    var named = false
-    // A block behind the parentheses, with which the call ends, is for the last parameter that needs a value.
-    val forBlock = params.lastIndexWhere(!_.hasDefault)
-    def isBehind(arg: syntax.Argument) = !arg.spread && arg.name.isEmpty && arg.span.end == span.end && forBlock >= 0
-    for notes <- typer.notes do
-      val shown = written.map(arg => (if isBehind(arg) then Some(params(forBlock).name) else arg.name, arg.span))
-      notes.called(Notes.Called(function, params, paramTypes, shown, span))
-    val targets: List[(syntax.Argument, Option[Int])] = args.zipWithIndex.map { (arg, position) =>
-      val index = arg.name match
-        case None if isBehind(arg) && (named || !filled(params(forBlock).name)) => forBlock
-        case _ if arg.spread =>
-          errors.report(Bodies.onlySpread(arg), arg.span)
-          -1
-        case Some(name) =>
-          named = true
-          val index = params.indexWhere(_.name == name)
-          if index < 0 then errors.report(s"'$function' has no parameter '$name'", arg.span)
-          else for notes <- typer.notes do notes.use(params(index).variable, arg.span, Notes.Position.Path)
-          index
-        case None if named =>
-          errors.report("an argument without a name can't follow one with a name", arg.span)
-          -1
-        case None if position < params.length => position
-        case None =>
-          errors.report(s"'$function' takes ${count(params.length, "argument")}, not ${args.length}", arg.span)
-          -1
-      if index < 0 then arg -> None
-      else
-        val name = params(index).name
-        if filled(name) then errors.report(s"the parameter '$name' is given twice", arg.span)
-        filled += name
-        val value = if params(index).kind == ParamKind.OnDemand then onDemand(arg.value) else arg.value
-        arg.copy(value = value)(using arg.span) -> Some(index)
-    }
-
-    def typed(arg: syntax.Argument, index: Int) = Argument(params(index), withFields(arg.value, paramTypes(index), scope))
-    def needsTypes(arg: syntax.Argument, index: Int) = this.needsTypes(arg.value) || canUseFields(arg.value, paramTypes(index), scope)
-
-    // Written numbers don't decide what a type parameter stands for if anything else does.
-    def neededType(index: Int): Type = paramTypes(index).known match
-      case Type.Data(_, List(element)) if packs && index == params.length - 1 => element.known
-      case tpe                                                                => tpe
-    def isNumber(arg: syntax.Argument, index: Int) = isWritten(arg.value) && neededType(index).isInstanceOf[Type.Open]
-    // Function values come last, because the other arguments can tell the types of their parameters.
-    def waits(arg: syntax.Argument, index: Int) = isNumber(arg, index) || needsTypes(arg, index)
-    val early = targets.map {
-      case (arg, None) =>
-        infer(arg.value, Some(Type.Unknown), scope): Unit
-        None
-      case (arg, Some(index)) => Option.when(!waits(arg, index))(typed(arg, index))
-    }
-    val waiting = targets.zip(early).collect { case ((arg, Some(index)), None) if !needsTypes(arg, index) => arg -> index }
-    for (_, index) <- waiting do
-      val tpe = neededType(index)
-      if tpe.isInstanceOf[Type.Open] then
-        val numbers = waiting.collect { case (other, otherIndex) if neededType(otherIndex) == tpe => other.value }
-        val isDecimal = tpe match
-          case open: Type.Open => open.param.requirement.exists(_.definition eq DataType.Decimal)
-          case _               => false
-        inference.same(tpe, if isDecimal then Type.Double else writtenType(numbers, None)): Unit
-    val withNumbers = targets.zip(early).map {
-      case ((arg, Some(index)), None) if !needsTypes(arg, index) => Some(typed(arg, index))
-      case (_, typed)                                           => typed
-    }
-    val result = targets.zip(withNumbers).flatMap {
-      case ((arg, Some(index)), None) => Some(typed(arg, index))
-      case (_, typed)                 => typed
-    }
-
-    val missing = params.filter(p => !p.hasDefault && !filled(p.name)).map(p => s"'${p.name}'")
-    // With an argument that fits nowhere, the missing one is probably the same mistake.
-    for name <- needsAll if missing.nonEmpty && result.length == args.length do
-      errors.report(s"this call of '$name' needs a value for ${missing.mkString(" and ")}", span)
-    result
-
-  /** Puts the arguments for the last parameter, which has a `*`, into one. */
-  private def packed(params: List[Parameter], args: List[syntax.Argument], span: Span): List[syntax.Argument] =
-    val last = params.last.name
-    def pack(some: List[syntax.Argument], name: Option[String], span: Span) =
-      syntax.Argument(name, syntax.Expr.Repeated(some)(using span), spread = false)(using span)
-    val (unnamed, others) = args.span(_.name.isEmpty)
-    val (single, more) = unnamed.splitAt(params.length - 1)
-    val named = others.map(arg => if arg.name.contains(last) then pack(List(arg.copy(name = None)(using arg.span)), arg.name, arg.span) else arg)
-    val packedMore = if more.isEmpty then Nil else List(pack(more, None, Span(more.head.span.start, more.last.span.end)))
-    val isMissing = more.isEmpty && !others.exists(_.name.contains(last))
-    single ++ packedMore ++ named ++ Option.when(isMissing)(pack(Nil, Some(last), span))
-
-  private def print(name: String, endsLine: Boolean, call: syntax.Expr.Call, scope: Scope): Expr =
-    call.args match
-      case Nil if endsLine                           => Expr.Print(Nil, endsLine)
-      case List(syntax.Argument(None, value, false)) => Expr.Print(printed(value, scope), endsLine)
-      case _ =>
-        errors.report(s"'$name' takes one value", call.span)
-        ignoreArguments(call.args, scope)
-
-  private def printed(value: syntax.Expr, scope: Scope): List[PrintPiece] = value match
-    case syntax.Expr.Text(pieces) =>
-      pieces.flatMap {
-        case TextPiece.Characters(text) => List(PrintPiece.Characters(text))
-        case TextPiece.Value(inserted)  => printed(inserted, scope)
-      }
-    case _ =>
-      val typed = infer(value, None, scope)
-      isPrintable(typed, value.span): Unit
-      List(PrintPiece.Value(typed))
 
   // Operators
 
@@ -2859,103 +897,103 @@ private final class Bodies(
     val operator = prefix.operator
     if operator == "!" then Expr.Not(check(prefix.operand, Type.Bool, scope))
     else
-      val operand = widened(infer(prefix.operand, hint, scope))
+      val operand = writtenNumbers.widened(infer(prefix.operand, hint, scope))
       if isUnknown(operand) then operand
-      else if operator == "-" && (operand.tpe.isNumber && !operand.tpe.isUnsigned || isAnyNumber(operand.tpe)) then Expr.Negate(operand)(prefix.span)
+      else if operator == "-" && (operand.tpe.isNumber && !operand.tpe.isUnsigned || writtenNumbers.isAnyNumber(operand.tpe)) then Expr.Negate(operand)(prefix.span)
       else if operator == "~" && operand.tpe.isWhole then
         Expr.Arithmetic(ArithmeticOp.Xor, operand, Expr.WholeNumber(-1, operand.tpe.known))(prefix.span)
       else if operator == "-" && quantities.isMeasured(operand) then quantities.negate(operand, prefix.span)
       else if operator == "-" then this.operator(operator, operand, None, prefix.span, scope)
       else wrongOperand(operator, operand.tpe, prefix.span)
 
-  private def wrongOperand(operator: String, tpe: Type, span: Span): Expr =
+  private[typed] def wrongOperand(operator: String, tpe: Type, span: Span): Expr =
     invalid(s"'$operator' doesn't work on ${tpe.show}", span)
 
-  private def methodOf(tpe: Type, name: String): Option[Signature] =
+  private[typed] def methodOf(tpe: Type, name: String): Option[Signature] =
     Members.dataOf(tpe).flatMap(Members.method(_, name)).map(_.signature)
 
   /** The method that a type or an extension defines for an operator, with the value to call it on. */
-  private def operatorMethod(name: String, receiver: Expr, span: Span): Option[(Signature, Expr)] =
-    methodOf(receiver.tpe, name).map(_ -> receiver).orElse(extended(receiver, name, span))
+  private[typed] def operatorMethod(name: String, receiver: Expr, span: Span): Option[(Signature, Expr)] =
+    methodOf(receiver.tpe, name).map(_ -> receiver).orElse(meanings.extended(receiver, name, span))
 
   /** Calls the method that a type defines for an operator. */
-  private def operator(symbol: String, value: Expr, operand: Option[syntax.Expr], span: Span, scope: Scope): Expr =
+  private[typed] def operator(symbol: String, value: Expr, operand: Option[syntax.Expr], span: Span, scope: Scope): Expr =
     operatorMethod(if operand.isEmpty then negation else symbol, value, span) match
       case Some((method, receiver)) =>
         for notes <- typer.notes do notes.use(method, Span(span.start, operand.fold(span.end)(_.span.start)), Notes.Position.Same)
         val args = operand.toList.map(value => syntax.Argument(None, value, spread = false)(using value.span))
-        invoke(method, Some(receiver), isExact = false, None, Some(args), span, None, scope)
+        calls.invoke(method, Some(receiver), isExact = false, None, Some(args), span, None, scope)
       case None =>
         for value <- operand do infer(value, Some(Type.Unknown), scope)
         if isUnknown(value) then Expr.Invalid else wrongOperand(symbol, value.tpe, span)
 
-  private def infix(infix: syntax.Expr.Infix, hint: Option[Type], scope: Scope): Expr =
+  private[typed] def infix(infix: syntax.Expr.Infix, hint: Option[Type], scope: Scope): Expr =
     val syntax.Expr.Infix(left, symbol, right) = infix
     if symbol == "&&" then Expr.Both(check(left, Type.Bool, scope), check(right, Type.Bool, scope))
     else if symbol == "||" then Expr.Either(check(left, Type.Bool, scope), check(right, Type.Bool, scope))
     else if arithmetic.contains(symbol) then
       val op = arithmetic(symbol)
-      if op.isShift then arithmeticOn(op, infix, widened(infer(left, hint, scope)), widened(infer(right, None, scope)))
+      if op.isShift then writtenNumbers.arithmeticOn(op, infix, writtenNumbers.widened(infer(left, hint, scope)), writtenNumbers.widened(infer(right, None, scope)))
       else
-        operands(symbol, left, right, hint, scope, widens = true) match
+        writtenNumbers.operands(symbol, left, right, hint, scope, widens = true) match
           case Left(data) if Tensors.mixing(data.tpe).isDefined =>
-            onTensor(symbol, data, infer(right, Tensors.mixing(data.tpe).map(_._1), scope), isLeft = true, infix.span)
+            places.onTensor(symbol, data, infer(right, Tensors.mixing(data.tpe).map(_._1), scope), isLeft = true, infix.span)
           case Right((value, data)) if Tensors.mixing(data.tpe).isDefined && value.tpe.isNumeric =>
             // A written number adapts to the other side.
-            onTensor(symbol, data, if isWritten(left) then check(left, Tensors.mixing(data.tpe).get._1, scope) else value, isLeft = false, infix.span)
+            places.onTensor(symbol, data, if writtenNumbers.isWritten(left) then check(left, Tensors.mixing(data.tpe).get._1, scope) else value, isLeft = false, infix.span)
           case Left(data) if quantities.isMeasured(data) && Set("+", "-", "*", "/")(symbol) =>
-            val value = widened(infer(right, Some(data.tpe), scope))
+            val value = writtenNumbers.widened(infer(right, Some(data.tpe), scope))
             if symbol == "+" || symbol == "-" then quantities.add(symbol, data, value, infix.span)
             else if isUnknown(value) || quantities.canMultiply(symbol, data, value) then quantities.multiply(symbol, data, value, infix.span)
             else wrongOperand(symbol, value.tpe, infix.span)
           case Right((leftValue, rightValue)) if quantities.canMultiply(symbol, leftValue, rightValue) => quantities.multiply(symbol, leftValue, rightValue, infix.span)
           case Right((leftValue, rightValue)) if quantities.isMeasured(rightValue) && (symbol == "+" || symbol == "-") && leftValue.tpe.isNumeric =>
             quantities.add(symbol, leftValue, rightValue, infix.span)
-          case Left(data) if data.tpe.isExact => onExact(symbol, data, infer(right, Some(Type.exact), scope), infix.span)
-          case Right((leftValue, rightValue)) if leftValue.tpe.isExact || rightValue.tpe.isExact => onExact(symbol, leftValue, rightValue, infix.span)
-          case Left(data) if timeOf(data).isDefined && (symbol == "*" || symbol == "/") => ofTime(symbol, data, right, infix.span, scope)
+          case Left(data) if data.tpe.isExact => writtenNumbers.onExact(symbol, data, infer(right, Some(Type.exact), scope), infix.span)
+          case Right((leftValue, rightValue)) if leftValue.tpe.isExact || rightValue.tpe.isExact => writtenNumbers.onExact(symbol, leftValue, rightValue, infix.span)
+          case Left(data) if writtenNumbers.timeOf(data).isDefined && (symbol == "*" || symbol == "/") => writtenNumbers.ofTime(symbol, data, right, infix.span, scope)
           case Left(data)                     => operator(symbol, data, Some(right), infix.span, scope)
-          case Right((leftValue, rightValue)) if symbol == "*" && timesOf(leftValue, rightValue).isDefined =>
-            val function = Library.standard.function(Bodies.time, timesOf(leftValue, rightValue).get)
+          case Right((leftValue, rightValue)) if symbol == "*" && writtenNumbers.timesOf(leftValue, rightValue).isDefined =>
+            val function = Library.standard.function(Bodies.time, writtenNumbers.timesOf(leftValue, rightValue).get)
             Expr.Call(function, Nil, None, function.parameters.zip(List(leftValue, rightValue)).map(Argument(_, _)), isExact = false)(infix.span)
           case Right((leftValue, rightValue)) if op == ArithmeticOp.Add && List(leftValue, rightValue).exists(_.tpe.known == Type.String) =>
-            joined(leftValue, rightValue, infix.span)
-          case Right((leftValue, rightValue)) => arithmeticOn(op, infix, leftValue, rightValue)
-    else if symbol == "in" then isIn(left, right, infix.span, isInfix = true, scope)((left, inner) => infixMethod(syntax.Expr.Infix(left, symbol, right)(using infix.span), inner))
-    else if comparisons.contains(symbol) && hasQuantifier(List(left, right), scope) then quantified(List(left, right), List(symbol), infix.span, scope)
+            asOneText(leftValue, rightValue, infix.span)
+          case Right((leftValue, rightValue)) => writtenNumbers.arithmeticOn(op, infix, leftValue, rightValue)
+    else if symbol == "in" then comparing.isIn(left, right, infix.span, isInfix = true, scope)((left, inner) => infixMethod(syntax.Expr.Infix(left, symbol, right)(using infix.span), inner))
+    else if comparisons.contains(symbol) && comparing.hasQuantifier(List(left, right), scope) then comparing.quantified(List(left, right), List(symbol), infix.span, scope)
     else if comparisons.contains(symbol) then
       val op = comparisons(symbol)
       if op == CompareOp.Equal || op == CompareOp.NotEqual then
-        val List(leftValue, rightValue) = equalOperands(left, right, scope): @unchecked
+        val List(leftValue, rightValue) = writtenNumbers.equalOperands(left, right, scope): @unchecked
         if isUnknown(leftValue) || isUnknown(rightValue) then Expr.Invalid
-        else if isCell(leftValue.tpe) || isCell(rightValue.tpe) then withCell(leftValue, left.span, symbol, rightValue, right.span, infix.span)
-        else if leftValue.tpe.isExact || rightValue.tpe.isExact then onExact(symbol, leftValue, rightValue, infix.span)
+        else if comparing.isCell(leftValue.tpe) || comparing.isCell(rightValue.tpe) then comparing.withCell(leftValue, left.span, symbol, rightValue, right.span, infix.span)
+        else if leftValue.tpe.isExact || rightValue.tpe.isExact then writtenNumbers.onExact(symbol, leftValue, rightValue, infix.span)
         else if leftValue.tpe.known == Type.Unit then wrongOperand(symbol, Type.Unit, infix.span)
         else if Members.holdsFunction(leftValue.tpe) then invalid("functions can't be compared", infix.span)
         else
           convert(rightValue, leftValue.tpe).map(Expr.Compare(op, leftValue, _))
             .orElse(convert(leftValue, rightValue.tpe).map(Expr.Compare(op, _, rightValue)))
-            .getOrElse(differentOperands(symbol, leftValue.tpe, rightValue.tpe, infix.span))
+            .getOrElse(writtenNumbers.differentOperands(symbol, leftValue.tpe, rightValue.tpe, infix.span))
       else
-        operands(symbol, left, right, None, scope) match
+        writtenNumbers.operands(symbol, left, right, None, scope) match
           case Left(data) if Tensors.mixing(data.tpe).isDefined =>
-            onTensor(symbol, data, infer(right, Tensors.mixing(data.tpe).map(_._1), scope), isLeft = true, infix.span)
+            places.onTensor(symbol, data, infer(right, Tensors.mixing(data.tpe).map(_._1), scope), isLeft = true, infix.span)
           case Right((value, data)) if Tensors.mixing(data.tpe).isDefined && value.tpe.isNumeric =>
             // A written number adapts to the other side.
-            onTensor(symbol, data, if isWritten(left) then check(left, Tensors.mixing(data.tpe).get._1, scope) else value, isLeft = false, infix.span)
-          case Left(data) if isCell(data.tpe) => withCell(data, left.span, symbol, infer(right, Some(data.tpe), scope), right.span, infix.span)
-          case Right((leftValue, rightValue)) if isCell(rightValue.tpe) => withCell(leftValue, left.span, symbol, rightValue, right.span, infix.span)
-          case Left(data) if data.tpe.isExact => onExact(symbol, data, infer(right, Some(Type.exact), scope), infix.span)
-          case Right((leftValue, rightValue)) if leftValue.tpe.isExact || rightValue.tpe.isExact => onExact(symbol, leftValue, rightValue, infix.span)
-          case Left(data) if methodOf(data.tpe, symbol).isEmpty && extendsOrdered(data.tpe) => Expr.Compare(op, data, check(right, data.tpe, scope))
+            places.onTensor(symbol, data, if writtenNumbers.isWritten(left) then check(left, Tensors.mixing(data.tpe).get._1, scope) else value, isLeft = false, infix.span)
+          case Left(data) if comparing.isCell(data.tpe) => comparing.withCell(data, left.span, symbol, infer(right, Some(data.tpe), scope), right.span, infix.span)
+          case Right((leftValue, rightValue)) if comparing.isCell(rightValue.tpe) => comparing.withCell(leftValue, left.span, symbol, rightValue, right.span, infix.span)
+          case Left(data) if data.tpe.isExact => writtenNumbers.onExact(symbol, data, infer(right, Some(Type.exact), scope), infix.span)
+          case Right((leftValue, rightValue)) if leftValue.tpe.isExact || rightValue.tpe.isExact => writtenNumbers.onExact(symbol, leftValue, rightValue, infix.span)
+          case Left(data) if methodOf(data.tpe, symbol).isEmpty && calls.extendsOrdered(data.tpe) => Expr.Compare(op, data, check(right, data.tpe, scope))
           case Left(data) => operator(symbol, data, Some(right), infix.span, scope)
           case Right((leftValue, rightValue)) =>
-            wrongOperands(symbol, leftValue, rightValue, _.isOrdered, sameTypes = true, infix.span)
+            writtenNumbers.wrongOperands(symbol, leftValue, rightValue, _.isOrdered, sameTypes = true, infix.span)
               .getOrElse(Expr.Compare(op, leftValue, rightValue))
-    else if symbol == "::" then prepended(left, right, hint, scope)
+    else if symbol == "::" then comparing.prepended(left, right, hint, scope)
     else if symbol == "->" then tuple(List(left, right), infix.span, hint, scope)
     else if symbol == "to" || symbol == "until" || symbol == "by" then
-      range(infix, scope) match
+      iteration.range(infix, scope) match
         case Some(range: Expr.MakeRange) if range.start.tpe.known == Type.Long =>
           val made = Library.standard.function("_longRange")
           val args = List(range.start, range.end, Expr.Bool(range.includesEnd), range.step.getOrElse(Expr.WholeNumber(1, Type.Long)))
@@ -2964,301 +1002,9 @@ private final class Bodies(
         case None                                                             => infixMethod(infix, scope)
     else infixMethod(infix, scope)
 
-  /** `value between low and high`. All three are evaluated once, from left to right. */
-  /** Whether a value has nothing to calculate and can't change, so that it can be used several times. */
-  private def isPlain(value: Expr): Boolean = value match
-    case Expr.Read(variable)       => !variable.mutable
-    case Expr.Field(target, _, _, _) => isPlain(target)
-    case _: (Expr.WholeNumber | Expr.DecimalNumber | Expr.Bool | Expr.Character | Expr.Text) | Expr.Invalid => true
-    case _                         => false
-
-  /** Gives a value a name for other expressions. The statements have to run before them. */
-  private def bound(value: Expr, scope: Scope): (List[Statement], String, Scope) =
-    val (setup, read) = if isPlain(value) then (Nil, value) else named(value)
-    val name = s"$hidden ${scope.names.size}"
-    (setup, name, scope.copy(names = scope.names.updated(name, Entry.Column(read))))
-
-  private def after(setup: List[Statement], value: Expr): Expr =
-    if isUnknown(value) then Expr.Invalid else if setup.isEmpty then value else Expr.Block(setup, value)
-
-  /** `a < b < c` means `a < b && b < c`, but evaluates `b` only once. */
-  private def chain(chain: syntax.Expr.Chain, scope: Scope): Expr =
-    /** Names an operand. A written number still has to adapt to the other side, so it stays. */
-    def operand(value: syntax.Expr, hint: Option[Type], scope: Scope): (List[Statement], syntax.Expr, Option[Type], Scope) =
-      if isWritten(value) then (Nil, value, None, scope)
-      else
-        val typed = infer(value, hint, scope)
-        val (setup, name, inner) = bound(typed, scope)
-        (setup, syntax.Expr.Name(name)(using value.span), Some(typed.tpe), inner)
-    def compared(left: syntax.Expr, tpe: Option[Type], rest: List[(String, syntax.Expr)], scope: Scope): Expr = rest match
-      case (operator, right) :: Nil => infix(syntax.Expr.Infix(left, operator, right)(using Span(left.span.start, right.span.end)), None, scope)
-      case (operator, right) :: more =>
-        val (setup, middle, found, inner) = operand(right, tpe, scope)
-        val first = infix(syntax.Expr.Infix(left, operator, middle)(using Span(left.span.start, right.span.end)), None, inner)
-        val others = compared(middle, found, more, inner)
-        if isUnknown(first) || isUnknown(others) then Expr.Invalid else after(setup, Expr.Both(first, others))
-      case Nil => Expr.Invalid
-    if hasQuantifier(chain.operands, scope) then quantified(chain.operands, chain.operators, chain.span, scope)
-    else
-      val (setup, left, tpe, inner) = operand(chain.operands.head, None, scope)
-      after(setup, compared(left, tpe, chain.operators.zip(chain.operands.tail), inner))
-
   // Comparisons with several values
 
-  /** A program can have a function of its own with this name. */
-  private def isQuantifier(name: String, scope: Scope): Boolean =
-    Bodies.quantifiers.contains(name) && !typer.isLibrary && isFree(name, scope) && !functions.contains(name)
-
-  private def quantifier(expr: syntax.Expr, scope: Scope): Option[(String, syntax.Expr.Call)] = expr match
-    case call @ syntax.Expr.Call(syntax.Expr.Name(word), _) if isQuantifier(word, scope) => Some(word -> call)
-    case _                                                                             => None
-
-  private def hasQuantifier(operands: List[syntax.Expr], scope: Scope): Boolean = operands.exists(quantifier(_, scope).isDefined)
-
-  /** The comparisons with several values, for the messages of tests. */
-  private val several = scala.collection.mutable.ListBuffer.empty[(Expr, Bodies.Several)]
-
-  /** `a > any(values)`: compares with each value in place of the word, which says how many have to fit. All comparisons
-    * of a chain are for the same value. Everything is evaluated once, from left to right.
-    */
-  private def quantified(operands: List[syntax.Expr], operators: List[String], span: Span, scope: Scope): Expr =
-    val found = operands.flatMap(quantifier(_, scope))
-    val (word, call) = found.head
-    val place = operands.indexWhere(quantifier(_, scope).isDefined)
-    val isCounting = Bodies.quantifiers(word)
-    val (numbers, values) = call.args.splitAt(if isCounting then 1 else 0)
-    def wrong(message: String, span: Span) =
-      ignoreArguments(call.args, scope)
-      invalid(message, span)
-    if found.length > 1 then
-      found.foreach((_, one) => ignoreArguments(one.args, scope))
-      invalid(s"only one side of a comparison can have several values, but this has '$word' and '${found(1)._1}'", found(1)._2.span)
-    else if operators.contains("!=") && (word == "any" || word == "none") then
-      val (better, meaning) = if word == "any" then ("none", "nearly always true, because one other value is enough") else ("all", "the same as '== all'")
-      wrong(s"'!= $word' is $meaning. Write '== $better'${if word == "any" then " if it should equal none of them" else ""}", call.span)
-    else if values.isEmpty then wrong(s"'$word' needs a collection or several values, as in ${Bodies.quantifierForm(word)}", call.span)
-    else if call.args.exists(arg => arg.name.isDefined || arg.spread) then
-      wrong(s"'$word' takes a collection as it is, or several values, as in ${Bodies.quantifierForm(word)}", call.args.find(arg => arg.name.isDefined || arg.spread).get.span)
-    else
-      val setup = scala.collection.mutable.ListBuffer.empty[Statement]
-      var inner = scope
-      var isWrong = false
-      /** Evaluates an operand and gives it a name. A written number still has to adapt to the other side, so it stays. */
-      def keep(value: syntax.Expr, hint: Option[Type]): (syntax.Expr, Option[Type]) =
-        if isWritten(value) then (value, None)
-        else
-          val typed = infer(value, hint, scope)
-          if isUnknown(typed) then isWrong = true
-          val (before, name, next) = bound(typed, inner)
-          setup ++= before
-          inner = next
-          (syntax.Expr.Name(name)(using value.span), Some(typed.tpe))
-      def elementsOf(collection: syntax.Expr): Option[List[syntax.Expr]] = collection match
-        case syntax.Expr.Call(syntax.Expr.Name(name @ ("List" | "Vector")), args)
-            if isTypeName(name, scope) && types(name).isLibrary && args.nonEmpty && args.length <= 64 && args.forall(arg => arg.name.isEmpty && !arg.spread && isWritten(arg.value)) =>
-          Some(args.map(_.value))
-        case _ => None
-      val before = operands.take(place).foldLeft((List.empty[syntax.Expr], Option.empty[Type])) { case ((kept, hint), value) =>
-        val (one, tpe) = keep(value, hint)
-        (kept :+ one, tpe.orElse(hint))
-      }
-      val least = numbers.headOption.map { number =>
-        val (statements, read) = named(check(number.value, Type.Int, scope))
-        if isUnknown(read) then isWrong = true
-        setup ++= statements
-        read
-      }
-      val few =
-        if values.length == 1 then elementsOf(values.head.value)
-        else if values.length <= 8 || values.length <= 64 && values.forall(arg => isWritten(arg.value)) then
-          Some(values.map(arg => keep(arg.value, before._2)._1))
-        else None
-      val collection = Option.when(few.isEmpty) {
-        val source = if values.length == 1 then values.head.value else syntax.Expr.Call(syntax.Expr.Name("Vector")(using call.span), values)(using call.span)
-        val typed = infer(source, None, scope)
-        val (statements, read) = if isPlain(typed) then (Nil, typed) else named(typed)
-        setup ++= statements
-        if isUnknown(typed) then isWrong = true
-        else if elementOf(typed.tpe).isEmpty then
-          isWrong = true
-          errors.report(s"'$word' needs a collection or several values, but this is one ${typed.tpe.show}", source.span)
-        read
-      }
-      val behind = operands.drop(place + 1).foldLeft((List.empty[syntax.Expr], before._2)) { case ((kept, hint), value) =>
-        val (one, tpe) = keep(value, hint)
-        (kept :+ one, tpe.orElse(hint))
-      }
-      def comparison(value: syntax.Expr): syntax.Expr = (before._1 ::: value :: behind._1, operators) match
-        case (List(left, right), List(operator)) => syntax.Expr.Infix(left, operator, right)(using span)
-        case (all, _)                            => syntax.Expr.Chain(all, operators)(using span)
-      def number(value: Long) = Expr.WholeNumber(value, Type.Int)
-      if isWrong then Expr.Invalid
-      else
-        val several = few match
-          case Some(elements) =>
-            // After the first mistake, the others would only say the same.
-            val fits = elements.foldLeft(List.empty[Expr])((all, one) => if all.exists(isUnknown) then all else all :+ infer(comparison(one), Some(Type.Bool), inner))
-            if fits.exists(isUnknown) then None
-            else
-              def how = fits.map(fit => Expr.If(fit, number(1), number(0))).reduce[Expr](Expr.Arithmetic(ArithmeticOp.Add, _, _)(span))
-              Some(word match
-                case "any"     => fits.reduce(Expr.Either(_, _))
-                case "all"     => fits.reduce(Expr.Both(_, _))
-                case "none"    => Expr.Not(fits.reduce(Expr.Either(_, _)))
-                case "atLeast" => Expr.Compare(CompareOp.GreaterOrEqual, how, least.get)
-                case "atMost"  => Expr.Compare(CompareOp.LessOrEqual, how, least.get)
-                case _         => Expr.Compare(CompareOp.Equal, how, least.get))
-          // Looking it up can be faster than comparing with each, and a database can do it too.
-          case None if operators == List("==") && (word == "any" || word == "none") && !hasMember(collection.get.tpe, "keys") =>
-            val isThere = this.found((before._1 ::: behind._1).head, collection.get, span, inner)
-            Option.when(!isUnknown(isThere))(if word == "any" then isThere else Expr.Not(isThere))
-          case None =>
-            val all = collection.get
-            val name = s"$hidden of several"
-            val body = comparison(syntax.Expr.Name(name)(using call.span))
-            val function = syntax.Expr.Lambda(List(syntax.LambdaParam(Some(name), None)(using call.span)), body)(using span)
-            val typed = infer(function, Some(Type.Function(List(elementOf(all.tpe).get), Type.Bool)), inner)
-            if isUnknown(typed) then None
-            else
-              Some(word match
-                case "any"  => callMethod(all, "exists", List(typed), span)
-                case "all"  => callMethod(all, "forall", List(typed), span)
-                case "none" => Expr.Not(callMethod(all, "exists", List(typed), span))
-                case _      => callMethod(all, s"_$word", List(least.get, typed), span))
-        /** The first element that doesn't fit, for the message of a test. */
-        def wrongOne = collection.filter(_ => word == "all" || word == "none").map { all =>
-          val fits = comparison(syntax.Expr.Name(s"$hidden of several")(using call.span))
-          val body = if word == "all" then syntax.Expr.Prefix("!", fits)(using span) else fits
-          val function = syntax.Expr.Lambda(List(syntax.LambdaParam(Some(s"$hidden of several"), None)(using call.span)), body)(using span)
-          callMethod(all, "_firstWhere", List(infer(function, Some(Type.Function(List(elementOf(all.tpe).get), Type.Bool)), inner)), span)
-        }
-        several.fold(Expr.Invalid) { value =>
-          val result = after(setup.toList, value)
-          if scope.test.isDefined then this.several += result -> Bodies.Several(setup.toList, value, shownParts(word, before._1, behind._1, least, few, collection, wrongOne, inner))
-          result
-        }
-
-  /** What a failed test shows of a comparison with several values. */
-  private def shownParts(
-      word: String,
-      before: List[syntax.Expr],
-      behind: List[syntax.Expr],
-      least: Option[Expr],
-      few: Option[List[syntax.Expr]],
-      collection: Option[Expr],
-      wrongOne: Option[Expr],
-      scope: Scope
-  ): List[(String, List[PrintPiece])] =
-    import PrintPiece.{Characters, Value}
-    def shown(value: Expr) =
-      val quote = if value.tpe.known == Type.String then List(Characters("\"")) else Nil
-      if !canShow(value.tpe) then List(Characters("...")) else quote ::: Value(value) :: quote
-    def joined(values: List[syntax.Expr], hint: Option[Type]) =
-      values.map(one => shown(infer(one, hint, scope))).reduceOption((all, one) => all ::: Characters(", ") :: one).getOrElse(Nil)
-    val element = collection.flatMap(all => elementOf(all.tpe)).orElse(few.toList.flatten.find(!isWritten(_)).map(infer(_, None, scope).tpe))
-    val others = (before ++ behind).find(!isWritten(_)).map(infer(_, None, scope).tpe)
-    val how = Characters(if least.isEmpty then s"$word of " else s"$word ") :: least.toList.flatMap(count => List(Value(count), Characters(" of ")))
-    val several = how ::: collection.map(shown).getOrElse(joined(few.get, element.orElse(others)))
-    def side(values: List[syntax.Expr]) = joined(values, others.orElse(element))
-    val sides =
-      if behind.isEmpty && before.length == 1 then List("left" -> side(before), "right" -> several)
-      else if before.isEmpty && behind.length == 1 then List("left" -> several, "right" -> side(behind))
-      else List("values" -> several)
-    sides ++ wrongOne.map(one => "wrong" -> shown(one))
-
-  private def canShow(tpe: Type): Boolean = tpe.known != Type.Unknown && !Members.holdsFunction(tpe) && !Datasets.isChunked(tpe)
-
-  /** `value in values` and `value.in(values)`. `own` handles a type that defines `in` itself. */
-  private def isIn(value: syntax.Expr, values: syntax.Expr, span: Span, isInfix: Boolean, scope: Scope)(own: (syntax.Expr, Scope) => Expr): Expr =
-    if isWritten(value) then found(value, infer(values, None, scope), span, scope)
-    else
-      val typed = infer(value, None, scope)
-      val (setup, name, inner) = bound(typed, scope)
-      val left = syntax.Expr.Name(name)(using value.span)
-      val method = if isUnknown(typed) then None else operatorMethod("in", typed, span).map(_._1)
-      if method.exists(_.isInfix || !isInfix) then after(setup, own(left, inner))
-      else after(setup, found(left, infer(values, None, scope), span, inner))
-
-  /** Whether `value` is in `values`. */
-  private def found(value: syntax.Expr, values: Expr, span: Span, scope: Scope): Expr =
-    /** Compares with each of a few elements, which needs no collection. */
-    def oneOf(element: Type, elements: List[Expr]): Expr =
-      val typed = check(value, element, scope)
-      if isUnknown(typed) then Expr.Invalid else elements.map(Expr.Compare(CompareOp.Equal, typed, _)).reduce(Expr.Either(_, _))
-    def isFew(element: Type, elements: List[Expr]) =
-      elements.nonEmpty && elements.length <= 8 && elements.forall(isPlain) && !element.known.isInstanceOf[Type.Open] && !Members.holdsFunction(element)
-    values match
-      case Expr.MakeRange(start, end, includesEnd, None) =>
-        val typed = check(value, start.tpe, scope)
-        val ((first, low), (second, high)) = (named(start), named(end))
-        if isUnknown(typed) || isUnknown(start) || isUnknown(end) then Expr.Invalid
-        else
-          val isBelow = Expr.Compare(if includesEnd then CompareOp.LessOrEqual else CompareOp.Less, typed, high)
-          after(first ++ second, Expr.Both(Expr.Compare(CompareOp.GreaterOrEqual, typed, low), isBelow))
-      case Expr.MakeArray(element, elements) if isFew(element, elements) => oneOf(element, elements)
-      case Expr.FromArray(Expr.MakeArray(element, elements), Type.Data(DataType.Vector | DataType.List | DataType.Set, _)) if isFew(element, elements) =>
-        oneOf(element, elements)
-      case _ if isUnknown(values) => Expr.Invalid
-      case _ if values.tpe.known == Type.String =>
-        val typed = infer(value, Some(Type.String), scope)
-        val text = withMethods(values).get
-        if isUnknown(typed) then Expr.Invalid
-        else if typed.tpe.known == Type.Char then callMethod(text, "_hasCharacter", List(typed), span)
-        else if typed.tpe.known == Type.String then callMethod(text, "contains", List(typed), span)
-        else invalid(s"a string has strings and characters in it, but this is ${typed.tpe.show}", value.span)
-      case _ if operatorMethod("contains", values, span).isEmpty =>
-        invalid(s"'in' needs something with 'contains' on the right, such as a collection or a string, and this is ${values.tpe.show}", span)
-      case _ =>
-        val (setup, name, inner) = bound(values, scope)
-        given Span = span
-        val arg = syntax.Argument(None, value, spread = false)(using value.span)
-        after(setup, infer(syntax.Expr.Call(syntax.Expr.Select(syntax.Expr.Name(name), "contains"), List(arg)), None, inner))
-
-  private def between(between: syntax.Expr.Between, scope: Scope): Expr =
-    val syntax.Expr.Between(value, low, high) = between
-    val found = together(List(value, low.value, high.value).map(_ -> scope), None)
-    if isCell(found.head.tpe) then
-      val (setup, read) = if isPlain(found.head) then (Nil, found.head) else named(found.head)
-      val isAbove = withCell(read, value.span, if low.isIncluded then ">=" else ">", found(1), low.value.span, between.span)
-      val isBelow = withCell(read, value.span, if high.isIncluded then "<=" else "<", found(2), high.value.span, between.span)
-      return if isUnknown(isAbove) || isUnknown(isBelow) then Expr.Invalid else after(setup, Expr.Both(isAbove, isBelow))
-    val parts = if found.exists(_.tpe.isExact) then found.map(toExact(_, between.span)) else found
-    val tpe = parts.head.tpe
-    if parts.exists(isUnknown) then Expr.Invalid
-    else
-      parts.find(part => !part.tpe.isNumeric && !part.tpe.isExact && !extendsOrdered(part.tpe)).map(wrong => wrongOperand("between", wrong.tpe, between.span))
-        .orElse(parts.find(_.tpe.known != tpe.known).map(other => differentOperands("between", tpe, other.tpe, between.span)))
-        .getOrElse {
-          val (setups, reads) = parts.map(named).unzip
-          val List(found, lowest, highest) = reads: @unchecked
-          val isAbove = Expr.Compare(if low.isIncluded then CompareOp.GreaterOrEqual else CompareOp.Greater, found, lowest)
-          val isBelow = Expr.Compare(if high.isIncluded then CompareOp.LessOrEqual else CompareOp.Less, found, highest)
-          Expr.Block(setups.flatten, Expr.Both(isAbove, isBelow))
-        }
-
-  /** `head :: tail`. */
-  private def prepended(head: syntax.Expr, tail: syntax.Expr, hint: Option[Type], scope: Scope): Expr =
-    val element = hint.map(_.known) match
-      case Some(Type.Data(DataType.List, List(needed))) if !needed.known.isInstanceOf[Type.Open] => Some(needed)
-      case _                                                                                    => None
-    val rest = infer(tail, element.map(tpe => Type.Data(DataType.List, List(tpe))), scope)
-    rest.tpe.known match
-      case Type.Data(DataType.List, List(found)) =>
-        val first = found.known match
-          case open: Type.Open =>
-            val value = infer(head, element, scope)
-            inference.same(open, value.tpe): Unit
-            value
-          case known => check(head, known, scope)
-        if first.tpe.known == Type.Unit then errors.report("this has no value", head.span)
-        val cons = DataType.List.findCase("_Cons").get
-        if isUnknown(first) then Expr.Invalid else Expr.Create(cons, List(found), cons.parameters.zip(List(first, rest)).map(Argument(_, _)))
-      case Type.Unknown =>
-        infer(head, Some(Type.Unknown), scope): Unit
-        Expr.Invalid
-      case other => invalid(s"'::' needs a List on its right side, but this is ${other.show}", tail.span)
-
-  private def joined(left: Expr, right: Expr, span: Span): Expr =
+  private def asOneText(left: Expr, right: Expr, span: Span): Expr =
     if isUnknown(left) || isUnknown(right) then Expr.Invalid
     else if left.tpe.known == right.tpe.known then Expr.Join(left, right)
     else
@@ -3269,8 +1015,8 @@ private final class Bodies(
 
   private def infixMethod(infix: syntax.Expr.Infix, scope: Scope): Expr =
     val receiver = infer(infix.left, None, scope)
-    if infix.operator == "under" && !isUnknown(receiver) && Members.dataOf(receiver.tpe).flatMap(Members.method(_, "under")).isEmpty && !hasExtension(receiver.tpe, "under") then
-      return under(infix, receiver, scope)
+    if infix.operator == "under" && !isUnknown(receiver) && Members.dataOf(receiver.tpe).flatMap(Members.method(_, "under")).isEmpty && !meanings.hasExtension(receiver.tpe, "under") then
+      return blocks.under(infix, receiver, scope)
     val method = operatorMethod(infix.operator, receiver, infix.span).map(_._1)
     for found <- method if !found.isInfix do
       errors.report(s"'${infix.operator}' needs a dot and parentheses, because it is not marked 'infix'", infix.span)
@@ -3279,702 +1025,6 @@ private final class Bodies(
       infer(infix.right, Some(Type.Unknown), scope): Unit
       if isUnknown(receiver) then Expr.Invalid
       else invalid(s"${receiver.tpe.show} has no member '${infix.operator}'", infix.span)
-
-  private def isCell(tpe: Type): Boolean = Datasets.isOfTables(tpe, "Cell")
-
-  /** A comparison in which one side is a value of a `Row`, and the other one can have another type. */
-  private def withCell(left: Expr, leftSpan: Span, symbol: String, right: Expr, rightSpan: Span, span: Span): Expr =
-    def cell(value: Expr, span: Span): Expr =
-      def made(name: String, value: Expr) =
-        val function = Library.standard.function(Datasets.tables, name)
-        Expr.Call(function, Nil, None, List(Argument(function.parameters.head, value)), isExact = false)(span)
-      value.tpe.known match
-        case Type.Unknown                          => Expr.Invalid
-        case _ if isCell(value.tpe)                => value
-        case Type.ULong                            => invalid("a cell can't be compared with a ULong. Convert it with '.toLong'", span)
-        case Type.Long                             => made("_wholeCell", value)
-        case _: Type.Whole                         => made("_wholeCell", Expr.Convert(value, Type.Long)(span))
-        case Type.Double                           => made("_numberCell", value)
-        case Type.Float | Type.Half                => made("_numberCell", Expr.Convert(value, Type.Double)(span))
-        case Type.Bool                             => made("_truthCell", value)
-        case Type.String                           => made("_textCell", value)
-        case other => invalid(s"a cell can be compared with a number, a String or a Bool, not with ${other.show}. Convert the cell with '.as[${other.show}]'", span)
-    val (first, second) = (cell(left, leftSpan), cell(right, rightSpan))
-    if isUnknown(first) || isUnknown(second) then Expr.Invalid
-    else if symbol == "==" || symbol == "!=" then
-      val function = Library.standard.function(Datasets.tables, "_sameCells")
-      val same = Expr.Call(function, Nil, None, function.parameters.zip(List(first, second)).map(Argument(_, _)), isExact = false)(span)
-      if symbol == "==" then same else Expr.Compare(CompareOp.Equal, same, Expr.Bool(false))
-    else callMethod(first, symbol, List(second), span)
-
-  /** The type of the value in a `Result`, or the type itself. */
-  private def inOk(tpe: Type): Type = tpe.known match
-    case Type.Data(DataType.Result, List(value, _)) => value.known
-    case other                                      => other
-
-  /** Ends the function around it with the error of a `Result`, as `?` does. Any other value stays. */
-  private def passedUp(value: Expr, span: Span, scope: Scope): Expr = value.tpe.known match
-    case Type.Data(DataType.Result, _) =>
-      val (setup, name, inner) = bound(value, scope)
-      after(setup, passUp(syntax.Expr.PassUp(syntax.Expr.Name(name)(using span))(using span), None, inner))
-    case _ => value
-
-  /** Runs code in a function of its own, so that an error in it ends only this code. The result is a `Result` if there can be one. */
-  private def contained(span: Span, scope: Scope)(code: Scope => Expr): Expr =
-    val function = lambda(Nil, None, span, scope) { (_, _, inner) =>
-      val value = code(inner)
-      inner.ending.flatMap(_.result).map(_.known) match
-        case _ if isUnknown(value) => Expr.Invalid
-        case None                  => value
-        case Some(Type.Data(definition, args)) =>
-          inference.same(args.head, value.tpe): Unit
-          val whole = definition.cases.head
-          Expr.Create(whole, args, List(Argument(whole.parameters.head, value)))
-        case _ => Expr.Invalid
-    }
-    function.tpe.known match
-      case Type.Function(_, result) => Expr.CallValue(function, Nil, result)
-      case _                        => Expr.Invalid
-
-  /** An argument in front of the others. Its place says that it isn't the block at the end of the call. */
-  private def asFirst(value: syntax.Expr): syntax.Argument = syntax.Argument(None, value, spread = false)(using Span(value.span.start, value.span.start))
-
-  /** The block after a call, without the brackets around it. */
-  private def blockOf(expr: syntax.Expr): Option[syntax.Expr] = expr match
-    case syntax.Expr.Block(List(only: syntax.Expr))                                          => blockOf(only)
-    case _: (syntax.Expr.Lambda | syntax.Expr.ShortLambda | syntax.Expr.MatchLambda) => Some(expr)
-    case _                                                                                  => None
-
-  /** `value under function { x => ... }`: applies the function, then the block, and then the inverse of the function. */
-  private def under(infix: syntax.Expr.Infix, typed: Expr, scope: Scope): Expr =
-    val span = infix.span
-    infix.right match
-      case pass @ syntax.Expr.PassUp(inner) => passUp(syntax.Expr.PassUp(infix.copy(right = inner)(using span))(using pass.span), None, scope)
-      case syntax.Expr.Call(target, args) if args.lastOption.exists(arg => arg.name.isEmpty && !arg.spread && blockOf(arg.value).isDefined) =>
-        val block = blockOf(args.last.value).get
-        target match
-          case syntax.Expr.Tuple(List(there, back)) if args.length == 1 => underPair(typed, there, back, block, span, scope)
-          case _                                                       => underMarked(infix.left, typed, target, args.init, block, span, scope)
-      case other =>
-        invalid("'under' needs a function and a block after it, as in 'x under f { y => ... }'. Put parentheses around all of it to go on with the result", other.span)
-
-  /** `value under (there, back) { ... }`, for functions without `@inverse`. */
-  private def underPair(value: Expr, there: syntax.Expr, back: syntax.Expr, block: syntax.Expr, span: Span, scope: Scope): Expr =
-    val (setup, name, named) = bound(value, scope)
-    def apply(function: syntax.Expr, input: Expr, inner: Scope): Expr =
-      val typed = infer(function, Some(Type.Function(List(input.tpe), inference.open(DataType.Option.typeParams.head, function.span))), inner)
-      typed.tpe.known match
-        case Type.Function(List(needed), result) => convert(input, needed).fold(invalid(s"this function needs ${needed.show}, not ${input.tpe.show}", function.span))(input => Expr.CallValue(typed, List(input), result))
-        case Type.Unknown                        => Expr.Invalid
-        case other                               => invalid(s"'under' needs two functions here, but this is ${other.show}", function.span)
-    val whole = contained(span, named) { inner =>
-      val changed = passedUp(apply(there, infer(syntax.Expr.Name(name)(using span), None, inner), inner), there.span, inner)
-      val worked = onBlock(changed, block, inner)
-      if isUnknown(worked) then Expr.Invalid else backTo(value.tpe, passedUp(apply(back, worked, inner), back.span, inner), "the second function", back.span)
-    }
-    after(setup, whole)
-
-  private def underMarked(written: syntax.Expr, typed: Expr, target: syntax.Expr, args: List[syntax.Argument], block: syntax.Expr, span: Span, scope: Scope): Expr =
-    val (function, _) = target match
-      case syntax.Expr.Brackets(inner, _, Some(types)) => (inner, Some(types))
-      case other                                       => (other, None)
-    given Span = target.span
-    // A method of the value comes after everything else with this name.
-    val method = function match
-      case syntax.Expr.Name(name) if !functions.contains(name) && isFree(name, scope) && !scope.owner.exists(_.companion.contains(name)) && typer.memberOf(name).isEmpty => Some(name)
-      case _                                                                                       => None
-    def fail(message: String) =
-      ignoreArguments(args, scope)
-      invalid(message, target.span)
-    val (_, first, named) = bound(typed, scope)
-    val called = method.fold(function)(syntax.Expr.Select(syntax.Expr.Name(first), _))
-    val shown = nameOf(function)
-    meaning(called, None, named) match
-      case Meaning.Value(value) if isUnknown(value) => ignoreArguments(args, scope); Expr.Invalid
-      case Meaning.Function(found, receiver, _) if method.isEmpty && found.takesSelf => fail(s"'under' calls a method on the value before it, so write only its name: 'x under $shown { y => ... }'")
-      case Meaning.Function(found, receiver, _) if found.inverse.isEmpty =>
-        fail(s"nothing says how to undo '$shown'. Mark it with '@inverse(...)', or pass both functions, as in 'x under ($shown, back) { y => ... }'")
-      case Meaning.Function(found, receiver, _) =>
-        // A written number adapts to the function.
-        val needed = if method.isEmpty && isWritten(written) then found.parameters.headOption.map(_.variable.tpe).filter(tpe => tpe.isNumeric || tpe.isExact) else None
-        val value = needed.fold(typed)(check(written, _, scope))
-        val (setup, start, withStart) = bound(value, scope)
-        val statements = scala.collection.mutable.ListBuffer.from(setup)
-        var inner = withStart
-        // The inverse gets the same arguments for parameters with the same names, so they are evaluated only once.
-        val parameters = if method.isEmpty then found.parameters.drop(1) else found.parameters
-        val kept = args.zipWithIndex.map { (arg, index) =>
-          val name = arg.name.orElse(parameters.lift(index).map(_.name))
-          val isShared = !arg.spread && name.exists(name => found.inverse.exists(_.parameters.exists(_.name == name)))
-          if !isShared || isWritten(arg.value) || needsTypes(arg.value) then name -> arg
-          else
-            val (more, read, next) = bound(infer(arg.value, None, inner), inner)
-            statements ++= more
-            inner = next
-            name -> arg.copy(value = syntax.Expr.Name(read)(using arg.span))(using arg.span)
-        }
-        val shared = kept.collect { case (Some(name), arg) if !arg.spread => name -> arg.value }.toMap
-        val startName = syntax.Expr.Name(start)
-        val whole = contained(span, inner) { inner =>
-          def typedTarget(name: syntax.Expr) = target match
-            case brackets: syntax.Expr.Brackets => brackets.copy(target = name)(using brackets.span)
-            case _                              => name
-          val there = method match
-            case Some(name) if found.params.isEmpty => syntax.Expr.Select(startName, name)
-            case Some(name)                         => syntax.Expr.Call(typedTarget(syntax.Expr.Select(startName, name)), kept.map(_._2))
-            case None                               => syntax.Expr.Call(typedTarget(function), asFirst(startName) :: kept.map(_._2))
-          val changed = passedUp(infer(there, None, inner), target.span, inner)
-          val worked = onBlock(changed, block, inner)
-          if isUnknown(worked) then Expr.Invalid
-          else
-            val back = undone(found.inverse.get, worked, value.tpe, shared, target.span, inner)
-            backTo(value.tpe, passedUp(back, target.span, inner), s"'${found.inverse.get.name}'", target.span)
-        }
-        after(statements.toList, whole)
-      case _ => fail(s"'under' needs a function with an '@inverse', and '$shown' isn't one")
-
-  private def backTo(needed: Type, value: Expr, what: String, span: Span): Expr =
-    if isUnknown(value) || needed.known == Type.Unknown then Expr.Invalid
-    else convert(value, needed).getOrElse(invalid(s"$what gives ${value.tpe.show}, but 'under' started with ${needed.show}", span))
-
-  /** What the block of `under` makes of a value. If it assigns to its parameter and gives nothing itself, that is what the parameter holds in the end. */
-  private def onBlock(value: Expr, block: syntax.Expr, scope: Scope): Expr =
-    def isRoot(target: syntax.Expr, name: String): Boolean = target match
-      case syntax.Expr.Name(found)            => found == name
-      case syntax.Expr.Select(inner, _)       => isRoot(inner, name)
-      case syntax.Expr.Brackets(inner, _, _)  => isRoot(inner, name)
-      case _                                  => false
-    def assigns(code: Any, name: String): Boolean = code match
-      case syntax.Expr.Assign(target, _, _) if isRoot(target, name) => true
-      case parts: Iterable[?]                                       => parts.exists(assigns(_, name))
-      case part: Product                                            => part.productIterator.exists(assigns(_, name))
-      case _                                                        => false
-    def run(name: Option[String], span: Span, body: syntax.Expr)(scopeWith: Variable => Scope): Expr =
-      val isChanged = name.exists(assigns(body, _))
-      val variable = Variable(name.getOrElse("_"), value.tpe, mutable = isChanged)
-      for notes <- typer.notes; name <- name do notes.defineLocal(variable, name, span)
-      val inner = scopeWith(variable)
-      val typed = infer(body, Some(value.tpe), inner)
-      val result = typed.tpe.known match
-        case Type.Unit if isChanged && value.tpe.known != Type.Unit => Expr.Block(List(Statement.Run(typed)), Expr.Read(variable))
-        case Type.Data(DataType.Result, _) if inOk(value.tpe) == value.tpe.known => conform(passedUp(typed, body.span, inner), value.tpe, body, inner)
-        case _ => conform(typed, value.tpe, body, inner)
-      if isUnknown(result) then Expr.Invalid else Expr.Block(List(Statement.Define(variable, value)), result)
-    if isUnknown(value) then
-      infer(block, Some(Type.Unknown), scope): Unit
-      Expr.Invalid
-    else
-      block match
-        case syntax.Expr.Lambda(List(syntax.LambdaParam(name, None)), body) =>
-          run(name, block.span, body)(variable => scope.copy(names = scope.names ++ name.map(_ -> Entry.Defined(variable))))
-        case syntax.Expr.ShortLambda(1, body) => run(None, block.span, body)(variable => scope.copy(placeholders = List(variable)))
-        case syntax.Expr.MatchLambda(cases) =>
-          run(None, block.span, syntax.Expr.Match(syntax.Expr.Name(hidden)(using block.span), cases)(using block.span))(variable => scope.copy(names = scope.names.updated(hidden, Entry.Defined(variable))))
-        case _ =>
-          val function = check(block, Type.Function(List(value.tpe), value.tpe), scope)
-          if isUnknown(function) then Expr.Invalid else Expr.CallValue(function, List(value), value.tpe)
-
-  /** Calls the inverse of a function. `shared` are the arguments that it can also need, by the names of the parameters. */
-  private def undone(function: Signature, value: Expr, needed: Type, shared: Map[String, syntax.Expr], span: Span, scope: Scope): Expr =
-    given Span = span
-    val (setup, name, inner) = bound(value, scope)
-    val read = syntax.Expr.Name(name)
-    val more = (if function.takesSelf then function.parameters else function.parameters.drop(1)).flatMap(p => shared.get(p.name).map(value => syntax.Argument(Some(p.name), value, spread = false)))
-    val hint = function.result.known match
-      case Type.Data(DataType.Result, List(_, error)) => Type.Data(DataType.Result, List(needed, error))
-      case _                                          => needed
-    val result =
-      if !function.takesSelf then
-        val receiver = function.owner.filter(_ => function.self.isDefined).map(data => Expr.Create(data.cases.head, Nil, Nil, span))
-        invoke(function, receiver, isExact = false, None, Some(asFirst(read) :: more), span, Some(hint), inner)
-      else
-        val receiver = methodFor(function, infer(read, None, inner), span)
-        receiver.fold(invalid(s"'${function.name}' doesn't work on ${value.tpe.show}, so it can't undo this", span)) { (method, receiver) =>
-          invoke(method, Some(receiver), isExact = false, None, Option.when(method.params.isDefined)(more), span, Some(hint), inner)
-        }
-    after(setup, result)
-
-  /** The method that a value has in place of `function`, and the value to call it on. */
-  private def methodFor(function: Signature, value: Expr, span: Span): Option[(Signature, Expr)] = extensionOf(function) match
-    case Some(extension) =>
-      val opens = extension.typeParams.map(inference.open(_, span))
-      convert(value, extension.target.replace(extension.typeParams.zip(opens).toMap)).map(function -> _)
-    case None =>
-      val receiver = withMethods(value).getOrElse(value)
-      for owner <- function.owner; _ <- Members.as(receiver.tpe, owner); method <- methodOf(receiver.tpe, function.name) yield method -> receiver
-
-  /** Finds the function in an `@inverse`. */
-  private[typed] def findInverse(function: Signature, annotation: syntax.Annotation, scope: Scope): Unit =
-    val result = inOk(function.result)
-    def method(name: String) =
-      if !function.takesSelf && function.parameters.isEmpty then None
-      else if function.takesSelf && name == function.name then Some(function)
-      else
-        val value = Expr.Read(Variable("value", result, mutable = false))
-        inference.completing(withMethods(value).orElse(Some(value)).flatMap(value => methodOf(value.tpe, name)).orElse(extended(value, name, annotation.span).map(_._1)))
-    def other(name: String) = function.owner.flatMap(owner => if owner.isObject then owner.methods.get(name) else owner.companion.get(name)).orElse(functions.get(name)).orElse(scope.owner.flatMap(_.companion.get(name)))
-    val found = annotation.args match
-      case List(syntax.Argument(None, syntax.Expr.Name(name), false)) =>
-        val both = if function.takesSelf then method(name).orElse(other(name)) else other(name).orElse(method(name))
-        both.toRight(s"there is no function '$name' here, and ${result.show} has no method with this name")
-      case List(syntax.Argument(None, syntax.Expr.Select(syntax.Expr.Name(typeName), name), false)) =>
-        types.get(typeName).orElse(Option.when(typeName == "Bytes")(DataType.Bytes)).flatMap(data => if data.isObject then data.methods.get(name) else data.companion.get(name)).toRight(s"'$typeName' has no function '$name'")
-      case _ => Left("'@inverse' needs the name of the function that undoes this one, as in '@inverse(toCelsius)'")
-    found match
-      case _ if result == Type.Unknown => ()
-      case Left(problem)               => errors.report(problem, annotation.span)
-      case Right(_) if !function.takesSelf && function.parameters.isEmpty => errors.report("a function without parameters has nothing to undo", annotation.span)
-      case Right(inverse) =>
-        for notes <- typer.notes; written <- annotation.args.headOption do notes.use(inverse, written.span, Notes.Position.Last)
-        function.writtenInverse = Some(inverse)
-        // A program can't change what holds for the library, which others use as well.
-        if inverse.impliedInverse.isEmpty && inverse.isLibrary == function.isLibrary then inverse.impliedInverse = Some(function)
-
-  /** Reports if the types of a function and the one in its `@inverse` don't fit. */
-  private[typed] def checkInverse(function: Signature, annotation: syntax.Annotation, scope: Scope): Unit =
-    for inverse <- function.writtenInverse do
-      val start = if function.takesSelf then function.self.map(_.tpe) else function.parameters.headOption.map(_.variable.tpe)
-      val more = if function.takesSelf then function.parameters else function.parameters.drop(1)
-      val names = more.map(p => p.name -> Entry.Defined(Variable(p.name, p.variable.tpe, mutable = false)))
-      val shared = more.map(p => p.name -> (syntax.Expr.Name(p.name)(using annotation.span): syntax.Expr)).toMap
-      for needed <- start do
-        inference.completing {
-          val value = Expr.Read(Variable("value", inOk(function.result), mutable = false))
-          val back = undone(inverse, value, needed, shared, annotation.span, scope.copy(names = scope.names ++ names))
-          if !isUnknown(back) && convert(Expr.Read(Variable("value", inOk(back.tpe), mutable = false)), needed).isEmpty then
-            errors.report(s"'${inverse.name}' gives ${inOk(back.tpe).show}, so it can't undo '${function.name}', which starts with ${needed.show}", annotation.span)
-        }: Unit
-
-  /** `using(value) { ... }`, which calls the methods with `@open` and `@close`. */
-  private def usingMarked(call: syntax.Expr.Call, scope: Scope): Expr =
-    given Span = call.span
-    call.args match
-      case List(syntax.Argument(None, resource, false), syntax.Argument(None, work, false)) if blockOf(work).isDefined =>
-        val typed = infer(resource, None, scope)
-        def marked(is: Signature => Boolean): Option[Signature] = Members.dataOf(typed.tpe).flatMap { data =>
-          (data :: Members.ancestors(data)).flatMap(_.definition.methods.values).find(is).map(_.name).flatMap(Members.method(data, _)).map(_.signature)
-        }
-        if isUnknown(typed) then { ignoreArguments(call.args.drop(1), scope); Expr.Invalid }
-        else
-          marked(_.closes) match
-            case None =>
-              ignoreArguments(call.args.drop(1), scope)
-              invalid(s"'using' doesn't know how to end ${typed.tpe.show}. Mark one of its methods with '@close', or pass a function, as in 'using(x, _.close()) { x => ... }'", resource.span)
-            case Some(closing) =>
-              val (setup, name, named) = bound(typed, scope)
-              val read = syntax.Expr.Name(name)(using resource.span)
-              def callOf(method: Signature, on: syntax.Expr) = syntax.Expr.Call(syntax.Expr.Select(on, method.name), Nil)
-              val opening = marked(_.opens)
-              val canFail = inOk(closing.result) != closing.result.known
-              def run(inner: Scope): Expr =
-                val end = syntax.Expr.Lambda(List(syntax.LambdaParam(Some("resource"), None)), callOf(closing, syntax.Expr.Name("resource")))(using resource.span)
-                val args = List(asFirst(read), asFirst(end), syntax.Argument(None, work, spread = false)(using work.span))
-                def usingAs(name: String) = invoke(Library.standard.function(name), None, isExact = false, None, Some(args), call.span, None, inner)
-                if !canFail then usingAs("using")
-                else
-                  // Whether the block gives a `Result` decides how to look at both.
-                  val errorsBefore = errors.count
-                  val block = infer(work, Some(Type.Function(List(typed.tpe), inference.open(DataType.Option.typeParams.head, work.span))), inner)
-                  block.tpe.known match
-                    case _ if errors.count > errorsBefore => Expr.Invalid
-                    case Type.Function(List(_), result) =>
-                      val function = Library.standard.function(if inOk(result) == result.known then "_usingOk" else "_usingResult")
-                      val (before, blockName, next) = bound(block, inner)
-                      val all = args.init :+ syntax.Argument(None, syntax.Expr.Name(blockName)(using work.span), spread = false)(using work.span)
-                      after(before, invoke(function, None, isExact = false, None, Some(all), call.span, None, next))
-                    case _ => Expr.Invalid
-              val whole = opening match
-                case None => run(named)
-                case Some(open) if inOk(open.result) == open.result.known =>
-                  val opened = invoke(open, Some(infer(read, None, named)), isExact = false, None, Some(Nil), call.span, None, named)
-                  after(List(Statement.Run(opened)), run(named))
-                case Some(open) =>
-                  contained(call.span, named) { inner =>
-                    val opened = passedUp(invoke(open, Some(infer(read, None, inner)), isExact = false, None, Some(Nil), call.span, None, inner), call.span, inner)
-                    val ran = run(inner)
-                    after(List(Statement.Run(opened)), passedUp(ran, call.span, inner))
-                  }
-              after(setup, whole)
-      case _ => invalid("'using' needs a value and a block, as in 'using(x) { x => ... }', or also a function between them that ends the use", call.span)
-
-  /** Types both sides, or only the left one if it is data or has an extension for the operator, whose methods decide about the right side.
-    * With `widens`, a type that only stores numbers becomes the one that it calculates as.
-    */
-  private def operands(symbol: String, left: syntax.Expr, right: syntax.Expr, hint: Option[Type], scope: Scope, widens: Boolean = false): Either[Expr, (Expr, Expr)] =
-    def both(values: List[Expr]) = Right((widened(values.head, widens), widened(values.last, widens)))
-    if isWritten(left) then both(together(List(left -> scope, right -> scope), hint, widens))
-    else
-      val leftValue = widened(infer(left, quantityHint(left, right, hint, scope).orElse(hint.filter(_.isNumber)), scope), widens)
-      if !isAnyNumber(leftValue.tpe) && (Members.dataOf(leftValue.tpe).isDefined || !isBuiltIn(symbol, leftValue.tpe) && hasExtension(leftValue.tpe, symbol)) then Left(leftValue)
-      else Right((leftValue, widened(infer(right, Some(leftValue.tpe), scope), widens)))
-
-  private def equalOperands(left: syntax.Expr, right: syntax.Expr, scope: Scope): List[Expr] =
-    if isWritten(left) then together(List(left -> scope, right -> scope), None)
-    else
-      val leftValue = infer(left, quantityHint(left, right, None, scope), scope)
-      List(leftValue, infer(right, Some(leftValue.tpe), scope))
-
-  private def arithmeticOn(op: ArithmeticOp, infix: syntax.Expr.Infix, left: Expr, right: Expr): Expr =
-    wrongOperands(infix.operator, left, right, if op.isOnBits then _.isWhole else _.isNumber, sameTypes = !op.isShift, infix.span)
-      .getOrElse(Expr.Arithmetic(op, left, right)(infix.span))
-
-  /** Returns the replacement for an operator whose operands are wrong. */
-  private def wrongOperands(
-      operator: String,
-      left: Expr,
-      right: Expr,
-      accepts: Type => Boolean,
-      sameTypes: Boolean,
-      span: Span
-  ): Option[Expr] =
-    if isUnknown(left) || isUnknown(right) then Some(Expr.Invalid)
-    else
-      List(left.tpe, right.tpe).find(tpe => !accepts(tpe) && !isAnyNumber(tpe)) match
-        case Some(wrong) => Some(wrongOperand(operator, wrong, span))
-        case None if sameTypes && left.tpe.known != right.tpe.known =>
-          Some(differentOperands(operator, left.tpe, right.tpe, span))
-        case None => None
-
-  /** Whether it is a type parameter of the library that only stands for types of numbers. */
-  private def isAnyNumber(tpe: Type): Boolean = tpe.known match
-    case Type.Param(param) => typer.isLibrary && param.requirement.exists(needed => Set(DataType.Number, DataType.Integer, DataType.Decimal)(needed.definition))
-    case _                 => false
-
-  private def differentOperands(operator: String, left: Type, right: Type, span: Span): Expr =
-    def common = List(left, right).map(_.calculated) match
-      case types if types.forall(_.isWhole) => List(Type.ULong, Type.Long).find(types.contains).getOrElse(Type.Int)
-      case _                                => Type.Double
-    val advice =
-      if List(left, right).exists(_.isExact) && List(left, right).exists(_.isDecimal) then s". Convert the ${if left.isExact then right.show else left.show} with '.toDecimal'"
-      else if left.isNumeric && right.isNumeric then s". Convert one of them, for example with '.to${common.show}'" else ""
-    invalid(s"'$operator' needs the same type on both sides, but has ${left.show} and ${right.show}$advice", span)
-
-  // Matching
-
-  /** `typeBodies` gets the body of each case with the scope that its pattern
-    * gives, and returns them typed, or an empty list after an error.
-    */
-  private def matching(value: syntax.Expr, cases: List[syntax.MatchCase], span: Span, scope: Scope)(
-      typeBodies: List[(syntax.Expr, Scope)] => List[Expr]
-  ): Expr =
-    val matched = infer(value, None, scope)
-    val errorsBefore = errors.count
-    val typedCases = cases.map { one =>
-      val (pattern, inner) = patternScope(one.pattern, matched.tpe, mutable = false, scope)
-      pattern match
-        case Pattern.Fits(_, List(Pattern.Bind(variable, _))) => datasets.keepNames(matched, Expr.Read(variable)): Unit
-        case _                                                => ()
-      (pattern, one.condition.map(check(_, Type.Bool, inner)), one.body -> inner)
-    }
-    if errors.count == errorsBefore && !isUnknown(matched) then checkCoverage(typedCases.map(c => (c._1, c._2.isDefined)), cases, matched.tpe, span)
-    val bodies = typeBodies(typedCases.map(_._3))
-    if bodies.isEmpty || isUnknown(matched) then Expr.Invalid
-    else Expr.Match(matched, typedCases.zip(bodies).map { case ((pattern, guard, _), body) => Branch(pattern, guard, body) })
-
-  private def checkCoverage(patterns: List[(Pattern, Boolean)], cases: List[syntax.MatchCase], tpe: Type, span: Span): Unit =
-    var earlier = List.empty[Pattern]
-    for ((pattern, hasGuard), one) <- patterns.zip(cases) do
-      if !Coverage.isReachable(pattern, earlier, tpe) then
-        errors.report("this case can never be reached, because the ones above it cover everything it does", one.pattern.span)
-      if !hasGuard then earlier :+= pattern
-    for example <- Coverage.missing(earlier, tpe) do
-      for notes <- typer.notes do
-        val all = tpe.known match
-          case Type.Data(definition, _) if definition.isEnum =>
-            definition.cases.filter { one =>
-              val others = definition.cases.filter(_ ne one).map(other => Pattern.Fits(other, other.parameters.map(_ => Pattern.Anything)))
-              Coverage.missing(earlier ++ others, tpe).isDefined
-            }.map(one => if one.name == "_Cons" then "head :: tail" else one.name + one.params.fold("")(_.map(_.name).mkString("(", ", ", ")")))
-          case _ => List(example)
-        notes.missingCases += Notes.Missing(span, all)
-      val advice = if example == "_" then "doesn't cover every value. Add a 'case _'" else s"has no case for $example"
-      errors.report(s"this 'match' $advice", span)
-
-  /** Types a pattern, and adds the names in it to the scope. */
-  private def patternScope(pattern: syntax.Pattern, tpe: Type, mutable: Boolean, scope: Scope): (Pattern, Scope) =
-    var names = Map.empty[String, Entry]
-
-    def bind(name: String, tpe: Type, span: Span): Variable =
-      if names.contains(name) then errors.report(s"'$name' is defined twice in this pattern", span)
-      val variable = Variable(name, tpe, mutable)
-      for notes <- typer.notes do
-        notes.defineLocal(variable, name, span)
-        if notes.isMarked(name) then notes.offer(completions.patterns(tpe))
-      names += name -> (if tpe.known == Type.Unknown then Entry.Broken else Entry.Defined(variable))
-      variable
-
-    def typed(pattern: syntax.Pattern, tpe: Type): Pattern = pattern match
-      case syntax.Pattern.Wildcard()  => Pattern.Anything
-      case syntax.Pattern.Bind(name)  => Pattern.Bind(bind(name, tpe, pattern.span), Pattern.Anything)
-      case syntax.Pattern.Alias(name, inner) =>
-        val variable = bind(name, tpe, pattern.span)
-        Pattern.Bind(variable, typed(inner, tpe))
-      case syntax.Pattern.Literal(value: (syntax.Expr.WholeNumber | syntax.Expr.DecimalNumber | syntax.Expr.Bool | syntax.Expr.Character)) =>
-        written(value, tpe)
-      case syntax.Pattern.Literal(value @ syntax.Expr.Text(Nil | List(TextPiece.Characters(_)))) => written(value, tpe)
-      case syntax.Pattern.Text(texts, holes) =>
-        fits(Type.String, tpe, pattern.span)
-        val found = holes.map(typed(_, Type.String))
-        if texts.exists(_.contains('\u0000')) then wrong("a pattern with values in a string can't have the character '\\0'", pattern.span)
-        else if texts.forall(_.isEmpty) then found.head
-        else Pattern.Holes(texts, found)
-      case syntax.Pattern.Either(options) =>
-        val before = names
-        val result = Pattern.OneOf(options.map(typed(_, tpe)))
-        if names != before then errors.report("a pattern with '|' can't give names to values", pattern.span)
-        result
-      case syntax.Pattern.Reference(path)         => fitting(path, None, tpe, pattern.span)
-      case syntax.Pattern.Constructor(path, args) => fitting(path, Some(args), tpe, pattern.span)
-      case syntax.Pattern.Typed(name, written) =>
-        val found = typer.typeOf(written, scope.typeNames)
-        behind(found, tpe, written.span) { inner =>
-          name.fold(Pattern.Anything)(name => Pattern.Bind(bind(name, inner, pattern.span), Pattern.Anything))
-        }
-      case syntax.Pattern.Literal(_: syntax.Expr.UnitValue) =>
-        fits(Type.Unit, tpe, pattern.span)
-        Pattern.Anything
-      case syntax.Pattern.Tuple(elements) if elements.length <= DataType.largestTuple =>
-        fittingCase(DataType.tuple(elements.length).cases.head, elements, tpe, pattern.span)
-      case _: syntax.Pattern.Tuple   => wrong(s"a tuple can't have more than ${DataType.largestTuple} values", pattern.span)
-      case syntax.Pattern.Literal(_) => wrong("a pattern can only be a written value. Compare others after 'if', as in 'case x if x == y'", pattern.span)
-      case syntax.Pattern.Cons(head, tail)                                           => fittingCase(DataType.List.findCase("_Cons").get, List(head, tail), tpe, pattern.span)
-      case _: syntax.Pattern.Rest => wrong("only the pattern of a List, a Vector, an MtVector or an Array can take the remaining elements", pattern.span)
-
-    def written(value: syntax.Expr, tpe: Type): Pattern =
-      val typed = infer(value, Some(tpe), scope)
-      fits(typed.tpe, tpe, value.span)
-      Pattern.Is(typed)
-
-    def wrong(problem: String, span: Span): Pattern =
-      errors.report(problem, span)
-      Pattern.Anything
-
-    /** A pattern such as `List(a, rest*)`. */
-    def items(definition: DataType, args: List[syntax.Pattern], tpe: Type, span: Span): Pattern =
-      val element = inference.open(definition.typeParams.head, span)
-      behind(Type.Data(definition, List(element)), tpe, span) { inner =>
-        val (last, elements) = args.partition(_.isInstanceOf[syntax.Pattern.Rest])
-        def rest(tpe: Type) = last.headOption.map {
-          case syntax.Pattern.Rest(Some(name)) => Pattern.Bind(bind(name, tpe, last.head.span), Pattern.Anything)
-          case _                               => Pattern.Anything
-        }
-        val found = elements.map(typed(_, element))
-        definition match
-          case DataType.List =>
-            val List(cons, nil) = List("_Cons", "Nil").map(DataType.List.findCase(_).get)
-            val ending = rest(inner).getOrElse(Pattern.Fits(nil, Nil))
-            found.foldRight(ending)((one, tail) => Pattern.Fits(cons, List(one, tail)))
-          case DataType.Vector if found.isEmpty && last.nonEmpty => rest(inner).get
-          case DataType.Array => Pattern.Items(found, rest(inner), inner)
-          case _              => Pattern.Items(found, rest(Type.Data(DataType.Vector, List(element))), inner)
-      }
-
-    /** A pattern for a case that the syntax itself names. */
-    def fittingCase(dataCase: DataCase, args: List[syntax.Pattern], tpe: Type, span: Span): Pattern =
-      val typeArgs = dataCase.definition.typeParams.map(inference.open(_, span))
-      behind(Type.Data(dataCase.definition, typeArgs), tpe, span) { _ =>
-        Pattern.Fits(dataCase, args.zip(dataCase.fieldTypes(typeArgs)).map(typed(_, _)))
-      }
-
-    def fitting(path: List[String], args: Option[List[syntax.Pattern]], tpe: Type, span: Span): Pattern =
-      val collection = path match
-        case List(name) if caseOf(tpe, name).isEmpty => types.get(name).filter(Set(DataType.List, DataType.Vector, DataType.MtVector, DataType.Array))
-        case _          => None
-      if collection.isDefined && args.isDefined then items(collection.get, args.get, tpe, span)
-      else findCase(path, tpe, span, scope) match
-        case None =>
-          for arg <- args.getOrElse(Nil) do typed(arg, Type.Unknown)
-          Pattern.Anything
-        case Some(dataCase) =>
-          val typeArgs = dataCase.definition.typeParams.map(inference.open(_, span))
-          val name = path.mkString(".")
-          (dataCase.params, args) match
-            case (Some(_), None) => errors.report(s"'$name' has fields, so its pattern needs parentheses", span)
-            case (None, Some(_)) => errors.report(s"'$name' has no fields, so its pattern has no parentheses", span)
-            case (Some(params), Some(args)) if params.length != args.length =>
-              errors.report(s"'$name' has ${count(params.length, "field")}, but this pattern has ${args.length}", span)
-            case _ => ()
-          val fieldTypes = dataCase.fieldTypes(typeArgs)
-          behind(Type.Data(dataCase.definition, typeArgs), tpe, span) { _ =>
-            Pattern.Fits(dataCase, args.getOrElse(Nil).zipWithIndex.map((arg, i) => typed(arg, fieldTypes.lift(i).getOrElse(Type.Unknown))))
-          }
-
-    /** Makes a pattern for a value of the type `found`. If the matched value is a trait, `found` can be a type that extends it. */
-    def behind(found: Type, needed: Type, span: Span)(pattern: Type => Pattern): Pattern =
-      (found.known, needed.known) match
-        case (inner: Type.Data, outer: Type.Data) if outer.definition.isTrait && (inner.definition ne outer.definition) =>
-          val extended = Members.as(inner, outer.definition)
-          extended.foreach(inference.same(_, outer))
-          // Any type can extend two traits.
-          if extended.isEmpty && !inner.definition.isTrait then fits(found, needed, span)
-          Pattern.HasType(outer, inner, pattern(inner))
-        case (inner, outer: Type.Data) if outer.definition.isTrait && !inner.isInstanceOf[Type.Data] && Members.as(inner, outer.definition).isDefined =>
-          Pattern.HasType(outer, inner, pattern(inner))
-        case _ =>
-          fits(found, needed, span)
-          pattern(needed)
-
-    def fits(found: Type, needed: Type, span: Span): Unit =
-      if !inference.same(found, needed) then
-        errors.report(s"this pattern fits ${found.show}, but the value is ${needed.show}", span)
-
-    val result = typed(pattern, tpe)
-    (result, scope.copy(names = scope.names ++ names))
-
-  /** The case that a pattern names. If the value is an enum, its cases need no other name. */
-  private def findCase(written: List[String], matched: Type, span: Span, scope: Scope): Option[DataCase] =
-    val name = written.mkString(".")
-    // `Config.Item` and `orders.Color.Red` name a type with several parts.
-    val path = written match
-      case List(single) if caseOf(matched, single).isEmpty && !types.contains(single) => typer.memberOf(single).fold(written)(List(_, _))
-      case _ if written.length > 1 && typer.isJoined(name)                    => List(name)
-      case _ if written.length > 2 && typer.isJoined(written.init.mkString(".")) => List(written.init.mkString("."), written.last)
-      case _                                                                  => written
-    for notes <- typer.notes if notes.isMarked(name) do notes.offer(completions.patterns(matched))
-    val found = path match
-      case List(single) =>
-        val own = scope.owner.filter(_.isEnum).flatMap(_.findCase(single))
-        caseOf(matched, single).orElse(own).orElse(types.get(single).filter(data => data.isRecord && !hidesContent(data)).map(_.cases.head))
-      case List(typeName, caseName) => types.get(typeName).filter(_.isEnum).flatMap(_.findCase(caseName))
-      case _                        => None
-    if found.isEmpty then
-      (matched.known, path) match
-        case (_, List(single)) if types.get(single).exists(data => data.isLibrary && !data.isImported) =>
-          errors.report(s"'$single' can't be taken apart by a pattern", span)
-        case (_, List(single)) if types.get(single).exists(data => data.isClass || data.isTrait) =>
-          errors.report(s"'$single' can't be taken apart, because it isn't a record or a case. Write 'case x: $single'", span)
-        case (_, List(single)) if types.get(single).exists(data => data.isImported && data.isRecord) =>
-          errors.report(s"'$single' can't be taken apart, because its content is hidden", span)
-        case (Type.Data(definition, _), List(single)) if definition.isEnum =>
-          errors.report(s"'${definition.name}' has no case '$single'", span)
-        case (_, List(single)) => undefined(single, Some(matched), span): Unit
-        case _                                => typer.undefined(if typer.isPackage(written.head) then name else path.head, s"'$name' is not defined", span)
-    for notes <- typer.notes; found <- found do
-      notes.use(found.defined, span, Notes.Position.Path)
-      if written.length > 1 && found.definition.isEnum then notes.use(found.definition, Span(span.start, span.start + written.init.mkString(".").length), Notes.Position.Path)
-    found
-
-  // Blocks and variables
-
-  private def assign(assign: syntax.Expr.Assign, scope: Scope): Expr = jsonRoot(assign.target, scope).fold(assignPlace(assign, scope))(assignJson(assign, _, scope))
-
-  private def assignPlace(assign: syntax.Expr.Assign, scope: Scope): Expr = assign.target match
-    case target @ syntax.Expr.Name(name) if scope.names.get(name).exists(!_.isInstanceOf[Entry.Column]) =>
-      variable(name, target.span, scope.names(name)) match
-        case None => wrongTarget(assign, scope)
-        case Some(variable) =>
-          for notes <- typer.notes do notes.use(variable, target.span, Notes.Position.Last, Some(variable.tpe))
-          if !variable.mutable then errors.report(s"'$name' can't be changed. Only an 'mt' can", target.span)
-          else if scope.outside(variable) then
-            errors.report(s"a function can't change '$name', because it is defined outside it", target.span)
-          Expr.Assign(variable, check(newValue(assign, target), variable.tpe, scope))
-    case target @ syntax.Expr.Name(name) =>
-      meaning(target, None, scope) match
-        case Meaning.Value(value) => assignField(assign, target, value, scope)
-        case Meaning.Create(_) =>
-          errors.report(s"'$name' is a type, so it can't be assigned to", target.span)
-          wrongTarget(assign, scope)
-        case _ =>
-          errors.report(s"'$name' is a function, so it can't be assigned to", target.span)
-          wrongTarget(assign, scope)
-    case target @ syntax.Expr.Select(owner, name) if !isType(owner, scope) =>
-      reusing(List(owner), scope) { case (List(owner), inner) =>
-        val again = syntax.Expr.Select(owner, name)(using target.span)
-        assignField(assign, again, infer(again, None, inner), inner)
-      }
-    case target @ syntax.Expr.Brackets(_, Some(_: (syntax.Expr.Places | syntax.Expr.Slice)), _) => assignPart(assign, target, scope)
-    case target @ syntax.Expr.Brackets(owner, Some(index), _) =>
-      reusing(List(owner, index), scope) { case (List(owner, index), inner) =>
-        val again = syntax.Expr.Brackets(owner, Some(index), None)(using target.span)
-        val receiver = infer(owner, None, inner)
-        def method = operatorMethod("[]=", receiver, assign.span)
-        (if isBuiltIn("[]=", receiver.tpe) then None else method) match
-          case None if changeableArray(receiver).isDefined =>
-            val element = elementOf(receiver.tpe).get
-            Expr.ChangeElement(changeableArray(receiver).get, check(index, Type.Int, inner), check(newValue(assign, again), element, inner))(target.span)
-          case None if receiver.tpe.known == Type.String =>
-            errors.report("the characters of a String can't be changed", target.span)
-            wrongTarget(assign, inner)
-          case Some(_) if assign.operator.isDefined && isMtMap(receiver.tpe) =>
-            val Type.Data(_, List(keyType, valueType)) = receiver.tpe.known: @unchecked
-            val key = check(index, keyType, inner)
-            if isUnknown(key) then wrongTarget(assign, inner)
-            else
-              // One search is enough for reading the value and writing the new one.
-              val (findsPlace, place) = named(callMethod(receiver, "_indexOf", List(key), target.span))
-              val (reads, old) = named(callMethod(receiver, "_valueAt", List(place), target.span))
-              val Expr.Read(variable) = old: @unchecked
-              val name = s"${hidden}old"
-              val changed = check(newValue(assign, syntax.Expr.Name(name)(using target.span)), valueType, inner.copy(names = inner.names + (name -> Entry.Defined(variable))))
-              if isUnknown(changed) then Expr.Invalid
-              else Expr.Block(findsPlace ++ reads, callMethod(receiver, "_putBack", List(place, key, changed), assign.span))
-          case Some((method, target)) =>
-            val args = List(index, newValue(assign, again)).map(value => syntax.Argument(None, value, spread = false)(using value.span))
-            invoke(method, Some(target), isExact = false, None, Some(args), assign.span, None, inner)
-          case None =>
-            if !isUnknown(receiver) then errors.report(s"'[]=' doesn't work on ${receiver.tpe.show}", target.span)
-            wrongTarget(assign, inner)
-      }
-    case target =>
-      if !isUnknown(infer(target, None, scope)) then errors.report("this can't be assigned to", target.span)
-      wrongTarget(assign, scope)
-
-  private def isMtMap(tpe: Type): Boolean = tpe.known match
-    case Type.Data(DataType.MtMap, _) => true
-    case _                            => false
-
-  private def changeableArray(value: Expr): Option[Expr] = value.tpe.known match
-    case Type.Data(DataType.Array | DataType.MtVector, _) => arrayOf(value)
-    case _                                                => None
-
-  /** Still finds the errors in the new value. */
-  private def wrongTarget(assign: syntax.Expr.Assign, scope: Scope): Expr =
-    infer(assign.value, Some(Type.Unknown), scope): Unit
-    Expr.Invalid
-
-  /** What an assignment writes. For `target += value`, that is `target + value`. */
-  private def newValue(assign: syntax.Expr.Assign, target: syntax.Expr): syntax.Expr =
-    assign.operator.fold(assign.value)(syntax.Expr.Infix(target, _, assign.value)(using assign.span))
-
-  private def isType(expr: syntax.Expr, scope: Scope): Boolean = expr match
-    case syntax.Expr.Name(name) => isTypeName(name, scope)
-    case _                      => false
-
-  /** Evaluates parts of a target once, and lets `use` name them as often as it needs. */
-  private def reusing(parts: List[syntax.Expr], scope: Scope)(use: PartialFunction[(List[syntax.Expr], Scope), Expr]): Expr =
-    val setup = List.newBuilder[Statement]
-    var names = scope.names
-    val again = parts.zipWithIndex.map { (part, index) =>
-      if isWritten(part) then part
-      else
-        val value = infer(part, None, scope)
-        val (statements, read) = named(value)
-        setup ++= statements
-        val name = s"$hidden$index"
-        names += name -> (read match
-          case Expr.Read(variable) if !isUnknown(value) => Entry.Defined(variable)
-          case _                                        => Entry.Broken
-        )
-        syntax.Expr.Name(name)(using part.span)
-    }
-    val result = use((again, scope.copy(names = names)))
-    val statements = setup.result()
-    if statements.isEmpty || isUnknown(result) then result else Expr.Block(statements, result)
-
-  private def assignField(assign: syntax.Expr.Assign, target: syntax.Expr, field: Expr, scope: Scope): Expr = field match
-    case Expr.ReadObject(owner, field, tpe) =>
-      if !field.mutable then errors.report(s"'${field.name}' can't be changed. Only an 'mt' can", target.span)
-      Expr.ChangeObject(owner, field, check(newValue(assign, target), tpe, scope))
-    case Expr.Field(_, dataCase, index, _) =>
-      val name = dataCase.parameters(index).name
-      errors.report(s"'$name' can't be changed, because it is a field of a record. Use 'copy'", target.span)
-      wrongTarget(assign, scope)
-    case Expr.ReadValue(value, _) =>
-      errors.report(s"'${value.name}' can't be changed, because it is defined outside a function", target.span)
-      wrongTarget(assign, scope)
-    case other =>
-      if !isUnknown(other) then errors.report("this can't be assigned to", target.span)
-      wrongTarget(assign, scope)
 
   // Classes
 
@@ -4059,7 +1109,7 @@ private final class Bodies(
     case other => errors.report(s"a 'weak' field needs an optional type, because the object can be gone. Use ${other.show}+", span)
 
   /** `last` types the final expression. `needed` is the type to give when there is none. */
-  private def block(statements: List[syntax.Statement], outer: Scope)(
+  private[typed] def block(statements: List[syntax.Statement], outer: Scope)(
       last: (syntax.Expr, Scope) => Expr,
       needed: Type,
       span: Span
@@ -4096,7 +1146,7 @@ private final class Bodies(
     for modifier <- definition.modifiers do
       errors.report(if modifier == Modifier.Weak then "only a field of a class can be 'weak'" else "a value in a function can't be private, because nothing outside sees it", definition.span)
     (definition.target, definition.value) match
-      case (syntax.Pattern.Bind(name), window) if definition.tpe.isEmpty && !definition.mutable && isFree("Window", scope) && Datasets.window(window).isDefined =>
+      case (syntax.Pattern.Bind(name), window) if definition.tpe.isEmpty && !definition.mutable && meanings.isFree("Window", scope) && Datasets.window(window).isDefined =>
         scope.copy(names = scope.names.updated(name, Entry.Window(window, scope)))
       case _ => defineValue(definition, scope, add)
 
@@ -4114,6 +1164,7 @@ private final class Bodies(
           for notes <- typer.notes do notes.defineLocal(variable, name, definition.span)
           val (setup, defined) = datasets.define(variable, value)
           setup.foreach(add)
+          if !typer.isLibrary && !variable.mutable && SqlChecks.isPart(variable.tpe) then typer.shared.queryParts(variable) = defined
           add(Statement.Define(variable, defined))
           scope.copy(names = scope.names.updated(name, Entry.Defined(variable)))
       case syntax.Pattern.Wildcard() =>
@@ -4125,9 +1176,9 @@ private final class Bodies(
         inner
 
   /** Types the pattern of a definition, and returns the scope after it. There is no pattern if something is wrong. */
-  private def apart(target: syntax.Pattern, value: Expr, tpe: Type, mutable: Boolean, scope: Scope): (Option[Pattern], Scope) =
+  private[typed] def apart(target: syntax.Pattern, value: Expr, tpe: Type, mutable: Boolean, scope: Scope): (Option[Pattern], Scope) =
     val errorsBefore = errors.count
-    val (pattern, inner) = patternScope(target, tpe, mutable, scope)
+    val (pattern, inner) = matches.patternScope(target, tpe, mutable, scope)
     if errors.count == errorsBefore && !isUnknown(value) then
       if Coverage.missing(List(pattern), tpe).isDefined then errors.report("this pattern doesn't fit every value. Use 'match'", target.span)
       (Some(pattern), inner)
@@ -4136,5 +1187,5 @@ private final class Bodies(
   /** Types the value of a definition. */
   private def define(value: syntax.Expr, declared: Option[Type], scope: Scope): Expr = (declared, value) match
     case (Some(tpe), _)                                            => check(value, tpe, scope)
-    case (None, _: syntax.Expr.Name | _: syntax.Expr.Select)       => read(joined(value, scope), None, None, scope, canBeFunction = true)
+    case (None, _: syntax.Expr.Name | _: syntax.Expr.Select)       => places.read(joined(value, scope), None, None, scope, canBeFunction = true)
     case (None, _)                                                 => infer(value, None, scope)

@@ -352,7 +352,7 @@ static int32_t wait_in_fiber(Worker *worker, Socket *socket, int way, uint32_t b
     else if (clock_steady() >= end) result = 0;
     else {
 #ifdef _WIN32
-      int error = socket->lookup == NULL ? watch_socket(socket, way, worker) : 0;
+      int error = socket->lookup == NULL ? watch_socket(socket, way, worker) : 0;  // Nothing moves on Windows.
       if (error != 0) {
         result = system_error(error);
         break;
@@ -361,12 +361,12 @@ static int32_t wait_in_fiber(Worker *worker, Socket *socket, int way, uint32_t b
       if (!waiting.is_listed) add_last(&socket->waiting[way], &waiting);
       begin_wait(fiber, false);
       pthread_mutex_unlock(&socket->lock);
-      wait_for_call(worker, end);
+      wait_for_call(fiber, end);
       if (fiber->held > 0 && pool.cancels_all) {
         pthread_mutex_lock(&socket->lock);
         remove_waiting(&socket->waiting[way], &waiting);
         pthread_mutex_unlock(&socket->lock);
-        stay_until_end(worker);
+        stay_until_end(fiber);
       }
       pthread_mutex_lock(&socket->lock);
       if (fiber->is_taken) result = IS_CLOSED;
@@ -439,10 +439,10 @@ bool jez_net_moves(void) {
 }
 
 // The next `Future` of this work only starts when a request for it is late, and then takes its place.
-// Returns false if there are no others that could do it.
+// Returns false if there are no others that could do it, or if this work itself can move to them.
 bool jez_net_offers(void) {
 #ifdef JEZ_THREADS
-  return !IS_SIMULATED && own->worker != NULL && own->worker != &pool.workers[0] && pool.count > 2 && (own->worker->offers = true);
+  return !MOVES_WORK && !IS_SIMULATED && own->worker != NULL && own->worker != &pool.workers[0] && pool.count > 2 && (own->worker->offers = true);
 #else
   return false;
 #endif

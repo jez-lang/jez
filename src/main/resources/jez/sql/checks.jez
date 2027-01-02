@@ -1,0 +1,85 @@
+// The package 'jez.sql': how 'jez sql check' finds out which queries a program has.
+//
+// 'SqlChecks.scala' makes a program out of the calls in the project that run a query. There, each
+// one has a database whose driver writes down what it gets, instead of asking anybody. So what the
+// command looks at is what the same code sends later, and not a second form of it.
+
+import jez.time.Duration
+
+// Stands for a value of the program. 'line' is as in '_sqlFields'.
+fn _marker(line: String): _Value = _Value.Literal(-1, line)
+
+private fn _lineOf(value: _Value): String = value match {
+  case Literal(-1, line) => line
+  // The library adds these itself, such as the number behind 'limit'.
+  case Whole(_)          => "w - Long "
+  case _                 => "s - String "
+}
+
+private fn _markersFor(fields: String): Array[_Value] = {
+  mt all = _room[_Value](8)
+  for (line : fields.split("\n")) _push(all, _marker(line))
+  all
+}
+
+// Each line that it prints has the number of a call in the program, and then the text of a query, what
+// its rows need, and a line for each value.
+class _Recorder(vl _call: Int, vl _form: Int) extends _Driver {
+  fn _dialect: Int = _form
+
+  fn _note(query: Sql, fields: String): SqlError = {
+    mt all = _room[String](8)
+    _push(all, query._text)
+    _push(all, fields)
+    for (value : query._values) _push(all, _lineOf(value))
+    print("$_call ${_jsonTextOf(Vector(all))}")
+    SqlError(SqlProblem.Other, "nobody runs this query")
+  }
+
+  fn _query(query: Sql, fields: String, most: Int): Result[_Rows, SqlError] = Err(_note(query, fields))
+  fn _run(query: Sql): Result[Long, SqlError] = Err(_note(query, ""))
+  // MySQL gives nothing back from there, so its driver reads the rows afterwards.
+  fn _insertAndRead(table: String, given_: String, fields: String, values: Array[_Value], rows: Int): Result[_Rows, SqlError] = {
+    vl insertion = _insertion(table, given_, values, rows)
+    if (_form != 2) _query(insertion + _returned(fields), fields, 2)
+    else {
+      _note(insertion, "")
+      _query(Sql.raw("select ${_namesIn(fields).map(n => _quotedName(n)).join(", ")} from $table"), fields, 2)
+    }
+  }
+
+  // The check calls nothing that leads here.
+  fn _script(text: String): Result[Unit, SqlError] = Err(_isMissing("script"))
+  fn _withSession(work: Database => Result[Bool, Error]): Result[Bool, Error] = Err(_isMissing("session"))
+  fn _begin(level: Int, readOnly: Bool): Result[_Driver, SqlError] = Err(_isMissing("transaction"))
+  fn _commit(): Result[Unit, SqlError] = Ok(())
+  fn _undo(): Unit = ()
+  fn _cursor(query: Sql, fields: String, count: Int): Result[_Cursor, SqlError] = Err(_note(query, fields))
+  fn _copy(command: String, next: () => Result[Array[Byte]+, Error]): Result[Long, Error] = Err(_isMissing("'copy'"))
+  fn _listen(channels: Vector[String]): Result[_Notices, SqlError] = Err(_isMissing("messages"))
+  fn _check(query: Sql, fields: String, values: Vector[String]): Result[Unit, SqlError] = Ok(())
+  fn _within(limit: Duration): _Driver = this
+  fn _close(): Unit = ()
+}
+
+fn _recording(call: Int, dialect: Int): Database = Database(_Recorder(call, dialect))
+
+// Rows that the program adds have no values yet. 'insertAll' sends them in another way with PostgreSQL, but to the same columns.
+fn _noteInsert[T](db: Database): Unit = {
+  vl _ = db._driver._run(_insertion(_sqlTable[T](), _sqlFields[T](), _markersFor(_sqlFields[T]()), 1))
+  ()
+}
+fn _noteInto[T, R](into: Into[T]): Unit = {
+  vl _ = into._driver._insertAndRead(_sqlTable[T](), _sqlFields[R](), _sqlFields[T](), _markersFor(_sqlFields[R]()), 1)
+  ()
+}
+// A table whose query comes together in several places. Only its columns are known then.
+fn _noteTable[T](db: Database): Unit = {
+  vl _ = db.from[T].all()
+  ()
+}
+// The type of its rows is only known while the program runs.
+fn _noteText(db: Database, query: Sql): Unit = {
+  vl _ = db._driver._run(query)
+  ()
+}

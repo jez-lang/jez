@@ -2,6 +2,9 @@ package jez
 
 import java.nio.file.{Files, Path}
 
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+
 import jez.typed.Library
 
 /** Finds the declarations of the library that the packages in `packages` use, although they are private. */
@@ -52,7 +55,8 @@ object NativeInterface:
     }.reduce(_ ++ _)
     // Of all packages with such a name, only those count that the native ones import.
     val imported = Library.nativesIn(NativePackages.paths.values.toList).flatMap(_.sources).flatMap((_, text) => "(?m)^import (jez\\.[a-z]+)".r.findAllMatchIn(text).map(_.group(1))).toSet + "jez"
-    val compiler = Files.readString(Path.of("src/main/scala/jez/typed/Bodies.scala"))
+    // `Bodies` and its parts.
+    val compiler = Using.resource(Files.list(Path.of("src/main/scala/jez/typed")))(_.iterator.asScala.toList).map(Files.readString(_)).filter(text => text.contains("(bodies: Bodies)") || text.contains("class Bodies(")).mkString
     val builtin = used.filter(name => compiler.contains(s"\"$name\"")).toList.sorted.map(name => s"compiler: $name")
     val jez = builtin ++ all.filter((path, _) => imported(path)).groupMap(_._1)(_._2).toList.sortBy(_._1).flatMap((path, files) => files.flatten.filter((name, _) => used(name)).map((_, line) => s"$path: $line").distinct.sorted)
     val headers = List("jez.h", "jez-json.h", "jez-sql.h").flatMap(name => inHeader(name).map(line => s"$name: $line"))

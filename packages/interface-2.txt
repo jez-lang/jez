@@ -132,6 +132,7 @@ jez.sql: fn _misfit(fit: _Fit, index: Int, found: String): SqlError
 jez.sql: fn _namesIn(fields: String): Vector[String]
 jez.sql: fn _next(): Result[Notice, SqlError]
 jez.sql: fn _next(): Result[_Rows+, SqlError]
+jez.sql: fn _note(query: Sql, fields: String): SqlError
 jez.sql: fn _pg_end(place: Int): Unit
 jez.sql: fn _pg_message(kind: Int): Int
 jez.sql: fn _pg_place(): Int
@@ -181,6 +182,9 @@ jez.h: extern Own jez_own;
 jez.h: #define own (&jez_own)
 jez.h: extern _Thread_local Own jez_own;
 jez.h: #define own (&jez_own)
+jez.h: extern int32_t jez_own_moves;
+jez.h: static inline Own *own_data(void)
+jez.h: #define own own_data()
 jez.h: extern int64_t jez_own_offset;
 jez.h: static inline Own *own_data(void)
 jez.h: #define own own_data()

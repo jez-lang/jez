@@ -1,6 +1,6 @@
 package jez
 
-import jez.core.Promises
+import jez.core.{Promises, Step}
 import jez.lower.{BuildMode, Lowering}
 import jez.typed.Typer
 
@@ -82,7 +82,7 @@ class PromiseSuite extends ProgramChecks:
       val typed = loaded.files.flatMap(Typer.checkAll).fold(problem => fail(problem.toString), identity)
       assert(typed.promising.length > 10)
       val lowered = Lowering.lower(typed, mode, loaded.sources).fold(fail(_), identity)
-      val finished = Compiler.steps().foldLeft(lowered)((program, step) => step.change(program))
+      val finished = Step.all().foldLeft(lowered)((program, step) => step.change(program))
       val promises = Promises(finished)
       val names = finished.functions.map(_.name).toSet
       for one <- typed.promising; promise <- one.promises; name <- names if name == one.name || name.endsWith(s".${one.name}") do

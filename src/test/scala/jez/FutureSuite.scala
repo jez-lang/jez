@@ -300,6 +300,89 @@ class FutureSuite extends WorkerChecks:
     for outcome <- runWith(program(body), BuildMode.Release, List(1, 8)) do assertEquals(outcome, Outcome(0, "end\n", ""))
   }
 
+  private val moving =
+    """|import jez.time.*
+       |import jez.io.File
+       |
+       |fn busy(time: Duration): Long = {
+       |  vl watch = Stopwatch()
+       |  mt x = 1L
+       |  while (watch.elapsed < time) {
+       |    for (i : 0 until 1000) x = (x * 31L + 7L) % 1000003L
+       |  }
+       |  x
+       |}
+       |""".stripMargin
+
+  test("a Future that has waited goes on elsewhere if its core has something else to do") {
+    assume(llvm.Threads.movesWork, "here, each Future stays where it started")
+    val source = moving +
+      """|fn latest(): Duration = {
+         |  mt most = 0ms
+         |  for (i : 0 until 20) {
+         |    vl watch = Stopwatch()
+         |    sleep(5ms)
+         |    vl late = watch.elapsed - 5ms
+         |    if (late > most) most = late
+         |  }
+         |  most
+         |}
+         |
+         |fn main(): Unit = {
+         |  vl all = (0 until 32).toVector.map(_ => Future(latest()))
+         |  sleep(2ms)
+         |  vl long = Future(busy(1000ms))
+         |  print(all.map(f => f.await()).max < 700ms)
+         |  print(long.await() != 0L)
+         |}
+         |""".stripMargin
+    assertEquals(runWith(source, BuildMode.Release, List(2)), List(Outcome(0, "true\ntrue\n", "")))
+  }
+
+  // With this, idle workers take over whatever they can, without waiting until it is late.
+  private val moves = List(Map("JEZ_MOVES" -> "1"))
+
+  test("what moves to other cores keeps its data") {
+    val source = moving +
+      """|class Kept(vl name: String, vl parts: MtVector[String])
+         |
+         |fn work(n: Int, sums: Shared[MtVector[Int]], path: String): Int = {
+         |  vl kept = Kept("work $n", MtVector())
+         |  mt sum = 0
+         |  for (i : 0 until 12) {
+         |    vl text = "${kept.name} ${{ if (i % 3 == 0) sleep(1ms); i }}"
+         |    kept.parts.add(text)
+         |    vl inner = Future(text.size + i)
+         |    if (i % 4 == 0) { vl _ = busy(1ms) }
+         |    sum += inner.await()
+         |    if (i % 6 == 0) sum += File(path).read().getOrElse("").size
+         |    vl ended = within(1ms) { sleep(if (i % 2 == 0) 0ms else 50ms); Ok(1) }
+         |    if (i % 2 == 1 && ended.isOk) print("too long")
+         |    sums.use(all => { all.add(i) })
+         |  }
+         |  if (kept.parts.size != 12 || kept.parts[11] != "work $n 11") print("lost: ${kept.parts}")
+         |  sum
+         |}
+         |
+         |fn main(): Unit = {
+         |  vl path = "moving.txt"
+         |  vl _ = File(path).write("12345")
+         |  vl sums = Shared(MtVector[Int]())
+         |  vl values = Channel[Int](2)
+         |  vl adding = Future { mt all = 0; for (value : values) all += value; all }
+         |  vl each = (0 until 24).toVector.map(n => Future { vl sum = work(n, sums, path); vl _ = values.send(sum); sum })
+         |  vl total = each.map(f => f.await()).sum
+         |  values.close()
+         |  print(total == adding.await())
+         |  print(sums.use(all => all.sum))
+         |}
+         |""".stripMargin
+    val expected = Outcome(0, "true\n1584\n", "")
+    for mode <- BuildMode.values; outcome <- runWith(source, mode, List(2, 6), environments = Map.empty[String, String] :: moves) do assertEquals(outcome, expected)
+    if !Platform.isWindows then
+      for name <- List("thread", "address"); outcome <- runWith(source, BuildMode.Release, List(4), List(s"-fsanitize=$name"), environments = moves) do assertEquals(outcome, expected)
+  }
+
   test("the program ends while a Future waits for a line") {
     val body = "vl line = Future { input() }\nsleep(20.milliseconds)\nline.cancel()\nvl next = Future { input(\"? \") }\nsleep(300.milliseconds)\nprint(\"end\")"
     inFolder { folder =>

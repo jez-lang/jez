@@ -11,22 +11,22 @@ import jez.core.*
   */
 object Emitter:
 
+  /** How much memory data takes, for `Reuse`. */
+  def sizesOf(threads: Threads)(program: Program): Step.Sizes = Layouts(program, threads).roomFor
+
   /** With `checkMemory`, all memory goes through functions in `runtime.c` that find mistakes.
     * With `debugs`, there is information for a debugger. A `sanitizer` of clang, such as `thread` or `address`, looks at all functions.
     */
-  def emit(counted: Program, checkMemory: Boolean = false, threads: Threads = Threads.One, sanitizer: Option[String] = None, reuses: Boolean = true, verifies: Boolean = false, locates: Boolean = false, debugs: Boolean = false): String =
+  def emit(program: Program, checkMemory: Boolean = false, threads: Threads = Threads.One, sanitizer: Option[String] = None, locates: Boolean = false, debugs: Boolean = false): String =
     val texts = Texts(threads)
     val places = Option.when(locates)(Places())
-    val layouts = Layouts(counted, threads)
-    val program = if reuses then Reuse.insert(counted, layouts.roomFor) else counted
-    val problems = if verifies then Leftovers.rooms(program) else Nil
-    if problems.nonEmpty then throw IllegalStateException(problems.map(problem => s"after Reuse: $problem").mkString("\n"))
+    val layouts = Layouts(program, threads)
     val debug = Option.when(debugs)(DebugInfo(program, layouts))
     val resultTypes = program.functions.map(f => f.name -> f.result).toMap
     val externalsByName = program.externals.map(e => e.name -> e).toMap
     def emitter = FunctionEmitter(program, resultTypes, externalsByName, layouts, texts, checkMemory, threads, places, debug)
     val functions = program.functions.map(f => emitter.emit(f))
-    val counting = List(ownAccess(threads), references(threads), freeLists(threads, movesData(counted)), emitter.freeing(unique = false)) ++ (if threads.isOne then Nil else List(emitter.sharing, emitter.freeing(unique = true), emitter.freeingApart)) ++ Option.when(checkMemory)(emitter.visiting)
+    val counting = List(ownAccess(threads), references(threads), freeLists(threads, movesData(program)), emitter.freeing(unique = false)) ++ (if threads.isOne then Nil else List(emitter.sharing, emitter.freeing(unique = true), emitter.freeingApart)) ++ Option.when(checkMemory)(emitter.visiting)
     val externals = program.externals.map { external =>
       def shown(tpe: Type) = if tpe == Type.Bool then "i1 zeroext" else layouts.typeName(tpe)
       val result = external.result match
@@ -350,19 +350,34 @@ object Emitter:
   private[llvm] def ownField(threads: Threads, index: Int): String =
     s"getelementptr inbounds %jez_own, ptr ${if threads.isOne then "@jez_own" else "%own"}, i32 0, i32 $index"
 
-  /** Where the data of a thread is. LLVM reads it only once in a function, because it never changes in there. */
+  /** Where the data of a thread is. After a call of a function that waits, work can go on with another thread. LLVM knows
+    * nothing of threads that change. But if looking for the data counts as reading memory that the program can't see, LLVM
+    * looks again after each call that could change such memory. That takes no time that one could measure.
+    */
   private def ownAccess(threads: Threads): String =
     if threads.isOne then s"$ownType\n@jez_own = external global %jez_own\n"
     else if Threads.hasSlots then
       s"""$ownType
          |@jez_own_offset = external global i64
          |define internal ptr @jez_own_data() alwaysinline {
-         |  %register = call i64 asm "mrs $$0, TPIDRRO_EL0", "=r"()
+         |  %register = call i64 asm "mrs $$0, TPIDRRO_EL0", "=r"() nounwind willreturn memory(inaccessiblemem: read)
          |  %slots = and i64 %register, -8
          |  %offset = load i64, ptr @jez_own_offset, !invariant.load !17
          |  %address = add i64 %slots, %offset
          |  %place = inttoptr i64 %address to ptr
          |  %data = load ptr, ptr %place, !invariant.load !17
+         |  ret ptr %data
+         |}
+         |""".stripMargin
+    else if Threads.movesWork then
+      // The same as `own` in 'jez.h'.
+      val look =
+        if sys.props("os.arch") == "aarch64" then
+          """asm "adrp $0, :gottprel:jez_own\0A\09ldr $0, [$0, :gottprel_lo12:jez_own]\0A\09mrs x16, TPIDR_EL0\0A\09add $0, $0, x16", "=&r,~{x16}"()"""
+        else """asm "movq jez_own@GOTTPOFF(%rip), $0\0A\09addq %fs:0, $0", "=r,~{flags}"()"""
+      s"""$ownType
+         |define internal ptr @jez_own_data() alwaysinline {
+         |  %data = call ptr $look nounwind willreturn memory(inaccessiblemem: read)
          |  ret ptr %data
          |}
          |""".stripMargin
@@ -375,11 +390,11 @@ object Emitter:
          |""".stripMargin
 
   /** Whether one thread can free what another one has made, without counting its references with atomic operations. What
-    * is in a `Shared` and the parts of parallel work can move like that. Everything else that goes to another thread counts as
-    * shared, and `jez_return` gets its memory.
+    * is in a `Shared`, the parts of parallel work and what a `Future` has for itself can move like that.
+    * Everything else that goes to another thread counts as shared, and `jez_return` gets its memory.
     */
   private def movesData(program: Program): Boolean =
-    program.layouts.exists(_.isGuarded) || program.externals.exists(_.name == "jez_parallel_start")
+    program.layouts.exists(_.isGuarded) || program.externals.exists(e => e.name == "jez_parallel_start" || Threads.movesWork && e.name == "jez_future_start")
 
   /** Hands out and takes back the memory of small objects. Each size class has
     * a list of free objects, linked through their first bytes. Only if data moves to other threads, one of them could

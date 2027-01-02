@@ -107,6 +107,30 @@ class NativePackageSuite extends munit.FunSuite:
     assert(Library.readSources.sliding(2).forall(pair => pair.head.next <= pair.last.start))
   }
 
+  place.test("a compiler that goes on for long keeps no more and no more") { folder =>
+    val projects = List("one", "two").map(folder.resolve)
+    val packages = List("math.polynomial", "math.complex", "logging", "units", "graph", "text", "regex", "time", "net")
+    for project <- projects do tally(project)
+    def kept: (Int, Int, Int) =
+      val own = Library.readSources.filter(_.name.contains("tally/src/"))
+      (own.length, own.map(_.text.length).sum, Library.readSources.last.next)
+    def edit(number: Int): Unit =
+      val project = projects(number % 2)
+      val imports = (0 until packages.length).filter(bit => (number * 37 >> bit & 1) == 1).map(bit => s"import jez.${packages(bit)}.*\n").mkString
+      shop(project, s"import count.*\n${imports}\nfn main(): Unit = print(edited())\n")
+      val code = if number % 3 == 0 then "fn edited(: Int = 1\n" else s"fn edited(): Int = $number\n"
+      write(project, "tally/src/edited.jez", s"// ${"x" * (number % 50 * 200)}\n$code")
+      val main = project.resolve("shop/src/main.jez")
+      try assertEquals(modules(project).flatMap(all => Compiler().check("main.jez", Files.readString(main), all.files(withTests = false), Nil)), Right(()))
+      catch case _: BrokenPackage => assertEquals(number % 3, 0)
+      Library.forgetOld()
+    (1 to 50).foreach(edit)
+    val before = kept
+    (51 to 200).foreach(edit)
+    val after = kept
+    assert(after._1 <= before._1 + 4 && after._2 < 200000 && after._3 < before._3 + 200000, s"$before, $after")
+  }
+
   place.test("what a native package can't have") { folder =>
     def problem(text: String): String =
       write(folder, "a/project.jp", s"name = a\n$text\n")
@@ -127,6 +151,138 @@ class NativePackageSuite extends munit.FunSuite:
     val right = List("https://github.com/jez-lang/postgres", "git@github.com:jez-lang/avro", "ssh://git@github.com/jez-lang/avro", "file:///home/ann/avro")
     val wrong = List("https://github.com/ann/avro", "https://github.com/jez-lang2/avro", "https://github.com.example.org/jez-lang/avro", "https://example.org/github.com/jez-lang/avro", "https://github.com/jez-lang/../ann/avro", "https://ann@github.com/jez-lang/avro")
     assertEquals((right ++ wrong).filter(Dependencies.isTrusted), right)
+    // Anybody can write one with 'c = 1', but the user has to trust it.
+    def project(text: String) = Project.parse(Path.of("/a"), text).toOption.get
+    val zip = project("name = zip\nc = 1")
+    val needed = Dependencies.distrust(project("name = shop\nallow-c = [\"https://a.b/c.git\"]"), zip, "https://a.b/zip")
+    assert(needed.get.endsWith("add this to the project.jp of your project: allow-c = [\"https://a.b/c\", \"https://a.b/zip\"]"), needed)
+    for allowed <- List(project("name = shop\nallow-c = [\"https://a.b/zip\"]") -> "https://a.b/zip", project("name = shop") -> "file:///zip") do
+      assertEquals(Dependencies.distrust(allowed._1, zip, allowed._2), None)
+    assertEquals(Dependencies.distrust(project("name = shop"), project("name = plain"), "https://a.b/plain"), None)
+    def problem(text: String) = Project.parse(Path.of("/a"), text).left.toOption.get.message
+    assertEquals(problem("name = jez-zip\nc = 1"), "a project with C can't have a name that starts with 'jez', because such names in C belong to jez")
+    assertEquals(problem("name = a\nallow-c = yes"), "'allow-c' needs the addresses of packages, as in 'allow-c = [\"https://github.com/ann/zip\"]'")
+    assertEquals(problem("name = a\nc = 1\nnative = 1"), "a native package can't have 'c'")
+  }
+
+  /** A project that isn't a part of the library, with functions in C. */
+  private def zip(folder: Path, code: String, inC: String, more: String = ""): Unit =
+    write(folder, "zip/project.jp", s"name = zip-it\nc = 1\n$more")
+    write(folder, "zip/src/zip.jez", code)
+    write(folder, "zip/src/zip.c", "#include <stdlib.h>\n#include \"jez-c.h\"\n" + inC)
+
+  place.test("functions in C of others") { folder =>
+    zip(folder, """import jez.native.Handle
+        |
+        |class Counter(private vl _at: Handle) {
+        |  fn next(by: Int): Long = add(_at, by)
+        |  fn stop(): Unit = _at.close()
+        |  fn isEmpty: Bool = _at.isEmpty
+        |}
+        |fn counter(start: Long): Counter = Counter(open(start))
+        |private fn open(start: Long): Handle = _native
+        |private fn add(counter: Handle, by: Int): Long = _native
+        |fn sum(all: Vector[Double], isHalf: Bool): Double = _native
+        |fn twice(all: Vector[Int]): Vector[Int] = _native
+        |fn reversed(all: Vector[Byte]): Vector[Byte] = _native
+        |fn greet(name: String): String = _native
+        |fn narrow(x: Float): Float = _native
+        |fn say(): Unit = _native
+        |fn broken(): Vector[Long] = _native
+        |""".stripMargin, """#include <stdio.h>
+        |#include <string.h>
+        |typedef struct { int64_t at; } Counter;
+        |static void end(void *value) { printf("ended at %lld\\n", (long long)((Counter *)value)->at); fflush(stdout); free(value); }
+        |JezNewHandle *zip_it_open(int64_t start) {
+        |  if (start < 0) return NULL;
+        |  Counter *made = malloc(sizeof(Counter));
+        |  made->at = start;
+        |  return jez_c_new_handle(made, end);
+        |}
+        |int64_t zip_it_add(const JezHandle *counter, int32_t by) {
+        |  Counter *found = jez_c_handle_value(counter);
+        |  if (found == NULL) jez_c_fail("the counter is closed");
+        |  return found->at += by;
+        |}
+        |double zip_it_sum(const JezVector *all, bool is_half) {
+        |  const double *at = jez_c_vector_start(all);
+        |  double sum = 0;
+        |  for (int64_t i = 0; i < jez_c_vector_size(all); i++) sum += at[i];
+        |  return is_half ? sum / 2 : sum;
+        |}
+        |JezNewVector *zip_it_twice(const JezVector *all) {
+        |  int64_t size = jez_c_vector_size(all);
+        |  JezNewVector *made = jez_c_new_vector(size, sizeof(int32_t));
+        |  int32_t *to = jez_c_new_vector_start(made);
+        |  for (int64_t i = 0; i < size; i++) to[i] = 2 * ((const int32_t *)jez_c_vector_start(all))[i];
+        |  return made;
+        |}
+        |JezNewVector *zip_it_reversed(const JezVector *all) {
+        |  int64_t size = jez_c_vector_size(all);
+        |  JezNewVector *made = jez_c_new_vector(size, 1);
+        |  for (int64_t i = 0; i < size; i++) ((int8_t *)jez_c_new_vector_start(made))[i] = ((const int8_t *)jez_c_vector_start(all))[size - 1 - i];
+        |  return made;
+        |}
+        |JezText *zip_it_greet(const JezText *name) {
+        |  char *copy = jez_c_text_to_c(name);
+        |  char all[100];
+        |  int size = snprintf(all, sizeof all, "Hi %s, %lld\\xff", copy, (long long)jez_c_text_size(name));
+        |  free(copy);
+        |  return jez_c_new_text(all, size);
+        |}
+        |float zip_it_narrow(float x) { return x / 2; }
+        |void zip_it_say(void) { fputs("said\\n", stdout); fflush(stdout); }
+        |JezNewVector *zip_it_broken(void) { return jez_c_new_vector(4, 4); }
+        |""".stripMargin.replace("\\\\", "\\"))
+    val needed = "zip { folder = ../zip }"
+    shop(folder, """import zip.*
+        |fn main(): Unit = {
+        |  vl one = counter(5L)
+        |  one.next(1)
+        |  vl last = one.next(2)
+        |  print("$last ${sum(Vector(1.5, 2.5), true)} ${sum(Vector(), false)} ${twice(Vector(1, -2, 3))} ${twice(Vector())}")
+        |  print("${reversed(Vector(1, 2, 3))} ${greet("żuk")} ${narrow(3.0f)} ${counter(-1L).isEmpty}")
+        |  say()
+        |  one.stop()
+        |  print(one.isEmpty)
+        |  counter(1L).next(1)
+        |  print("done")
+        |}""".stripMargin, needed)
+    assertEquals(run(folder), "8 2.0 0.0 Vector(2, -4, 6) Vector()\nVector(3, 2, 1) Hi żuk, 4\ufffd 1.5 true\nsaid\nended at 8\ntrue\nended at 2\ndone")
+    shop(folder, "import zip.*\nfn main(): Unit = {\n  vl one = counter(1L)\n  one.stop()\n  print(one.next(1))\n}", needed)
+    assert(run(folder).startsWith("ended at 1\nthe counter is closed"), run(folder))
+    shop(folder, "import zip.*\nfn main(): Unit = print(broken())", needed)
+    assert(run(folder).contains("C returned a vector whose elements have another size"), run(folder))
+    // Two threads can't use one.
+    shop(folder, "import zip.*\nfn main(): Unit = {\n  vl one = counter(1L)\n  vl work = Future { one.next(1) }\n  print(one.next(1) + work.await())\n}", needed)
+    assert(run(folder).contains("can change"), run(folder))
+  }
+
+  place.test("what is wrong with a function in C") { folder =>
+    def problem(code: String, inC: String = "", more: String = "") =
+      zip(folder, code, inC, more)
+      shop(folder, "import zip.*\nfn main(): Unit = print(f(1))", "zip { folder = ../zip }")
+      run(folder)
+    def says(code: String, message: String) = assert(problem(code).contains(message), problem(code))
+    says("fn f(x: Short): Int = _native", "a function in C can't get a value of the type Short. It knows Int,")
+    says("fn f(x: Int): Int+ = _native", "a function in C can't return a value of the type")
+    says("fn f[T](x: T): Int = _native", "a function in C has no type parameters")
+    says("fn f(x: Int): Vector[String] = _native", "can't return a value of the type Vector[String]")
+    // Another type in C, and no such function.
+    assert(problem("fn f(x: Int): Int = _native", "int64_t zip_it_f(int32_t x) { return x; }").contains("conflicting types for 'zip_it_f'"), problem("fn f(x: Int): Int = _native", "int64_t zip_it_f(int32_t x) { return x; }"))
+    val missing = problem("fn f(x: Int): Int = _native", "")
+    assert(missing.contains("no file in C of 'zip-it' has this function: int32_t zip_it_f(int32_t);"), missing)
+    // The headers of the runtime aren't for everyone.
+    assert(problem("fn f(x: Int): Int = _native", "#include \"jez.h\"\nint32_t zip_it_f(int32_t x) { return x; }\n").contains("'jez.h' file not found"))
+    shop(folder, "fn f(x: Int): Int = _native\nfn main(): Unit = print(f(1))", "")
+    assert(run(folder).contains("only a project with 'c = 1' in its 'project.jp' can have functions in C"), run(folder))
+    // A program can have its own.
+    write(folder, "shop/project.jp", "name = shop\nc = 1\n")
+    write(folder, "shop/src/f.c", "#include \"jez-c.h\"\nint32_t shop_f(int32_t x) { return x + 1; }\n")
+    assertEquals(run(folder), "2")
+    write(folder, "zip/project.jp", "name = zip\nc = 7\n")
+    shop(folder, "fn main(): Unit = ()", "zip { folder = ../zip }")
+    assert(modules(folder).left.toOption.get.contains("'zip' 0.1.0 needs version 7 of 'jez-c.h', and this jez has 1"), modules(folder))
   }
 
   place.test("the tests of a native package") { folder =>

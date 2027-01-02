@@ -1,6 +1,6 @@
 package jez
 
-import jez.core.{Expr, Reuse}
+import jez.core.{Expr, Step}
 import jez.lower.{BuildMode, Lowering}
 import jez.typed.Typer
 
@@ -184,7 +184,7 @@ class ReuseSuite extends ProgramChecks:
     )
     val loaded = Loader.load("test.jez", source, Packages.none)
     val lowered = loaded.files.flatMap(Typer.checkAll).left.map(_.toString).flatMap(Lowering.lower(_, BuildMode.Release, loaded.sources)).fold(fail(_), identity)
-    val finished = Reuse.insert(Compiler.steps(Set.empty).foldLeft(lowered)((program, step) => step.change(program)), (_, _) => Some(32))
+    val finished = Step.run(lowered, Step.all(Set.empty, sizesOf = Some(_ => (_, _) => Some(32)))).fold(fail(_), identity)
     def all(expr: Expr): List[Expr] = expr :: expr.parts.flatMap(all)
     val body = all(finished.functions.find(_.name == name).getOrElse(fail(s"no function $name among ${finished.functions.map(_.name)}")).body)
     (body.count(_.isInstanceOf[Expr.Keep]), body.count(_.isInstanceOf[Expr.MakeIn]))
