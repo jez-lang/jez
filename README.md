@@ -1,4 +1,9 @@
-# jez
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/jez-logotype-dark.svg">
+    <img src="docs/jez-logotype-light.svg" alt="jez" width="160">
+  </picture>
+</h1>
 
 [![CI](https://github.com/jez-lang/jez/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jez-lang/jez/actions/workflows/ci.yml)
 [![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
