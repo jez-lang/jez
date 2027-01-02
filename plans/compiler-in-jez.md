@@ -30,7 +30,7 @@ The library (jez) and the runtime (C) stay as they are. So do the 30,500 lines o
 
 ## Nothing is missing for the start
 
-The [review of 2027-01-02](review-2027-01-02.md) went through the 14 features that this plan wanted first. None of them has to come before the lexer and the parser, and **jez needs no new syntax for the compiler**. A small program with the same shapes as a compiler runs today: a file, its characters, a class that moves through them, and a tree. Measured with a release build on an Apple M4 Pro:
+A review on 2027-01-02 went through the 14 features that this plan wanted first. None of them has to come before the lexer and the parser, and **jez needs no new syntax for the compiler**. A small program with the same shapes as a compiler runs today: a file, its characters, a class that moves through them, and a tree. Measured with a release build on an Apple M4 Pro:
 
 | | Time |
 | --- | --- |
