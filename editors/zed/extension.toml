@@ -17,5 +17,5 @@ schema_path = "debug_adapter_schemas/jez.json"
 # the grammar is on `main`, its commit has to stand here.
 [grammars.jez]
 repository = "https://github.com/jez-lang/jez"
-rev = "db2bbdf9009817f3e8f666a4be6047dcb83ec81c"
+rev = "a79a0c9a87a9c81fbe763bdc9c7e364440c61922"
 path = "editors/tree-sitter-jez"
