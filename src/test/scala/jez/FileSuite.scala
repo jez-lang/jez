@@ -252,3 +252,64 @@ class FileSuite extends ProgramChecks:
     "import jez.io.File\nfn main(): Unit = File(\"a\") match { case File(p) => print(p) }",
     "test.jez:2:42: 'File' can't be taken apart, because it isn't a record or a case. Write 'case x: File'"
   )
+
+  testFiles(
+    "permissions",
+    s"""${show}fn main(): Unit = {
+       |  vl file = File(at("a"))
+       |  for (p : List("r--r--r--", "444", "0666", "rw", "999", "xwr------", "0o644", "-644")) show(file.setPermissions(p))
+       |  show(file.setPermissions("444"))
+       |  show(file.info().map(i => i.permissionText.contains("w")))
+       |  show(file.setPermissions("666"))
+       |  show(file.info().map(i => "$${i.permissionText} $${i.permissions}"))
+       |  show(File(at("none")).setPermissions("644"))
+       |  show(Folder(at(".")).setPermissions("rwx------"))
+       |}""".stripMargin
+  )(folder => Files.writeString(folder.resolve("a"), "x"): Unit)(
+    List("ok ()", "ok ()", "ok ()") ++ List("rw", "999", "xwr------", "0o644", "-644").map(one => s"can't change the permissions of '.../a': '$one' should look like 'rwxr-xr-x' or '755'") ++
+      List("ok ()", "ok false", "ok ()", "ok rw-rw-rw- 438", "can't change the permissions of '.../none': No such file or directory", "ok ()")*
+  )(_ => ())
+
+  testFiles(
+    "every permission",
+    s"""${show}fn main(): Unit = show(File(at("a")).setPermissions("rwxr-x--x").map(_ => File(at("a")).info().map(i => i.permissionText).getOrElse("")))""".stripMargin
+  )(folder => Files.writeString(folder.resolve("a"), "x"): Unit)(if Platform.isWindows then "ok rw-rw-rw-" else "ok rwxr-x--x")(_ => ())
+
+  testFiles(
+    "locks between Futures",
+    s"""import jez.time.*
+       |${show}fn main(): Unit = {
+       |  vl lock = File(at("lock"))
+       |  vl file = File(at("a"))
+       |  show(lock.locked(() => {
+       |    vl other = Future { lock.locked(() => Ok(1), 20.milliseconds).mapErr(e => e.message) }
+       |    Ok(other.await())
+       |  }))
+       |  vl all = (1 to 8).map(i => Future { lock.locked(() => {
+       |    vl before = file.read()?
+       |    sleep(2.milliseconds)
+       |    file.write("$$before$$i")
+       |  }) })
+       |  print(all.map(a => a.await()).count(a => a.isOk))
+       |  show(file.read().map(t => t.size))
+       |  show(lock.locked(() => file.read().flatMap(t => File(at("none")).read())))
+       |  show(lock.locked(() => Ok("free again"), Duration.zero))
+       |  show(File(at("none/lock")).locked(() => Ok(1)))
+       |}""".stripMargin
+  )(folder => Files.writeString(folder.resolve("a"), "x"): Unit)(
+    "ok Err(can't lock '.../lock': something else still has it after PT0.02S)", "8", "ok 9", "can't read '.../none': No such file or directory", "ok free again", "can't lock '.../none/lock': No such file or directory"
+  )(folder => assertEquals(Files.size(folder.resolve("lock")), 0L))
+
+  folder.test("a lock between programs ends with the one that has it") { folder =>
+    val executable = folder.resolve(s"program${Platform.programEnd}")
+    val source = "import jez.io.*\nimport jez.time.*\nfn main(): Unit = print(File(\"lock\").locked(() => { print(\"has it\"); if (File(\"waits\").exists) sleep(60.seconds); Ok(1) }, 300.milliseconds).isOk)"
+    Compiler().compile("test.jez", source, BuildMode.Development, executable, Packages.none).left.foreach(fail(_))
+    def start() = ProcessBuilder(executable.toString).directory(folder.toFile).redirectErrorStream(true).start()
+    Files.writeString(folder.resolve("waits"), "")
+    val first = start()
+    assertEquals(first.inputReader.readLine, "has it")
+    assertEquals(start().inputReader.lines.toList.asScala.toList, List("false"))
+    Files.delete(folder.resolve("waits"))
+    first.destroyForcibly().waitFor()
+    assertEquals(start().inputReader.lines.toList.asScala.toList, List("has it", "true"))
+  }

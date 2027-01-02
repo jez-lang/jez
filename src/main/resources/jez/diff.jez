@@ -1,0 +1,467 @@
+// The package 'jez.diff': what has changed between two versions, and how to put two changes together.
+
+// How the value of a key has changed.
+enum Change[V] {
+  // The key is new.
+  case Added(after: V)
+  // The key is gone.
+  case Removed(before: V)
+  // The key has another value.
+  case Replaced(before: V, after: V)
+}
+
+// Why a patch doesn't fit: what it would change isn't as it was when the patch was made.
+record PatchError(message: String) extends Error
+
+// What has changed between two maps. Keys with the same value aren't in it.
+record MapPatch[K, V](changes: Map[K, Change[V]]) {
+  // Whether nothing has changed.
+  fn isEmpty: Bool = changes.isEmpty
+
+  // Makes the same changes in another map, which can have other keys too. It is an error if one of these keys doesn't have
+  // the value from before.
+  fn applyTo(map: Map[K, V]): Result[Map[K, V], PatchError] = {
+    vl wrong = changes.find((key, change) => map.get(key) != _before(change))
+    wrong match {
+      case Some((key, change)) => Err(PatchError("the patch expects ${_shown(_before(change))} for the key '$key', and not ${_shown(map.get(key))}"))
+      case None =>
+        mt result = map
+        for ((key, change) : changes) result = _after(change) match {
+          case Some(value) => result.updated(key, value)
+          case None        => result.removed(key)
+        }
+        Ok(result)
+    }
+  }
+
+  // The patch that takes these changes back.
+  fn inverse: MapPatch[K, V] = MapPatch(changes.map((key, change) => key -> (change match {
+    case Added(after)            => Change.Removed(after)
+    case Removed(before)         => Change.Added(before)
+    case Replaced(before, after) => Change.Replaced(after, before)
+  })))
+}
+
+private fn _before[V](change: Change[V]): V+ = change match {
+  case Added(_)            => None
+  case Removed(before)     => Some(before)
+  case Replaced(before, _) => Some(before)
+}
+
+private fn _after[V](change: Change[V]): V+ = change match {
+  case Added(after)       => Some(after)
+  case Removed(_)         => None
+  case Replaced(_, after) => Some(after)
+}
+
+private fn _shown[V](value: V+): String = value match {
+  case Some(v) => "'$v'"
+  case None    => "nothing"
+}
+
+// One place of a patch. 'start' counts from 0 in the version before. There, 'after' takes the place of 'before'.
+record Hunk[T](start: Int, before: Vector[T], after: Vector[T]) {
+  // The first place behind it in the version before.
+  fn end: Int = start + before.size
+}
+
+// What has changed between two vectors. Between two hunks, something is the same in both.
+record Patch[T](hunks: Vector[Hunk[T]]) {
+  // Whether nothing has changed.
+  fn isEmpty: Bool = hunks.isEmpty
+
+  // Makes the same changes. It is an error if something at these places isn't as before.
+  fn applyTo(items: Vector[T]): Result[Vector[T], PatchError] = {
+    vl wrong = hunks.find(hunk => hunk.start < 0 || hunk.end > items.size || items.drop(hunk.start).take(hunk.before.size) != hunk.before)
+    wrong match {
+      case Some(hunk) => Err(PatchError("the patch doesn't fit at ${hunk.start}, where something else is now"))
+      case None       => Ok(_patched(items, hunks, 0, items.size))
+    }
+  }
+
+  // The patch that takes these changes back.
+  fn inverse: Patch[T] = {
+    mt moved = 0
+    vl back = MtVector[Hunk[T]]()
+    for (hunk : hunks) {
+      back.add(Hunk(hunk.start + moved, hunk.after, hunk.before))
+      moved += hunk.after.size - hunk.before.size
+    }
+    Patch(back.toVector)
+  }
+}
+
+// The items from 'start' until 'end' after these changes, which are all there.
+private fn _patched[T](items: Vector[T], hunks: Vector[Hunk[T]], start: Int, end: Int): Vector[T] = {
+  vl result = MtVector[T]()
+  mt at = start
+  for (hunk : hunks) {
+    for (i : at until hunk.start) result.add(items[i])
+    for (item : hunk.after) result.add(item)
+    at = hunk.end
+  }
+  for (i : at until end) result.add(items[i])
+  result.toVector
+}
+
+// What has changed between two texts. Its items are lines with their ends.
+record TextPatch(lines: Patch[String]) {
+  // Whether nothing has changed.
+  fn isEmpty: Bool = lines.isEmpty
+  // Makes the same changes. It is an error if one of the lines isn't as before, or at another place.
+  fn applyTo(text: String): Result[String, PatchError] = lines.applyTo(_linesOf(text)).map(all => all.join(""))
+  // The patch that takes these changes back.
+  fn inverse: TextPatch = TextPatch(lines.inverse)
+
+  // The changes as 'diff -u' and Git show them, with some lines of 'before' around them. 'before' has to be the text that
+  // the patch was made from. Without a change, this is empty.
+  fn show(before: String, context: Int = 3, from: String = "before", to: String = "after"): String = {
+    if (context < 0) _stop("the lines around a change can't be $context")
+    vl all = _linesOf(before)
+    vl out = MtVector[String]()
+    if (!isEmpty) {
+      out.add("--- $from\n")
+      out.add("+++ $to\n")
+    }
+    mt first = 0
+    // How many more lines the version after has until here.
+    mt moved = 0
+    while (first < lines.hunks.size) {
+      mt last = first
+      while (last + 1 < lines.hunks.size && lines.hunks[last + 1].start - lines.hunks[last].end <= 2 * context) last += 1
+      vl group = lines.hunks.drop(first).take(last - first + 1)
+      vl start = if (group[0].start > context) group[0].start - context else 0
+      vl end = if (all.size - group[-1].end > context) group[-1].end + context else all.size
+      vl added = group.map(hunk => hunk.after.size - hunk.before.size).sum
+      out.add("@@ -${_rangeOf(start, end - start)} +${_rangeOf(start + moved, end - start + added)} @@\n")
+      mt at = start
+      for (hunk : group) {
+        for (i : at until hunk.start) out.add(_marked(" ", all[i]))
+        for (line : hunk.before) out.add(_marked("-", line))
+        for (line : hunk.after) out.add(_marked("+", line))
+        at = hunk.end
+      }
+      for (i : at until end) out.add(_marked(" ", all[i]))
+      moved += added
+      first = last + 1
+    }
+    out.join("")
+  }
+}
+
+// Lines count from 1. An empty range stands behind the line that it names.
+private fn _rangeOf(start: Int, size: Int): String = if (size == 1) "${start + 1}" else if (size == 0) "$start,0" else "${start + 1},$size"
+private fn _marked(mark: String, line: String): String = if (line.endsWith("\n")) "$mark$line" else "$mark$line\n\\ No newline at end of file\n"
+
+// The lines with their ends. Only the last one can be without.
+private fn _linesOf(text: String): Vector[String] = {
+  vl parts = text.split("\n").toVector
+  vl all = parts.take(parts.size - 1).map(line => "$line\n")
+  if (parts[-1].isEmpty) all else all.append(parts[-1])
+}
+
+// Finds what has changed between two versions.
+object Diff {
+  // The keys of two maps that are new, gone or have another value.
+  fn maps[K, V](before: Map[K, V], after: Map[K, V]): MapPatch[K, V] = {
+    vl changes = MtMap[K, Change[V]]()
+    for ((key, value) : before) after.get(key) match {
+      case Some(now) => if (now != value) changes[key] = Change.Replaced(value, now)
+      case None      => changes[key] = Change.Removed(value)
+    }
+    for ((key, value) : after) if (!before.contains(key)) changes[key] = Change.Added(value)
+    MapPatch(changes.toMap)
+  }
+
+  // The places at which two vectors differ. The patch is as short as possible, or nearly so if very much has changed.
+  fn items[T](before: Vector[T], after: Vector[T]): Patch[T] = Patch(_hunksOf(before, after))
+
+  // The lines in which two texts differ.
+  fn texts(before: String, after: String): TextPatch = TextPatch(items(_linesOf(before), _linesOf(after)))
+}
+
+// The same number for equal items. Comparing numbers takes less time.
+private fn _numberOf[T](numbers: MtMap[T, Int], item: T): Int = numbers.get(item) match {
+  case Some(number) => number
+  case None =>
+    vl number = numbers.size
+    numbers[item] = number
+    number
+}
+
+private fn _hunksOf[T](before: Vector[T], after: Vector[T]): Vector[Hunk[T]] = {
+  vl numbers = MtMap[T, Int]()
+  vl a = before.map(item => _numberOf(numbers, item)).toArray
+  vl known = numbers.size
+  vl b = after.map(item => _numberOf(numbers, item)).toArray
+  // What only one of them has is changed for sure. Without that, the rest takes much less time.
+  vl inAfter = Array.fill(numbers.size, false)
+  for (n : b) inAfter[n] = true
+  vl keptA = (0 until a.size).filter(i => inAfter[a[i]]).toArray
+  vl keptB = (0 until b.size).filter(i => b[i] < known).toArray
+  vl changedA = a.map(n => !inAfter[n])
+  vl changedB = b.map(n => n >= known)
+  vl search = _Search(keptA.map(i => a[i]), keptB.map(i => b[i]), Array.fill(keptA.size, false), Array.fill(keptB.size, false),
+    Array.fill(keptA.size + keptB.size + 3, 0), Array.fill(keptA.size + keptB.size + 3, 0), keptB.size + 1)
+  search.compare(0, keptA.size, 0, keptB.size)
+  for (i : 0 until keptA.size) if (search.onlyA[i]) changedA[keptA[i]] = true
+  for (i : 0 until keptB.size) if (search.onlyB[i]) changedB[keptB[i]] = true
+
+  // All others are the same in both, in this order.
+  vl result = MtVector[Hunk[T]]()
+  mt i = 0
+  mt j = 0
+  while (i < a.size || j < b.size) {
+    vl startA = i
+    vl startB = j
+    while (i < a.size && changedA[i]) i += 1
+    while (j < b.size && changedB[j]) j += 1
+    if (i > startA || j > startB) result.add(Hunk(startA, before[startA:i], after[startB:j]))
+    else {
+      i += 1
+      j += 1
+    }
+  }
+  result.toVector
+}
+
+// The algorithm of Myers in a version that needs little memory: it looks for the middle of a shortest way from both ends,
+// and then does the same on both sides of it. 'forward' and 'backward' have how far each diagonal has come.
+private class _Search(vl a: Array[Int], vl b: Array[Int], vl onlyA: Array[Bool], vl onlyB: Array[Bool], vl forward: Array[Int], vl backward: Array[Int], vl zero: Int) {
+  // More steps than this from both ends take too long, and then a good place has to be enough.
+  vl most: Int = {
+    // About the root of the size.
+    mt steps = 256
+    while (steps.toLong * steps.toLong < a.size.toLong + b.size.toLong) steps *= 2
+    steps
+  }
+
+  fn compare(startA: Int, endA: Int, startB: Int, endB: Int): Unit = {
+    mt a0 = startA
+    mt b0 = startB
+    mt a1 = endA
+    mt b1 = endB
+    while (a0 < a1 && b0 < b1 && a[a0] == b[b0]) {
+      a0 += 1
+      b0 += 1
+    }
+    while (a0 < a1 && b0 < b1 && a[a1 - 1] == b[b1 - 1]) {
+      a1 -= 1
+      b1 -= 1
+    }
+    if (a0 == a1) for (i : b0 until b1) onlyB[i] = true
+    else if (b0 == b1) for (i : a0 until a1) onlyA[i] = true
+    else {
+      vl (x, y) = middle(a0, a1, b0, b1)
+      compare(a0, x, b0, y)
+      compare(x, a1, y, b1)
+    }
+  }
+
+  // A diagonal is the place in 'a' minus the one in 'b'.
+  fn middle(a0: Int, a1: Int, b0: Int, b1: Int): (Int, Int) = {
+    vl lowest = a0 - b1
+    vl highest = a1 - b0
+    vl startForward = a0 - b0
+    vl startBackward = a1 - b1
+    vl isOdd = (startForward - startBackward) % 2 != 0
+    mt forwardLow = startForward
+    mt forwardHigh = startForward
+    mt backwardLow = startBackward
+    mt backwardHigh = startBackward
+    forward[zero + startForward] = a0
+    backward[zero + startBackward] = a1
+    mt found: (Int, Int)+ = None
+    mt steps = 0
+    while (found.isEmpty) {
+      steps += 1
+      if (forwardLow > lowest) {
+        forwardLow -= 1
+        forward[zero + forwardLow - 1] = -1
+      } else forwardLow += 1
+      if (forwardHigh < highest) {
+        forwardHigh += 1
+        forward[zero + forwardHigh + 1] = -1
+      } else forwardHigh -= 1
+      mt d = forwardHigh
+      while (found.isEmpty && d >= forwardLow) {
+        mt x = if (forward[zero + d - 1] >= forward[zero + d + 1]) forward[zero + d - 1] + 1 else forward[zero + d + 1]
+        while (x < a1 && x - d < b1 && a[x] == b[x - d]) x += 1
+        forward[zero + d] = x
+        if (isOdd && d >= backwardLow && d <= backwardHigh && backward[zero + d] <= x) found = Some((x, x - d))
+        d -= 2
+      }
+      if (found.isEmpty) {
+        if (backwardLow > lowest) {
+          backwardLow -= 1
+          backward[zero + backwardLow - 1] = 2147483647
+        } else backwardLow += 1
+        if (backwardHigh < highest) {
+          backwardHigh += 1
+          backward[zero + backwardHigh + 1] = 2147483647
+        } else backwardHigh -= 1
+        d = backwardHigh
+        while (found.isEmpty && d >= backwardLow) {
+          mt x = if (backward[zero + d - 1] < backward[zero + d + 1]) backward[zero + d - 1] else backward[zero + d + 1] - 1
+          while (x > a0 && x - d > b0 && a[x - 1] == b[x - d - 1]) x -= 1
+          backward[zero + d] = x
+          if (!isOdd && d >= forwardLow && d <= forwardHigh && x <= forward[zero + d]) found = Some((x, x - d))
+          d -= 2
+        }
+      }
+      if (found.isEmpty && steps >= most) found = Some(furthest(a0, a1, b0, b1, (forwardLow, forwardHigh), (backwardLow, backwardHigh)))
+    }
+    found.getOrElse((a0, b0))
+  }
+
+  // The place that is furthest from its end.
+  fn furthest(a0: Int, a1: Int, b0: Int, b1: Int, forwards: (Int, Int), backwards: (Int, Int)): (Int, Int) = {
+    mt best = (a0, b0)
+    mt bestSum = -1
+    for (d : forwards[0] to forwards[1] by 2) {
+      mt x = if (forward[zero + d] < a1) forward[zero + d] else a1
+      if (x - d > b1) x = b1 + d
+      if (x + x - d > bestSum) {
+        bestSum = x + x - d
+        best = (x, x - d)
+      }
+    }
+    mt other = (a1, b1)
+    mt otherSum = 2147483647
+    for (d : backwards[0] to backwards[1] by 2) {
+      mt x = if (backward[zero + d] > a0) backward[zero + d] else a0
+      if (x - d < b0) x = b0 + d
+      if (x + x - d < otherSum) {
+        otherSum = x + x - d
+        other = (x, x - d)
+      }
+    }
+    if (a1 + b1 - otherSum < bestSum - a0 - b0) best else other
+  }
+}
+
+// Two versions of one thing that both have changed in another way. 'None' stands for a key that isn't there.
+record MapConflict[V](base: V+, ours: V+, theirs: V+)
+
+// Two changes of a map together. 'map' has all keys without a conflict.
+record MergedMap[K, V](map: Map[K, V], conflicts: Map[K, MapConflict[V]]) {
+  // Whether there is no conflict, so that 'map' is complete.
+  fn isClean: Bool = conflicts.isEmpty
+  // The map with an answer for each conflict. 'None' leaves the key out.
+  fn resolved(choose: (K, MapConflict[V]) => V+): Map[K, V] = {
+    mt result = map
+    for ((key, conflict) : conflicts) for (value : choose(key, conflict)) result = result.updated(key, value)
+    result
+  }
+}
+
+// A piece of two changes together: what both agree on, or what only one of them has changed, or a conflict.
+enum MergedPart[T] {
+  case Clean(items: Vector[T])
+  // Both have changed the same place in another way.
+  case Conflict(base: Vector[T], ours: Vector[T], theirs: Vector[T])
+}
+
+// Two changes of a vector together, in the order of the items.
+record Merged[T](parts: Vector[MergedPart[T]]) {
+  // Whether there is no conflict.
+  fn isClean: Bool = conflictCount == 0
+  // How many places both have changed in another way.
+  fn conflictCount: Int = parts.count(part => part match {
+    case Clean(_) => false
+    case _        => true
+  })
+  // All items, if there is no conflict.
+  fn items: Vector[T]+ = if (isClean) Some(resolved((base, ours, theirs) => ours)) else None
+  // All items with an answer for each conflict, which gets the items from before and those of both sides.
+  fn resolved(choose: (Vector[T], Vector[T], Vector[T]) => Vector[T]): Vector[T] = parts.flatMap(part => part match {
+    case Clean(items)                 => items
+    case Conflict(base, ours, theirs) => choose(base, ours, theirs)
+  })
+}
+
+// Two changes of a text together. The items are lines with their ends.
+record MergedText(lines: Merged[String]) {
+  // Whether there is no conflict.
+  fn isClean: Bool = lines.isClean
+  // How many places both have changed in another way.
+  fn conflictCount: Int = lines.conflictCount
+  // The text, if there is no conflict.
+  fn text: String+ = lines.items.map(all => all.join(""))
+  // The text with both versions at each conflict, between the marks that Git uses and many editors know.
+  fn withMarks(ours: String = "ours", theirs: String = "theirs"): String =
+    lines.resolved((_, left, right) => Vector[String]().append("<<<<<<< $ours\n${_ended(left)}=======\n${_ended(right)}>>>>>>> $theirs\n")).join("")
+}
+
+private fn _ended(lines: Vector[String]): String = lines.map(line => if (line.endsWith("\n")) line else "$line\n").join("")
+
+// Puts two changes of the same thing together. 'base' is the version that both started from.
+object Merge {
+  // A key has a conflict if both have changed it, and not in the same way.
+  fn maps[K, V](base: Map[K, V], ours: Map[K, V], theirs: Map[K, V]): MergedMap[K, V] = {
+    vl conflicts = MtMap[K, MapConflict[V]]()
+    mt result = ours
+    for ((key, change) : Diff.maps(base, theirs).changes) {
+      vl before = base.get(key)
+      vl mine = ours.get(key)
+      vl other = _after(change)
+      if (mine == before) result = other match {
+        case Some(value) => result.updated(key, value)
+        case None        => result.removed(key)
+      } else if (mine != other) {
+        conflicts[key] = MapConflict(before, mine, other)
+        result = result.removed(key)
+      }
+    }
+    MergedMap(result, conflicts.toMap)
+  }
+
+  // Changes that touch each other are a conflict, unless they are the same.
+  fn items[T](base: Vector[T], ours: Vector[T], theirs: Vector[T]): Merged[T] = {
+    vl left = Diff.items(base, ours).hunks
+    vl right = Diff.items(base, theirs).hunks
+    vl parts = MtVector[MergedPart[T]]()
+    vl clean = MtVector[T]()
+    mt i = 0
+    mt j = 0
+    mt at = 0
+    while (i < left.size || j < right.size) {
+      vl isLeft = j == right.size || i < left.size && left[i].start <= right[j].start
+      vl start = if (isLeft) left[i].start else right[j].start
+      mt end = start
+      vl firstLeft = i
+      vl firstRight = j
+      mt grows = true
+      while (grows) {
+        grows = false
+        if (i < left.size && left[i].start <= end && (i == firstLeft || j > firstRight)) {
+          if (left[i].end > end) end = left[i].end
+          i += 1
+          grows = true
+        }
+        if (j < right.size && right[j].start <= end && (j == firstRight || i > firstLeft)) {
+          if (right[j].end > end) end = right[j].end
+          j += 1
+          grows = true
+        }
+      }
+      for (k : at until start) clean.add(base[k])
+      vl mine = _patched(base, left[firstLeft:i], start, end)
+      vl other = _patched(base, right[firstRight:j], start, end)
+      if (firstRight == j || mine == other) for (item : mine) clean.add(item)
+      else if (firstLeft == i) for (item : other) clean.add(item)
+      else {
+        if (clean.nonEmpty) parts.add(MergedPart.Clean(clean.toVector))
+        clean.clear()
+        parts.add(MergedPart.Conflict(base[start:end], mine, other))
+      }
+      at = end
+    }
+    for (k : at until base.size) clean.add(base[k])
+    if (clean.nonEmpty) parts.add(MergedPart.Clean(clean.toVector))
+    Merged(parts.toVector)
+  }
+
+  // The same for the lines of texts.
+  fn texts(base: String, ours: String, theirs: String): MergedText = MergedText(items(_linesOf(base), _linesOf(ours), _linesOf(theirs)))
+}

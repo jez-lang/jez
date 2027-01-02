@@ -243,7 +243,7 @@ private final class LoopChecks(program: Program, quickTypes: QuickTypes, allowsC
 
   // Looking at expressions
 
-  private def exists(expr: Expr)(test: Expr => Boolean): Boolean = test(expr) || expr.parts.exists(exists(_)(test))
+  private def exists(expr: Expr)(test: Expr => Boolean): Boolean = test(expr) || expr.existsPart(exists(_)(test))
 
   private def sizeOf(expr: Expr): Int = 1 + expr.parts.map(sizeOf).sum
 

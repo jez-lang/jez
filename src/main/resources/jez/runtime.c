@@ -1022,26 +1022,52 @@ static const char *find_steadily(const char *from, const char *end, const char *
   return found;
 }
 
-static int32_t find_between(const char *bytes, int32_t start, int32_t stop, const Text *part) {
-  if (part->length == 0) return start;
+static int32_t find_bytes(const char *bytes, int32_t start, int32_t stop, const char *part, int32_t length) {
+  if (length == 0) return start;
   const char *from = bytes + start;
   const char *end = bytes + stop;
   // Fast for usual texts. In one such as "aaaaaaaa", most places look right at first, so that is given up after some work.
   int64_t work = 0;
-  while (end - from >= part->length) {
-    from = memchr(from, part->bytes[0], (size_t)(end - from - part->length + 1));
+  while (end - from >= length) {
+    from = memchr(from, part[0], (size_t)(end - from - length + 1));
     if (from == NULL) return -1;
     int32_t right = 1;
-    while (right < part->length && from[right] == part->bytes[right]) right++;
-    if (right == part->length) return (int32_t)(from - bytes);
+    while (right < length && from[right] == part[right]) right++;
+    if (right == length) return (int32_t)(from - bytes);
     from++;
     work += right;
     if (work > 4096 && work / 16 > from - bytes - start) {
-      const char *found = find_steadily(from, end, part->bytes, part->length);
+      const char *found = find_steadily(from, end, part, length);
       return found == NULL ? -1 : (int32_t)(found - bytes);
     }
   }
   return -1;
+}
+
+static int32_t find_between(const char *bytes, int32_t start, int32_t stop, const Text *part) { return find_bytes(bytes, start, stop, part->bytes, part->length); }
+
+// A pattern such as "$key = $value" has the texts "", " = " and "", which are in 'texts' with a 0 between them. Each text is
+// taken where it comes first, and the last one at the end. Returns where the hole with this index starts and ends, or -1 if
+// the text doesn't fit. The last hole is the one that needs all texts.
+int64_t jez_text_hole(const Text *text, const Text *texts, int32_t index) {
+  const char *part = texts->bytes;
+  const char *end = part + texts->length;
+  const char *last = end;
+  while (last[-1] != 0) last--;
+  int32_t stop = text->length - (int32_t)(end - last);
+  const char *next = memchr(part, 0, (size_t)(end - part));
+  int32_t start = (int32_t)(next - part);
+  if (stop < start || memcmp(text->bytes, part, (size_t)start) != 0 || memcmp(text->bytes + stop, last, (size_t)(end - last)) != 0) return -1;
+  for (;; index--) {
+    part = next + 1;
+    if (part == last) return (int64_t)start << 32 | stop;
+    next = memchr(part, 0, (size_t)(end - part));
+    int32_t length = (int32_t)(next - part);
+    int32_t found = find_bytes(text->bytes, start, stop, part, length);
+    if (found < 0) return -1;
+    if (index == 0) return (int64_t)start << 32 | found;
+    start = found + length;
+  }
 }
 
 int32_t jez_text_find(const Text *text, const Text *part, int32_t start) { return find_between(text->bytes, start, text->length, part); }

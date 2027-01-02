@@ -56,7 +56,7 @@ private final class ProgramReuse(program: Program, sizeOf: (String, Int) => Opti
 
   private def opens(expr: Expr): Boolean = expr match
     case _: Expr.Open => true
-    case other        => other.parts.exists(opens)
+    case other        => other.existsPart(opens)
 
   /** Whether a function could use memory of the size that its caller has left. */
   private def canTake(name: String, size: Int): Boolean =
@@ -78,7 +78,7 @@ private final class ProgramReuse(program: Program, sizeOf: (String, Int) => Opti
   /** Whether some way through the expression makes data of the size. What is in a loop could do that several times. */
   private def isUsedIn(expr: Expr, size: Int): Boolean = expr match
     case Expr.While(_, _) => false
-    case other            => fits(other, size) || other.parts.exists(isUsedIn(_, size))
+    case other            => fits(other, size) || other.existsPart(isUsedIn(_, size))
 
   /** Memory in the local `name`, and the data that it comes from, if that is known. */
   private final case class Room(name: String, size: Int, old: Option[Old])
@@ -95,7 +95,7 @@ private final class ProgramReuse(program: Program, sizeOf: (String, Int) => Opti
         expr match
           case Expr.Let(name, value, _) => found(name) = found.getOrElse(name, Set.empty) + value
           case _                        => ()
-        expr.parts.foreach(visit)
+        expr.foreachPart(visit)
       visit(function.body)
       found.collect { case (name, values) if values.size == 1 => name -> values.head }.toMap
 

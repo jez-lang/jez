@@ -289,7 +289,10 @@ object Dependencies:
   /** Covers everything that a build reads. */
   private def checksum(project: Project): String =
     val code = if project.native.isDefined then NativePackage.codeIn(project.source) else Nil
+    val sources = Project.files(project.source).map(_._1)
+    // Only for 'embedText' and the like, so that the packages from before them keep their checksums.
+    val embedded = if sources.exists(file => Packages.read(file).contains("embed")) then Project.others(project.source).filterNot(code.contains) else Nil
     // The names and their order have to be the same on Windows, which sorts paths in another way.
     def named(files: List[Path]) = files.map(file => Platform.written(project.folder.relativize(file)) -> file).sortBy(_._1)
-    val files = named(List(project.folder.resolve(Project.fileName))) ++ named(Project.files(project.source).map(_._1)) ++ named(code)
+    val files = named(List(project.folder.resolve(Project.fileName))) ++ named(sources) ++ named(code) ++ named(embedded)
     ObjectCache.key(files.flatMap((name, file) => List(name.getBytes(UTF_8), Files.readAllBytes(file))))

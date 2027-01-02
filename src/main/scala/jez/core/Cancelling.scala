@@ -85,7 +85,7 @@ private final class ProgramCancelling(program: Program):
       case Expr.Take(place, _)   => isCounted(place)
       case Expr.Resize(place, _) => isCounted(place)
       case _                     => false
-    ) || expr.parts.exists(find)
+    ) || expr.existsPart(find)
     find(function.body)
 
   /** Data that holds the result of a function, or nothing if it was cancelled. */

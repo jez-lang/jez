@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <glob.h>
 #include <pwd.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #endif
 
@@ -678,6 +679,51 @@ Text *jez_path_delete(const Text *path, bool is_folder, bool is_deep) {
   free(work.name);
   return result_of(work.error);
 }
+
+static void do_allow(void *data) {
+  PathWork *work = data;
+  if (chmod(work->name, (mode_t)work->count) != 0) work->error = errno;
+}
+
+Text *jez_path_allow(const Text *path, int32_t permissions) {
+  PathWork work = {.name = name_of(path), .count = (size_t)permissions};
+  if (work.name == NULL) return reason_of(ENOENT);
+  block(do_allow, &work);
+  free(work.name);
+  return result_of(work.error);
+}
+
+// A lock belongs to an open file, so two `Future`s can't have the same one either. `count` gets the file plus 1, or 0
+// if something else has the lock.
+static void do_lock(void *data) {
+  PathWork *work = data;
+  int file = open(work->name, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+  // Whoever can only read the file can still lock it.
+  if (file < 0 && (errno == EACCES || errno == EROFS)) file = open(work->name, O_RDONLY | O_CLOEXEC);
+  if (file < 0) {
+    work->error = errno;
+    return;
+  }
+  int result;
+  do result = flock(file, LOCK_EX | LOCK_NB);
+  while (result != 0 && errno == EINTR);
+  if (result == 0) work->count = (size_t)file + 1;
+  else {
+    if (errno != EWOULDBLOCK) work->error = errno;
+    close(file);
+  }
+}
+
+Text *jez_file_lock(const Text *path, Array *state) {
+  PathWork work = {.name = name_of(path)};
+  if (work.name == NULL) return reason_of(ENOENT);
+  block(do_lock, &work);
+  free(work.name);
+  *(int64_t *)(state + 1) = (int64_t)work.count - 1;
+  return result_of(work.error);
+}
+
+void jez_file_unlock(int64_t id) { close((int)id); }
 
 static void do_move(void *data) {
   PathWork *work = data;

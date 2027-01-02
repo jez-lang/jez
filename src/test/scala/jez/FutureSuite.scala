@@ -548,6 +548,29 @@ class FutureSuite extends WorkerChecks:
       |print(root.id)"""
   )("true", "0")
 
+  test("a program gives back the memory of stacks that it no longer needs") {
+    assume(!Platform.isWindows, "there is no 'ps'")
+    val source =
+      """import jez.io.*
+        |import jez.process.*
+        |import jez.time.*
+        |fn deep(n: Int): Int = if (n == 0) { sleep(20.milliseconds); 0 } else deep(n - 1) * 31 % 1000 + n
+        |fn kilobytes(): Int = Command("sh", "-c", "ps -o rss= -p \$PPID").run().map(r => r.output.trim.toInt.getOrElse(0)).getOrElse(0)
+        |fn main(): Unit = {
+        |  for (round : 0 until 2) {
+        |    vl all = (0 until 500).map(i => Future { deep(20000) }).toVector
+        |    for (f : all) f.await()
+        |  }
+        |  vl before = kilobytes()
+        |  sleep(2500.milliseconds)
+        |  vl after = kilobytes()
+        |  print("${before > 50000} ${0 < after < 30000}")
+        |  // And then new ones work as before.
+        |  print((0 until 500).map(i => Future { i }).map(f => f.await()).sum)
+        |}""".stripMargin
+    assertEquals(run(source, BuildMode.Release), Outcome(0, "true true\n124750\n", ""))
+  }
+
   test("many Futures count to a million") {
     val body =
       """vl counts = Shared(Box(0))

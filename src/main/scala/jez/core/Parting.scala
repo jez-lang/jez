@@ -43,10 +43,10 @@ private final class Parting(program: Program, isObserved: Type => Boolean):
     def isReadWhole(expr: Expr, name: String): Boolean = expr match
       case Expr.Field(Expr.Local(`name`), 0, _) => false
       case Expr.Local(other)                    => other == name
-      case other                                => other.parts.exists(isReadWhole(_, name))
+      case other                                => other.existsPart(isReadWhole(_, name))
     def isBound(expr: Expr, name: String): Boolean = expr match
       case Expr.Let(`name`, _, _) => true
-      case other                  => other.parts.exists(isBound(_, name))
+      case other                  => other.existsPart(isBound(_, name))
 
     def localsRead(expr: Expr): Set[String] = expr match
       case Expr.Field(Expr.Local(name), 0, _) => Set(name)
@@ -108,16 +108,14 @@ private object Parting:
       expr match
         case Expr.Let(name, _, _) => fixed += name
         case _                    => ()
-      expr.parts.foreach(visit)
+      expr.foreachPart(visit)
     visit(function.body)
     fixed.toSet
 
   def reads(expr: Expr, name: String): Boolean =
-    def visit(part: Any): Boolean = part match
-      case Expr.Local(`name`) => true
-      case expr: Expr         => expr.productIterator.exists(visit)
-      case parts: List[?]     => parts.exists(visit)
-      case _                  => false
+    def visit(part: Expr): Boolean = part match
+      case Expr.Local(other) => other == name
+      case other             => other.existsPart(visit)
     visit(expr)
 
   /** Makes an expression read the local `to` instead of `from`. */

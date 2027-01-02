@@ -40,6 +40,9 @@ object Expr:
     def tpe = Type.Char
   final case class Text(value: String) extends Expr:
     def tpe = Type.String
+  /** The array with the bytes of a file that becomes part of the program. Each character of `value` stands for one byte. */
+  final case class FileBytes(value: String) extends Expr:
+    def tpe = Type.array(Type.Byte)
   case object UnitValue extends Expr:
     def tpe = Type.Unit
   final case class Read(variable: Variable) extends Expr:
@@ -226,6 +229,9 @@ enum Pattern:
 
   /** Exactly these elements of an array or a vector, or at least these if there is a pattern for the rest. */
   case Items(elements: List[Pattern], rest: Option[Pattern], tpe: Type)
+
+  /** A string with these texts, and with strings between them that fit the holes. */
+  case Holes(texts: List[String], holes: List[Pattern])
 
 final case class Argument(parameter: Parameter, value: Expr)
 

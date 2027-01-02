@@ -1017,6 +1017,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     case Expr.Bool(value)               => Core.BoolConst(value)
     case Expr.Character(codePoint)      => Core.Int32Const(codePoint)
     case Expr.Text(value)               => Core.TextConst(value)
+    case Expr.FileBytes(value)          => makeBytes(value)
     case Expr.UnitValue                 => Core.UnitConst
     case Expr.Read(variable)            => knownFunctions.get(variable).fold(Core.Local(nameFor(variable)))(functionValue)
     case Expr.ReadValue(value, tpe)     => fileValue(value, tpe)
@@ -1353,6 +1354,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
   private def countValues(tpe: Type): Int = tpe match
     case data @ Type.Data(definition, args) if definition.isRecord => (definition.cases.head.fieldTypes(args) ++ bodyTypes(data)).map(countValues).sum
     case _                                                  => 1
+
+  private def makeBytes(value: String): Core =
+    coreType(Type.array(Type.Byte)): Unit
+    Core.BytesConst(value)
 
   private def makeArray(element: Type, elements: List[Expr]): Core =
     // The elements come first, because evaluating them can use the array's own memory or stop the program.
@@ -1894,7 +1899,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       statements.tails.foldLeft(Map.empty[Variable, Expr.Call]) {
         case (found, Statement.Define(variable, call @ Expr.Call(function, _, Some(Expr.Read(from)), List(Argument(_, Expr.Lambda(List(item), body))), false)) :: rest)
             if !variable.mutable && !from.mutable && function.name == "map" && isLibraryMethod(function) && isVectorOfNumbers(from.tpe) && isVectorOfNumbers(variable.tpe)
-              && !repeated.contains(from) && !found.contains(from) && isQuick(body, item) && isUsedLittle(variable, (rest, result)) =>
+              && !repeated.contains(from) && !found.contains(from) && isQuick(body, item, passesThrough(variable, (rest, result))) =>
           found.updated(variable, call)
         case (found, _) => found
       }
@@ -1903,8 +1908,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     case Type.Data(DataType.Vector, List(element)) => element.isWhole || element.isDecimal
     case _                                         => false
 
-  /** Whether an expression takes hardly longer than reading its result. A product and a sum of whole numbers in one step do. */
-  private def isQuick(body: Expr, item: Variable): Boolean = isHarmless(body, List(item), withProducts = false)
+  /** Whether calculating the elements again is faster, for what goes through them so many times. A product and a sum of
+    * whole numbers in one step take longer than reading their result, so they only pay off if nothing does it twice.
+    */
+  private def isQuick(body: Expr, item: Variable, passes: Option[Int]): Boolean = passes.exists(count => isHarmless(body, List(item), withProducts = count <= 1))
 
   /** Whether an expression is a short calculation that can't stop the program in release mode. */
   private def isHarmless(body: Expr, items: List[Variable], withProducts: Boolean): Boolean =
@@ -1917,7 +1924,8 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case _ => 100
     size(body) <= 7
 
-  private def isUsedLittle(variable: Variable, code: Any): Boolean =
+  /** How many times the code goes through the elements, if it does nothing else than that and reading a few single ones. */
+  private def passesThrough(variable: Variable, code: Any): Option[Int] =
     var (passes, reads, isOther) = (0, 0, false)
     def visit(part: Any, isInside: Boolean): Unit = part match
       case Expr.Call(function, _, Some(Itself(`variable`)), args, false) if isLibraryMethod(function) =>
@@ -1945,7 +1953,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       case part: Product      => part.productIterator.foreach(visit(_, isInside))
       case _                  => ()
     visit(code, isInside = false)
-    !isOther && passes <= 3 && reads <= 4 && passes + reads > 0
+    Option.when(!isOther && passes <= 3 && reads <= 4 && passes + reads > 0)(passes)
 
   private def isLibraryMethod(function: Signature): Boolean =
     function.isLibrary && !function.name.startsWith("_") && function.owner.exists(owner => (owner eq DataType.Collection) || owner.isCollection) && DataType.Collection.methods.contains(function.name)
@@ -3019,6 +3027,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
       fields.zipWithIndex.foldLeft(hasCase) { case (test, (field, index)) =>
         both(test, fits(field, Core.Field(place, dataCase.index, index)))
       }
+    case all @ Pattern.Holes(_, holes) =>
+      holes.zipWithIndex.foldLeft(callLibrary("_hasHoles", Nil, place, textsOf(all))) { case (test, (inner, index)) =>
+        if hasTests(inner) then both(test, once(hole(all, index, place))(fits(inner, _))) else test
+      }
     case Pattern.Items(elements, rest, tpe) =>
       withItems(tpe, place) { items =>
         val size = Core.Length(items)
@@ -3028,6 +3040,11 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
           if hasTests(element) then both(test, once(Core.Element(items, Core.Int32Const(index))())(fits(element, _))) else test
         }
       }
+
+  /** The texts of a pattern as one, because a constant needs no memory. */
+  private def textsOf(pattern: Pattern.Holes): Core = expr(Expr.Text(pattern.texts.mkString("\u0000")))
+
+  private def hole(pattern: Pattern.Holes, index: Int, place: Core): Core = callLibrary("_hole", Nil, place, textsOf(pattern), Core.Int32Const(index))
 
   /** The array with the elements of an array or a vector at `place`. */
   private def withItems(tpe: Type, place: Core)(body: Core => Core): Core = dataOf(tpe) match
@@ -3061,6 +3078,10 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
         }
         (named ++ others).foldRight(() => body) { case ((pattern, value), next) => () => once(value)(binding(pattern, _, next())) }()
       }
+    case all @ Pattern.Holes(_, holes) =>
+      holes.zipWithIndex.filter((inner, _) => hasNames(inner)).foldRight(() => body) { case ((inner, index), next) =>
+        () => once(hole(all, index, place))(binding(inner, _, next()))
+      }()
     case Pattern.HasType(outer, tpe, inner) =>
       if hasNames(inner) then once(Core.Call(typeCast(dataOf(outer), actual(tpe)), List(place)))(binding(inner, _, body)) else body
     case Pattern.Anything | Pattern.Is(_) | Pattern.OneOf(_) => body
@@ -3069,6 +3090,7 @@ private final class Lowering(mode: BuildMode, sources: Sources, stops: Stops, wi
     case Pattern.Bind(_, _)                                  => true
     case Pattern.Fits(_, fields)                             => fields.exists(hasNames)
     case Pattern.Items(elements, rest, _)                    => (elements ++ rest).exists(hasNames)
+    case Pattern.Holes(_, holes)                             => holes.exists(hasNames)
     case Pattern.HasType(_, _, inner)                        => hasNames(inner)
     case Pattern.Anything | Pattern.Is(_) | Pattern.OneOf(_) => false
 

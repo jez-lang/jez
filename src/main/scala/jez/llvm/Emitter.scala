@@ -1,6 +1,6 @@
 package jez.llvm
 
-import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 
 import scala.collection.mutable
 
@@ -442,11 +442,13 @@ object Emitter:
       if char >= ' ' && char < 127 && char != '"' && char != '\\' then char.toString else f"\\${byte & 0xff}%02X"
     }.mkString
 
-  private[llvm] def escaped(text: String): String =
+  private[llvm] def escaped(text: String): String = escaped(text.getBytes(UTF_8))
+
+  private[llvm] def escaped(bytes: Array[Byte]): String =
     def isPlain(byte: Int): Boolean =
       byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '_' || byte == '.'
-    val out = StringBuilder(text.length + 16)
-    for byte <- text.getBytes(UTF_8) do
+    val out = StringBuilder(bytes.length + 16)
+    for byte <- bytes do
       val value = byte & 0xff
       if isPlain(value) then out += value.toChar
       else out += '\\' += hexadecimal(value >> 4) += hexadecimal(value & 15)
@@ -716,9 +718,13 @@ private final class Layouts(program: Program, threads: Threads):
 private final class Texts(threads: Threads):
   private val names = mutable.LinkedHashMap.empty[String, String]
   private val objects = mutable.LinkedHashMap.empty[String, String]
+  private val arrays = mutable.LinkedHashMap.empty[String, (String, Int)]
 
   /** A text as an object. The program itself holds one reference to it, so it is never freed. */
   def constant(text: String): String = objects.getOrElseUpdate(text, s"@object${objects.size}")
+
+  /** The same for an array of bytes. `number` is what such arrays have in this program. */
+  def bytes(value: String, number: Int): String = arrays.getOrElseUpdate(value, (s"@object${1000000 + arrays.size}", number))._1
 
   /** The address and the length in bytes, as call arguments. */
   def arguments(text: String): String =
@@ -732,6 +738,9 @@ private final class Texts(threads: Threads):
       val bytes = text.getBytes(UTF_8).length
       val fields = s"i32 ${threads.constantReferences}, i32 0, i32 $bytes, i32 ${text.codePointCount(0, text.length)}, [$bytes x i8] c\"${Emitter.escaped(text)}\""
       s"$name = internal global { i32, i32, i32, i32, [$bytes x i8] } { $fields }, align 16\n"
+    }.mkString + arrays.map { case (value, (name, number)) =>
+      val fields = s"i32 ${threads.constantReferences}, i32 $number, i32 ${value.length}, i32 ${value.length}, [${value.length} x i8] c\"${Emitter.escaped(value.getBytes(ISO_8859_1))}\""
+      s"$name = internal global { i32, i32, i32, i32, [${value.length} x i8] } { $fields }, align 16\n"
     }.mkString
 
 /** Tells LLVM where loops are in the source, so that it can name them in its remarks. This is no information for a debugger. */
@@ -1071,6 +1080,7 @@ private final class FunctionEmitter(program: Program, resultTypes: Map[String, T
       line(s"store ${stored.typed}, ptr ${fieldAddress(data.text, layouts.layout(data.tpe), caseIndex, index)}, ${Emitter.fieldTag}")
       unit
     case Expr.TextConst(text) => Value(texts.constant(text), Type.Text)
+    case Expr.BytesConst(value) => Value(texts.bytes(value, layouts.arrayNumber(Type.Int8)), Type.Array(Type.Int8))
 
     case Expr.WeakTo(place)    => weakTo(expr(place, locals))
     case Expr.WeakToNothing(layout) => Value("@jez_link_to_nothing", Type.Weak(layout))

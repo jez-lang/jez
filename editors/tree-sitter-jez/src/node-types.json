@@ -3995,6 +3995,10 @@
       "required": true,
       "types": [
         {
+          "type": "alias_pattern",
+          "named": true
+        },
+        {
           "type": "assignment",
           "named": true
         },

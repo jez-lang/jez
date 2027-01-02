@@ -23,7 +23,7 @@ trait ProgramChecks extends munit.FunSuite:
   private def compiler(mode: BuildMode, options: List[String], without: Set[Pass], debugs: Boolean): Compiler =
     Compiler(checkMemory = mode == BuildMode.Development, options = options, without = without, verifies = true, debugs = debugs)
 
-  protected def run(source: String, mode: BuildMode, packages: Packages = NativePackages.all, options: List[String] = Nil, environment: Map[String, String] = Map.empty, arguments: List[String] = Nil, input: Array[Byte] = Array.empty, without: Set[Pass] = Pass.leftOut, debugs: Boolean = ProgramChecks.debugs)(
+  protected def run(source: String, mode: BuildMode, packages: Packages = NativePackages.all, options: List[String] = Nil, environment: Map[String, String] = Map.empty, arguments: List[String] = Nil, input: Array[Byte] = Array.empty, without: Set[Pass] = Pass.leftOut, debugs: Boolean = ProgramChecks.debugs, name: String = "test.jez")(
       using munit.Location
   ): Outcome =
     val folder = Files.createTempDirectory("jez-test")
@@ -32,7 +32,7 @@ trait ProgramChecks extends munit.FunSuite:
     val errors = folder.resolve("errors")
     val inputFile = Files.write(folder.resolve("input"), input)
     try
-      compiler(mode, options, without, debugs).compile("test.jez", source, mode, executable, packages).left.foreach(problems => fail("\n" + problems))
+      compiler(mode, options, without, debugs).compile(name, source, mode, executable, packages).left.foreach(problems => fail("\n" + problems))
       val builder = ProcessBuilder((executable.toString :: arguments)*).directory(folder.toFile).redirectInput(inputFile.toFile).redirectOutput(output.toFile).redirectError(errors.toFile)
       environment.foreach(builder.environment.put(_, _))
       val status = statusOf(builder, List(output, errors))

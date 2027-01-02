@@ -3661,6 +3661,13 @@ fn _bytes_copy(from: Array[Byte], start: Int, end: Int, to: Array[Byte], at: Int
 fn _bytes_base64(from: Array[Byte], isForUrl: Bool): String = _native("local", "runs")
 fn _bytes_from_base64(text: String, to: Array[Byte]): Int = _native("local", "runs")
 
+// For patterns such as "$key = $value".
+fn _hasHoles(text: String, texts: String): Bool = _text_hole(text, texts, -1) >= 0L
+fn _hole(text: String, texts: String, index: Int): String = {
+  vl found = _text_hole(text, texts, index)
+  _text_cut(text, (found >> 32).toInt, (found & 2147483647L).toInt)
+}
+
 // Written in C, in 'runtime.c'. Positions in strings are in bytes.
 
 fn _text_upper(text: String): String = _native("local", "runs")
@@ -3668,6 +3675,7 @@ fn _text_lower(text: String): String = _native("local", "runs")
 fn _text_trim(text: String): String = _native("local", "runs")
 fn _text_find(text: String, part: String, start: Int): Int = _native("local", "runs")
 fn _text_starts(text: String, part: String): Bool = _native("local", "runs")
+fn _text_hole(text: String, texts: String, index: Int): Long = _native("local", "runs")
 fn _text_ends(text: String, part: String): Bool = _native("local", "runs")
 fn _text_characters(text: String, end: Int): Int = _native("local", "runs")
 fn _text_bytes(text: String): Int = _native("local", "runs")
@@ -6680,7 +6688,7 @@ fn _inParallel[A](size: Int, isSafe: Bool, least: Long, canWait: Bool, make: () 
       // Reading the clock takes longer than a few short steps.
       if (step < 16 || step < 4096 && time - before < 1000L) step *= 2
       before = time
-      vl rest = time / next.toLong * (size - next).toLong
+      vl rest = (time.toDouble / next.toDouble * (size - next).toDouble).toLong
       isShort = time < 30000L || rest < least
       // One thread for every 0.15 ms, but at least 8.
       vl enough = rest / 150000L

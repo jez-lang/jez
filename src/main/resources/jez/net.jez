@@ -1,4 +1,4 @@
-// The package 'jez.net': connections over TCP. The functions without code are in
+// The package 'jez.net': connections over TCP, and between programs on one computer. The functions without code are in
 // 'net.c' and 'tls.c'.
 
 import jez.io.Path
@@ -12,11 +12,15 @@ enum NetProblem {
 // What went wrong with a connection.
 record NetError(problem: NetProblem, message: String) extends Error
 
-// A computer and a port on it.
+// A computer and a port on it. For 'openLocal', 'host' is the path, and the port is 0.
 record Address(host: String, port: Int) {
   // With brackets around the colons of version 6, as in a URL.
-  fn _write(name: String): Unit = printil(if (host.contains(":")) "[$host]:$port" else "$host:$port")
+  fn _write(name: String): Unit = printil(if (port == 0 && _isPath(host)) host else if (host.contains(":")) "[$host]:$port" else "$host:$port")
 }
+
+// No name of a computer has these, and 'openLocal' adds one where it is missing.
+private fn _isPath(host: String): Bool = host.contains("/") || host.contains("\\")
+private fn _localPath(path: Path): String = if (_isPath(path.text)) path.text else "./$path"
 
 // A socket of the system, which is closed when nothing refers to this any more.
 // Several 'Future's can use it at the same time.
@@ -174,6 +178,10 @@ class Connection(vl _socket: _Socket, vl timeout: Duration) {
       }
     }
 
+    // Connects to a program on this computer that listens at a path with 'Listener.openLocal'. 'timeout' is for each later call.
+    fn openLocal(path: Path, timeout: Duration = 30.seconds): Result[Connection, NetError] =
+      _connected(_net_open_path(_localPath(path), false), timeout, timeout).mapErr(e => _describe(e, "can't connect to $path"))
+
     // Connects with TLS. The other side needs a certificate for 'host', as 'secure' says.
     fn openSecure(host: String, port: Int, timeout: Duration = 30.seconds, trust: Trust+ = None): Result[Connection, NetError] = _openSecure(host, port, timeout, trust, 0)
     fn _openSecure(host: String, port: Int, timeout: Duration, trust: Trust+, protocols: Int): Result[Connection, NetError] = {
@@ -261,6 +269,14 @@ class Listener(vl _socket: _Socket, vl timeout: Duration) {
           vl id = _net_open(names._id, 0, true)
           if (id < 0L) Err(_describe(_netError(id.toInt), "can't listen at ${Address(host, port)}")) else Ok(Listener(_Socket(id), timeout))
       }
+    }
+
+    // Waits for programs on this computer at a path instead of a port. The system creates a file there, whose permissions
+    // and folder say who can connect. It is gone after 'close'. One that a stopped program has left is replaced. The path
+    // can only have about 100 bytes.
+    fn openLocal(path: Path, timeout: Duration = 30.seconds): Result[Listener, NetError] = {
+      vl id = _net_open_path(_localPath(path), true)
+      if (id < 0L) Err(_describe(_netError(id.toInt), "can't listen at $path")) else Ok(Listener(_Socket(id), timeout))
     }
   }
 }
@@ -364,6 +380,7 @@ private fn _net_wait(id: Long, writes: Bool, seconds: Long, nanoseconds: Int): I
 private fn _net_look_up(name: String, port: Int, listens: Bool): Long = _native
 private fn _net_addresses(id: Long): Int = _native
 private fn _net_open(names: Long, index: Int, listens: Bool): Long = _native
+private fn _net_open_path(path: String, listens: Bool): Long = _native
 private fn _net_connected(id: Long): Int = _native
 private fn _net_accept(id: Long): Long = _native
 fn _net_spread(): Unit = _native

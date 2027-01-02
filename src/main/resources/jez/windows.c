@@ -8,6 +8,7 @@
 #include <ws2tcpip.h>
 #include <mstcpip.h>
 #include <mswsock.h>
+#include <afunix.h>
 #include <windows.h>
 #include <winternl.h>
 #include <bcrypt.h>
@@ -420,6 +421,30 @@ static int win_fchmod(int file, uint32_t mode) {
   return SetFileInformationByHandle(handle, FileBasicInfo, &info, sizeof info) ? 0 : win_failed();
 }
 
+static int win_chmod(const char *path, uint32_t mode) {
+  wchar_t *wide = wide_path(path);
+  if (wide == NULL) return -1;
+  DWORD attributes = GetFileAttributesW(wide);
+  bool is_right = attributes != INVALID_FILE_ATTRIBUTES;
+  DWORD changed = (mode & 0222) != 0 ? attributes & ~(DWORD)FILE_ATTRIBUTE_READONLY : attributes | FILE_ATTRIBUTE_READONLY;
+  // For a folder, this would mean something else.
+  if (is_right && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) is_right = SetFileAttributesW(wide, changed) != 0;
+  int error = is_right ? 0 : (win_failed(), errno);
+  free(wide);
+  errno = error;
+  return is_right ? 0 : -1;
+}
+
+// Nobody else can read or write what is locked here, so this locks a place far behind the end of the file.
+enum { LOCK_EX = 1, LOCK_NB = 2 };
+static int win_flock(int file) {
+  OVERLAPPED place = {.Offset = 0, .OffsetHigh = 0x7FFFFFFF};
+  if (LockFileEx((HANDLE)_get_osfhandle(file), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &place)) return 0;
+  if (GetLastError() != ERROR_LOCK_VIOLATION && GetLastError() != ERROR_IO_PENDING) return win_failed();
+  errno = EWOULDBLOCK;
+  return -1;
+}
+
 static int win_rename(const char *from, const char *to) {
   wchar_t *old = wide_path(from), *new = old == NULL ? NULL : wide_path(to);
   bool is_done = new != NULL && MoveFileExW(old, new, MOVEFILE_REPLACE_EXISTING);
@@ -749,7 +774,7 @@ static int poll_one(int file, bool writes, int milliseconds) {
 // Returns a socket that never waits and that other programs don't get, or -1.
 static int new_net_file(int family) {
   start_net();
-  SOCKET file = WSASocketW(family, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+  SOCKET file = WSASocketW(family, SOCK_STREAM, family == AF_UNIX ? 0 : IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
   if (file == INVALID_SOCKET) return net_failed();
   u_long yes = 1;
   ioctlsocket(file, FIONBIO, &yes);
@@ -757,7 +782,7 @@ static int new_net_file(int family) {
 }
 
 static int win_connect(int file, const struct sockaddr *address, int size) {
-  bool is_here = address->sa_family == AF_INET ? (ntohl(((const struct sockaddr_in *)address)->sin_addr.s_addr) >> 24) == 127
+  bool is_here = address->sa_family == AF_UNIX ? false : address->sa_family == AF_INET ? (ntohl(((const struct sockaddr_in *)address)->sin_addr.s_addr) >> 24) == 127
                                                : IN6_IS_ADDR_LOOPBACK(&((const struct sockaddr_in6 *)address)->sin6_addr);
   if (is_here) {
     // Otherwise, Windows tries for 2 seconds although it knows that nobody listens.
@@ -802,6 +827,22 @@ static int win_getsockopt(int file, int level, int name, void *to, int *size) {
   return 0;
 }
 static int win_setsockopt(int file, int level, int name, const void *from, int size) { return setsockopt((SOCKET)file, level, name, from, size) == 0 ? 0 : net_failed(); }
+
+#ifndef IO_REPARSE_TAG_AF_UNIX
+#define IO_REPARSE_TAG_AF_UNIX 0x80000023
+#endif
+static bool is_socket_file(const char *path) {
+  wchar_t *wide = wide_path(path);
+  if (wide == NULL) return false;
+  HANDLE file = CreateFileW(wide, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  free(wide);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  FILE_ATTRIBUTE_TAG_INFO tag;
+  bool result = GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tag, sizeof tag) && tag.ReparseTag == IO_REPARSE_TAG_AF_UNIX;
+  CloseHandle(file);
+  return result;
+}
 
 // Two sockets that are connected with each other. Both can wait at first.
 static int new_pair(int files[2]) {
@@ -893,6 +934,8 @@ __attribute__((unused)) static HANDLE open_afd(HANDLE port) {
 #define read win_read
 #define write win_write
 #define fchmod win_fchmod
+#define chmod win_chmod
+#define flock(file, how) win_flock(file)
 #define rename win_rename
 #define connect win_connect
 #define bind win_bind

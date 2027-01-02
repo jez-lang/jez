@@ -55,6 +55,32 @@ A connection closes itself when nothing refers to it any more. So `close` is onl
 
 `listener.accept()` waits for only one connection. If the program or the system has too many open files, both wait until there is room again.
 
+## Inside one computer
+
+Two programs on the same computer can use the path of a file instead of a port. Then no program from outside can connect, and the permissions of the folder decide who can:
+
+```jez
+import jez.net.*
+
+fn main(): Result[Unit, Error] = {
+  vl listener = Listener.openLocal("shop.socket")?
+  vl answer = Future {
+    vl c = listener.accept()?
+    c.write("open")
+  }
+  vl c = Connection.openLocal("shop.socket")?
+  print(c.readBytes()?.map(bytes => bytes.toText))
+  answer.await()?
+  Ok(())
+}
+```
+
+```text title="Output"
+Some(Ok(open))
+```
+
+`listener.close()` deletes the file. If a program stopped before it could do that, the next `openLocal` takes its place. But if another program still listens there, the problem is `InUse`. The system allows only short paths, about 100 characters.
+
 ## TLS
 
 With TLS, nobody in between can read or change what a connection sends, and a client knows who the other side is.

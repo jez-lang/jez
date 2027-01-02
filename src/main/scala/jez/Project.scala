@@ -149,6 +149,11 @@ object Project:
       Using.resource(Files.walk(root))(_.iterator.asScala.toList).filter(file => file.toString.endsWith(".jez") && Files.isRegularFile(file)).sorted
         .map(file => file -> packageOf(root, file))
 
+  /** The other files there, such as those for `embedText`. */
+  def others(root: Path): List[Path] =
+    if !Files.isDirectory(root) then Nil
+    else Using.resource(Files.walk(root))(_.iterator.asScala.filter(file => !file.toString.endsWith(".jez") && Files.isRegularFile(file)).toList).sorted
+
   def packageOf(root: Path, file: Path): List[String] = root.relativize(file).iterator.asScala.map(_.toString).toList.init
 
   /** Writes the files of a new project. */

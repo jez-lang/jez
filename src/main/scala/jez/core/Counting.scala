@@ -109,7 +109,7 @@ private final class Ownership(program: Program):
   private lazy val noisy: Set[String] =
     def isNoisy(function: Function): Boolean =
       val locals = quickTypes.localsOf(function)
-      def find(expr: Expr): Boolean = quickTypes.changesReferences(expr, locals.get) || expr.parts.exists(find)
+      def find(expr: Expr): Boolean = quickTypes.changesReferences(expr, locals.get) || expr.existsPart(find)
       find(function.body)
     Ownership.closure(program.functions.filter(isNoisy).map(_.name) ++ loudExternals, callers)
 
@@ -134,7 +134,7 @@ private final class Ownership(program: Program):
       val found = mutable.Set.empty[(Option[Type], Int)]
       def find(expr: Expr): Unit =
         for (place, field) <- Ownership.fieldOf(expr) do found += quickTypes.of(place, name => locals.get(name)) -> field
-        expr.parts.foreach(find)
+        expr.foreachPart(find)
       find(function.body)
       found.map(_ -> function.name)
     }.groupMap(_._1)(_._2)
@@ -173,22 +173,28 @@ private object Ownership:
   /** The functions that an expression calls. */
   def callees(expr: Expr): Set[String] =
     val result = mutable.Set.empty[String]
-    def visit(part: Any): Unit = part match
-      case Expr.Call(name, args) =>
-        result += name
-        args.foreach(visit)
-      case expr: Expr     => expr.productIterator.foreach(visit)
-      case parts: List[?] => parts.foreach(visit)
-      case _              => ()
+    def visit(part: Expr): Unit =
+      part match
+        case Expr.Call(name, _) => result += name
+        case _                  => ()
+      part.foreachPart(visit)
     visit(expr)
     result.toSet
 
-private final class FunctionCounting(program: Program, ownership: Ownership, parting: Parting, function: Function):
+private object FunctionCounting:
 
-  /** `owned` holds the locals that the expression reads and that hand over
+  /** `owned` holds the locals that an expression reads and that hand over
     * their value at their last use. `changed` holds the locals that it assigns to.
     */
-  private case class Facts(tpe: Type, owned: Set[String], changed: Set[String])
+  private final case class Facts(tpe: Type, owned: Set[String], changed: Set[String])
+
+  private val int32 = Facts(Type.Int32, Set.empty, Set.empty)
+  private val int64 = Facts(Type.Int64, Set.empty, Set.empty)
+  private val bool = Facts(Type.Bool, Set.empty, Set.empty)
+  private val unit = Facts(Type.Unit, Set.empty, Set.empty)
+
+private final class FunctionCounting(program: Program, ownership: Ownership, parting: Parting, function: Function):
+  import FunctionCounting.Facts
 
   /** What a borrowed name stands for: a parameter, a part of one, or something
     * else that stays alive for as long as the name exists.
@@ -235,32 +241,37 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
 
   // Facts
 
-  private def facts(expr: Expr): Facts =
-    val found = known.get(expr)
-    if found != null then found
-    else
-      val result = findFacts(expr)
-      known.put(expr, result)
-      result
+  private def facts(expr: Expr): Facts = expr match
+    // There are so many of these that remembering them takes longer.
+    case Expr.Int32Const(_) => FunctionCounting.int32
+    case Expr.IntConst(_)   => FunctionCounting.int64
+    case Expr.BoolConst(_)  => FunctionCounting.bool
+    case Expr.UnitConst     => FunctionCounting.unit
+    case _ =>
+      val found = known.get(expr)
+      if found != null then found
+      else
+        val result = findFacts(expr)
+        known.put(expr, result)
+        result
 
   private def joined(left: Set[String], right: Set[String]): Set[String] =
     if right.isEmpty then left else if left.isEmpty then right else left ++ right
 
   private def findFacts(expr: Expr): Facts =
     def all(tpe: Type, parts: Expr*): Facts =
-      var owned = Set.empty[String]
-      var changed = Set.empty[String]
-      for part <- parts do
-        val found = facts(part)
-        owned = joined(owned, found.owned)
-        changed = joined(changed, found.changed)
-      Facts(tpe, owned, changed)
+      if parts.isEmpty then Facts(tpe, Set.empty, Set.empty)
+      else
+        var owned = Set.empty[String]
+        var changed = Set.empty[String]
+        for part <- parts do
+          val found = facts(part)
+          owned = joined(owned, found.owned)
+          changed = joined(changed, found.changed)
+        Facts(tpe, owned, changed)
 
     expr match
-      case Expr.UnitConst       => all(Type.Unit)
-      case Expr.BoolConst(_)    => all(Type.Bool)
-      case Expr.Int32Const(_)   => all(Type.Int32)
-      case Expr.IntConst(_)     => all(Type.Int64)
+      case Expr.UnitConst | Expr.BoolConst(_) | Expr.Int32Const(_) | Expr.IntConst(_) => facts(expr)
       case Expr.Float32Const(_) => all(Type.Float32)
       case Expr.Float64Const(_) => all(Type.Float64)
       case Expr.Local(name) =>
@@ -341,6 +352,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
       case Expr.ByteLength(place)                => all(Type.Int32, place)
       case Expr.ByteAt(place, index)             => all(Type.Int32, place, index)
       case Expr.TextConst(_)                     => all(Type.Text)
+      case Expr.BytesConst(_)                    => all(Type.Array(Type.Int8))
       case Expr.StopAtIndex(_, index, size)      => all(Type.Unit, index, size)
       case Expr.Return(_, _)                     => stillReturns
       case _: (Expr.Keep | Expr.Drop | Expr.Open | Expr.MakeIn | Expr.FreeRoom) => alreadyCounted
@@ -399,11 +411,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
     case _                       => false
 
   private def isQuiet(expr: Expr): Boolean =
-    def partsAre: Boolean = expr.productIterator.forall {
-      case part: Expr     => isQuiet(part)
-      case parts: List[?] => parts.forall { case part: Expr => isQuiet(part); case _ => true }
-      case _              => true
-    }
+    def partsAre: Boolean = !expr.existsPart(!isQuiet(_))
     def find: Boolean = expr match
       case Expr.Call(name, _)             => ownership.isQuiet(name) && partsAre
       case Expr.Assign(name, _)           => localTypes.get(name).exists(!program.isCounted(_)) && partsAre
@@ -453,7 +461,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
 
     // The program holds a reference to what is in a global until it ends.
     case Expr.Global(_, _) => if isCounted(expr) then Expr.Keep(expr) else expr
-    case Expr.TextConst(_) | Expr.WeakToNothing(_) => Expr.Keep(expr)
+    case Expr.TextConst(_) | Expr.BytesConst(_) | Expr.WeakToNothing(_) => Expr.Keep(expr)
     case Expr.WeakTo(place) => finishing(place, after, expr)
     case Expr.Strong(place) => finishing(place, after, expr)
 
@@ -715,7 +723,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
         case Expr.Let(name, _, _)        => borrowed -= name
         case Expr.LetMutable(name, _, _) => borrowed -= name
         case _                           => ()
-      part.parts.foreach(forget)
+      part.foreachPart(forget)
     forget(next)
     val _ = facts(next) // finds the types of the new names
     next
@@ -724,7 +732,7 @@ private final class FunctionCounting(program: Program, ownership: Ownership, par
   private def canMoveOut(place: Expr, caseIndex: Int, index: Int, value: Expr): Boolean = facts(place).tpe match
     case Type.Data(layout) if isCounted(value) =>
       val field = Expr.Load(place, caseIndex, index)
-      def uses(expr: Expr): Boolean = expr == field || expr.parts.exists(uses)
+      def uses(expr: Expr): Boolean = expr == field || expr.existsPart(uses)
       def isUntouched(expr: Expr): Boolean = expr == field ||
         !Ownership.usesField(expr, layout, index, localTypes.get, ownership.quickTypes) && (expr match
           case Expr.Call(name, _) => !ownership.usesField(name, layout, index)

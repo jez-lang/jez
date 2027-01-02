@@ -1,0 +1,312 @@
+// A part of the package 'jez.math.tensor': matrices that are mostly zeros.
+
+import jez.math.{sqrt as _root}
+
+// A matrix that only stores the numbers that aren't zero. So one with a million rows and columns fits into memory if each
+// row has only a few of them. It can't be changed. The numbers of row 'i' are those from '_starts[i]' until
+// '_starts[i + 1]', in the order of their columns.
+record SparseMatrix[T: _Number](rows: Int, columns: Int, _starts: Array[Int], _places: Array[Int], _numbers: Array[T]) {
+  // How many numbers aren't zero.
+  fn count: Int = _places.size
+  // The number in a row and a column. Negative indexes count from the end.
+  fn at(row: Int, column: Int): T = {
+    vl r = _placeOf(row, rows, 0)
+    vl c = _placeOf(column, columns, 1)
+    mt low = _starts[r]
+    mt high = _starts[r + 1]
+    while (low < high) {
+      vl middle = low + (high - low) / 2
+      if (_places[middle] < c) low = middle + 1 else high = middle
+    }
+    if (low < _starts[r + 1] && _places[low] == c) _numbers[low] else _zero[T]()
+  }
+  // The columns of a row that aren't zero, with their numbers.
+  fn row(index: Int): Vector[(Int, T)] = {
+    vl r = _placeOf(index, rows, 0)
+    vl start = _starts[r]
+    _tabulated(_starts[r + 1] - start, i => (_places[start + i], _numbers[start + i]))
+  }
+  // The row, the column and the number of everything that isn't zero, row by row.
+  fn entries: Vector[(Int, Int, T)] = {
+    vl rowOf = _rowOfEach
+    _tabulated(count, i => (rowOf[i], _places[i], _numbers[i]))
+  }
+  fn _rowOfEach: Array[Int] = {
+    vl result = Array.fill(count, 0)
+    for (r : 0 until rows) for (i : _starts[r] until _starts[r + 1]) _put(result, i, r)
+    result
+  }
+
+  // The same numbers with rows as columns.
+  fn transposed: SparseMatrix[T] = {
+    vl starts = Array.fill(columns + 1, 0)
+    for (c : _places) starts[c + 1] += 1
+    for (c : 0 until columns) starts[c + 1] += starts[c]
+    vl next = Array.tabulate(columns) { c => starts[c] }
+    vl places = Array.fill(count, 0)
+    vl numbers = Array.fill(count, _zero[T]())
+    for (r : 0 until rows) for (i : _starts[r] until _starts[r + 1]) {
+      vl to = next[_places[i]]
+      next[_places[i]] = to + 1
+      places[to] = r
+      numbers[to] = _numbers[i]
+    }
+    SparseMatrix(columns, rows, starts, places, numbers)
+  }
+
+  // The result of 'f' for each number that isn't zero. All others stay zero.
+  fn map(f: T => T): SparseMatrix[T] = _kept((_, _, x) => f(x))
+  // Only the numbers for which 'f' is true for the row, the column and the number.
+  fn filter(f: (Int, Int, T) => Bool): SparseMatrix[T] = _kept((r, c, x) => if (f(r, c, x)) x else _zero[T]())
+  fn _kept(f: (Int, Int, T) => T): SparseMatrix[T] = {
+    vl starts = Array.fill(rows + 1, 0)
+    mt places = _room[Int](count)
+    mt numbers = _room[T](count)
+    for (r : 0 until rows) {
+      for (i : _starts[r] until _starts[r + 1]) {
+        vl x = f(r, _places[i], _numbers[i])
+        if (x != _zero[T]()) {
+          _push(places, _places[i])
+          _push(numbers, x)
+        }
+      }
+      starts[r + 1] = places.size
+    }
+    SparseMatrix(rows, columns, starts, places, numbers)
+  }
+  // Each number times 'factor'.
+  fn scaled(factor: T): SparseMatrix[T] = map(x => x * factor)
+
+  // The sum of two matrices of the same size.
+  fn +(other: SparseMatrix[T]): SparseMatrix[T] = _merged(other, (x, y) => x + y)
+  // The difference of two matrices of the same size.
+  fn -(other: SparseMatrix[T]): SparseMatrix[T] = _merged(other, (x, y) => x - y)
+  // The products of the numbers at the same places. 'matmul' is the product of matrices.
+  fn *(other: SparseMatrix[T]): SparseMatrix[T] = _merged(other, (x, y) => x * y)
+  fn _merged(other: SparseMatrix[T], f: (T, T) => T): SparseMatrix[T] = {
+    if (rows != other.rows || columns != other.columns) _stop("these matrices have different sizes: $rows x $columns and ${other.rows} x ${other.columns}")
+    vl starts = Array.fill(rows + 1, 0)
+    mt places = _room[Int](count)
+    mt numbers = _room[T](count)
+    for (r : 0 until rows) {
+      mt i = _starts[r]
+      mt j = other._starts[r]
+      vl endI = _starts[r + 1]
+      vl endJ = other._starts[r + 1]
+      while (i < endI || j < endJ) {
+        vl a = if (i < endI) _places[i] else columns
+        vl b = if (j < endJ) other._places[j] else columns
+        vl x = f(if (a <= b) _numbers[i] else _zero[T](), if (b <= a) other._numbers[j] else _zero[T]())
+        if (x != _zero[T]()) {
+          _push(places, if (a < b) a else b)
+          _push(numbers, x)
+        }
+        if (a <= b) i += 1
+        if (b <= a) j += 1
+      }
+      starts[r + 1] = places.size
+    }
+    SparseMatrix(rows, columns, starts, places, numbers)
+  }
+
+  // The product with a vector or with a matrix, which aren't sparse.
+  fn matmul(other: Tensor[T]): Tensor[T] = {
+    if (other.axes != 1 && other.axes != 2 || other.shape[0] != columns) _stop("'matmul' needs as many columns on the left as rows on the right, but got $rows x $columns and ${_shapeText(other.shape)}")
+    vl right = other._numbers
+    if (other.axes == 1) Tensor(_vectorOf(rows), _applied(right))
+    else {
+      vl width = other.shape[1]
+      vl shape = _vectorOf(rows, width)
+      vl result = Array.fill(_sizeOf(shape), _zero[T]())
+      for (r : 0 until rows) for (i : _starts[r] until _starts[r + 1]) {
+        vl x = _get(_numbers, i)
+        vl from = _get(_places, i) * width
+        for (k : 0 until width) _put(result, r * width + k, _get(result, r * width + k) + x * _get(right, from + k))
+      }
+      Tensor(shape, result)
+    }
+  }
+  fn _applied(right: Array[T]): Array[T] = Array.tabulate(rows) { r =>
+    mt sum = _zero[T]()
+    for (i : _starts[r] until _starts[r + 1]) sum += _get(_numbers, i) * _get(right, _get(_places, i))
+    sum
+  }
+
+  // The product with another sparse matrix, which is sparse too.
+  fn matmulSparse(other: SparseMatrix[T]): SparseMatrix[T] = {
+    if (columns != other.rows) _stop("'matmulSparse' needs as many columns on the left as rows on the right, but got $rows x $columns and ${other.rows} x ${other.columns}")
+    vl starts = Array.fill(rows + 1, 0)
+    mt places = _room[Int](count)
+    mt numbers = _room[T](count)
+    // One row of the result, and the row for which each column was last used.
+    vl sums = Array.fill(other.columns, _zero[T]())
+    vl usedFor = Array.fill(other.columns, -1)
+    for (r : 0 until rows) {
+      mt used = _room[Int](0)
+      for (i : _starts[r] until _starts[r + 1]) {
+        vl x = _numbers[i]
+        vl k = _places[i]
+        for (j : other._starts[k] until other._starts[k + 1]) {
+          vl c = _get(other._places, j)
+          if (_get(usedFor, c) != r) {
+            _put(usedFor, c, r)
+            _put(sums, c, _zero[T]())
+            _push(used, c)
+          }
+          _put(sums, c, _get(sums, c) + x * _get(other._numbers, j))
+        }
+      }
+      for (c : used.sorted) if (sums[c] != _zero[T]()) {
+        _push(places, c)
+        _push(numbers, sums[c])
+      }
+      starts[r + 1] = places.size
+    }
+    SparseMatrix(rows, other.columns, starts, places, numbers)
+  }
+
+  // The sum of each row.
+  fn rowSums: Tensor[T] = Tensor(_vectorOf(rows), Array.tabulate(rows) { r => _sumOf(_numbers, _starts[r], _starts[r + 1] - _starts[r]) })
+  // The sum of each column.
+  fn columnSums: Tensor[T] = {
+    vl sums = Array.fill(columns, _zero[T]())
+    for (i : 0 until count) sums[_places[i]] += _numbers[i]
+    Tensor(_vectorOf(columns), sums)
+  }
+  // The numbers with the same index for the row and the column, also those that are zero.
+  fn diagonal: Tensor[T] = {
+    vl length = if (rows < columns) rows else columns
+    Tensor(_vectorOf(length), Array.tabulate(length) { i => at(i, i) })
+  }
+  // The same with all zeros.
+  fn toTensor: Tensor[T] = {
+    vl shape = _vectorOf(rows, columns)
+    vl result = Array.fill(_sizeOf(shape), _zero[T]())
+    for (r : 0 until rows) for (i : _starts[r] until _starts[r + 1]) result[r * columns + _places[i]] = _numbers[i]
+    Tensor(shape, result)
+  }
+
+  // The size and the first numbers that aren't zero.
+  fn toString: String = {
+    vl first = entries.take(10).map((r, c, x) => "($r, $c) -> $x")
+    "SparseMatrix $rows x $columns(${first.join(", ")}${if (count > 10) ", ... ${count - 10} more" else ""})"
+  }
+  fn _write(name: String): Unit = printil(toString)
+
+  object {
+    // Makes one from rows, columns and numbers in any order. Numbers for the same place are added up.
+    fn from[T: _Number](rows: Int, columns: Int, entries: _Items[(Int, Int, T)]): SparseMatrix[T] = {
+      if (rows < 0 || columns < 0 || rows == 2147483647 || columns == 2147483647) _stop("a SparseMatrix can't have the size $rows x $columns")
+      vl all = entries._array
+      // First in the order of the columns, and then of the rows, in which the columns stay in order.
+      vl starts = Array.fill(columns + 1, 0)
+      for (entry : all) {
+        vl (r, c, _) = entry
+        if (r < 0 || r >= rows || c < 0 || c >= columns) _stop("there is no place ($r, $c) in a SparseMatrix with the size $rows x $columns")
+        starts[c + 1] += 1
+      }
+      for (c : 0 until columns) starts[c + 1] += starts[c]
+      vl places = Array.fill(all.size, 0)
+      vl numbers = Array.fill(all.size, _zero[T]())
+      for (entry : all) {
+        vl (r, c, x) = entry
+        vl to = starts[c]
+        starts[c] = to + 1
+        places[to] = r
+        numbers[to] = x
+      }
+      // Now each start is where the next column begins.
+      for (back : 0 until columns) starts[columns - back] = starts[columns - back - 1]
+      starts[0] = 0
+      vl sorted = SparseMatrix(columns, rows, starts, places, numbers).transposed
+      _withoutRepeats(sorted)
+    }
+    // Makes one from a matrix.
+    fn fromTensor[T: _Number](matrix: Tensor[T]): SparseMatrix[T] = {
+      matrix._needMatrix("SparseMatrix.fromTensor")
+      vl columns = matrix.shape[1]
+      vl all = matrix._numbers
+      vl starts = Array.fill(matrix.shape[0] + 1, 0)
+      mt places = _room[Int](0)
+      mt numbers = _room[T](0)
+      for (r : 0 until matrix.shape[0]) {
+        for (c : 0 until columns) if (all[r * columns + c] != _zero[T]()) {
+          _push(places, c)
+          _push(numbers, all[r * columns + c])
+        }
+        starts[r + 1] = places.size
+      }
+      SparseMatrix(matrix.shape[0], columns, starts, places, numbers)
+    }
+    // A matrix with ones on its diagonal. The product with it changes nothing.
+    fn identity[T: _Number](length: Int): SparseMatrix[T] =
+      SparseMatrix(length, length, Array.tabulate(length + 1) { i => i }, Array.tabulate(length) { i => i }, Array.fill(length, _convert[T](1)))
+  }
+}
+
+// Adds up neighbors with the same place, and leaves out zeros.
+private fn _withoutRepeats[T: _Number](matrix: SparseMatrix[T]): SparseMatrix[T] = {
+  vl starts = Array.fill(matrix.rows + 1, 0)
+  mt places = _room[Int](matrix.count)
+  mt numbers = _room[T](matrix.count)
+  for (r : 0 until matrix.rows) {
+    mt i = matrix._starts[r]
+    while (i < matrix._starts[r + 1]) {
+      vl c = matrix._places[i]
+      mt sum = matrix._numbers[i]
+      i += 1
+      while (i < matrix._starts[r + 1] && matrix._places[i] == c) {
+        sum += matrix._numbers[i]
+        i += 1
+      }
+      if (sum != _zero[T]()) {
+        _push(places, c)
+        _push(numbers, sum)
+      }
+    }
+    starts[r + 1] = places.size
+  }
+  SparseMatrix(matrix.rows, matrix.columns, starts, places, numbers)
+}
+
+extension [T: _Decimal](matrix: SparseMatrix[T]) {
+  // The 'x' for which 'matrix.matmul(x)' is 'right', found step by step with conjugate gradients. The matrix must be
+  // symmetric and positive definite, as those of networks, heat and least squares are. Gives 'None' if the rest isn't below
+  // 'precision' times the size of 'right' after 'steps' steps, which are ten for each row at first.
+  fn solvePositive(right: Tensor[T], precision: Double = 1e-10, steps: Int+ = None): Tensor[T]+ = {
+    vl n = matrix.rows
+    if (n != matrix.columns) _stop("'solvePositive' needs a square matrix, but got $n x ${matrix.columns}")
+    if (right.axes != 1 || right.size != n) _stop("'solvePositive' needs a vector with $n numbers, but got ${_shapeText(right.shape)}")
+    vl diagonal = matrix.diagonal._numbers
+    vl x = Array.fill(n, _zero[T]())
+    vl rest = right.toArray
+    vl goal = precision * _convert[Double](_root(_dotOf(rest, 0, rest, 0, n)))
+    vl scaled = Array.tabulate(n) { i => if (diagonal[i] > _zero[T]()) rest[i] / diagonal[i] else rest[i] }
+    vl way = Array.tabulate(n) { i => scaled[i] }
+    mt energy = _dotOf(rest, 0, scaled, 0, n)
+    mt left = steps.getOrElse(if (n > 100000000) 1000000000 else 10 * n + 10)
+    mt isDone = _convert[Double](_root(_dotOf(rest, 0, rest, 0, n))) <= goal
+    while (!isDone && left > 0) {
+      left -= 1
+      vl along = matrix._applied(way)
+      vl bend = _dotOf(way, 0, along, 0, n)
+      // Another kind of matrix, or numbers that are too large.
+      if (!(bend > _zero[T]())) left = 0
+      else {
+        vl step = energy / bend
+        for (i : 0 until n) {
+          _put(x, i, _get(x, i) + step * _get(way, i))
+          _put(rest, i, _get(rest, i) - step * _get(along, i))
+          vl d = _get(diagonal, i)
+          _put(scaled, i, if (d > _zero[T]()) _get(rest, i) / d else _get(rest, i))
+        }
+        isDone = _convert[Double](_root(_dotOf(rest, 0, rest, 0, n))) <= goal
+        vl next = _dotOf(rest, 0, scaled, 0, n)
+        vl turn = next / energy
+        energy = next
+        for (i : 0 until n) _put(way, i, _get(scaled, i) + turn * _get(way, i))
+      }
+    }
+    if (isDone) Some(Tensor(_vectorOf(n), x)) else None
+  }
+}

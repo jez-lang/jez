@@ -1,0 +1,94 @@
+// The package 'jez.terminal': single keys, as soon as somebody types them. The functions without code are in 'terminal.c'.
+
+import jez.io.*
+import jez.time.*
+
+// A key, or several that are pressed together. Terminals don't tell about Shift, Alt and Ctrl together with keys such as 'Up'.
+enum Key {
+  // A letter, a digit, a space or any other character.
+  case Letter(char: Char)
+  // Ctrl with a small letter, such as 'd'. Ctrl-C isn't here, because it ends the program.
+  case Control(char: Char)
+  // Alt with a letter.
+  case Alt(char: Char)
+  case Enter, Tab, BackTab, Escape, Backspace, Delete, Insert, Up, Down, Left, Right, Home, End, PageUp, PageDown
+  // 'F1' to 'F12'.
+  case Function(number: Int)
+  // Something that isn't known here.
+  case Other
+}
+
+// How many characters fit into a line of the terminal, and how many lines it shows.
+record TerminalSize(columns: Int, rows: Int)
+
+// The keys that somebody types during 'Terminal.keys'.
+class Keys(vl _number: Int) {
+  // Waits for the next key, as long as it takes or at most 'within'. Gives 'None' if there was none in that time, or if
+  // the terminal is gone. What the program has printed is visible before that.
+  fn next(within: Duration = 1000000.hours): Key+ = {
+    vl watch = Stopwatch()
+    mt found = -1L
+    mt goesOn = true
+    while (goesOn) {
+      vl left = (within - watch.elapsed).toMilliseconds
+      // In between, the work can be cancelled.
+      found = _terminal_key(if (left > 100L) 100 else if (left > 0L) left.toInt else 0)
+      goesOn = found == -1L && watch.elapsed < within
+    }
+    if (found < 0L) None else Some(_keyOf(found))
+  }
+}
+
+// The terminal in which the program runs.
+object Terminal {
+  // Whether somebody sees what the program prints, and can answer. Otherwise, a file or another program is there instead.
+  fn isThere: Bool = _terminal_is_there()
+
+  // The size at the moment, or nothing if the output is no terminal.
+  fn size: TerminalSize+ = {
+    vl found = _terminal_size()
+    if (found == 0L) None else Some(TerminalSize((found % 4294967296L).toInt, (found / 4294967296L).toInt))
+  }
+
+  // Lets 'work' have each key at once, without a line that ends with Enter and without showing it. Afterwards, the terminal
+  // works as before, also if the work is cancelled or the program stops. It is an error if the input is no terminal.
+  fn keys[T](work: Keys => Result[T, Error]): Result[T, Error] = {
+    vl problem = _terminal_begin()
+    if (problem.nonEmpty) Err(_FileError("can't read keys: $problem"))
+    else {
+      using(Keys(0), _ => _terminal_end(), open => work(open))
+    }
+  }
+}
+
+private fn _keyOf(code: Long): Key =
+  if (code >= 2097152L) Key.Alt((code - 2097152L).toInt.toChar)
+  else if (code > 1114132L) Key.Function((code - 1114132L).toInt)
+  else if (code >= 1114112L) _specialKey((code - 1114112L).toInt)
+  else if (code == 13L || code == 10L) Key.Enter
+  else if (code == 9L) Key.Tab
+  else if (code == 127L || code == 8L) Key.Backspace
+  else if (code >= 32L) Key.Letter(code.toInt.toChar)
+  else Key.Control(" abcdefghijklmnopqrstuvwxyz[\\]^_"[code.toInt])
+
+private fn _specialKey(number: Int): Key = number match {
+  case 1  => Key.Up
+  case 2  => Key.Down
+  case 3  => Key.Right
+  case 4  => Key.Left
+  case 5  => Key.Home
+  case 6  => Key.End
+  case 7  => Key.Delete
+  case 8  => Key.PageUp
+  case 9  => Key.PageDown
+  case 10 => Key.Insert
+  case 11 => Key.BackTab
+  case 12 => Key.Escape
+  case _  => Key.Other
+}
+
+private fn _terminal_begin(): String = _native
+private fn _terminal_end(): Unit = _native
+private fn _terminal_is_there(): Bool = _native
+private fn _terminal_size(): Long = _native
+private fn _terminal_key(milliseconds: Int): Long = _native("waits")

@@ -17,6 +17,7 @@ private[core] final class QuickTypes(program: Program):
     case Expr.Float32Const(_)         => Some(Type.Float32)
     case Expr.Float64Const(_)         => Some(Type.Float64)
     case Expr.TextConst(_)            => Some(Type.Text)
+    case Expr.BytesConst(_)           => Some(Type.Array(Type.Int8))
     case Expr.Let(_, _, body)         => of(body, locals)
     case Expr.LetMutable(_, _, body)  => of(body, locals)
     case Expr.Then(_, second)         => of(second, locals)
@@ -49,8 +50,12 @@ private[core] final class QuickTypes(program: Program):
   private def fieldOf(place: Expr, caseIndex: Int, index: Int, locals: String => Option[Type]): Option[Type] =
     of(place, locals).collect { case Type.Data(name) => program.layout(name).get.cases(caseIndex)(index) }
 
+  private val knownLocals = java.util.IdentityHashMap[Function, collection.Map[String, Type]]()
+
   /** The types of the parameters and the locals of a function, as far as they can be told. */
-  def localsOf(function: Function): collection.Map[String, Type] =
+  def localsOf(function: Function): collection.Map[String, Type] = knownLocals.computeIfAbsent(function, findLocals)
+
+  private def findLocals(function: Function): collection.Map[String, Type] =
     val found = mutable.Map.from(function.params.map(p => p.name -> p.tpe))
     def visit(expr: Expr): Unit = expr match
       case Expr.Let(name, value, body)        => bind(name, value, body)
@@ -58,7 +63,7 @@ private[core] final class QuickTypes(program: Program):
       case Expr.Open(data, caseIndex, names, body, _) =>
         for (name, index) <- names; tpe <- fieldOf(Expr.Local(data), caseIndex, index, found.get) do found(name) = tpe
         visit(body)
-      case _ => expr.parts.foreach(visit)
+      case _ => expr.foreachPart(visit)
     def bind(name: String, value: Expr, body: Expr): Unit =
       visit(value)
       of(value, found.get).foreach(found(name) = _)

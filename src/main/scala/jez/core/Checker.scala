@@ -279,6 +279,8 @@ object Checker:
 
       case Expr.TextConst(_) => Some(Type.Text)
 
+      case Expr.BytesConst(_) => Some(Type.Array(Type.Int8))
+
       case Expr.WeakTo(place) =>
         layoutAt(place, locals).map { layout =>
           if !layout.boxed || !layout.isObserved then problems += s"'${layout.name}' can't have weak references"

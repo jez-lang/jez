@@ -22,6 +22,9 @@ object Coverage:
     case Equals(value: Expr)
     case HasType(tpe: Type)
 
+    /** A string with these texts in this order. */
+    case HasTexts(texts: List[String])
+
     /** Exactly this many elements, or more if `hasMore`. */
     case HasItems(count: Int, hasMore: Boolean, definition: DataType, element: Type)
 
@@ -35,6 +38,7 @@ object Coverage:
     case Pattern.Fits(dataCase, _) => Some(Test.Has(dataCase))
     case Pattern.Is(value)         => Some(Test.Equals(value))
     case Pattern.HasType(_, tpe, _)   => Some(Test.HasType(tpe.replace(Map.empty)))
+    case Pattern.Holes(texts, _)   => Some(Test.HasTexts(texts))
     case Pattern.Items(elements, rest, tpe) => Some(Test.HasItems(elements.length, rest.isDefined, definitionOf(tpe), elementOf(tpe)))
     case _                         => None
 
@@ -62,6 +66,7 @@ object Coverage:
   private def fieldTypes(test: Test, tpe: Type): List[Type] = (test, tpe.known) match
     case (Test.Has(dataCase), Type.Data(_, args)) => dataCase.fieldTypes(args)
     case (Test.HasType(found), _)                 => List(found)
+    case (Test.HasTexts(texts), _)                => List.fill(texts.length - 1)(Type.String)
     case (Test.HasItems(count, _, _, element), _) => List.fill(count)(element)
     case _                                        => Nil
 
@@ -71,6 +76,7 @@ object Coverage:
     case Pattern.Is(value) :: rest                => Option.when(test == Test.Equals(value))(rest)
     case Pattern.HasType(_, tpe, pattern) :: rest =>
       Option.when(test == Test.HasType(tpe.replace(Map.empty)))(pattern :: rest)
+    case Pattern.Holes(texts, holes) :: rest => Option.when(test == Test.HasTexts(texts))(holes ++ rest)
     case Pattern.Items(elements, more, _) :: rest =>
       test match
         case Test.HasItems(count, hasMore, _, _) if more.isDefined && elements.length <= count || !hasMore && elements.length == count =>
@@ -104,7 +110,7 @@ object Coverage:
     case Test.Equals(Expr.Bool(value)) => value.toString
     // An example that is longer than all patterns.
     case Test.HasItems(_, hasMore, definition, _) => definition.name + (fields ++ (if hasMore then List("_", "_*") else Nil)).mkString("(", ", ", ")")
-    case Test.Equals(_) | Test.HasType(_) => "_"
+    case Test.Equals(_) | Test.HasType(_) | Test.HasTexts(_) => "_"
 
   private def addsTo(allRows: List[Row], row: Row, types: List[Type]): Boolean = types match
     case Nil => allRows.isEmpty

@@ -323,6 +323,7 @@ module.exports = grammar({
     _long_escape: _ => token.immediate('\\$'),
     _inserted: $ => choice($.inserted_name, $.inserted),
     inserted_name: $ => seq(token.immediate('$'), alias(token.immediate(/[\p{L}_][\p{L}\p{Nd}_]*/), $.identifier)),
-    inserted: $ => seq(token.immediate('${'), $._expression, '}'),
+    // In a pattern, a hole can have one of its own. Most of them look like expressions.
+    inserted: $ => seq(token.immediate('${'), choice($._expression, $.alias_pattern), '}'),
   },
 })

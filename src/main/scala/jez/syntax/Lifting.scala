@@ -165,6 +165,7 @@ private final class Lifting:
       case Pattern.Reference(path)         => Pattern.Reference(this.path(path, names))
       case Pattern.Constructor(path, args) => Pattern.Constructor(this.path(path, names), args.map(pattern(_, names)))
       case Pattern.Literal(value)          => Pattern.Literal(expr(value, names))
+      case Pattern.Text(texts, holes)      => Pattern.Text(texts, holes.map(pattern(_, names)))
       case Pattern.Tuple(elements)         => Pattern.Tuple(elements.map(pattern(_, names)))
       case Pattern.Cons(head, tail)        => Pattern.Cons(pattern(head, names), pattern(tail, names))
       case Pattern.Typed(name, written)    => Pattern.Typed(name, tpe(written, names))

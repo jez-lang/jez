@@ -15,6 +15,7 @@ jez.collections collections/PrefixMap.jez
 jez.collections collections/RangeMap.jez
 jez.collections collections/RangeSet.jez
 jez.collections collections/Span.jez
+jez.diff diff.jez
 jez.graph graph.jez
 jez.hocon hocon/hocon.jez
 jez.http http/messages.jez
@@ -54,8 +55,10 @@ jez.math.tensor tensor/linear.jez
 jez.math.tensor tensor/npy.jez
 jez.math.tensor tensor/places.jez
 jez.math.tensor tensor/signals.jez
+jez.math.tensor tensor/sparse.jez
 jez.math.tensor tensor/tensor.jez
 jez.math.vector vector.jez
+jez.nearest nearest.jez
 jez.net net.jez
 jez.process process.jez
 jez.random random.jez
@@ -68,6 +71,7 @@ jez.sql sql/sql.jez
 jez.stream streams.jez
 jez.tables tables.jez
 jez.telemetry telemetry.jez
+jez.terminal terminal.jez
 jez.text text/rope.jez
 jez.text text/unicode.jez
 jez.time time/lengths.jez

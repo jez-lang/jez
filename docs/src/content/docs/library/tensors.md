@@ -257,6 +257,29 @@ Tensor(5, 25)
 Tensor(1, 4)
 ```
 
+## Mostly zeros
+
+A `SparseMatrix` stores only the numbers that aren't zero, so one with a million rows and columns fits into memory. Make it from rows, columns and numbers in any order. Numbers for the same place are added up:
+
+```jez
+import jez.math.tensor.*
+
+fn main(): Unit = {
+  vl a = SparseMatrix.from(3, 3, List((0, 0, 2.0), (0, 2, 1.0), (1, 1, 4.0), (2, 2, 5.0)))
+  print("${a.count} ${a.at(0, 2)} ${a.at(2, 0)} ${a.row(0)}")
+  print(a.matmul(Tensor(1.0, 2.0, 3.0)))
+  print(a.matmulSparse(a.transposed))
+}
+```
+
+```text title="Output"
+4 1.0 0.0 Vector((0, 2.0), (2, 1.0))
+Tensor(5.0, 8.0, 15.0)
+SparseMatrix 3 x 3((0, 0) -> 5.0, (0, 2) -> 5.0, (1, 1) -> 16.0, (2, 0) -> 5.0, (2, 2) -> 25.0)
+```
+
+`+`, `-` and `*` work number by number, `matmul` takes a `Tensor`, and `matmulSparse` another `SparseMatrix`. There are also `scaled`, `map` and `filter` for the numbers that aren't zero, `rowSums`, `columnSums`, `diagonal`, `entries`, `SparseMatrix.fromTensor` and `toTensor`. `solvePositive(right)` finds the `x` for which `a.matmul(x)` is `right`, step by step, if the matrix is symmetric and positive definite, and gives `None` if it doesn't get there.
+
 ## Waves
 
 `fft(axis = -1)` splits the numbers along an axis into waves, and `inverseFft` puts them together again. The result is a `ComplexTensor` with the tensors `real` and `imaginary`, and with `abs`, `phase`, `conjugate`, `scaled(factors)`, `+`, `-`, `*` and `matmul`. `t.fft(0).fft(1)` is the transform of a picture. For real numbers, `realFft` leaves out the second half, which mirrors the first one.

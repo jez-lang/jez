@@ -1,5 +1,7 @@
 package jez.syntax
 
+import scala.collection.mutable
+
 import jez.syntax.TokenKind.{Identifier, Keyword, Symbol}
 
 /** Reads jez source into a tree. It covers only the syntax in the language
@@ -1431,10 +1433,29 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
         literalPattern(primary())
       case Symbol("-") if startsNegativeNumber => literalPattern(number())
       case TokenKind.Text(parts) =>
-        if parts.exists(_.isInstanceOf[TextPart.Code]) then
-          fail("a string in a pattern can't have values inserted", current.span)
-        literalPattern(primary())
+        if parts.exists(_.isInstanceOf[TextPart.Code]) then textPattern(parts) else literalPattern(primary())
       case _ => unexpected("a pattern")
+
+  private def textPattern(parts: List[TextPart]): Pattern =
+    val start = here
+    val texts = mutable.ListBuffer("")
+    val holes = mutable.ListBuffer.empty[Pattern]
+    for part <- parts do
+      part match
+        case TextPart.Characters(value) => texts(texts.length - 1) += value
+        case TextPart.Code(tokens) =>
+          val hole = Parser(tokens, this.start, recovery.filter(_ => canRecover)).insertedPattern()
+          if holes.nonEmpty && texts.last.isEmpty then fail("two values in a pattern need a text between them, which tells where the first one ends", hole.span)
+          holes += hole
+          texts += ""
+    advance()
+    node(start)(Pattern.Text(texts.toList, holes.toList))
+
+  private def insertedPattern(): Pattern =
+    ignoreLines = true
+    val result = pattern()
+    if kind != TokenKind.End then unexpected("'}' after the pattern")
+    result
 
   private def literalPattern(value: Expr): Pattern =
     if value.isInstanceOf[Expr.Measure] then fail("a pattern can't have a unit. Compare in a condition, as in 'case x if x == 10s'", value.span)

@@ -159,7 +159,7 @@ private final class ProgramUnpacking(program: Program):
       case _: (Expr.Return | Expr.Take | Expr.Put | Expr.Vacate | Expr.Resize)                                   => true
       case Expr.Call(Cancelling.isCancelled | Cancelling.hold | Cancelling.release | Cancelling.border, _) => true
       case _                                                                                                    => false
-    ) || expr.parts.exists(isBound)
+    ) || expr.existsPart(isBound)
     byName.get(name).filter { function =>
       !program.taskRunner.contains(name) && size(function.body) <= Unpacking.mostParts && !isBound(function.body) && !ownership.leadsTo(name, name)
     }

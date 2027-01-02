@@ -6,7 +6,11 @@ import scala.annotation.unused
 import scala.scalajs.js
 
 /** Nothing here has folders. */
-trait PackagesOnDisk
+trait PackagesOnDisk:
+  private val none = Left("there are no files in the browser")
+  def textBeside(@unused source: String, @unused path: String, @unused limit: Long): Either[String, String] = none
+  def bytesBeside(@unused source: String, @unused path: String, @unused limit: Long): Either[String, String] = none
+  def folderBeside(@unused source: String, @unused path: String, @unused limit: Long): Either[String, List[(String, String)]] = none
 
 object Dependencies:
   /** As in the compiler, where it marks packages of others. */

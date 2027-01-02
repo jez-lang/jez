@@ -21,6 +21,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #define close_net close
 #ifdef __APPLE__
 #include <sys/sysctl.h>
@@ -37,6 +38,14 @@ typedef union {
 
 enum { READING = 0, WRITING = 1 };
 
+// For a socket that has a path instead of a port. A listener deletes the file at its path when it closes, if that is
+// still its own.
+typedef struct {
+  struct sockaddr_un address;
+  bool is_listener;
+  uint64_t device, node;
+} Local;
+
 typedef struct Lookup Lookup;
 typedef struct Watch Watch;
 typedef struct Child Child;  // in 'process.c'
@@ -51,6 +60,7 @@ typedef struct Socket {
   Lookup *lookup;    // instead of a file
   SSL_CTX *context;  // instead of a file, for TLS on others
   Child *child;      // a process, which ends with the socket
+  Local *local;
   bool is_pipe;
   bool is_file;  // on Windows, where a socket is none
   _Atomic(Tls *) tls;  // set once at most, while the file is open
@@ -143,6 +153,7 @@ static Socket *new_socket(int file) {
   socket->lookup = NULL;
   socket->context = NULL;
   socket->child = NULL;
+  socket->local = NULL;
   socket->is_pipe = socket->is_file = false;
   socket->tls = NULL;
   socket->duty = 0;
@@ -168,12 +179,19 @@ static void free_lookup(Lookup *lookup) {
   free(lookup);
 }
 
+static void forget_path(const Local *local) {
+  struct stat about;
+  if (local->is_listener && lstat(local->address.sun_path, &about) == 0 && (uint64_t)about.st_dev == local->device && (uint64_t)about.st_ino == local->node) unlink(local->address.sun_path);
+}
+
 // `uses` is what is left now. Several calls can see that nothing uses a closed
 // socket, but only one gets its file.
 static void clean_up(Socket *socket, int64_t uses) {
   if (uses == CLOSED || uses == (CLOSED | DROPPED)) {
     int file = atomic_exchange(&socket->file, -1);
     if (file >= 0) {
+      // Before the file is closed, so that nobody sees a socket without a listener there.
+      if (socket->local != NULL) forget_path(socket->local);
       Tls *tls = atomic_exchange(&socket->tls, NULL);
       if (tls != NULL) free_tls(tls);
       if (socket->is_file) close(file);
@@ -187,6 +205,8 @@ static void clean_up(Socket *socket, int64_t uses) {
   socket->context = NULL;
   if (socket->child != NULL) leave_child(socket->child);
   socket->child = NULL;
+  free(socket->local);
+  socket->local = NULL;
   pthread_mutex_lock(&sockets.lock);
   socket->next = sockets.unused;
   sockets.unused = socket;
@@ -520,6 +540,13 @@ int32_t jez_net_addresses(int64_t id) {
 
 // Connections
 
+#ifndef _WIN32
+static bool is_socket_file(const char *path) {
+  struct stat about;
+  return lstat(path, &about) == 0 && S_ISSOCK(about.st_mode);
+}
+#endif
+
 // Returns the file, or -1 with `errno`.
 static int new_file(int family) {
   pthread_mutex_lock(&sockets.lock);
@@ -594,6 +621,61 @@ int64_t jez_net_open(int64_t id, int32_t index, bool listens) {
   return (int64_t)(intptr_t)socket;
 }
 
+// Whether a program that is gone has left a socket at this path, where nobody listens any more.
+static bool is_left(const struct sockaddr_un *address) {
+  if (!is_socket_file(address->sun_path)) return false;
+  int file = new_file(AF_UNIX);
+  if (file < 0) return false;
+  bool result = connect(file, (const struct sockaddr *)address, sizeof *address) != 0 && errno == ECONNREFUSED;
+  close_net(file);
+  return result;
+}
+
+// Connects to the socket with this path, or listens there. Returns a socket or an error.
+int64_t jez_net_open_path(const Text *path, bool listens) {
+  if (memchr(path->bytes, 0, (size_t)path->length) != NULL || path->length == 0) return system_error(ENOENT);
+  Local *local = calloc(1, sizeof *local);
+  if (local == NULL) out_of_memory();
+  if ((size_t)path->length >= sizeof local->address.sun_path) {
+    free(local);
+    return system_error(ENAMETOOLONG);
+  }
+  local->address.sun_family = AF_UNIX;
+  memcpy(local->address.sun_path, path->bytes, (size_t)path->length);
+  const struct sockaddr *address = (const struct sockaddr *)&local->address;
+  int file = new_file(AF_UNIX);
+  int error = file < 0 || !prepare(file, false) ? errno : 0;
+  if (error == 0 && listens) {
+    if (bind(file, address, sizeof local->address) != 0) {
+      error = errno;
+      if (error == EADDRINUSE && is_left(&local->address)) error = unlink(local->address.sun_path) == 0 && bind(file, address, sizeof local->address) == 0 ? 0 : errno;
+    }
+    struct stat about;
+    if (error == 0) {
+      local->is_listener = lstat(local->address.sun_path, &about) == 0;
+      if (local->is_listener) local->device = (uint64_t)about.st_dev, local->node = (uint64_t)about.st_ino;
+      if (listen(file, 4096) != 0) {
+        error = errno;
+        forget_path(local);
+      }
+    }
+  } else if (error == 0) {
+    int result;
+    do result = connect(file, address, sizeof local->address);
+    while (result != 0 && errno == EINTR);
+    // A listener takes its file away when it closes, so this means the same.
+    if (result != 0 && errno != EINPROGRESS && errno != EISCONN) error = errno == ENOENT ? ECONNREFUSED : errno;
+  }
+  if (error != 0) {
+    if (file >= 0) close_net(file);
+    free(local);
+    return system_error(error);
+  }
+  Socket *socket = new_socket(file);
+  socket->local = local;
+  return (int64_t)(intptr_t)socket;
+}
+
 // Whether the connection is there: 0, or an error.
 int32_t jez_net_connected(int64_t id) {
   Socket *socket = use_socket(id);
@@ -605,7 +687,7 @@ int32_t jez_net_connected(int64_t id) {
     socklen_t size = sizeof error;
     if (getsockopt(socket->file, SOL_SOCKET, SO_ERROR, &error, &size) != 0) error = errno;
     result = error == 0 ? 0 : system_error(error);
-    if (error == 0) find_here(socket);
+    if (error == 0 && socket->local == NULL) find_here(socket);
   }
   end_use(socket);
   return result;
@@ -650,8 +732,15 @@ int64_t jez_net_accept(int64_t id) {
   else if (!prepare(file, true)) result = fail_with_file(file);
   else {
     Socket *socket = new_socket(file);
-    socket->there = there;
-    find_here(socket);
+    if (listener->local != NULL) {
+      socket->local = malloc(sizeof *socket->local);
+      if (socket->local == NULL) out_of_memory();
+      *socket->local = *listener->local;
+      socket->local->is_listener = false;
+    } else {
+      socket->there = there;
+      find_here(socket);
+    }
     result = (int64_t)(intptr_t)socket;
   }
   end_use(listener);
@@ -1090,6 +1179,8 @@ static const Address *address_of(int64_t id, bool is_here) {
 }
 
 Text *jez_net_host(int64_t id, bool is_here) {
+  const Local *local = ((Socket *)(intptr_t)id)->local;
+  if (local != NULL) return readable_text(local->address.sun_path, strlen(local->address.sun_path));
   const Address *address = address_of(id, is_here);
   char text[INET6_ADDRSTRLEN] = "";
   if (address->any.sa_family == AF_INET) inet_ntop(AF_INET, &address->v4.sin_addr, text, sizeof text);
@@ -1100,6 +1191,7 @@ Text *jez_net_host(int64_t id, bool is_here) {
 }
 
 int32_t jez_net_port(int64_t id, bool is_here) {
+  if (((Socket *)(intptr_t)id)->local != NULL) return 0;
   const Address *address = address_of(id, is_here);
   return ntohs(address->any.sa_family == AF_INET6 ? address->v6.sin6_port : address->v4.sin_port);
 }

@@ -186,7 +186,7 @@ private final class JavaScript(program: Program):
         expr match
           case Expr.Call(name, _) => callers(name) = function.name :: callers(name)
           case _                  => ()
-        expr.parts.foreach(look)
+        expr.foreachPart(look)
       look(function.body)
     val found = mutable.Set.empty[String]
     val left = mutable.Queue.from(program.externals.filter(_.waits).map(_.name))
@@ -324,6 +324,7 @@ private final class JavaScript(program: Program):
       case Expr.Float32Const(value) => steady(decimal(value.toDouble), Type.Float32)
       case Expr.Float64Const(value) => steady(decimal(value), Type.Float64)
       case Expr.TextConst(text)     => steady(constant(text), Type.Text)
+      case Expr.BytesConst(_)       => throw IllegalArgumentException("a program in the browser has no files")
       case Expr.Local(name)         => locals(name)
       case Expr.Global(name, tpe)   => reading(globals(name), tpe)
       case Expr.At(_, value)        => expr(value, locals)

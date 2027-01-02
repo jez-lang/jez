@@ -178,6 +178,18 @@ class DependencySuite extends munit.FunSuite:
     assertEquals(place.locked, "bank 0.4.0, money 1.2.0, money 2.1.0")
   }
 
+  place.test("files that a package embeds") { place =>
+    place.publish("money", "0.9.0", "fn names(): String = \"\"\n")
+    place.write("money/src/names/a.txt", "euro")
+    place.publish("money", "1.0.0", "import jez.io.*\nfn names(): String = embedText(\"names/a.txt\")\n")
+    place.project(s"dependencies.money { git = \"${place.url("money")}\", version = \"1.0\" }", "import money.names\nfn main(): Unit = print(names())\n")
+    assertEquals(place.run(), "euro")
+    val copies = place.folder.resolve("cache/packages")
+    val copy = Using.resource(Files.list(copies))(_.iterator.asScala.toList).head
+    Files.writeString(copy.resolve("src/names/a.txt"), "zloty")
+    assert(place.run().startsWith("/shop/project.jp:2:1: the files of 'money' 1.0.0 aren't those that project.lock names."), place.run())
+  }
+
   place.test("the newest version that fits all") { place =>
     for version <- List("1.0.0", "1.1.0", "1.2.0", "1.3.0-rc.1") do place.publish("money", version, s"fn version(): String = \"$version\"\n")
     val money = place.url("money")

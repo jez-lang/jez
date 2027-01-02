@@ -88,7 +88,7 @@ export default defineConfig({
             {
               label: 'Collections',
               collapsed: true,
-              items: ['library/collections', 'library/collection-methods', 'library/arrays', 'library/more-collections', 'library/spans', 'library/graphs', 'library/sketches'],
+              items: ['library/collections', 'library/collection-methods', 'library/arrays', 'library/more-collections', 'library/spans', 'library/graphs', 'library/nearest', 'library/diff', 'library/sketches'],
             },
             {
               label: 'Numbers, time and units',
@@ -108,7 +108,7 @@ export default defineConfig({
             {
               label: 'Files and programs',
               collapsed: true,
-              items: ['library/files', 'library/processes'],
+              items: ['library/files', 'library/processes', 'library/terminal'],
             },
             {
               label: 'At the same time',

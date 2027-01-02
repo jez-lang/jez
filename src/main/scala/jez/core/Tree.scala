@@ -325,6 +325,9 @@ enum Expr:
   case ByteAt(place: Expr, index: Expr)
   case TextConst(value: String)
 
+  /** An array of bytes that is part of the program. Each character of `value` stands for one of them. */
+  case BytesConst(value: String)
+
   /** Whether the places `left` and `right` hold references to the same boxed data. */
   case Same(left: Expr, right: Expr)
 
@@ -392,6 +395,42 @@ enum Expr:
       index -= 1
     result
 
+  /** Calls `f` with each of its `parts`, without a list of them. */
+  def foreachPart(f: Expr => Unit): Unit =
+    val count = productArity
+    var index = 0
+    while index < count do
+      productElement(index) match
+        case part: Expr => f(part)
+        case many: ::[?] =>
+          var rest: List[Any] = many
+          while rest.nonEmpty do
+            rest.head match
+              case part: Expr => f(part)
+              case _          => ()
+            rest = rest.tail
+        case _ => ()
+      index += 1
+
+  /** Whether `f` is true for one of its `parts`. */
+  def existsPart(f: Expr => Boolean): Boolean =
+    val count = productArity
+    var index = 0
+    var isFound = false
+    while !isFound && index < count do
+      productElement(index) match
+        case part: Expr => isFound = f(part)
+        case many: ::[?] =>
+          var rest: List[Any] = many
+          while !isFound && rest.nonEmpty do
+            rest.head match
+              case part: Expr => isFound = f(part)
+              case _          => ()
+            rest = rest.tail
+        case _ => ()
+      index += 1
+    isFound
+
   /** The same expression with each of its `parts` changed. */
   def mapParts(change: Expr => Expr): Expr = this match
     case Let(name, value, body)               => Let(name, change(value), change(body))
@@ -441,7 +480,7 @@ enum Expr:
     case WriteIdentity(place)                 => WriteIdentity(change(place))
     case Share(place)                         => Share(change(place))
     case StopAtIndex(message, index, size)    => StopAtIndex(message, change(index), change(size))
-    case UnitConst | BoolConst(_) | Int32Const(_) | IntConst(_) | Float32Const(_) | Float64Const(_) | TextConst(_) | Local(_) |
+    case UnitConst | BoolConst(_) | Int32Const(_) | IntConst(_) | Float32Const(_) | Float64Const(_) | TextConst(_) | BytesConst(_) | Local(_) |
         _: Expr.Global | WeakToNothing(_) | WriteText(_) | Stop(_) | FreeRoom(_, _) | SmallArray(_, _) =>
       this
 

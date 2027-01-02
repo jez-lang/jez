@@ -49,14 +49,9 @@ These are worth having without the compiler. They come when there is time for th
 | F3 | `text.toVector` | Shorter than a loop, but not faster | `for (c : text) chars.add(c)` |
 | F6 | SHA-256 for any bytes, such as `bytes.sha256` in `jez.binary` | Checksums of files, and signatures of requests | The cache in stage 5 needs it. `sql/rows.c` has one for texts, which changes the ends of lines first, so it isn't the same. |
 
-### Only in a later stage
+### There since 2027-01-02
 
-| # | Feature | When |
-| --- | --- | --- |
-| F1 | Files inside a program | For a release as one file. Until then the library and the runtime are a folder next to the program, with a list of its files and its version. |
-| F7 | Permissions of files | Stage 5, for programs from the cache. `clang` makes its own programs executable, so the cache can begin with objects only. |
-| F8 | Files that two programs lock, and sockets without a port | Only if stage 5 shows that a compiler in the background is still needed. Builds at the same time already work by moving finished files into place. |
-| F9 | A terminal that gives single keys | Stage 7, for `jez repl` |
+Files inside a program (`embedFolder`), permissions of files, locks between programs (`File.locked`), sockets with a path (`openLocal`), single keys (`jez.terminal`), and texts with holes in patterns. Stage 5 and 7 can use them.
 
 ### Dropped
 
@@ -68,7 +63,6 @@ These are worth having without the compiler. They come when there is time for th
 | F11 | `lazy vl` in classes | For definitions that need each other, an enum with the states not started, running, done and failed. Only that finds a circle, which a `lazy vl` wouldn't. |
 | F12 | A message when the stack is full | A limit for nested code, with a normal message, and loops instead of calls where there is no limit. See the decisions. |
 | F13 | `?` inside the lambda of `map` | A loop with `?` |
-| F14 | Texts with holes in patterns | `startsWith` and `drop`, in 4 places |
 
 If one of them gets in the way again and again in `compiler/`, the places there are the reason to look at it once more, and not the count in the Scala code.
 
@@ -151,5 +145,5 @@ A faster compiler helps `jez check` most. In a build after a small change, `clan
 
 ## Open questions
 
-1. **Is the compiler in the background still needed?** If a cold start takes 0.05 s, F8 and about 330 lines go away. Measure after stage 5.
+1. **Is the compiler in the background still needed?** If a cold start takes 0.05 s, its sockets and about 330 lines go away. Measure after stage 5.
 2. **When may the Scala code go?** Not before the editors, the debugger, the pages of the API, `jez repl` and the playground work without it, and every system has a way to build the first compiler.

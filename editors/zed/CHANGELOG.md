@@ -4,6 +4,7 @@
 
 - The debugger works, with **debugger: start** in the command palette. This needs jez 0.10.
 - Reads several indexes with a slice, such as `t[0, 1:3]`.
+- Reads names with `@` in the holes of a pattern, such as `case "${all @ "a$rest"}!"`.
 
 ## 0.9.0
 

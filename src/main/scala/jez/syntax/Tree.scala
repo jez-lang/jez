@@ -272,6 +272,7 @@ enum Pattern extends Node:
     case Tuple(elements)      => elements.flatMap(_.names)
     case Cons(head, tail)     => head.names ++ tail.names
     case Either(options)      => options.flatMap(_.names)
+    case Text(_, holes)       => holes.flatMap(_.names)
     case Rest(name)           => name.toList
     case _                    => Nil
 
@@ -284,6 +285,9 @@ enum Pattern extends Node:
   case Reference(path: List[String])(using val span: Span)
   case Constructor(path: List[String], args: List[Pattern])(using val span: Span)
   case Literal(value: Expr)(using val span: Span)
+
+  /** A string such as `"$key = ${value}"`. Each hole has a text before it and one after it, which can be empty. */
+  case Text(texts: List[String], holes: List[Pattern])(using val span: Span)
   case Tuple(elements: List[Pattern])(using val span: Span)
 
   /** `head :: tail`. */

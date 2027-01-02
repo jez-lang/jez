@@ -19,7 +19,7 @@ const PAGE_TURN = 50e6;
 const [RUNS, DONE, CANCELLED, STUCK] = [0, 1, 2, 3];
 
 const NOT_HERE = 'the playground has no files, network, processes or databases, and this program needs one of them';
-const NEEDS_COMPUTER = /^jez_(file|folder|path|net|socket|process|sql|pg|http_file)_/;
+const NEEDS_COMPUTER = /^jez_(file|folder|path|net|socket|process|sql|pg|http_file|terminal)_/;
 
 /**
  * Runs a program until its end and returns its status.
@@ -330,6 +330,8 @@ export async function run(wasm, code, io) {
 
   // The functions of the library in C that are different here. Those that can wait are generators.
   const own = {
+    jez_terminal_is_there: () => false,
+    jez_terminal_size: () => 0n,
     *jez_clock_sleep(seconds, nanoseconds) {
       const fiber = current;
       const end = timeAfter(seconds, nanoseconds);

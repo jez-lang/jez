@@ -13,7 +13,7 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Functions](/jez/language/functions/) | Defaults, named arguments, lambdas, fields without a parameter such as `people.map(name)`, partly applied functions, `fn f() { … }`, functions inside functions, `xs: Int*`, `main` with arguments or a `Result`, parameters that are taken apart | |
 | [More about functions](/jez/language/more-functions/) | `body: => T`, `infix`, `pipe` and `tap`, `under` and `@inverse`, types inside functions | |
 | [Records](/jez/language/records/) | `copy`, also with paths, values in the body, `==`, methods, operators, companions | |
-| [Enums and match](/jez/language/enums/) | Shared fields, `Color.values`, `match`, also for collections | |
+| [Enums and match](/jez/language/enums/) | Shared fields, `Color.values`, `match`, also for collections and for texts with holes | |
 | [Names in files](/jez/language/names-in-files/) | [Annotations](/jez/reference/annotations/) for names, rules, fields that are left out, units, and a `Decimal` as text | |
 | [Classes](/jez/language/classes/) | Fields, methods, indexing, single objects | |
 | [Traits](/jez/language/traits/) | Finished methods, `override`, `super` | |
@@ -34,17 +34,20 @@ For most of the syntax that isn't built yet, the compiler says that it "can't be
 | [Exact numbers](/jez/library/decimal/) | `Decimal` with 38 digits, `Rounding`, in JSON, YAML, HOCON, CSV and Datasets | |
 | [Strings and characters](/jez/library/strings/) | Joining, comparing, slices, methods, `Bytes`, `input` | |
 | [Regular expressions](/jez/library/regex/) | `jez.regex`: `find`, `findAll`, `replace`, `split`, groups | Looking ahead or back, and `\1` are left out on purpose |
-| [Tensors](/jez/library/tensors/) | `jez.math.tensor`: numbers with several axes, linear algebra, FFT, `.npy` files | |
+| [Tensors](/jez/library/tensors/) | `jez.math.tensor`: numbers with several axes, linear algebra, `SparseMatrix`, FFT, `.npy` files | |
 | [Long texts and Unicode](/jez/library/text/) | `jez.text`: `Rope`, normal forms, `graphemes` | |
 | [Collections](/jez/library/collections/) | `List`, `Vector`, `Map`, `Set`, their `Mt` versions, `SortedMap`, `SortedSet`, methods, `x in xs`, slices, chains of steps as one loop, `xs.lazy` | |
 | [More collections](/jez/library/more-collections/) | `Counter` and `toCounter`, `MultiMap` and `toMultiMap`, `BiMap`, `OrderedMap`, `OrderedSet`, `MtDeque`, `MtKeyedQueue`, `MtLruCache`, `MtDisjointSet`, `BitSet`, `PrefixMap`, `History` for undo and redo | |
 | [Spans](/jez/library/spans/) | `Span`, `RangeSet`, `RangeMap`, `IntervalIndex` | |
 | [Graphs](/jez/library/graphs/) | `jez.graph` | |
+| [Nearest places and vectors](/jez/library/nearest/) | `jez.nearest` | |
+| [Differences and merges](/jez/library/diff/) | `jez.diff` | |
+| [Keys in a terminal](/jez/library/terminal/) | `jez.terminal` | Not tried on Windows yet |
 | [Datasets](/jez/library/datasets/) | Filters, groups, joins, sorting, windows, work on all processor cores | |
 | [Tables in files](/jez/library/dataset-files/) | CSV and JSON files, also larger than memory, several at once, or with unknown columns | |
 | [Time series](/jez/library/time-series/) | Groups by interval, the closest earlier row, gaps, the last known value, moving windows by time | |
 | [Sketches](/jez/library/sketches/) | `HyperLogLog`, `Quantiles`, `HeavyHitters`, `BloomFilter`, `Sample`, estimates in a `Dataset` | |
-| [Files](/jez/library/files/) | `Path`, `File` and `Folder`, streams of large files, safe replacing, temporary files | |
+| [Files](/jez/library/files/) | `Path`, `File` and `Folder`, streams of large files, safe replacing, temporary files, permissions, locks, files inside the program | |
 | [Processes](/jez/library/processes/) | `Command` with input, output, streams and time limits | |
 | [JSON](/jez/library/json/) | `toJson`, `Json.read`, `Json.parse`, all mistakes at once, bytes, reaching in with dots, changes, schemas, `TypeShape`, JSON Pointer, JSONPath, patches, reading and writing piece by piece | |
 | [YAML](/jez/library/yaml/) | `Yaml.read`, `Yaml.parse`, several documents, `toYaml`, `YamlDocument`, which keeps comments and layout | |

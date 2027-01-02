@@ -1,0 +1,551 @@
+// The package 'jez.nearest': finds what is closest to a place, or most similar to something.
+
+import jez.math.{sqrt as _root}
+
+// Something that was found, and how far away it is.
+record Near[T](item: T, distance: Double)
+
+// Keeps the closest ones while it looks at many, or gives the closest one of those that wait. The root of the heap is the
+// farthest one, or the closest one if 'isClosestFirst'. Of two with the same distance, the smaller number is closer.
+private class _Heap(vl isClosestFirst: Bool) {
+  vl distances: MtVector[Double] = MtVector[Double]()
+  vl numbers: MtVector[Int] = MtVector[Int]()
+
+  fn size: Int = numbers.size
+  fn top: Double = distances[0]
+  fn clear(): Unit = {
+    distances.clear()
+    numbers.clear()
+  }
+  fn isBefore(distanceA: Double, a: Int, distanceB: Double, b: Int): Bool = {
+    vl isCloser = distanceA < distanceB || distanceA == distanceB && a < b
+    isCloser == isClosestFirst
+  }
+
+  fn add(distance: Double, number: Int): Unit = {
+    distances.add(distance)
+    numbers.add(number)
+    mt at = numbers.size - 1
+    mt goesOn = at > 0
+    while (goesOn) {
+      vl above = (at - 1) / 2
+      if (isBefore(distance, number, distances[above], numbers[above])) {
+        distances[at] = distances[above]
+        numbers[at] = numbers[above]
+        at = above
+        goesOn = at > 0
+      } else goesOn = false
+    }
+    distances[at] = distance
+    numbers[at] = number
+  }
+
+  // Takes out the root, and gives its number.
+  fn remove(): Int = {
+    vl result = numbers[0]
+    vl last = numbers.size - 1
+    vl distance = distances[last]
+    vl number = numbers[last]
+    distances.removeAt(last)
+    numbers.removeAt(last)
+    if (last > 0) {
+      mt at = 0
+      mt goesOn = true
+      while (goesOn) {
+        mt below = 2 * at + 1
+        if (below + 1 < last && isBefore(distances[below + 1], numbers[below + 1], distances[below], numbers[below])) below += 1
+        if (below < last && isBefore(distances[below], numbers[below], distance, number)) {
+          distances[at] = distances[below]
+          numbers[at] = numbers[below]
+          at = below
+        } else goesOn = false
+      }
+      distances[at] = distance
+      numbers[at] = number
+    }
+    result
+  }
+
+  // Keeps at most 'count', the closest ones.
+  fn offer(distance: Double, number: Int, count: Int): Unit =
+    if (size < count) add(distance, number)
+    else if (count > 0 && isBefore(distances[0], numbers[0], distance, number)) {
+      remove()
+      add(distance, number)
+    }
+
+  // Empties it, from the closest one to the farthest.
+  fn inOrder[T](item: Int => T, distanceOf: Double => Double): Vector[Near[T]] = {
+    mt result = Vector[Near[T]]()
+    while (size > 0) {
+      vl distance = distanceOf(top)
+      result = result.append(Near(item(remove()), distance))
+    }
+    result.reversed
+  }
+}
+
+// Things with a place, such as shops on a map or points in a room. It finds the closest ones and those in some area without
+// looking at all of them, as long as the places have only a few numbers, up to about ten. It can't be changed.
+// The distance is the straight line, so for places on the earth the numbers should be meters and not degrees.
+//
+// '_numbers' tells in which order they were added, and '_where' at which index each of them is now.
+//
+// This is a k-d tree: the one in the middle of each part divides the others along one axis. Those before it are on the
+// one side and those behind it on the other one.
+class SpatialIndex[T](vl _items: Array[T], vl _places: Array[Double], vl _axes: Array[Int], vl _numbers: Array[Int], vl _where: Array[Int], vl axes: Int) {
+  // How many things there are.
+  fn size: Int = _items.size
+  // Whether there is nothing.
+  fn isEmpty: Bool = size == 0
+
+  // The closest ones, from the closest to the farthest. Of those with the same distance, the one that was added first counts.
+  fn nearest(place: _Items[Double], count: Int = 1): Vector[Near[T]] = {
+    if (count < 0) _stop("there can't be $count closest ones")
+    vl from = _checked(place)
+    vl best = _Heap(false)
+    if (count > 0) _search(0, size, from, best, count, 1.0 / 0.0)
+    _result(best)
+  }
+
+  // All that are at most 'radius' away, from the closest to the farthest.
+  fn within(place: _Items[Double], radius: Double): Vector[Near[T]] = {
+    vl from = _checked(place)
+    vl best = _Heap(false)
+    if (radius >= 0.0) _search(0, size, from, best, 2147483647, radius)
+    _result(best)
+  }
+
+  // All in a box from its lowest to its highest corner, which both belong to it. They come in the order in which they were added.
+  fn inBox(low: _Items[Double], high: _Items[Double]): Vector[T] = {
+    vl from = _checked(low)
+    vl to = _checked(high)
+    vl found = MtVector[(Int, Int)]()
+    _collect(0, size, from, to, found)
+    found.toVector.sorted.map(pair => _get(_items, pair[1]))
+  }
+
+  fn _checked(place: _Items[Double]): Array[Double] = {
+    vl numbers = place._array
+    if (!isEmpty && numbers.size != axes) _stop("a place needs $axes numbers here, but got ${numbers.size}")
+    for (x : numbers) if (x != x) _stop("a place can't have NaN")
+    numbers
+  }
+
+  // The heap has the number of each one, so that the order of those with the same distance is clear.
+  fn _result(best: _Heap): Vector[Near[T]] = best.inOrder(number => _items[_where[number]], x => x)
+
+  fn _distance(index: Int, from: Array[Double]): Double = {
+    mt sum = 0.0
+    for (k : 0 until axes) {
+      vl d = _get(_places, index * axes + k) - _get(from, k)
+      sum += d * d
+    }
+    _root(sum)
+  }
+
+  fn _search(start: Int, end: Int, from: Array[Double], best: _Heap, count: Int, radius: Double): Unit =
+    if (end - start <= 8) for (i : start until end) _offer(i, from, best, count, radius)
+    else {
+      vl middle = start + (end - start) / 2
+      vl axis = _get(_axes, middle)
+      vl d = _get(from, axis) - _get(_places, middle * axes + axis)
+      if (d < 0.0) _search(start, middle, from, best, count, radius) else _search(middle + 1, end, from, best, count, radius)
+      _offer(middle, from, best, count, radius)
+      // The other side can only have a closer one if the border is close enough.
+      vl border = if (d < 0.0) -d else d
+      if (border <= radius && (best.size < count || border <= best.top))
+        if (d < 0.0) _search(middle + 1, end, from, best, count, radius) else _search(start, middle, from, best, count, radius)
+    }
+
+  fn _offer(index: Int, from: Array[Double], best: _Heap, count: Int, radius: Double): Unit = {
+    vl distance = _distance(index, from)
+    if (distance <= radius) best.offer(distance, _get(_numbers, index), count)
+  }
+
+  fn _collect(start: Int, end: Int, low: Array[Double], high: Array[Double], found: MtVector[(Int, Int)]): Unit =
+    if (start < end) {
+      vl middle = start + (end - start) / 2
+      mt isInside = true
+      for (k : 0 until axes) {
+        vl x = _get(_places, middle * axes + k)
+        if (x < _get(low, k) || x > _get(high, k)) isInside = false
+      }
+      if (isInside) found.add((_get(_numbers, middle), middle))
+      vl axis = _get(_axes, middle)
+      vl border = _get(_places, middle * axes + axis)
+      if (_get(low, axis) <= border) _collect(start, middle, low, high, found)
+      if (_get(high, axis) >= border) _collect(middle + 1, end, low, high, found)
+    }
+
+  object {
+    // Makes one from things and the place of each, which all need the same count of numbers.
+    fn from[T](items: _Items[T], place: T => Vector[Double]): SpatialIndex[T] = {
+      vl all = items._array
+      mt places = _room[Double](0)
+      mt axes = 0
+      for (i : 0 until all.size) {
+        vl own = place(all[i])
+        if (i == 0) axes = own.size
+        if (own.size != axes || axes == 0) _stop("all places need the same count of numbers, and at least one, but got $axes and ${own.size}")
+        for (x : own) {
+          if (x != x) _stop("a place can't have NaN")
+          _push(places, x)
+        }
+      }
+      vl order = Array.tabulate(all.size) { i => i }
+      vl divided = Array.fill(all.size, 0)
+      _divide(order, places, axes, divided, 0, all.size)
+      vl where = Array.fill(all.size, 0)
+      for (i : 0 until all.size) where[order[i]] = i
+      SpatialIndex(Array.tabulate(all.size) { i => all[order[i]] }, Array.tabulate(places.size) { i => places[order[i / axes] * axes + i % axes] }, divided, order, where, axes)
+    }
+  }
+}
+
+// Puts the middle one of a part into its place, along the axis on which the part is widest.
+private fn _divide(order: Array[Int], places: Array[Double], axes: Int, divided: Array[Int], start: Int, end: Int): Unit =
+  if (end - start > 1) {
+    mt widest = -1.0
+    mt axis = 0
+    for (k : 0 until axes) {
+      mt low = places[order[start] * axes + k]
+      mt high = low
+      for (i : start until end) {
+        vl x = _get(places, _get(order, i) * axes + k)
+        if (x < low) low = x
+        if (x > high) high = x
+      }
+      if (high - low > widest) {
+        widest = high - low
+        axis = k
+      }
+    }
+    vl middle = start + (end - start) / 2
+    _chooseMiddle(order, places, axes, axis, start, end, middle)
+    divided[middle] = axis
+    _divide(order, places, axes, divided, start, middle)
+    _divide(order, places, axes, divided, middle + 1, end)
+  }
+
+// Afterwards, none before 'middle' is larger than it, and none behind it is smaller.
+private fn _chooseMiddle(order: Array[Int], places: Array[Double], axes: Int, axis: Int, start: Int, end: Int, middle: Int): Unit = {
+  mt low = start
+  mt high = end - 1
+  while (low < high) {
+    vl chosen = places[order[low + (high - low) / 2] * axes + axis]
+    mt i = low
+    mt j = high
+    while (i <= j) {
+      while (places[order[i] * axes + axis] < chosen) i += 1
+      while (places[order[j] * axes + axis] > chosen) j -= 1
+      if (i <= j) {
+        vl one = order[i]
+        order[i] = order[j]
+        order[j] = one
+        i += 1
+        j -= 1
+      }
+    }
+    if (middle <= j) high = j
+    else if (middle >= i) low = i
+    else low = high
+  }
+}
+
+// What makes two vectors similar.
+enum Likeness {
+  // The direction counts and the length doesn't. The distance is 0 for the same one, 1 for a right angle and 2 for the opposite.
+  case Cosine
+  // The distance is the length of the straight line between them.
+  case Straight
+  // The distance is the product of both with a minus, so the largest product is closest.
+  case Product
+}
+
+// Finds the vectors that are most similar to another one, such as those of texts or pictures from a neural network. Each has
+// a key. It looks at only a few of them, so it is fast also with millions, but can miss some: a larger 'effort' misses less
+// and takes longer. 'exact' looks at all.
+//
+// This is a graph with several levels (HNSW). Each vector has links to similar ones, and a search goes along them to ever
+// closer ones. Only few vectors are also on the higher levels, where the links lead further.
+class MtVectorIndex[K](vl axes: Int, vl likeness: Likeness = Likeness.Cosine, vl links: Int = 16, vl _effort: Int = 128) {
+  // The numbers of all vectors, one after another.
+  vl _numbers: MtVector[Float] = MtVector[Float]()
+  vl _keys: MtVector[K] = MtVector[K]()
+  // Those that are gone still lead to others.
+  vl _isGone: MtVector[Bool] = MtVector[Bool]()
+  vl _byKey: MtMap[K, Int] = MtMap[K, Int]()
+  // For each level of each vector: how many links there are, and then room for them.
+  vl _linksOf: MtVector[Array[Int]] = MtVector[Array[Int]]()
+  mt _entry: Int = -1
+  // The round in which each was last seen.
+  vl _seen: MtVector[Int] = MtVector[Int]()
+  mt _round: Int = 0
+
+  // How many vectors there are.
+  fn size: Int = _byKey.size
+  // Whether there is none.
+  fn isEmpty: Bool = size == 0
+  // Whether there is a vector for this key.
+  fn contains(key: K): Bool = _byKey.contains(key)
+  // All keys.
+  fn keys: Set[K] = _byKey.keys
+
+  // Adds the vector of a key, instead of the one from before.
+  fn add(key: K, vector: _Items[Float]): Unit = {
+    if (links < 2 || links > 1000) _stop("a MtVectorIndex needs between 2 and 1000 links")
+    vl from = _prepared(vector)
+    remove(key)
+    vl number = _keys.size
+    for (x : from) _numbers.add(x)
+    _keys.add(key)
+    _isGone.add(false)
+    _seen.add(0)
+    _byKey[key] = number
+    vl level = _levelOf(number)
+    _linksOf.add(Array.fill(_startOf(level + 1), 0))
+    if (_entry < 0) _entry = number
+    else {
+      vl highest = _highestOf(_entry)
+      mt at = _entry
+      for (above : 0 until highest - level) at = _closest(from, at, highest - above)
+      for (below : 0 to (if (level < highest) level else highest)) {
+        vl now = (if (level < highest) level else highest) - below
+        vl found = _around(from, at, now, _effort, false)
+        vl chosen = _chosen(found.inOrder(n => n, d => d), links)
+        for (one : chosen) _link(number, one.item, now)
+        for (one : chosen) _linkBack(one.item, number, one.distance, now)
+        if (chosen.nonEmpty) at = chosen[0].item
+      }
+      if (level > highest) _entry = number
+    }
+  }
+
+  // Removes a key with its vector, if it is there.
+  fn remove(key: K): Unit = for (number : _byKey.get(key)) {
+    _isGone[number] = true
+    _byKey.remove(key)
+    // Too many that are gone would only take time and memory.
+    if (_keys.size > 64 && size < _keys.size / 2) _rebuild()
+  }
+
+  // The vector of a key. With 'Cosine', its length is 1.
+  fn get(key: K): Vector[Float]+ = _byKey.get(key).map(number => Vector(Array.tabulate(axes) { i => _numbers[number * axes + i] }))
+
+  // The most similar ones, or nearly so, from the closest to the farthest. 'effort' is how many it keeps in view.
+  fn nearest(vector: _Items[Float], count: Int = 10, effort: Int = 64): Vector[Near[K]] = {
+    if (count < 0) _stop("there can't be $count closest ones")
+    vl from = _prepared(vector)
+    if (isEmpty || count == 0) Vector[Near[K]]()
+    else {
+      mt at = _entry
+      vl highest = _highestOf(_entry)
+      for (above : 0 until highest) at = _closest(from, at, highest - above)
+      _result(_around(from, at, 0, if (effort > count) effort else count, true)).take(count)
+    }
+  }
+
+  // The most similar ones for sure. It looks at all of them.
+  fn exact(vector: _Items[Float], count: Int = 10): Vector[Near[K]] = {
+    if (count < 0) _stop("there can't be $count closest ones")
+    vl from = _prepared(vector)
+    vl best = _Heap(false)
+    for (number : 0 until _keys.size) if (!_isGone[number]) best.offer(_distance(from, number), number, count)
+    _result(best)
+  }
+
+  fn _result(best: _Heap): Vector[Near[K]] = best.inOrder(number => _keys[number], d => if (likeness == Likeness.Straight) _root(d) else if (likeness == Likeness.Cosine && d < 0.0) 0.0 else d)
+
+  fn _prepared(vector: _Items[Float]): Array[Float] = {
+    vl from = vector._array
+    if (from.size != axes) _stop("a vector needs $axes numbers here, but got ${from.size}")
+    vl square = _dotAt(from, 0, from, 0, axes)
+    if (square - square != 0.0f) _stop("the numbers of a vector are too large, or NaN")
+    if (likeness != Likeness.Cosine) from
+    else {
+      if (square == 0.0f) _stop("a vector with zeros only has no direction")
+      vl length = _root(square)
+      Array.tabulate(axes) { i => _get(from, i) / length }
+    }
+  }
+
+  // Between a prepared vector and one that is here. For 'Straight' it is the square, which has the same order.
+  fn _distance(from: Array[Float], number: Int): Double = _between(from, 0, number)
+  fn _between(from: Array[Float], start: Int, number: Int): Double = likeness match {
+    case Cosine   => 1.0 - _dotAt(from, start, _numbers._items, number * axes, axes).toDouble
+    case Straight => _squareAt(from, start, _numbers._items, number * axes, axes).toDouble
+    case Product  => -_dotAt(from, start, _numbers._items, number * axes, axes).toDouble
+  }
+
+  // Level 0 has twice the links, because all vectors are there.
+  fn _roomOn(level: Int): Int = if (level == 0) 2 * links else links
+  fn _startOf(level: Int): Int = if (level == 0) 0 else 2 * links + 1 + (level - 1) * (links + 1)
+  fn _highestOf(number: Int): Int = (_linksOf[number].size - 2 * links - 1) / (links + 1)
+
+  // Each level has about one of 'links' vectors of the one below. The same vectors in the same order give the same graph.
+  fn _levelOf(number: Int): Int = {
+    vl first = (number.toLong + 1L) * -7046029254386353131L
+    vl second = (first ^ (first >>> 30)) * -4658895280553007687L
+    mt random = (second ^ (second >>> 31)) >>> 1
+    mt level = 0
+    while (level < 12 && random % links.toLong == 0L) {
+      random = random / links.toLong
+      level += 1
+    }
+    level
+  }
+
+  // Goes to ever closer ones on this level.
+  fn _closest(from: Array[Float], start: Int, level: Int): Int = {
+    mt at = start
+    mt distance = _distance(from, at)
+    mt goesOn = true
+    vl base = _startOf(level)
+    while (goesOn) {
+      goesOn = false
+      vl all = _linksOf[at]
+      for (i : 1 to all[base]) {
+        vl other = all[base + i]
+        vl d = _distance(from, other)
+        if (d < distance) {
+          distance = d
+          at = other
+          goesOn = true
+        }
+      }
+    }
+    at
+  }
+
+  // The closest ones on this level, found along the links from 'start'.
+  fn _around(from: Array[Float], start: Int, level: Int, count: Int, onlyThere: Bool): _Heap = {
+    if (_round == 2147483647) {
+      for (i : 0 until _seen.size) _seen[i] = 0
+      _round = 0
+    }
+    _round += 1
+    vl waiting = _Heap(true)
+    vl best = _Heap(false)
+    vl base = _startOf(level)
+    vl first = _distance(from, start)
+    waiting.add(first, start)
+    if (!onlyThere || !_isGone[start]) best.add(first, start)
+    _seen[start] = _round
+    while (waiting.size > 0 && (best.size < count || waiting.top <= best.top)) {
+      vl all = _linksOf[waiting.remove()]
+      for (i : 1 to all[base]) {
+        vl other = all[base + i]
+        if (_seen[other] != _round) {
+          _seen[other] = _round
+          vl d = _distance(from, other)
+          if (best.size < count || d < best.top) {
+            waiting.add(d, other)
+            if (!onlyThere || !_isGone[other]) best.offer(d, other, count)
+          }
+        }
+      }
+    }
+    best
+  }
+
+  // The links that are worth keeping: one that is closer to another link than to the vector itself can be reached through that.
+  fn _chosen(found: Vector[Near[Int]], count: Int): Vector[Near[Int]] =
+    if (found.size < count) found
+    else {
+      vl result = MtVector[Near[Int]]()
+      for (one : found) if (result.size < count && !result.exists(other => _between(_numbers._items, one.item * axes, other.item) < one.distance)) result.add(one)
+      result.toVector
+    }
+
+  fn _link(from: Int, to: Int, level: Int): Unit = {
+    vl all = _linksOf[from]
+    vl base = _startOf(level)
+    all[base] += 1
+    all[base + all[base]] = to
+  }
+
+  fn _linkBack(from: Int, to: Int, distance: Double, level: Int): Unit = {
+    vl all = _linksOf[from]
+    vl base = _startOf(level)
+    if (all[base] < _roomOn(level)) _link(from, to, level)
+    else {
+      vl best = _Heap(false)
+      best.add(distance, to)
+      for (i : 1 to all[base]) best.add(_between(_numbers._items, from * axes, all[base + i]), all[base + i])
+      vl kept = _chosen(best.inOrder(n => n, d => d), _roomOn(level))
+      all[base] = 0
+      for (one : kept) _link(from, one.item, level)
+    }
+  }
+
+  fn _rebuild(): Unit = {
+    vl there = (0 until _keys.size).filter(number => !_isGone[number]).map(number => (_keys[number], Array.tabulate(axes) { i => _numbers[number * axes + i] })).toVector
+    _numbers.clear()
+    _keys.clear()
+    _isGone.clear()
+    _byKey.clear()
+    _linksOf.clear()
+    _seen.clear()
+    _entry = -1
+    for ((key, numbers) : there) add(key, numbers)
+  }
+}
+
+// Sums next to each other let the compiler use SIMD instructions, and are the same on every system.
+private fn _dotAt(a: Array[Float], startA: Int, b: Array[Float], startB: Int, count: Int): Float = {
+  mt s0 = 0.0f
+  mt s1 = 0.0f
+  mt s2 = 0.0f
+  mt s3 = 0.0f
+  mt s4 = 0.0f
+  mt s5 = 0.0f
+  mt s6 = 0.0f
+  mt s7 = 0.0f
+  mt i = 0
+  while (i + 8 <= count) {
+    vl x = startA + i
+    vl y = startB + i
+    s0 += _get(a, x) * _get(b, y)
+    s1 += _get(a, x + 1) * _get(b, y + 1)
+    s2 += _get(a, x + 2) * _get(b, y + 2)
+    s3 += _get(a, x + 3) * _get(b, y + 3)
+    s4 += _get(a, x + 4) * _get(b, y + 4)
+    s5 += _get(a, x + 5) * _get(b, y + 5)
+    s6 += _get(a, x + 6) * _get(b, y + 6)
+    s7 += _get(a, x + 7) * _get(b, y + 7)
+    i += 8
+  }
+  mt result = ((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))
+  while (i < count) {
+    result += _get(a, startA + i) * _get(b, startB + i)
+    i += 1
+  }
+  result
+}
+
+private fn _squareAt(a: Array[Float], startA: Int, b: Array[Float], startB: Int, count: Int): Float = {
+  mt s0 = 0.0f
+  mt s1 = 0.0f
+  mt s2 = 0.0f
+  mt s3 = 0.0f
+  mt i = 0
+  while (i + 4 <= count) {
+    vl d0 = _get(a, startA + i) - _get(b, startB + i)
+    vl d1 = _get(a, startA + i + 1) - _get(b, startB + i + 1)
+    vl d2 = _get(a, startA + i + 2) - _get(b, startB + i + 2)
+    vl d3 = _get(a, startA + i + 3) - _get(b, startB + i + 3)
+    s0 += d0 * d0
+    s1 += d1 * d1
+    s2 += d2 * d2
+    s3 += d3 * d3
+    i += 4
+  }
+  mt result = (s0 + s2) + (s1 + s3)
+  while (i < count) {
+    vl d = _get(a, startA + i) - _get(b, startB + i)
+    result += d * d
+    i += 1
+  }
+  result
+}

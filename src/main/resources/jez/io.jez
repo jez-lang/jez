@@ -130,7 +130,36 @@ enum FileKind {
 }
 
 // What the system knows about a file or a folder. 'permissions' are the ones of 'chmod', such as 0o644.
-record FileInfo(kind: FileKind, size: Long, modified: Instant, permissions: Int)
+record FileInfo(kind: FileKind, size: Long, modified: Instant, permissions: Int) {
+  // The permissions as 'ls' shows them, such as 'rw-r--r--': for the owner, the group and all others.
+  fn permissionText: String = (8 to 0 by -1).map(bit => if ((permissions >> bit) % 2 == 0) "-" else "xwr"[bit % 3].toString).join("")
+}
+
+// Either the form of 'ls' or the three digits of 'chmod'.
+private fn _permissionsIn(text: String): Int+ = {
+  vl isNumber = text.size == 3 || text.size == 4 && text[0] == '0'
+  if (!isNumber && text.size != 9) None
+  else {
+    mt found = 0
+    mt isRight = true
+    for (i : 0 until text.size) {
+      vl c = text[i]
+      if (isNumber) {
+        isRight = isRight && c >= '0' && c <= '7'
+        found = found * 8 + "01234567".indexOf(c.toString).getOrElse(0)
+      } else {
+        isRight = isRight && (c == '-' || c == "rwx"[i % 3])
+        found = found * 2 + (if (c == '-') 0 else 1)
+      }
+    }
+    if (isRight) Some(found) else None
+  }
+}
+
+private fn _allowed(path: Path, permissions: String): Result[Unit, Error] = _permissionsIn(permissions) match {
+  case None        => _failed("change the permissions of", path, "'$permissions' should look like 'rwxr-xr-x' or '755'")
+  case Some(value) => _done("change the permissions of", path, _path_allow(path.text, value))
+}
 
 private fn _failed[T](what: String, path: Path, problem: String): Result[T, Error] = Err(_FileError("can't $what '$path': $problem"))
 private fn _done(what: String, path: Path, problem: String): Result[Unit, Error] = if (problem.isEmpty) Ok(()) else _failed(what, path, problem)
@@ -206,6 +235,29 @@ class File(vl path: Path) {
 
   // The kind, size and time of what is there. For a link, that is what it leads to.
   fn info(): Result[FileInfo, Error] = _infoOf(path, true)
+
+  // Changes who can read, write and run the file: 'rwxr-xr-x' or '755' lets the owner do everything, and all others
+  // read and run it. Windows only has one of them, whether the file can be written at all.
+  fn setPermissions(permissions: String): Result[Unit, Error] = _allowed(path, permissions)
+
+  // Does the work while no other program has this lock, and no other 'Future' in this one. Otherwise, it waits for
+  // them, as long as it takes or at most 'within'. The file stays empty and is created if it isn't there. It only stops those who
+  // ask for the lock too, so take a file of its own for it, such as 'build.lock'. The lock also ends with the program.
+  fn locked[T](work: () => Result[T, Error], within: Duration = 1000000.hours): Result[T, Error] = {
+    vl state = Array.fill(1, 0L)
+    vl watch = Stopwatch()
+    mt problem = _file_lock(path.text, state)
+    mt pause = 1.milliseconds
+    while (problem.isEmpty && _get(state, 0) < 0L && watch.elapsed < within) {
+      sleep(pause)
+      if (pause < 50.milliseconds) pause = pause * 2
+      problem = _file_lock(path.text, state)
+    }
+    vl lock = _get(state, 0)
+    if (problem.nonEmpty) _failed("lock", path, problem)
+    else if (lock < 0L) _failed("lock", path, "something else still has it after $within")
+    else using(lock, id => _file_unlock(id), _ => work())
+  }
 
   // Deletes the file. It is an error if there is none. Of a link, only the link is deleted.
   fn delete(): Result[Unit, Error] = _done("delete", path, _path_delete(path.text, false, false))
@@ -318,6 +370,10 @@ class Folder(vl path: Path) {
   // The time and the permissions of the folder.
   fn info(): Result[FileInfo, Error] = _infoOf(path, true)
 
+  // Changes who can see the names in the folder, create and delete files in it, and go through it, as for a 'File'.
+  // That doesn't change what is in it. On Windows, it does nothing.
+  fn setPermissions(permissions: String): Result[Unit, Error] = _allowed(path, permissions)
+
   // Creates the folder, and those above it. If it exists, that is fine too.
   fn create(): Result[Unit, Error] = _done("create", path, _folder_create(path.text))
 
@@ -389,6 +445,23 @@ private fn _leadsTo(one: _Entry, kind: FileKind): Bool =
     case Err(_)   => false
   })
 
+// The text of a file that becomes part of the program when it is compiled, so the program doesn't need the file any more.
+// 'path' has to be written in the call. It counts from the folder of the source file, and can't lead out of it.
+fn embedText(path: String): String = _onlyWritten()
+
+// The same for a file with any bytes, such as a picture.
+fn embedBytes(path: String): Bytes = _onlyWritten()
+
+// All files in a folder and those below it, by names such as 'css/main.css'. Names that start with a point are left out.
+fn embedFolder(path: String): Map[String, Bytes] = _onlyWritten()
+
+// The compiler takes care of all calls.
+private fn _onlyWritten[T](): T = {
+  _stop("the compiler has left a call of 'embedText'")
+  _get(_room[T](0), 0)
+}
+fn _embeddedFolder(names: Array[String], files: Array[Bytes]): Map[String, Bytes] = names.zip(files).toMap
+
 // Reads a file and keeps it for '_file_text' or '_file_bytes'. This and the
 // functions that write return an empty string, or what went wrong.
 private fn _file_read(path: String, isText: Bool): String = _native
@@ -405,6 +478,10 @@ private fn _path_known(isHome: Bool, found: Array[Long]): String = _native
 // The kind, the size, the time in seconds and nanoseconds, and the permissions.
 private fn _path_info(path: String, follows: Bool, to: Array[Long]): String = _native
 private fn _path_delete(path: String, isFolder: Bool, isDeep: Bool): String = _native
+private fn _path_allow(path: String, permissions: Int): String = _native
+// 'state' gets the number of the lock, or -1 if something else has it.
+private fn _file_lock(path: String, state: Array[Long]): String = _native
+private fn _file_unlock(id: Long): Unit = _native
 private fn _path_move(from: String, to: String, isFolder: Bool): String = _native
 private fn _path_temporary(isFolder: Bool, state: Array[Long]): String = _native
 private fn _path_forget(path: String): Unit = _native

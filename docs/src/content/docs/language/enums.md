@@ -119,6 +119,30 @@ less than nothing
 many
 ```
 
+A string can have holes. Each hole names what stands there, and can have a pattern of its own in braces:
+
+```jez
+fn run(line: String): String = line match {
+  case "add $name for ${price}€" => "$name costs $price"
+  case "remove $name"            => "no more $name"
+  case "${"quit" | "exit"}"      => "bye"
+  case "help${_}"                => "add, remove, quit"
+  case _                         => "what?"
+}
+
+fn main(): Unit = for (line : Array("add green tea for 3€", "remove tea", "exit", "help me", "tea")) print(run(line))
+```
+
+```text title="Output"
+green tea costs 3
+no more tea
+bye
+add, remove, quit
+what?
+```
+
+What a hole gives is always a `String`, and can be empty. It ends where the text behind it comes first: `"$a-$b"` splits `"1-2-3"` into `1` and `2-3`. The last text has to be at the end. For more than that, use [regular expressions](/jez/library/regex/).
+
 A missing case is an error:
 
 ```jez

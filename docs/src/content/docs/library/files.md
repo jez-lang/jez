@@ -146,6 +146,55 @@ Vector(shop/orders/2026/a.txt)
 | `delete()` | Deletes an empty folder |
 | `deleteAll()` | Deletes the folder and everything in it. Of links, only the links are deleted. |
 
+## Permissions
+
+`setPermissions` decides who can read, write and run a file, or who can go into a folder. It takes the nine letters that `ls -l` shows, or the three digits that `chmod` knows, and `permissionText` in `info()` has the letters:
+
+```jez
+import jez.io.*
+
+fn main(): Result[Unit, Error] = {
+  vl script = File("hello.sh")
+  script.write("echo Hello")?
+  script.setPermissions("rwxr-xr-x")?
+  print(script.info()?.permissionText)
+  script.setPermissions("600")?
+  print(script.info()?.permissionText)
+  Ok(())
+}
+```
+
+```text title="Output"
+rwxr-xr-x
+rw-------
+```
+
+The first three letters are for the owner, the next three for the group, and the last three for all others. Windows only knows whether a file can be written, and nothing of this for folders.
+
+## One program at a time
+
+`File.locked` does some work while no other program does, and no other `Future` either. All of them have to name the same file:
+
+```jez
+import jez.io.*
+
+fn main(): Result[Unit, Error] = {
+  File("count.lock").locked(() => {
+    vl file = File("count.txt")
+    vl count = if (file.exists) file.read()?.toInt.getOrElse(0) else 0
+    file.write("${count + 1}")
+  })?
+  print(File("count.txt").read()?)
+  Ok(())
+}
+```
+
+```text title="Output"
+1
+```
+
+The file of the lock is made if it isn't there, and stays afterwards. Lock a file of its own and not the one that you change, because `write` puts a new file into its place. `locked(work, within = 5.seconds)` gives an error if the others take longer than that. If a program stops in the middle, its lock ends too. The lock only helps against programs that ask for it, and not always on a disk in the network.
+
 ## Temporary files
 
 `Folder.temporary` and `File.temporary` create something that only this function needs. It is deleted afterwards, also if the function gives an error, is cancelled, or the program stops:
@@ -167,6 +216,18 @@ fn main(): Result[Unit, Error] = {
 ```text title="Output"
 5
 ```
+
+## Files inside the program
+
+`embedText("help.txt")` puts a file into the program when it is compiled. Then the program is a single file, and doesn't need the other one when it runs:
+
+```text
+vl help = embedText("help.txt")
+vl icon = embedBytes("images/icon.png")
+vl pages = embedFolder("site")
+```
+
+`embedText` gives a `String`, `embedBytes` gives `Bytes`, and `embedFolder` a `Map` from the path of each file in the folder to its `Bytes`, such as `"css/main.css"`, without files and folders whose names start with a point. The path counts from the folder of the source file, and can't lead out of it. It has to stand there as a plain text, because the compiler reads the file. If the file is missing, that is a compiler error. One call can take 100 MB at most.
 
 To run other programs, see [processes](/jez/library/processes/).
 

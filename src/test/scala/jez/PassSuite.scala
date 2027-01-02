@@ -143,6 +143,25 @@ class PassSuite extends ProgramChecks, WorkerChecks:
   )("7 4 4 25 8 21 7", "9.5 0.5 2.5", "5")
 
   testChoices(
+    "products that are calculated again for a single pass",
+      """fn once(xs: Vector[Int], k: Int, i: Int): Int = {
+        |  vl ys = xs.map(x => x * k + 1)
+        |  ys[i] + ys.sum
+        |}
+        |fn twice(xs: Vector[Int], k: Int): Int = {
+        |  vl ys = xs.map(x => x * k)
+        |  ys.sum - ys.max
+        |}
+        |fn main(): Unit = {
+        |  print("${once(Vector(1, 2, 3), 5, -1)} ${twice(Vector(1, 2, 3), 5)} ${Vector[Int]().map(x => x * 3).sum}")
+        |  vl large = (0 until 1000).toVector
+        |  print(once(large, 3, 999))
+        |  print(once(Vector(1, 2), 3, 2))
+        |}""".stripMargin,
+    error = "test.jez:3:3: there is no element 2, because the size is 2"
+  )("49 15 0", "1502498")
+
+  testChoices(
     "work in parts",
       """fn main(): Unit = {
         |  vl xs = (0 until 3000).toVector

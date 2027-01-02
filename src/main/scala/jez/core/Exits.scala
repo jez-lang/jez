@@ -28,7 +28,7 @@ object Exits:
     program.copy(functions = functions, layouts = program.layouts ++ layouts.values)
 
 private object FunctionExits:
-  def returns(expr: Expr): Boolean = expr.isInstanceOf[Expr.Return] || expr.parts.exists(returns)
+  def returns(expr: Expr): Boolean = expr.isInstanceOf[Expr.Return] || expr.existsPart(returns)
 
   /** What to do with the value of an expression. If `isCopyable` is set, `use` can
     * be called for several values, because it binds no names and makes little code.
@@ -55,12 +55,12 @@ private final class FunctionExits(quickTypes: QuickTypes, function: Function, ou
     expr match
       case Expr.LetMutable(name, _, _) => mutableLocals += name
       case _                           => ()
-    expr.parts.foreach(findMutable)
+    expr.foreachPart(findMutable)
 
   private def returns(expr: Expr): Boolean =
     if returning.containsKey(expr) then returning.get(expr)
     else
-      val result = expr.isInstanceOf[Expr.Return] || expr.parts.exists(returns)
+      val result = expr.isInstanceOf[Expr.Return] || expr.existsPart(returns)
       returning.put(expr, result)
       result
 
@@ -69,7 +69,7 @@ private final class FunctionExits(quickTypes: QuickTypes, function: Function, ou
     case Expr.Return(_, _)           => true
     case Expr.If(condition, yes, no) => alwaysReturns(condition) || alwaysReturns(yes) && alwaysReturns(no)
     case Expr.While(_, _)            => false
-    case other                       => other.parts.exists(alwaysReturns)
+    case other                       => other.existsPart(alwaysReturns)
   )
 
   /** Evaluates `expr` and gives its value to `next`, unless the evaluation
@@ -179,7 +179,7 @@ private final class FunctionExits(quickTypes: QuickTypes, function: Function, ou
     case Expr.Field(place, _, _) => isStable(place)
     case _: Expr.Global          => true
     case Expr.UnitConst | Expr.BoolConst(_) | Expr.Int32Const(_) | Expr.IntConst(_) | Expr.Float32Const(_) | Expr.Float64Const(_) |
-        Expr.TextConst(_) =>
+        Expr.TextConst(_) | Expr.BytesConst(_) =>
       true
     case _ => false
 

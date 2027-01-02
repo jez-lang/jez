@@ -138,6 +138,8 @@ struct Worker {
   uint32_t runs;   // of fibers
   Fiber *unused;   // stacks of finished fibers
   int unused_count;
+  int spare_count;     // how many of them nothing has needed since `looks_at` was set
+  int64_t looks_at;    // when to give these back, or 0 if there are none
   Fiber *newest;  // of those that haven't ended
   bool has_called_all;  // after `main`
   bool has_called_usings;
@@ -417,6 +419,7 @@ static Fiber *new_fiber(Worker *worker, Task work) {
   if (fiber != NULL) {
     worker->unused = fiber->next;
     worker->unused_count--;
+    if (worker->unused_count < worker->spare_count) worker->spare_count = worker->unused_count;
     stack = fiber->stack;
   } else {
     stack = new_stack();
@@ -459,6 +462,23 @@ static void reuse_stack(Worker *worker, Fiber *fiber) {
   fiber->next = worker->unused;
   worker->unused = fiber;
   worker->unused_count++;
+}
+
+// Gives back the memory of stacks that weren't needed for a second. Each keeps what it has used at most, which can be
+// a lot after deep recursion. Returns when to do that again, or 0.
+static int64_t free_spare_stacks(Worker *worker) {
+  if (worker->unused_count == 0) return worker->looks_at = 0;
+  int64_t now = clock_steady();
+  if (worker->looks_at != 0 && now < worker->looks_at) return worker->looks_at;
+  if (worker->looks_at != 0)
+    for (int i = 0; i < worker->spare_count; i++) {
+      Fiber *fiber = worker->unused;
+      worker->unused = fiber->next;
+      worker->unused_count--;
+      free_stack(fiber->stack);
+    }
+  worker->spare_count = worker->unused_count;
+  return worker->looks_at = worker->unused_count == 0 ? 0 : now + 1000000000;
 }
 
 static void call_idle(void);
@@ -1673,6 +1693,7 @@ static void *work(void *data) {
       }
       // Whoever frees an array looks for idle workers after it has set this.
       if (task.task == NULL && freeing == NULL) {
+        int64_t looks_at = free_spare_stacks(worker);
         pthread_mutex_lock(&worker->lock);
         if (worker->ready == NULL && !worker->is_called && !pool.ends) {
           int64_t until = worker->sleeping_count > 0 ? worker->sleeping[0]->wakes_at : 0;
@@ -1680,6 +1701,7 @@ static void *work(void *data) {
             int64_t next = clock_steady() + LATE;
             if (until == 0 || next < until) until = next;
           }
+          if (looks_at != 0 && (until == 0 || looks_at < until)) until = looks_at;
           rest(worker, until);
         }
         worker->is_called = false;

@@ -795,6 +795,7 @@ private final class Bodies(
       scope: Scope
   ): Expr =
     checkAccess(function, span, scope)
+    if !typer.isLibrary && Embedding.isOwn(function) then return invalid(Embedding.form(function.name), span)
     val (typeArgs, replacements) = instantiate(function, receiver, written, span)
     val inputs = function.parameters.map(p => Variable(p.name, p.variable.tpe.replace(replacements), mutable = false))
     for needed <- hint do inference.same(Type.Function(inputs.map(_.tpe), function.result.replace(replacements)), needed): Unit
@@ -2470,6 +2471,10 @@ private final class Bodies(
         val types = receiver.filter(r => SqlCode.isOwn(r.tpe, "Into")).fold(Nil)(r => Members.ownerArguments(r.tpe, function)) ++ typeArgs.takeRight(function.ownTypeParams.length)
         typer.whenKnown(typer.shared.queries ++= SqlCode.queryIn(function, types, typedArgs, span))
       checkPattern(function, args.getOrElse(Nil))
+      if Embedding.isOwn(function) then
+        return Embedding.read(function, args.getOrElse(Nil), typer.fileName) match
+          case Right(value)          => value
+          case Left((message, place)) => invalid(message, place.getOrElse(span))
     val call = Expr.Call(function, typeArgs, receiver, typedArgs, isExact)(span)
     if typer.isLibrary then call
     else if !function.isLibrary then quantities.simplified(call, span)
@@ -3707,6 +3712,12 @@ private final class Bodies(
       case syntax.Pattern.Literal(value: (syntax.Expr.WholeNumber | syntax.Expr.DecimalNumber | syntax.Expr.Bool | syntax.Expr.Character)) =>
         written(value, tpe)
       case syntax.Pattern.Literal(value @ syntax.Expr.Text(Nil | List(TextPiece.Characters(_)))) => written(value, tpe)
+      case syntax.Pattern.Text(texts, holes) =>
+        fits(Type.String, tpe, pattern.span)
+        val found = holes.map(typed(_, Type.String))
+        if texts.exists(_.contains('\u0000')) then wrong("a pattern with values in a string can't have the character '\\0'", pattern.span)
+        else if texts.forall(_.isEmpty) then found.head
+        else Pattern.Holes(texts, found)
       case syntax.Pattern.Either(options) =>
         val before = names
         val result = Pattern.OneOf(options.map(typed(_, tpe)))

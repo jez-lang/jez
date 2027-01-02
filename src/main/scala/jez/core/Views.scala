@@ -166,7 +166,7 @@ private final class Views(program: Program):
         expr match
           case Expr.LetMutable(name, _, _) => found += name
           case _                           => ()
-        expr.parts.foreach(visit)
+        expr.foreachPart(visit)
       visit(body)
       found
 
@@ -178,7 +178,7 @@ private final class Views(program: Program):
           case Expr.Let(name, Expr.If(Expr.Binary(BinaryOp.UnsignedLess, Expr.Int32Const(index), Expr.Length(_)), Expr.Int32Const(same), _), _) if index == same =>
             found(name) = index
           case _ => ()
-        expr.parts.foreach(visit)
+        expr.foreachPart(visit)
       visit(body)
       found.toMap
 
@@ -276,8 +276,8 @@ private final class Views(program: Program):
         val Expr.Let(name, value, body) = let
         def isUnused(expr: Expr): Boolean = expr != Expr.Local(name) && expr.parts.forall(isUnused)
         def hasOtherLoop(expr: Expr): Boolean = expr match
-          case Expr.While(_, _) => isUnused(expr) || expr.parts.exists(hasOtherLoop)
-          case other            => other.parts.exists(hasOtherLoop)
+          case Expr.While(_, _) => isUnused(expr) || expr.existsPart(hasOtherLoop)
+          case other            => other.existsPart(hasOtherLoop)
         def isWorthIt: Boolean =
           val found = copies(body, name, Kind.OfView, isInLoop)
           found.least == 0 && found.most <= 1 && (isInLoop || !hasOtherLoop(body))

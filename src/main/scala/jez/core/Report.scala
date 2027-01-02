@@ -21,7 +21,7 @@ final class Report:
   /** Looks at the finished tree for references that the innermost loops count. */
   def addCounting(program: Program): Unit =
     val most = mutable.LinkedHashMap.empty[Place, Int]
-    def isLoop(expr: Expr): Boolean = expr.isInstanceOf[Expr.While] || expr.parts.exists(isLoop)
+    def isLoop(expr: Expr): Boolean = expr.isInstanceOf[Expr.While] || expr.existsPart(isLoop)
     // In a branch, only one side runs.
     def kept(expr: Expr): Int = expr match
       case Expr.Keep(value)            => 1 + kept(value)
@@ -32,7 +32,7 @@ final class Report:
         case loop @ Expr.While(_, body) if !isLoop(body) =>
           for place <- loop.place do most(place) = most.getOrElse(place, 0).max(kept(loop))
         case _ => ()
-      expr.parts.foreach(look)
+      expr.foreachPart(look)
     program.functions.foreach(function => look(function.body))
     for case (place, count) <- most if count > 0 do
       add(place, s"each round of the loop makes up to $count new ${if count == 1 then "reference" else "references"} to data, and has to count ${if count == 1 then "it" else "them"}")

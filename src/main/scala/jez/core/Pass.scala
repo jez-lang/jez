@@ -25,7 +25,7 @@ object Pass:
 object Leftovers:
   /** `Exits` removes every `Return`. */
   def returns(program: Program): List[String] =
-    def has(expr: Expr): Boolean = expr.isInstanceOf[Expr.Return] || expr.parts.exists(has)
+    def has(expr: Expr): Boolean = expr.isInstanceOf[Expr.Return] || expr.existsPart(has)
     program.functions.filter(function => has(function.body)).map(function => s"function '${function.name}' still has a 'Return'")
 
   /** After `Counting`, a function never gives away or gives up what it only borrowed, or a part of it. */
@@ -68,7 +68,7 @@ object Leftovers:
             case Expr.Append(_, value)                                           => own(value, lent, "an array holds")
             case Expr.Call(name, args) => for (arg, index) <- args.zipWithIndex if takes(name, index) do own(arg, lent, s"'$name' takes over")
             case _                     => ()
-          expr.parts.foreach(look(_, lent))
+          expr.foreachPart(look(_, lent))
       val lent = function.params.filter(_.isLent).map(_.name).toSet
       look(function.body, lent)
       own(function.body, lent, "it returns")
@@ -99,7 +99,7 @@ object Leftovers:
         expr match
           case Expr.Open(_, _, _, body, Some(room)) => once(body, room)
           case _                                    => ()
-        expr.parts.foreach(look)
+        expr.foreachPart(look)
       function.params.map(_.name).filter(_.startsWith("...")).foreach(once(function.body, _))
       look(function.body)
       problems.result()

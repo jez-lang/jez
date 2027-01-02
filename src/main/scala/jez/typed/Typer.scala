@@ -299,6 +299,8 @@ private final class Typer(private val file: ProgramFile, isMain: Boolean, privat
   /** Whether a `Result` that nothing uses is an error. Only the authors of a package could change it there, so it isn't one in the packages of others. */
   lazy val looksAtResults: Boolean = !file.path.headOption.exists(_.contains(jez.Dependencies.mark)) && (!isLibrary || Library.nativesIn(List(file.path)).forall(_.isOwn))
 
+  private[typed] def fileName: String = file.source.fold(file.name)(_.name)
+
   /** Whether units of time such as `10s` can be used. */
   lazy val usesTime: Boolean = isLibrary || file.imports.exists(_.path.startsWith(Bodies.time))
 

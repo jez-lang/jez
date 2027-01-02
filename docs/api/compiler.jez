@@ -227,6 +227,10 @@ class Window {
 // Collections for special purposes. The [guide](/jez/library/more-collections/) helps to choose one. Those that begin
 // with `Mt` can be changed. The others stay as they are, and give a new one with the change.
 
+// === jez.diff
+// What has changed between two versions of a map, a vector or a text, and how to put two changes together. The
+// [guide](/jez/library/diff/) has examples.
+
 // === jez.graph
 // Graphs, and what is usually asked about them: the shortest way, an order for tasks, groups that belong together.
 // The [guide](/jez/library/graphs/) has examples.
@@ -273,6 +277,9 @@ class Window {
 // === jez.math.vector
 // Functions for whole arrays, which calculate several numbers at once. A result can differ from the closest one in the
 // last digit, but is the same on every system.
+
+// === jez.nearest
+// Finds the closest places and the most similar vectors. The [guide](/jez/library/nearest/) has examples.
 
 // === jez.net
 // Connections over TCP and TLS. Most programs use [`jez.http`](/jez/api/jez.http/) instead. The
@@ -340,6 +347,9 @@ class QueryGroups[K, T] {
 // === jez.telemetry
 // How long the parts of a request take, also across several programs, and counters. The [guide](/jez/library/telemetry/)
 // has examples.
+
+// === jez.terminal
+// Single keys as soon as somebody types them, and the size of the terminal. The [guide](/jez/library/terminal/) has an example.
 
 // === jez.text
 // Texts for editors, and the rules of Unicode. The [guide](/jez/library/text/) has examples.

@@ -36,7 +36,7 @@ final class Promises(program: Program):
         expr match
           case Expr.Call(called, _) if functions.contains(called) && seen.add(called) => waiting += called -> (Call(name, here) :: way)
           case _                                                                      => ()
-        expr.parts.foreach(visit(_, here))
+        expr.foreachPart(visit(_, here))
       functions.get(name).foreach(one => visit(one.body, None))
     found.toList
 
@@ -68,14 +68,14 @@ final class Promises(program: Program):
   /** Whether the program can't go on after this. */
   private def stops(expr: Expr): Boolean = !returns(expr) && surelyStops(expr)
 
-  private def returns(expr: Expr): Boolean = expr.isInstanceOf[Expr.Return] || expr.parts.exists(returns)
+  private def returns(expr: Expr): Boolean = expr.isInstanceOf[Expr.Return] || expr.existsPart(returns)
 
   private def surelyStops(expr: Expr): Boolean = expr match
     case Expr.Stop(_) | Expr.StopAtIndex(_, _, _) => true
     case Expr.If(condition, yes, no)              => surelyStops(condition) || surelyStops(yes) && surelyStops(no)
     case Expr.While(condition, _)                 => surelyStops(condition)
     case Expr.Call(name, args)                    => args.exists(surelyStops) || externals.get(name).exists(_.stops) || functions.get(name).exists(neverReturns)
-    case other                                    => other.parts.exists(surelyStops)
+    case other                                    => other.existsPart(surelyStops)
 
   private def neverReturns(function: Function): Boolean =
     stopping.getOrElse(function.name, {

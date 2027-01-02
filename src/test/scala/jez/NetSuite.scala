@@ -217,6 +217,48 @@ class NetSuite extends WorkerChecks:
     assertEquals(outcomes.distinct, List(Outcome(0, "", "")))
   }
 
+  // Programs run one after another in the same folder, so each has to clean up.
+  check(
+    "sockets with a path",
+    s"""|import jez.io.*
+        |import jez.net.*
+        |$echo
+        |fn main(): Result[Unit, Error] = {
+        |  print(Connection.openLocal("s.sock").mapErr(e => e.problem).isOk)
+        |  vl listener = Listener.openLocal("s.sock")?
+        |  print(listener.address)
+        |  vl server = Future { listener.serve(answer) }
+        |  vl answers = (1 to 20).map(i => Future {
+        |    Connection.openLocal("s.sock").flatMap(c => {
+        |      vl text = long("$$i,", 100000)
+        |      vl writing = Future { c.write(text).isOk }
+        |      mt size = 0
+        |      while (size < text.size) size += c.readBytes().getOrElse(None).map(b => b.size).getOrElse(text.size + 1)
+        |      print(if (size == text.size && writing.await()) "right" else "wrong")
+        |      Ok(())
+        |    }).isOk
+        |  })
+        |  print(answers.map(a => a.await()).count(a => a))
+        |  print(Listener.openLocal("s.sock").mapErr(e => "$${e.problem} $${e.message}"))
+        |  listener.close()
+        |  server.await()
+        |  print(File("s.sock").exists)
+        |  File("plain").write("x")?
+        |  print(Listener.openLocal("plain").mapErr(e => e.problem))
+        |  print(File("plain").read()?)
+        |  File("plain").delete()?
+        |  print(Listener.openLocal(long("a", 300)).isOk)
+        |  Ok(())
+        |}
+        |""".stripMargin,
+    "false\n./s.sock\n" + "right\n" * 20 + "20\nErr(InUse can't listen at s.sock: Address already in use)\nfalse\nErr(InUse)\nx\nfalse\n"
+  )
+
+  test("a socket that a stopped program has left") {
+    val source = "import jez.net.*\nfn main(): Result[Unit, Error] = {\n  vl listener = Listener.openLocal(\"left.sock\")?\n  print(listener.address)\n  print(List[Int]()[0])\n  Ok(())\n}"
+    for outcome <- runWith(source, BuildMode.Release, List(1, 1, 1)) do assertEquals(outcome.output, "./left.sock\n")
+  }
+
   test("a program without Futures can use the network too") {
     val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
     val thread = Thread(() =>
