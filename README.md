@@ -1,9 +1,11 @@
 <h1 align="center">
-  <picture>
+  <picture alt="logotype designed by Gaba Ochalik @och.gabaochalik (gabaochalik.pl)">
     <source media="(prefers-color-scheme: dark)" srcset="docs/jez-logotype-dark.svg">
     <img src="docs/jez-logotype-light.svg" alt="jez" width="160">
   </picture>
 </h1>
+
+Logo and logotype designed by [Gaba Ochalik](https://gabaochalik.pl) [@och.gabaochalik](https://instagram.com/och.gabaochalik)
 
 [![CI](https://github.com/jez-lang/jez/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jez-lang/jez/actions/workflows/ci.yml)
 [![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
