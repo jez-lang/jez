@@ -755,6 +755,14 @@ static void rest(Worker *worker, int64_t time) {
   else pthread_cond_wait(&worker->changed, &worker->lock);
 }
 
+// Whether a fiber can go on here. Other workers can take it at any time.
+static bool has_ready(Worker *worker) {
+  pthread_mutex_lock(&worker->lock);
+  bool found = worker->ready != NULL;
+  pthread_mutex_unlock(&worker->lock);
+  return found;
+}
+
 static Fiber *pop_ready(Worker *worker) {
   Fiber *fiber = worker->ready;
   if (fiber != NULL) worker->ready = fiber->next;
@@ -1369,7 +1377,7 @@ static bool should_hurry(Worker *worker) {
   if (IS_SIMULATED || worker == NULL || worker == &pool.workers[0] || pool.count <= 2) return false;
   if (gathering.always_moves) return worker->moves = true;
   int64_t until = gathering.hurries_until;
-  if (until == 0 || (worker->ready == NULL && worker->count == 0 && !worker->has_placed)) return false;
+  if (until == 0 || (worker->count == 0 && !worker->has_placed && !has_ready(worker))) return false;
   if (clock_steady() > until) {
     atomic_compare_exchange_strong(&gathering.hurries_until, &until, 0);
     return false;
@@ -1432,14 +1440,12 @@ static bool runs_long(Worker *other, int64_t now) {
 // does for a short time. So there is more work here than one worker can do. With few workers for connections, `gather`
 // decides about that.
 static bool is_behind(Worker *other, int64_t now) {
-  pthread_mutex_lock(&other->lock);
-  bool has_ready = other->ready != NULL;
-  pthread_mutex_unlock(&other->lock);
+  bool is_waiting = has_ready(other);
   bool is_new = other->behind_since == 0 || now - other->looked_at > 3 * LATE;
   other->looked_at = now;
-  if (!has_ready) other->behind_since = 0;
+  if (!is_waiting) other->behind_since = 0;
   else if (is_new) other->behind_since = now;
-  if (!has_ready || gathering.count != 0 || now - other->behind_since < 3 * LATE) return false;
+  if (!is_waiting || gathering.count != 0 || now - other->behind_since < 3 * LATE) return false;
   other->behind_since = now;  // One has to be enough for a while.
   return true;
 }

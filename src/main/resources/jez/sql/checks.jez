@@ -12,8 +12,8 @@ fn _marker(line: String): _Value = _Value.Literal(-1, line)
 private fn _lineOf(value: _Value): String = value match {
   case Literal(-1, line) => line
   // The library adds these itself, such as the number behind 'limit'.
-  case Whole(_)          => "w - Long "
-  case _                 => "s - String "
+  case Whole(_) => "w - Long "
+  case _        => "s - String "
 }
 
 private fn _markersFor(fields: String): Array[_Value] = {

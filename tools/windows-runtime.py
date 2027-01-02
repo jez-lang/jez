@@ -14,7 +14,7 @@ target.mkdir(parents=True, exist_ok=True)
 
 # Each file keeps its name in the messages.
 text = ""
-for name in ["native/jez.h", "native/jez-json.h", "native/jez-sql.h"] + names:
+for name in ["native/jez.h", "native/jez-json.h", "native/jez-sql.h", "native/jez-c.h"] + names:
     code = re.sub(r'#include "jez[a-z-]*\.h"', "", (folder / name).read_text(encoding="utf-8"))
     text += f'#line 1 "{name}"\n{code}\n'
 (target / "runtime.c").write_text(text, encoding="utf-8", newline="\n")

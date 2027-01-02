@@ -11,7 +11,10 @@ object NativePackages:
 
   def folder(name: String): Path = Path.of("packages", name, "src")
 
-  lazy val paths: Map[String, List[String]] = names.map(name => name -> Library.add(NativePackage.in(name, folder(name), Packages.read))).toMap
+  private lazy val read: List[(String, NativePackage)] = names.map(name => name -> NativePackage.in(name, folder(name), Packages.read))
+
+  /** The library forgets those that nobody has added for a while, so this adds them each time. */
+  def paths: Map[String, List[String]] = read.map((name, one) => name -> Library.add(one)).toMap
 
   /** For programs without a project that import them. */
   val all: Packages = new Packages:

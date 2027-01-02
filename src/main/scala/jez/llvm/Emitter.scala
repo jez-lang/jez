@@ -352,7 +352,8 @@ object Emitter:
 
   /** Where the data of a thread is. After a call of a function that waits, work can go on with another thread. LLVM knows
     * nothing of threads that change. But if looking for the data counts as reading memory that the program can't see, LLVM
-    * looks again after each call that could change such memory. That takes no time that one could measure.
+    * looks again after each call that could change such memory. That takes no time that one could measure. Version 15
+    * doesn't know `memory(inaccessiblemem: read)` yet, and newer ones still understand the two older words.
     */
   private def ownAccess(threads: Threads): String =
     if threads.isOne then s"$ownType\n@jez_own = external global %jez_own\n"
@@ -360,7 +361,7 @@ object Emitter:
       s"""$ownType
          |@jez_own_offset = external global i64
          |define internal ptr @jez_own_data() alwaysinline {
-         |  %register = call i64 asm "mrs $$0, TPIDRRO_EL0", "=r"() nounwind willreturn memory(inaccessiblemem: read)
+         |  %register = call i64 asm "mrs $$0, TPIDRRO_EL0", "=r"() nounwind willreturn inaccessiblememonly readonly
          |  %slots = and i64 %register, -8
          |  %offset = load i64, ptr @jez_own_offset, !invariant.load !17
          |  %address = add i64 %slots, %offset
@@ -370,14 +371,14 @@ object Emitter:
          |}
          |""".stripMargin
     else if Threads.movesWork then
-      // The same as `own` in 'jez.h'.
+      // The same as `own` in 'jez.h'. `Parts` would take an '@' for the start of a name, so it is '\40' here.
       val look =
         if sys.props("os.arch") == "aarch64" then
           """asm "adrp $0, :gottprel:jez_own\0A\09ldr $0, [$0, :gottprel_lo12:jez_own]\0A\09mrs x16, TPIDR_EL0\0A\09add $0, $0, x16", "=&r,~{x16}"()"""
-        else """asm "movq jez_own@GOTTPOFF(%rip), $0\0A\09addq %fs:0, $0", "=r,~{flags}"()"""
+        else """asm "movq jez_own\40GOTTPOFF(%rip), $0\0A\09addq %fs:0, $0", "=r,~{flags}"()"""
       s"""$ownType
          |define internal ptr @jez_own_data() alwaysinline {
-         |  %data = call ptr $look nounwind willreturn memory(inaccessiblemem: read)
+         |  %data = call ptr $look nounwind willreturn inaccessiblememonly readonly
          |  ret ptr %data
          |}
          |""".stripMargin
