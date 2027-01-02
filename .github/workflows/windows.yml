@@ -1,11 +1,11 @@
 name: Windows
 
-# The tests on Windows. The branch `windows` is for trying something there without a pull request.
+# The tests on Windows. A pull request tries something there before it is on `main`.
 on:
   pull_request:
     paths-ignore: [docs/**, "**/*.md", editors/intellij/**, editors/zed/**]
   push:
-    branches: [main, windows]
+    branches: [main]
     paths-ignore: [docs/**, "**/*.md", editors/intellij/**, editors/zed/**]
   workflow_dispatch:
 

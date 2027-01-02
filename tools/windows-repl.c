@@ -11,6 +11,7 @@
 #include <windows.h>
 
 static HANDLE keys, screen;
+static const char *self;
 static char shown[1 << 20];
 static volatile LONG length;
 
@@ -42,6 +43,8 @@ static char *plain(LONG from) {
   return result;
 }
 
+static void show_keys(void);
+
 // Writes everything on lines that the workflow also shows without signing in.
 static void fail(const char *what) {
   printf("failed: %s\n", what);
@@ -52,6 +55,7 @@ static void fail(const char *what) {
     else printf("<%02x>", c);
   }
   printf("\n");
+  show_keys();
   exit(1);
 }
 
@@ -67,8 +71,8 @@ static void type(const char *text, const char *expected) {
   fail(expected);
 }
 
-int main(int argc, char **argv) {
-  if (argc != 2) return 2;
+// Starts a program in a console of its own. `keys` and `screen` belong to that from now on.
+static HANDLE start(char *command) {
   HANDLE input, output;
   if (!CreatePipe(&input, &keys, NULL, 0) || !CreatePipe(&screen, &output, NULL, 0)) fail("the pipes");
   HPCON console;
@@ -82,12 +86,54 @@ int main(int argc, char **argv) {
   start.lpAttributeList = malloc(size);
   if (!InitializeProcThreadAttributeList(start.lpAttributeList, 1, 0, &size)) fail("the attributes");
   if (!UpdateProcThreadAttribute(start.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, console, sizeof console, NULL, NULL)) fail("the attribute");
+  PROCESS_INFORMATION process;
+  if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &start.StartupInfo, &process)) fail("the start");
+  return process.hProcess;
+}
+
+// Runs in a console and writes down which keys arrive there, for `show_keys`.
+static int list_keys(const char *name) {
+  FILE *file = fopen(name, "w");
+  HANDLE input = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+  if (file == NULL || input == INVALID_HANDLE_VALUE || !SetConsoleMode(input, 0x0200)) return 1;  // ENABLE_VIRTUAL_TERMINAL_INPUT
+  while (WaitForSingleObject(input, 5000) == WAIT_OBJECT_0) {
+    INPUT_RECORD record;
+    DWORD count;
+    if (!ReadConsoleInputW(input, &record, 1, &count)) break;
+    KEY_EVENT_RECORD *key = &record.Event.KeyEvent;
+    if (record.EventType != KEY_EVENT) fprintf(file, "event %u\n", record.EventType);
+    else fprintf(file, "key %u, letter %u, %s, %u times\n", key->wVirtualKeyCode, key->uChar.UnicodeChar, key->bKeyDown ? "down" : "up", key->wRepeatCount);
+  }
+  fclose(file);
+  return 0;
+}
+
+// Without an answer, this tells whether the console or the REPL loses the keys.
+static void show_keys(void) {
+  static bool is_running;
+  if (is_running) return;
+  is_running = true;
+  char command[2048], line[200];
+  snprintf(command, sizeof command, "\"%s\" --keys keys.txt", self);
+  HANDLE process = start(command);
+  DWORD count;
+  Sleep(1000);
+  WriteFile(keys, "vl 3\r", 5, &count, NULL);
+  WaitForSingleObject(process, 20000);
+  FILE *file = fopen("keys.txt", "r");
+  if (file == NULL) printf("failed: no list of keys\n");
+  while (file != NULL && fgets(line, sizeof line, file) != NULL) printf("failed, arrived: %s", line);
+}
+
+int main(int argc, char **argv) {
+  if (argc == 3 && strcmp(argv[1], "--keys") == 0) return list_keys(argv[2]);
+  if (argc != 2) return 2;
+  self = argv[0];
   char command[2048];
   snprintf(command, sizeof command, "cmd.exe /d /c \"\"%s\" repl\"", argv[1]);
   SetEnvironmentVariableA("NO_COLOR", "1");
   SetEnvironmentVariableA("JEZ_HISTORY", "off");
-  PROCESS_INFORMATION process;
-  if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &start.StartupInfo, &process)) fail("the start");
+  HANDLE process = start(command);
   CreateThread(NULL, 0, collect, NULL, 0, NULL);
 
   type("", "1>");
@@ -102,7 +148,7 @@ int main(int argc, char **argv) {
   // Ctrl-C only leaves the line.
   type("nothing\x03", "6>");
   type(":quit\r", "");
-  if (WaitForSingleObject(process.hProcess, 30000) != WAIT_OBJECT_0) fail("the end");
+  if (WaitForSingleObject(process, 30000) != WAIT_OBJECT_0) fail("the end");
   printf("the REPL works in a console\n");
   return 0;
 }

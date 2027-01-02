@@ -5,7 +5,7 @@ on:
   pull_request:
     paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, tools/repository*, tools/bundle*, tools/install.sh, tools/jez.iss, tools/scoop.json, tools/windows*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
   push:
-    branches: [main, windows] # the second one is for trying something
+    branches: [main]
     paths: [build.sbt, src/main/launcher/**, src/main/release/**, tools/linux*, tools/repository*, tools/bundle*, tools/install.sh, tools/jez.iss, tools/scoop.json, tools/windows*, src/main/scala/jez/llvm/Clang.scala, .github/workflows/archive.yml]
   workflow_call:
   workflow_dispatch:

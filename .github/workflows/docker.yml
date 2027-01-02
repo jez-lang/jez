@@ -10,7 +10,7 @@ on:
     inputs:
       tag: { type: string, required: true, description: "The release, such as v0.8.0" }
   push:
-    branches: [main, windows]
+    branches: [main]
     paths: [tools/docker/**, .github/workflows/docker.yml]
   pull_request:
     paths: [tools/docker/**, .github/workflows/docker.yml]

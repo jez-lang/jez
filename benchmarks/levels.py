@@ -52,8 +52,9 @@ def build(name, options, clang, target):
 def run(program):
     """What the program prints, and its usual time for a round in milliseconds, without the first ones."""
     lines = subprocess.run([program], check=True, capture_output=True, text=True).stdout.splitlines()
-    times = [int(time) / 1e6 for time in lines.pop().split()[1:]]
-    return lines, statistics.median(times[10:])
+    # Some programs print more after it.
+    times = lines.pop(next(index for index, line in enumerate(lines) if line.startswith("times ")))
+    return lines, statistics.median([int(time) / 1e6 for time in times.split()[1:]][10:])
 
 
 def main():
@@ -83,6 +84,9 @@ def main():
                     results = lines
                     times[name].append(time)
         usual = min(times["usual"])
+        if usual < 0.01:  # The compiler has found the result itself, and the rest is the clock.
+            print(f"| {program} | {usual:.2f} ms |" + " |" * len(others), flush=True)
+            continue
         for name in others:
             ratios[name].append(min(times[name]) / usual)
         print(f"| {program} | {usual:.2f} ms | " + " | ".join(f"{ratios[name][-1]:.2f}" for name in others) + " |", flush=True)

@@ -1,10 +1,12 @@
 # Version 2 of the native interface. `NativePackageSuite` compares it with the library.
+compiler: _at
 compiler: _canShare
 compiler: _columns
 compiler: _create
 compiler: _get
 compiler: _isSafe
 compiler: _native
+compiler: _only
 compiler: _push
 compiler: _resize
 compiler: _room

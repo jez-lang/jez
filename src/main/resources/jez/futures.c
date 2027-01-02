@@ -531,7 +531,9 @@ static pthread_mutex_t poll_lock = PTHREAD_MUTEX_INITIALIZER;
 // Returns false if the system has no more files.
 static bool open_poll(Worker *worker) {
 #ifdef _WIN32
-  HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+  // Windows only hands out events while fewer threads than this run that have asked here last. With 1, `rescue` would
+  // get nothing for a worker that calculates, and a worker would wait for the one that has rescued something from it.
+  HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1 << 16);
   worker->afd = port == NULL ? NULL : open_afd(port);
   if (worker->afd == NULL) {
     win_failed();

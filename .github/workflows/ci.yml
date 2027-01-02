@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, windows] # the second one is for trying something
+    branches: [main]
   workflow_dispatch:
 
 permissions:

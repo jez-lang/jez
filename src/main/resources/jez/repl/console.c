@@ -65,14 +65,33 @@ static unsigned width(void) {
   return (unsigned)(info.srWindow.Right - info.srWindow.Left + 1);
 }
 
+// The next part of a character, or -1 at the end.
+static int next_part(void) {
+  static wchar_t letter;
+  static int repeats;  // how often this letter is still to come
+  while (repeats == 0) {
+    INPUT_RECORD record;
+    DWORD count = 0;
+    if (!ReadConsoleInputW(input, &record, 1, &count) || count == 0) return -1;
+    if (record.EventType != KEY_EVENT) continue;
+    KEY_EVENT_RECORD *key = &record.Event.KeyEvent;
+    letter = key->uChar.UnicodeChar;
+    // A letter typed as a number comes when the Alt key goes up.
+    if (letter == 0 || (!key->bKeyDown && key->wVirtualKeyCode != VK_MENU)) continue;
+    repeats = key->wRepeatCount > 0 ? key->wRepeatCount : 1;
+  }
+  repeats--;
+  return letter;
+}
+
 // One character in UTF-8. Returns the number of bytes, or 0 at the end.
 static int next_key(char *to) {
-  wchar_t text[2];
-  DWORD count = 0;
-  if (!ReadConsoleW(input, text, 1, &count, NULL) || count == 0) return 0;
+  int part = next_part();
+  if (part < 0) return 0;
+  wchar_t text[2] = {(wchar_t)part};
   int length = 1;
   // Letters outside of the first 65,536 come in two halves.
-  if (text[0] >= 0xD800 && text[0] < 0xDC00 && ReadConsoleW(input, text + 1, 1, &count, NULL) && count == 1) length = 2;
+  if (part >= 0xD800 && part < 0xDC00 && (part = next_part()) >= 0) text[length++] = (wchar_t)part;
   return WideCharToMultiByte(CP_UTF8, 0, text, length, to, 8, NULL, NULL);
 }
 
