@@ -3,6 +3,7 @@
 ## Next
 
 - **Run** and **Debug** above `main` and each test, and F5. This needs jez 0.10.
+- A new icon
 
 ## 0.9.0
 

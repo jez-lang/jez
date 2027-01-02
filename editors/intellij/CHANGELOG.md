@@ -3,6 +3,7 @@
 ## Next
 
 - The debugger works: **Debug** in the menu of the arrow next to `main` or a test. This needs jez 0.10.
+- A new icon
 
 ## 0.9.0
 
