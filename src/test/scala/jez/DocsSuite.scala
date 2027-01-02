@@ -25,9 +25,13 @@ class DocsSuite extends Databases:
     Using.resource(Files.walk(folder))(_.iterator.asScala.filter(_.toString.matches(".*\\.mdx?")).toList.sorted)
       .filter(page => page.toString.contains(wanted) && !page.startsWith(folder.resolve("api")))
 
+  /** With `JEZ_PART=2/4`, only the second of each four samples. In CI, several computers share them, see `tools/test-parts.py`. */
+  private val (part, parts) = sys.env.get("JEZ_PART").map(_.split("/").map(_.toInt)).fold((1, 1))(both => (both(0), both(1)))
+  private val numbers = Iterator.from(0)
+
   for page <- pages do
     val blocks = codeBlocks(Files.readString(page))
-    for (block, index) <- blocks.zipWithIndex if block.language == "jez" do
+    for (block, index) <- blocks.zipWithIndex if block.language == "jez" && numbers.next() % parts == part - 1 do
       test(s"${folder.relativize(page)}:${block.line}") {
         // A file that the sample imports is only checked as a part of it.
         if !isImported(block) then

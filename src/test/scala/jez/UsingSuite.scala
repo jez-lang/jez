@@ -49,18 +49,18 @@ class UsingSuite extends WorkerChecks:
        |    }
        |    print("never")
        |  }
-       |  sleep(30.milliseconds)
+       |  sleep(200.milliseconds)
        |  job.cancel()
-       |  sleep(100.milliseconds)
+       |  sleep(200.milliseconds)
        |  print("end")"""
   )("+ a", "+ b", "7", "- b", "- a", "end")
 
   check(
     "what is there counts, even if something cancels the cleanup",
-    """|  vl job = Future { vl n = using(Lock("a"), a => a.closeSlowly(60.milliseconds)) { a => 7 }; print("has $n"); sleep(1.minutes) }
-       |  sleep(20.milliseconds)
+    """|  vl job = Future { vl n = using(Lock("a"), a => a.closeSlowly(400.milliseconds)) { a => 7 }; print("has $n"); sleep(1.minutes) }
+       |  sleep(200.milliseconds)
        |  job.cancel()
-       |  sleep(150.milliseconds)
+       |  sleep(500.milliseconds)
        |  print("end")"""
   )("+ a", "- a", "has 7", "end")
 
