@@ -1821,12 +1821,16 @@ static void *work(void *data) {
     if (task.task == NULL) task = steal(worker);
     if (task.task == NULL) help_free();
     // Work often comes in short intervals, and sleeping takes longer than looking again.
+    bool is_ready = false;
     for (int i = 0; task.task == NULL && i < 50 && worker->sleeping_count == 0 && !watches; i++) {
       sched_yield();
+      // With more threads than cores, each of these can take milliseconds, so what goes on here can't wait for all.
+      if ((is_ready = has_ready(worker))) break;
       help_free();
       task = pop_placed(worker);
       if (task.task == NULL) task = steal(worker);
     }
+    if (is_ready) continue;
     if (task.task == NULL) {
       set_idle(worker, true);
       task = steal(worker);

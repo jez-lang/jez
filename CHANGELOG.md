@@ -5,6 +5,7 @@
 ## Next
 
 - A `Future` that has waited no longer has to wait for its core: if another one calculates there, a free core takes over after about a millisecond. In a test with two calculations of 300 ms next to 64 `Future`s that sleep for 5 ms at a time, the latest one went on about 1 ms late instead of 298 ms. It also holds for connections of servers and clients. Not yet on Windows and Macs with an Intel processor. [More](https://jezlang.org/docs/library/concurrency/#waiting)
+- On a busy computer, a `Future` that can go on no longer waits while its idle core looks for other work. Of uploads that take 50 ms, about one in twenty took a second before.
 - Packages of everyone can have functions in C, with `c = 1` in `project.jp`. Whoever uses one from the network allows its address with `allow-c`. [How it works](https://jezlang.org/docs/start/packages/#functions-in-c)
 - `jez sql check` checks exactly the queries that the program runs, now also those of `db.from` with `where`, `join`, `groupBy`, `update` and `delete`. [How it works](https://jezlang.org/docs/library/migrations/#checking-queries)
 - Patterns can take texts apart: `case "add $name for $price" => …`. Each hole ends where the text behind it comes first. [How it works](https://jezlang.org/docs/language/enums/#match)
