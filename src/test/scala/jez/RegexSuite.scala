@@ -53,8 +53,11 @@ class RegexSuite extends ProgramChecks:
       |$calls
       |}
       |""".stripMargin, jez.lower.BuildMode.Development)
-    assertEquals(outcome.errors, "")
-    for ((pattern, text), (found, wanted)) <- cases.zip(outcome.output.linesIterator.toList.zip(expected)) do assertEquals(found, wanted, s"$pattern in '$text'")
+    assertEquals((outcome.status, outcome.errors), (0, ""))
+    // With -1, empty lines at the end count too.
+    val found = outcome.output.split("\n", -1).toList
+    for (((pattern, text), wanted), found) <- cases.zip(expected).zip(found) do assertEquals(found, wanted, s"$pattern in '$text'")
+    assertEquals(outcome.output, lines(expected))
   }
 
   test("a pattern with a mistake stops the program") {

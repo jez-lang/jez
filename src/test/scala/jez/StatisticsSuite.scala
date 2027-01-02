@@ -18,6 +18,43 @@ class StatisticsSuite extends ProgramChecks:
     "Vector(0, 1, 1, 1, 0, 0, 0, 1, 0, 0) Vector(0.0, 2.0)",
     "a-b")
 
+  testProgram("statistics of very large, very small and equal numbers", """import jez.math.abs
+    |import jez.math.statistics.*
+    |fn near(a: Double, b: Double): Bool = abs(a / b - 1) < 1e-12
+    |fn main(): Unit = {
+    |  vl big = List(1.0e308, 1.0e308)
+    |  vl pair = List(-1.0e200, 1.0e200)
+    |  vl same = List(0.1, 0.1, 0.1)
+    |  print("${mean(big)} ${variance(big)} ${median(List(-1.0e308, 1.0e308))} ${near(correlation(pair, pair), 1)} ${weightedMean(big, List(1.0, 1.0))}")
+    |  print("${mean(same)} ${variance(same)} ${correlation(same, same)} ${weightedMean(same, List(0.1, 0.7, 0.3))} ${variance(List(7))}")
+    |  print("${near(variance(List(0.0, 2.5e154)), 1.5625e308)} ${variance(pair)} ${near(deviation(pair), 1e200)} ${near(deviation(List(0.0, 2e-200)), 1e-200)} ${near(covariance(pair, List(1e-200, 3e-200)), 1)}")
+    |  print("${near(correlation(List(-1.7e308, 1.7e308, 1.7e308), List(5e-324, 0.0, 0.0)), -1)} ${near(correlation(List(1e-300, 2e-300, 3e-300), List(3e200, 2e200, 1e200)), -1)}")
+    |  print("${variance(List(1e9 + 1, 1e9 + 2, 1e9 + 3), sample = true)} ${weightedMean(List(1, 3), List(1e308, 1e308))} ${weightedMean(List(1, 3), List(5e-324, 5e-324))} ${weightedMean(List(1, 1e308), List(1, 0))}")
+    |  print("${mean(List(1.0 / 0.0, 1.0))} ${variance(List(1.0 / 0.0, 1.0))} ${quantile(List(1.0 / 0.0, 1.0 / 0.0), 0.3)} ${mean(List(0.0 / 0.0, 1.0))}")
+    |}""".stripMargin)(
+    "1.0E308 0.0 0.0 true 1.0E308",
+    "0.1 0.0 NaN 0.1 0.0",
+    "true Infinity true true true",
+    "true true",
+    "1.0 2.0 2.0 1.0",
+    "Infinity NaN Infinity NaN")
+
+  testProgram("histograms with little room", """import jez.math.abs
+    |import jez.math.statistics.*
+    |fn main(): Unit = {
+    |  for (v : List(0.0, 1e20, -1e20, 1.7976931348623157e308, -1.7976931348623157e308, 5e-324)) for (parts : List(1, 2, 7, 1000)) {
+    |    vl h = histogram(List(v, v), parts)
+    |    vl d = h.densities
+    |    vl rises = (0 until parts).forall(i => h.edges[i] < h.edges[i + 1])
+    |    vl area = (0 until parts).map(i => d[i] * (h.edges[i + 1] - h.edges[i])).sum
+    |    if (h.counts.sum != 2 || !rises || abs(area - 1) > 1e-9) print("$v $parts: $h $area")
+    |  }
+    |  print(histogram(List(1.0, 1.0000000000000002), 4).counts)
+    |  print(histogram(List(1.0, 1.0000000000000002), 1, Some(1.0), Some(1.0000000000000002)).counts)
+    |  print(histogram(List(5.0), 2, Some(0.0), Some(1.0)).densities)
+    |}""".stripMargin)(
+    "Vector(0, 0, 2, 0)", "Vector(2)", "Vector(0.0, 0.0)")
+
   testProgram("random distributions", """import jez.collections.*
     |import jez.math.abs
     |import jez.math.statistics.*
@@ -49,6 +86,8 @@ class StatisticsSuite extends ProgramChecks:
   for (code, message) <- List(
       "mean(List[Int]())" -> "'mean' needs at least one number",
       "correlation(List(1, 2), List(1))" -> "'correlation' needs as many numbers on both sides, but got 2 and 1",
+      "histogram(List(1.0), 4, Some(1.0), Some(1.0000000000000002))" -> "there is no room for 4 parts between 1.0 and 1.0000000000000002",
+      "histogram(List(1.0 / 0.0))" -> "'histogram' needs a range, but got Infinity to Infinity",
       "Random.pickBy(List(1, 2), _ => 0)" -> "the weights need a sum above 0, not 0.0",
       "Random.binomial(3, 1.5)" -> "a chance must be from 0 to 1, not 1.5"
     )

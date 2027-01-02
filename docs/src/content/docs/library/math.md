@@ -211,6 +211,8 @@ Histogram(Vector(21.0, 44.5, 68.0), Vector(4, 1))
 
 There are also `quantiles`, `weightedMean`, `deviation` and `covariance`. `variance`, `deviation` and `covariance` take `sample = true` for a sample of something larger.
 
+All of them calculate with `Double`, so whole numbers above 2<sup>53</sup> are rounded first. If all numbers are the same, or so close together that there is no room for the parts, `histogram` takes a wider range.
+
 ## Complex numbers and waves
 
 `jez.math.complex` has `Complex` with `+`, `-`, `*`, `/`, `abs`, `phase`, `conjugate`, `exp`, `log`, `sqrt` and `pow`. A `Double` works on the other side of an operator. `fft` splits numbers into waves, for every count of numbers, and `inverseFft` puts them together again. `realFft` is for real numbers.

@@ -38,49 +38,127 @@ private fn _npyStart(): Array[Int] = {
   result
 }
 
-// What stands behind a name in the header.
-private fn _npyField(header: String, name: String): String = {
-  vl quoted = header.indexOf("'$name'").getOrElse(-1)
-  if (quoted < 0) ""
-  else {
-    vl after = header[quoted + name.size + 2:].trim
-    if (after.startsWith(":")) after[1:].trim else ""
+// Reads the header, which is a dictionary of Python with exactly three names. 'start' is its offset in the file.
+private class _NpyHeader(vl text: String, vl start: Int, mt at: Int = 0) {
+  fn wrong[A](message: String): Result[A, BinaryError] = Err(BinaryError(message, start + at))
+
+  fn problem(message: String): Result[Unit, BinaryError] = wrong(message)
+
+  // The next character after spaces, or a 0 at the end.
+  fn next: Char = {
+    while (at < text.size && (text[at] == ' ' || text[at] == '\n')) at += 1
+    if (at < text.size) text[at] else '\u0000'
+  }
+
+  fn accept(wanted: Char): Bool = {
+    vl found = next == wanted
+    if (found) at += 1
+    found
+  }
+
+  fn expect(wanted: Char): Result[Unit, BinaryError] = if (accept(wanted)) Ok(()) else wrong("the header needs a '$wanted' here")
+
+  fn quoted(): Result[String, BinaryError] = {
+    vl quote = next
+    if (quote != '\'' && quote != '"') wrong("the header needs a text here")
+    else {
+      at += 1
+      vl first = at
+      while (at < text.size && text[at] != quote) at += 1
+      if (at == text.size) wrong("a text in the header has no end")
+      else {
+        at += 1
+        Ok(text[first:at - 1])
+      }
+    }
+  }
+
+  // Letters and digits that belong together, such as 'True' or '12'.
+  fn word(): String = {
+    vl _ = next
+    vl first = at
+    while (at < text.size && (text[at].isLetter || text[at].isDigit)) at += 1
+    text[first:at]
+  }
+
+  fn flag(): Result[Bool, BinaryError] = word() match {
+    case "True"  => Ok(true)
+    case "False" => Ok(false)
+    case other   => wrong("'fortran_order' must be True or False, not '$other'")
+  }
+
+  fn shape(): Result[Array[Int], BinaryError] = {
+    expect('(')?
+    mt result = _room[Int](4)
+    mt commas = 0
+    while (next != ')') {
+      if (result.size > commas) problem("the header needs a ',' here")?
+      word().toInt match {
+        case Some(number) => _push(result, number)
+        case None         => problem("the shape has a length that can't be read")?
+      }
+      if (accept(',')) commas += 1
+    }
+    // In Python, '(3)' is a number and not a shape.
+    if (result.size == 1 && commas == 0) problem("a shape with one length needs a ',' after it")?
+    expect(')')?
+    Ok(result)
   }
 }
 
 private fn _wrong(message: String, offset: Int): Result[Unit, BinaryError] = Err(BinaryError(message, offset))
 
 fn _fromNpy[T: _Number](data: Bytes): Result[Tensor[T], BinaryError] = {
-  vl start = _npyStart()
-  for (i : 0 until 6) if (i >= data.size || (data[i].toInt & 255) != start[i]) _wrong("this isn't a file of NumPy, which would start with 'NUMPY'", 0)?
+  vl first = _npyStart()
+  for (i : 0 until 6) if (i >= data.size || (data[i].toInt & 255) != first[i]) _wrong("this isn't a file of NumPy, which would start with 'NUMPY'", 0)?
   vl reader = ByteReader(data, littleEndian = true)
   reader.take(6)?
-  vl version = reader.byte()?
-  reader.byte()?
-  vl length = if (version.toInt == 1) reader.ushort()?.toInt else reader.int()?
-  vl header = reader.take(length)?.toBytes.toText.getOrElse("")
-  vl name = _npyField(header, "descr")
-  vl order = _npyField(header, "fortran_order")
-  vl lengths = _npyField(header, "shape")
-  vl end = lengths.indexOf(")").getOrElse(-1)
-  if (name.size < 5 || name[0] != '\'' && name[0] != '"' || !lengths.startsWith("(") || end < 0) _wrong("the header can't be read", 10)?
-  mt shape = _room[Int](4)
-  for (part : lengths[1:end].split(",") if part.trim.nonEmpty) part.trim.toInt match {
-    case Some(number) => _push(shape, number)
-    case None         => _wrong("the shape '${lengths[:end + 1]}' can't be read", 10)?
+  vl major = reader.byte()?.toInt
+  vl minor = reader.byte()?.toInt
+  if (major < 1 || major > 3 || minor != 0) _wrong("the version ${major & 255}.${minor & 255} of the format isn't supported", 6)?
+  vl length = if (major == 1) reader.ushort()?.toInt else reader.int()?
+  if (length < 0) _wrong("the header is too long", 8)?
+  vl start = reader.offset
+  vl text = reader.take(length)?.toBytes.toText.getOrElse("")
+  // Only then is each character one byte.
+  if (text == "" || text.size != length) _wrong("the header can't be read", start)?
+  vl header = _NpyHeader(text, start)
+  mt descr: String+ = None
+  mt fortran: Bool+ = None
+  mt lengths: Array[Int]+ = None
+  header.expect('{')?
+  while (header.next != '}') {
+    vl name = header.quoted()?
+    if (name == "descr" && descr.nonEmpty || name == "fortran_order" && fortran.nonEmpty || name == "shape" && lengths.nonEmpty) header.problem("the header has '$name' twice")?
+    header.expect(':')?
+    if (name == "descr") {
+      if (header.next == '[') header.problem("numbers with several fields aren't supported")?
+      descr = Some(header.quoted()?)
+    }
+    else if (name == "fortran_order") fortran = Some(header.flag()?)
+    else if (name == "shape") lengths = Some(header.shape()?)
+    else header.problem("the header has the unknown name '$name'")?
+    if (!header.accept(',') && header.next != '}') header.problem("the header needs a ',' here")?
   }
-  vl kind = name[2:4]
+  header.expect('}')?
+  if (header.next != '\u0000' || header.at < text.size) header.problem("there is something after the header")?
+  if (descr.isEmpty || fortran.isEmpty || lengths.isEmpty) _wrong("the header needs 'descr', 'fortran_order' and 'shape'", start)?
+  vl name = descr.getOrElse("")
+  vl shape = lengths.getOrElse(_room[Int](0))
+  vl kind = name.drop(1)
+  // One byte has no order, which NumPy writes as '|'.
+  vl hasOrder = name.startsWith("<") || name.startsWith(">") || name.startsWith("|") && kind.endsWith("1")
+  if (!hasOrder || kind.size != 2 || !" f4 f8 i1 i2 i4 i8 u1 u2 u4 u8 b1 ".contains(" $kind ")) _wrong("the numbers have the type $name, which isn't supported", start)?
   vl width = kind[1:].toInt.getOrElse(0)
   vl letter = kind[0]
-  if (!" f4 f8 i1 i2 i4 i8 u1 u2 u4 u8 b1 ".contains(" $kind ") || name[4] != name[0]) _wrong("the numbers have the type ${name[1:5]}, which isn't supported", 10)?
-  if (letter == 'f' && !_isDecimal[T]()) _wrong("these numbers have fractions, so they need a Double or a Float", 10)?
+  if (letter == 'f' && !_isDecimal[T]()) _wrong("these numbers have fractions, so they need a Double or a Float", start)?
   mt size = 1L
   for (one : shape) {
     size = size * one.toLong
-    if (one < 0 || size > 2147483647L) _wrong("the shape is too large", 10)?
+    if (one < 0 || size > 2147483647L) _wrong("the shape is too large", start)?
   }
   if (reader.remaining.toLong < size * width.toLong) _wrong("$size numbers need ${size * width.toLong} bytes, but there are only ${reader.remaining}", reader.offset)?
-  vl numbers = ByteReader(data[reader.offset:], littleEndian = name[1] != '>')
+  vl numbers = ByteReader(data[reader.offset:], littleEndian = name[0] != '>')
   mt result = _room[T](size.toInt)
   for (i : 0 until size.toInt) {
     if (kind == "f8") _push(result, _convert[T](numbers.double()?))
@@ -92,7 +170,7 @@ fn _fromNpy[T: _Number](data: Bytes): Result[Tensor[T], BinaryError] = {
         else if (width == 2) (if (letter == 'u') numbers.ushort()?.toLong else numbers.short()?.toLong)
         else {
           vl one = numbers.byte()?.toLong
-          if (letter == 'i') one else one & 255L
+          if (letter == 'i' && one > 127L) one - 256L else one
         }
       if (_isDecimal[T]()) _push(result, if (kind == "u8") _convert[T](whole.toULong) else _convert[T](whole))
       else {
@@ -105,5 +183,5 @@ fn _fromNpy[T: _Number](data: Bytes): Result[Tensor[T], BinaryError] = {
   }
   vl lengthsOf = Vector(shape)
   // The first axis runs fastest in Fortran.
-  Ok(if (order.startsWith("True")) Tensor(lengthsOf.reversed, result).transposed else Tensor(lengthsOf, result))
+  Ok(if (fortran == Some(true)) Tensor(lengthsOf.reversed, result).transposed else Tensor(lengthsOf, result))
 }

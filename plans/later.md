@@ -33,6 +33,12 @@ What is still open from finished plans and reviews, whose results are in the [ch
 ## 4. Compiler and tools
 
 - **A compiler written in jez:** [the plan](compiler-in-jez.md), with what jez needs before that.
+- **From the [review of 2027-01-02](review-2027-01-02.md),** each as an experiment that only stays if it measurably helps:
+  - `Counting` takes two thirds of the time of all steps in `core`, and as much of their memory. First count what it does with one wide and one recursive program (P1).
+  - `vl a = xs.map(…)` with one `a[i]` and one `a.sum` makes the vector, although reading it twice from `xs` takes less than half the time (P2).
+  - `parallel` with cheap work on few cores: a better guess of the remaining time, and fewer than eight workers. Four were as fast as eight in `benchmarks/datasets.jez` (P3).
+  - Up to 64 unused stacks for each worker stay. Measure the memory after many connections at once (P3).
+- **The structure of the compiler (A1 to A3):** smaller parts of `Bodies` and `Lowering`, one description of all steps, a table of the methods that `Lowering` knows by name that a test compares with the library, and a life time for everything that the compiler in the background keeps. Stage 0 of the compiler in jez needs the second one.
 - **The compiler in the background on Windows:** there it would keep the files of jez open, so that an update can't replace them. It needs a way to end it first.
 - **Programs behind a wrapper on Windows:** jez kills only the program that it has started. `sh.exe` in the folder `bin` of Git and the shims of Scoop start the real one as another program, which then goes on. A job of its own for each program could end both.
 - **Compiling only what changed:** development builds do it for the machine code of large programs, so `benchmarks/datasets.jez` takes 0.35 seconds after a change with the compiler in the background. 0.1 of them are `clang` for the changed part, 0.04 the linker, 0.07 the start of the command, and the rest the compiler. All of its steps still go through the whole program, and could keep the results for functions that are the same. `jez.PhaseBench` measures each step.

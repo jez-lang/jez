@@ -81,6 +81,32 @@ class NativePackageSuite extends munit.FunSuite:
     assertEquals(Dependencies.shown(intercept[BrokenPackage](run(folder)).getMessage), "'tally' imports 'other', which isn't a package of the library")
   }
 
+  place.test("trying a broken package again and again keeps nothing of it") { folder =>
+    tally(folder)
+    shop(folder, "import count.*\n\nfn main(): Unit = print(other())\n")
+    // Other suites can read and give up packages at the same time, so this only looks at the files of this one.
+    def kept = Library.readSources.groupBy(_.name).map { (name, all) =>
+      if name.endsWith("tally/src/again.jez") then all.length else if name.contains("polynomial") then all.length - 1 else 0
+    }.sum
+    def failure(text: String): String =
+      write(folder, "tally/src/again.jez", text)
+      val message = intercept[BrokenPackage](run(folder)).getMessage
+      Library.forgetOld()
+      message
+    assert(run(folder).contains("other"), run(folder))
+    // Two that can't be parsed, one of them after another file, and one with a mistake in a type. The last one has a
+    // mistake that only shows when a program uses the function, so its one version stays like one without mistakes.
+    for (text, expected) <- List("fn broken(\n" + " " * 10000 -> 0, "import jez.math.polynomial.*\nfn other(: Int = 1\n" -> 0, "fn other(a: Nothing2): Int = 1\n" -> 0, "fn other(): Int = \"a\"\n" -> 1) do
+      val first = failure(text)
+      assert(first.contains("tally/src/again.jez:"), first)
+      for _ <- 1 to 30 do assertEquals(failure(text), first)
+      assert(kept <= expected, text.take(40))
+    // The repaired package works, and its places are right.
+    write(folder, "tally/src/again.jez", "fn other(): Int = 12\n")
+    assertEquals(run(folder), "12")
+    assert(Library.readSources.sliding(2).forall(pair => pair.head.next <= pair.last.start))
+  }
+
   place.test("what a native package can't have") { folder =>
     def problem(text: String): String =
       write(folder, "a/project.jp", s"name = a\n$text\n")

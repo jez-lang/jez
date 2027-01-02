@@ -1,7 +1,6 @@
 package jez
 
 import java.nio.file.{Files, Path}
-import java.util.concurrent.TimeUnit
 
 import scala.util.Try
 
@@ -19,29 +18,10 @@ trait WorkerChecks extends ProgramChecks:
   /** Deletes a folder with files. Windows only can when a program that has been killed is really gone. */
   protected def clear(folder: Path): Unit =
     def tryIt() =
-      Files.list(folder).forEach(Files.delete(_))
+      scala.util.Using.resource(Files.list(folder))(_.forEach(Files.delete(_)))
       Files.delete(folder)
     if !Platform.isWindows then tryIt()
     else if !(1 to 50).exists(_ => Try(tryIt()).isSuccess || { Thread.sleep(100); false }) then tryIt()
-
-  private def endOf(file: Path): String = String(Files.readAllBytes(file).takeRight(2000), java.nio.charset.StandardCharsets.UTF_8)
-
-  /** What a program does that should have ended: whether the computer is busy, and where its threads are. */
-  protected def stateOf(process: Process): String =
-    val computer = java.lang.management.ManagementFactory.getOperatingSystemMXBean
-    val pid = process.pid.toString
-    val used = process.toHandle.info.totalCpuDuration.map(_.toString).orElse("?")
-    // Both can be missing, and `gdb` may not be allowed to look.
-    val command = if sys.props("os.name").startsWith("Mac") then List("sample", pid, "1", "-mayDie") else List("gdb", "-p", pid, "-batch", "-ex", "thread apply all bt 30")
-    val stacks = Try {
-      val file = Files.createTempFile("jez-stacks", ".txt")
-      try
-        val reader = ProcessBuilder(command*).redirectErrorStream(true).redirectOutput(file.toFile).start()
-        if !reader.waitFor(20, TimeUnit.SECONDS) then reader.destroyForcibly().waitFor(): Unit
-        String(Files.readAllBytes(file).take(20000), java.nio.charset.StandardCharsets.UTF_8)
-      finally Files.delete(file)
-    }.getOrElse(s"'${command.head}' is missing")
-    s"It has used $used of the processor. Load: ${computer.getSystemLoadAverage} for ${computer.getAvailableProcessors} processors.\n$stacks"
 
   /** Compiles a program, and runs it once for each number of workers. */
   protected def runWith(source: String, mode: BuildMode, workers: List[Int], options: List[String] = Nil, input: String = "", environments: List[Map[String, String]] = List(Map.empty), seconds: Int = 60): List[Outcome] =
@@ -58,10 +38,6 @@ trait WorkerChecks extends ProgramChecks:
         val builder = ProcessBuilder(executable.toString).directory(folder.toFile).redirectInput(inputFile.toFile).redirectOutput(output.toFile).redirectError(errors.toFile)
         builder.environment().put("JEZ_WORKERS", count.toString)
         environment.foreach(builder.environment().put(_, _))
-        val process = builder.start()
-        if !process.waitFor(seconds, TimeUnit.SECONDS) then
-          val state = stateOf(process)
-          process.destroyForcibly().waitFor()
-          fail(s"the program doesn't end with $count workers. $state\nOutput so far:\n${endOf(output)}\nErrors so far:\n${endOf(errors)}")
-        Outcome(process.exitValue(), Files.readString(output), Files.readString(errors))
+        val status = statusOf(builder, List(output, errors), seconds, s"the program with $count workers")
+        Outcome(status, Files.readString(output), Files.readString(errors))
     }

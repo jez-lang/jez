@@ -50,6 +50,39 @@ class ParserSuite extends munit.FunSuite:
       assertEquals(Parser.parse(source), Left(SourceError(message, span)))
     }
 
+  test("parentheses in parentheses, and functions in them") {
+    def parsed(code: String) = Parser.parse(s"fn main(): Unit = f($code)").map(_.toString)
+    val depth = 300
+    assertEquals(parsed("(" * depth + "x" + ")" * depth), parsed("x"))
+    // Each of these is a function with one parameter, apart from the first three, which only look like one.
+    for code <- List("(a)", "((a) + (b))", "g((a), (b))", "(a) => a", "((a) => (a))", "((a, b), c) => (a)", "(a) => (b) => (c)", "(a: T+= b) => a") do
+      val functions = "Lambda\\(".r.findAllIn(parsed(code).getOrElse("")).length
+      assertEquals(functions, if code.contains("T+=") then 0 else "=>".r.findAllIn(code).length, code)
+    // A parenthesis without its other half doesn't lead to another one.
+    for code <- List("((a) => a", "(a => a", "(a)) => a") do assert(Parser.parse(s"fn main(): Unit = {\n$code\n}").isLeft, code)
+  }
+
+  test("messages show the line with the mistake") {
+    val first = "a\r\n\n\tb c\r\n"
+    val second = "😀ż x\nlast"
+    val files = List(Source("a.jez", first, 0), Source("b.jez", second, first.length + 1, List(Section(2, "page.md", "1\n2\nlast\n", 3))))
+    val sources = Sources(files)
+    val inSecond = files.last.start
+    for (offset, expected) <- List(
+        0 -> "a.jez:1:1: m\na\n^",
+        2 -> "a.jez:1:3: m\na\n ^", // the end of a line of Windows
+        3 -> "a.jez:2:1: m\n\n^",
+        7 -> "a.jez:3:4: m\n\tb c\n\t  ^",
+        first.length -> "a.jez:4:1: m\n\n^",
+        inSecond -> "b.jez:1:1: m\n😀ż x\n^",
+        inSecond + 4 -> "b.jez:1:5: m\n😀ż x\n    ^",
+        inSecond + 7 -> "page.md:3:2: m\nlast\n ^",
+        inSecond + second.length -> "page.md:3:5: m\nlast\n    ^"
+      ) do
+      assertEquals(sources.render(SourceError("m", Span(offset, offset + 1))), expected, offset)
+    assertEquals(SourceError("m", Span(7, 8)).render("a.jez", first), "a.jez:3:4: m\n\tb c\n\t  ^")
+  }
+
   private def testBodyError(marked: String, message: String)(using munit.Location): Unit =
     testError(s"fn f(): Unit = {\n$marked\n}", message)
 

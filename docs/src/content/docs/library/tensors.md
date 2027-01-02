@@ -281,7 +281,7 @@ Tensor(1.0, 2.0, 3.0, 2.0)
 
 ## Files of NumPy
 
-`t.toNpy` gives the bytes of a `.npy` file, and `Tensor.fromNpy[Double](bytes)` reads them. Write and read them with [files](/jez/library/files/). Whole numbers, decimal numbers and booleans of every size work, and a number that doesn't fit into the type is an error.
+`t.toNpy` gives the bytes of a `.npy` file, and `Tensor.fromNpy[Double](bytes)` reads them. Write and read them with [files](/jez/library/files/). Whole numbers, decimal numbers and booleans of every size work, and a number that doesn't fit into the type is an error. So is a header with a mistake or an unknown version.
 
 ```jez
 import jez.math.tensor.*

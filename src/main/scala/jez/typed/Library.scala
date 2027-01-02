@@ -41,8 +41,17 @@ final class Library private (core: LibraryFile):
     packages.get(path).toList.flatMap(_.files)
   }
 
-  /** Reads a package together with those that it imports, because they can import each other. */
+  /** Reads a package together with those that it imports, because they can import each other. If one of them has a
+    * mistake, nothing of them stays, because an editor tries the same again and again.
+    */
   private def load(path: List[String]): Unit =
+    val before = Library.nextStart
+    try loadAll(path)
+    catch case failure: Throwable =>
+      Library.forgetSince(before, packages.contains)
+      throw failure
+
+  private def loadAll(path: List[String]): Unit =
     val parsed = mutable.LinkedHashMap.empty[List[String], List[ProgramFile]]
     val waiting = mutable.Queue(path)
     def importsOf(files: List[ProgramFile]) = files.flatMap(_.tree.statements).collect { case one: Import => one.path }.distinct
@@ -196,14 +205,26 @@ object Library:
     for (_, versions) <- natives.toList.groupBy(_._2.name); (path, _) <- versions.dropRight(versionsKept) do
       natives.remove(path)
       standard.forget(path)
-      for old <- parsed.remove(path).toList.flatten do
-        sources -= old
-        notes.definitions.values.removeIf(one => old.start <= one.span.start && one.span.start < old.next): Unit
+      parsed.remove(path).toList.flatten.foreach(forget)
   }
+
+  private def forget(old: Source): Unit =
+    sources -= old
+    linesOf -= old
+    notes.definitions.values.removeIf(one => old.start <= one.span.start && one.span.start < old.next): Unit
+
+  /** Gives up the files from this offset on whose packages didn't get ready. */
+  private def forgetSince(start: Int, isReady: List[String] => Boolean): Unit =
+    for (path, files) <- parsed.toList if !isReady(path) do
+      val (failed, others) = files.partition(_.start >= start)
+      failed.foreach(forget)
+      if others.isEmpty then parsed -= path else parsed(path) = others
+    // Another package can have got ready in between, and its places stay.
+    nextStart = sources.lastOption.fold(start)(_.next.max(start))
 
   private val versionsKept = 4
 
-  /** The files of native packages that have been read. */
+  /** The files of packages that have been read. */
   private val parsed = mutable.Map.empty[List[String], List[Source]]
 
   /** The native packages among some imports. */
@@ -223,7 +244,7 @@ object Library:
     val source = Source(file, text, nextStart)
     nextStart = source.next
     sources += source
-    if natives.contains(path) then parsed(path) = source :: parsed.getOrElse(path, Nil)
+    parsed(path) = source :: parsed.getOrElse(path, Nil)
     Parser.parse(text, source.start).fold(error => fail(List(error)), ProgramFile(_, path.mkString("."), path))
 
   /** An error in the library is one of the compiler, except in a native package. */

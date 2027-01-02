@@ -122,13 +122,16 @@ final class Compiler(
         counted.flatMap { counted =>
           report.foreach(_.addCounting(counted))
           val text = Emitter.emit(counted, checkMemory, threads, sanitizer = options.collectFirst { case s"-fsanitize=$name" => name }, reuses = !leftOut(Pass.Reuse), verifies = verifies, locates = report.isDefined, debugs = debugs)
-          clang.link(text, executable, all, MathCode.of(program) ++ ZoneCode.of(program) ++ UnicodeCode.of(program) ++ program.parts(), report.map(report => report.addRecord), debugs, splits)
+          clang.link(text, executable, all, Compiler.sourcesInC(program), report.map(report => report.addRecord), debugs, splits)
         }
       case problems => Left(problems.mkString("\n"))
 
 object Compiler:
   /** A change of the internal tree, and what has to hold after it. */
   final case class Step(name: String, change: Program => Program, check: Program => List[String] = Checker.check)
+
+  /** The C code that only some programs need. `program` is what comes out of `Lowering`. */
+  def sourcesInC(program: Program): Map[String, Array[Byte]] = MathCode.of(program) ++ ZoneCode.of(program) ++ UnicodeCode.of(program) ++ program.parts()
 
   /** What happens between `Lowering` and `Emitter`, in this order. */
   def steps(without: Set[Pass] = Pass.leftOut, report: Option[Report] = None): List[Step] = List(

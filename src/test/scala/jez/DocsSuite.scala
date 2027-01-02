@@ -68,11 +68,14 @@ class DocsSuite extends Databases:
     * any hash fits. A program that stops early doesn't free its data.
     */
   private def checkRun(source: String, status: Int, expected: String, packages: Packages): Unit =
-    def withoutHashes(text: String) = text.replaceAll("@[0-9a-f]{8}", "@#")
-    def withoutLeaks(errors: String) = if status == 0 then errors else errors.replaceAll("(?m)^\\d+ objects not freed\n(  .*\n)*", "")
+    def withoutLeaks(errors: String) = errors.replaceAll("(?m)^\\d+ objects not freed\n(  .*\n)*", "")
     for mode <- BuildMode.values do
       val outcome = run(source, mode, packages)
-      assertEquals((outcome.status, withoutHashes(outcome.output + withoutLeaks(outcome.errors))), (status, withoutHashes(expected)), mode)
+      val errors = if status == 0 then outcome.errors else withoutLeaks(outcome.errors)
+      assertEquals((outcome.status, ProgramChecks.withoutHashes(outcome.output + errors)), (status, ProgramChecks.withoutHashes(expected)), mode)
+      // Only these packages write to the standard error, and a program that stops.
+      val canWrite = List("jez.logging", "jez.telemetry").exists(source.contains)
+      assertEquals(errors.nonEmpty, if canWrite then errors.nonEmpty else status != 0, s"$mode: the wrong output has this:\n$errors")
 
   /** What `jez check --services` shows for the sample. */
   private def servicesIn(source: String, packages: Packages): String =

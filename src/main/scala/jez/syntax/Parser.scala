@@ -878,19 +878,29 @@ private final class Parser(private var tokens: Vector[Token], start: Int, recove
         node(start)(Expr.Assign(result, operator, assigned))
       case _ => result
 
+  /** For each `(`, the index of its `)`, or -1. They are found once for all tokens, as parentheses can be inside others. */
+  private var closings: (Vector[Token], Array[Int]) = (Vector.empty, Array.empty)
+
+  private def closingOf(opening: Int): Int =
+    if closings._1 ne tokens then
+      val found = Array.fill(tokens.length)(-1)
+      var open = List.empty[Int]
+      for (token, i) <- tokens.iterator.zipWithIndex do
+        token.kind match
+          case Symbol("(") => open ::= i
+          case Symbol(")") if open.nonEmpty =>
+            found(open.head) = i
+            open = open.tail
+          case _ => ()
+      closings = (tokens, found)
+    closings._2(opening)
+
   /** Whether an `x =>` or `(...) =>` starts here. */
   private def startsLambda: Boolean = kind match
     case Identifier(_) | Symbol("_") => peek(1) == Symbol("=>")
     case Symbol("(") =>
-      var depth = 1
-      var ahead = 1
-      while depth > 0 && peek(ahead) != TokenKind.End do
-        peek(ahead) match
-          case Symbol("(") => depth += 1
-          case Symbol(")") => depth -= 1
-          case _           => ()
-        ahead += 1
-      depth == 0 && peek(ahead) == Symbol("=>")
+      val closing = closingOf(index)
+      closing >= 0 && peek(closing + 1 - index) == Symbol("=>")
     case _ => false
 
   /** Returns the parameters, and the definitions that take some of them apart. */

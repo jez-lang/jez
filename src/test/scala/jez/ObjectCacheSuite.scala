@@ -25,7 +25,7 @@ class ObjectCacheSuite extends munit.FunSuite:
   private val key = ObjectCache.key(List("a".getBytes))
   private val content = Array.tabulate[Byte](1000)(_.toByte)
 
-  private def files(folder: Path): List[Path] = Using.resource(Files.list(folder))(_.toArray(Array.ofDim[Path](_)).toList.sorted)
+  private def files(folder: Path): List[Path] = Using.resource(Files.list(folder))(_.toArray(Array.ofDim[Path](_)).toList.sorted).filterNot(_.endsWith("cleaned"))
 
   test("keys differ for parts that only look the same together") {
     assertNotEquals(ObjectCache.key(List("ab".getBytes, "c".getBytes)), ObjectCache.key(List("a".getBytes, "bc".getBytes)))
@@ -50,15 +50,38 @@ class ObjectCacheSuite extends munit.FunSuite:
   }
 
   folder.test("only our files that nothing used for a month go away") { folder =>
-    val cache = ObjectCache(folder)
+    var now = Instant.now().minus(40, DAYS)
+    val cache = ObjectCache(folder, now = () => now)
     val keys = List("used", "old", "new").map(name => ObjectCache.key(List(name.getBytes)))
     val other = Files.createFile(folder.resolve("notes.txt"))
     keys.take(2).foreach(cache.put(_, content))
-    for file <- files(folder) do Files.setLastModifiedTime(file, FileTime.from(Instant.now().minus(40, DAYS)))
+    for file <- files(folder) do Files.setLastModifiedTime(file, FileTime.from(now))
+    now = Instant.now()
     assert(cache.get(keys.head).isDefined)
     cache.put(keys.last, content)
     assertEquals(keys.map(cache.get(_).isDefined), List(true, false, true))
     assert(Files.exists(other))
+  }
+
+  folder.test("the folder is cleaned once a day, and after a mistake of the clock") { folder =>
+    var now = Instant.now()
+    val cache = ObjectCache(folder, now = () => now)
+    def key(name: String) = ObjectCache.key(List(name.getBytes))
+    /** Whether an old file goes away when somebody stores another one. */
+    def cleans(): Boolean =
+      cache.put(key("old"), content)
+      val old = folder.resolve(s"${key("old")}.o")
+      Files.setLastModifiedTime(old, FileTime.from(now.minus(40, DAYS)))
+      // Another build has an object of its own for the same folder.
+      ObjectCache(folder, now = () => now).put(key("new"), content)
+      !Files.exists(old)
+    assertEquals(cleans(), false)
+    for (hours, expected) <- List(23 -> false, 2 -> true, 1 -> false, -72 -> true) do
+      now = now.plus(hours, java.time.temporal.ChronoUnit.HOURS)
+      // The first `put` of a new day cleans before the file is old, so that one comes first here.
+      val marker = Files.getLastModifiedTime(folder.resolve("cleaned"))
+      val was = cleans()
+      assertEquals(was || Files.getLastModifiedTime(folder.resolve("cleaned")) != marker, expected, hours)
   }
 
   test("a part depends on the folders that it includes") {

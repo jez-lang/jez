@@ -41,11 +41,34 @@ jobs:
           set -o pipefail
           suites="$(tools/test-parts.py "$JEZ_PART")"
           sbt "testOnly $suites" 2>&1 | tee test.log
+      # The page of the run says what nobody has tested. The job 'services' runs most of that.
+      - if: always()
+        run: |
+          { echo "### Skipped tests"; tools/test-parts.py --skipped test.log | sed 's/^/- /'; } >> "$GITHUB_STEP_SUMMARY" || true
       # Annotations show the failed tests without opening the log.
       - if: failure()
         run: |
           sed 's/\x1b\[[0-9;]*m//g' test.log | grep -A 25 '==> X' | head -c 3000 | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }' | sed 's/^/::error title=Failed tests::/'
           echo
+
+  # The suites that skip their tests without a server, a library or a debugger. Here, a skipped test is a failure.
+  services:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: sudo apt-get update && sudo apt-get install -y librdkafka1 lldb
+      - run: |
+          for image in mysql:8.4 mariadb:10.11 redis:7-alpine apache/kafka-native:3.9.1; do docker pull --quiet "$image"; done
+      - run: |
+          set -o pipefail
+          sbt "testOnly jez.MysqlSuite jez.MessagingSuite jez.DebugSuite" 2>&1 | tee test.log
+      - run: tools/test-parts.py --skipped test.log
 
   # A few suites without the steps of the compiler that make programs faster. The results have to be the same.
   plain:
@@ -61,6 +84,10 @@ jobs:
           cache: sbt
       - uses: sbt/setup-sbt@v1
       - run: sbt "testOnly jez.SemanticsSuite jez.ExactNumberSuite jez.ViewSuite jez.LoopPatternSuite jez.ScopeSuite jez.ReuseSuite jez.TablesSuite jez.UnitsSuite jez.TimeSuite"
+      # Each suite has to be in one of the parts above.
+      - run: |
+          sbt "print Test/definedTestNames" > names.log
+          tools/test-parts.py --check names.log
 
   # Macs with ARM processors have their own way to switch between threads and to wait for the network.
   # These computers cost more, so this only runs when somebody starts the workflow by hand.

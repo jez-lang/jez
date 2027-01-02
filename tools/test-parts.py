@@ -3,6 +3,8 @@
 
     tools/test-parts.py 2/4                 the suites of the second of four parts
     tools/test-parts.py --learn LOG...      takes new times from the logs of `sbt test`, such as those of CI
+    tools/test-parts.py --check LOG         compares the parts with the output of `sbt "print Test/definedTestNames"`
+    tools/test-parts.py --skipped LOG       lists the tests that a run has skipped, and fails if there are any
 
 The times are in test-times.txt. A suite that isn't there yet counts like an average one, so it runs in any case.
 Each part has `DocsSuite`, which then only takes its own share of the samples: it reads the same `2/4` in JEZ_PART.
@@ -37,10 +39,31 @@ def parts(count):
     return [(time, names + [shared]) for time, _, names in result]
 
 
+def plain(log):
+    """The text of a log without its colors. Some tools write the first character of a color as two."""
+    return re.sub(r"(\x1b|\^\[)\[[0-9;]*[A-Za-z]", "", pathlib.Path(log).read_text(encoding="utf-8", errors="replace"))
+
+
+def check(log):
+    """A suite in a file with another name would run on no computer."""
+    known = set(re.findall(r"\bjez\.[\w.]+", plain(log)))
+    missing, unknown = known - set(suites()), set(suites()) - known
+    if not known or missing or unknown:
+        sys.exit(f"sbt knows {len(known)} suites. Only sbt: {sorted(missing)}. Only the files: {sorted(unknown)}")
+    print(f"{len(known)} suites")
+
+
+def skipped(log):
+    found = re.findall(r"==> s (.+?) skipped", plain(log))
+    print("\n".join(found))
+    if found:
+        sys.exit(f"{len(found)} tests were skipped")
+
+
 def learn(logs):
     found = {}
     for log in logs:
-        text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", pathlib.Path(log).read_text(encoding="utf-8", errors="replace"))
+        text = plain(log)
         for name, time in re.findall(r"Test run (jez\.\S+) finished: .*? total ([\d.]+)s", text):
             found.setdefault(name, []).append(float(time))
     new = times() if known.exists() else {}
@@ -51,6 +74,10 @@ def learn(logs):
 
 if len(sys.argv) > 2 and sys.argv[1] == "--learn":
     learn(sys.argv[2:])
+elif len(sys.argv) == 3 and sys.argv[1] == "--check":
+    check(sys.argv[2])
+elif len(sys.argv) == 3 and sys.argv[1] == "--skipped":
+    skipped(sys.argv[2])
 elif len(sys.argv) == 2 and re.fullmatch(r"\d+/\d+", sys.argv[1]):
     number, count = map(int, sys.argv[1].split("/"))
     if not 1 <= number <= count:
