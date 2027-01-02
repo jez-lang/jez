@@ -5,15 +5,15 @@
   </picture>
 </h1>
 
-Logo and logotype designed by [Gaba Ochalik](https://gabaochalik.pl) [@och.gabaochalik](https://instagram.com/och.gabaochalik)
-
-**Where does the hedgehog patter off to at night?**
-
 [![CI](https://github.com/jez-lang/jez/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jez-lang/jez/actions/workflows/ci.yml)
 [![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-jezlang.org-blue.svg)](https://jezlang.org/docs/)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%20(preview)-lightgrey.svg)](#build)
 [![Status: work in progress](https://img.shields.io/badge/status-work%20in%20progress-orange.svg)](https://jezlang.org/docs/start/status/)
+
+Logo and logotype designed by [Gaba Ochalik](https://gabaochalik.pl) [@och.gabaochalik](https://instagram.com/och.gabaochalik)
+
+**Where does the hedgehog patter off to at night?**
 
 A programming language with syntax close to Scala's, compiled to native code. It supports object-oriented and functional styles, frees memory without a garbage collector, and aims for a speed close to C++ and Rust.
 
