@@ -1,4 +1,4 @@
-<h1>
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/jez-logotype-dark.svg">
     <img src="docs/jez-logotype-light.svg" alt="jez" width="160">
