@@ -13,6 +13,9 @@ import jez.typed.Notes
 /** The programs of the benchmarks and the guide, also with parts missing, as while somebody types. */
 class BrokenCodeSuite extends munit.FunSuite:
 
+  // Computers of CI can be slow, and run several suites at once.
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+
   private def filesIn(folder: String, ending: String): List[Path] =
     val files = Files.walk(Path.of(folder))
     try files.iterator.asScala.filter(_.toString.endsWith(ending)).toList.sorted

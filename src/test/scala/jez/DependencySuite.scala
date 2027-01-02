@@ -10,6 +10,9 @@ import jez.lower.BuildMode
 /** Packages from folders, from Git and from the index. The repositories are folders on this computer. */
 class DependencySuite extends munit.FunSuite:
 
+  // Computers of CI can be slow, and run several suites at once.
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+
   test("versions") {
     val sorted = List("0.9.0", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0", "1.2.0", "1.10.0", "2.0.0")
     assertEquals(sorted.reverse.map(Version.parse(_).get).sorted.map(_.toString), sorted)

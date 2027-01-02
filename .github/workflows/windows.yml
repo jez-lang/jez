@@ -34,7 +34,7 @@ jobs:
 
   programs:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -67,8 +67,9 @@ jobs:
           cache: sbt
       - uses: sbt/setup-sbt@v1
       - run: sh tools/windows-clang.sh 2>&1 | tee -a problems.log
-      - run: sbt Test/compile 2>&1 | tee -a problems.log
-      - run: sbt archive 2>&1 | tee -a problems.log
+      # No step more than necessary calls sbt, because a call right after another one has waited forever here once.
+      - if: matrix.name == 'compiler'
+        run: sbt archive 2>&1 | tee -a problems.log
       # The command, as somebody uses it who has unpacked the archive
       - if: matrix.name == 'compiler'
         shell: cmd

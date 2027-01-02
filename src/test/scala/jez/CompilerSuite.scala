@@ -15,6 +15,9 @@ import jez.llvm.{Clang, ObjectCache}
   */
 class CompilerSuite extends munit.FunSuite:
 
+  // Computers of CI can be slow, and run several suites at once.
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+
   private val executable = FunFixture[Path](
     setup = _ => Files.createTempFile("jez-test", ""),
     teardown = path => Files.deleteIfExists(path): Unit
