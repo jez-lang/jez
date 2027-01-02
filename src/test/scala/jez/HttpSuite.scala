@@ -239,7 +239,7 @@ class HttpSuite extends WorkerChecks:
   }
 
   test("slow clients don't stay forever") {
-    val source = server.replace("listener.serve(connection => answer(connection, listener))", """for (start : Vector("", "GET / HTTP/1.1\r\n", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\n\r\nabc")) {
+    val source = server.replace("listener.serve(connection => answer(connection, listener))", """for (start : Vector("", "GET / HTTP/1.1\r\n", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 20\r\n\r\nabc")) {
       |    vl c = Connection.open("127.0.0.1", listener.address.port)?
       |    vl other = listener.accept()?
       |    vl work = Future { answer(other, listener) }
