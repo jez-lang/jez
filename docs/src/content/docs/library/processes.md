@@ -68,11 +68,11 @@ nothing found
 | `variables = Map("LANG" -> "C")` | Variables of the system, in addition to those of your program |
 | `timeout = 10.seconds` | After this time it is killed, and the result is an error. It needs `jez.time`. |
 
-Programs that a [`within` or a `Scope`](/jez/library/cancelling/#limits-for-a-piece-of-work) ends are killed as well, so one limit can be for several of them.
+Programs that a [`within` or a `Scope`](/docs/library/cancelling/#limits-for-a-piece-of-work) ends are killed as well, so one limit can be for several of them.
 
 ## While it runs
 
-`lines()` is a [stream](/jez/library/streams/) of the lines that the program writes, as soon as they are there. `stream()` gives the bytes. If you stop reading, the program is killed:
+`lines()` is a [stream](/docs/library/streams/) of the lines that the program writes, as soon as they are there. `stream()` gives the bytes. If you stop reading, the program is killed:
 
 ```jez
 import jez.process.*
@@ -120,8 +120,8 @@ A program ends with the work that has started it. It is killed if the `Future` t
 
 On Windows, `stop` sends Ctrl+Break, which only programs with a console understand; others end at once. Names can leave out `.exe`. The arguments of a batch file (`.bat` or `.cmd`) can't have characters such as `"`, `%` or `&`, because the shell that reads it would run them.
 
-Waiting for a program takes no processor core, so many can run at once in [`Future`s](/jez/library/concurrency/).
+Waiting for a program takes no processor core, so many can run at once in [`Future`s](/docs/library/concurrency/).
 
 ## All functions
 
-The API has everything about [`jez.process`](/jez/api/jez.process/).
+The API has everything about [`jez.process`](/docs/api/jez.process/).

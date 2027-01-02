@@ -12,7 +12,7 @@ description: Bodies of any size, server-sent events, and messages in both direct
 
 ## Bodies as streams
 
-A parameter `Stream[Bytes]` gets the body while the client sends it, and a result can be a [stream](/jez/library/streams/) too. So bodies of any size go through a server that needs little memory:
+A parameter `Stream[Bytes]` gets the body while the client sends it, and a result can be a [stream](/docs/library/streams/) too. So bodies of any size go through a server that needs little memory:
 
 ```jez
 import jez.http.*
@@ -47,7 +47,7 @@ Order(2, milk)
 ```
 
 - **`Stream[Order]` as a parameter** reads a value of JSON from each line. The client has to send `application/jsonl`.
-- **[Steps](/jez/library/http/#steps-around-requests) run before the body is read,** so a sign-in can refuse a request without it. They see an empty `body`.
+- **[Steps](/docs/library/http/#steps-around-requests) run before the body is read,** so a sign-in can refuse a request without it. They see an empty `body`.
 - **`bodySize` doesn't count here.** Each part has to arrive within `idle`. To limit the size, count it as above.
 - **A body in parts can be read once.** If nobody reads all of it, an HTTP/1.1 connection ends after the answer.
 - **If the stream of an answer ends with an error,** the connection breaks off, because the status is out already. So the client knows that something is missing. `recover` can send something else instead.
@@ -108,7 +108,7 @@ A `Client` reads events with `client.events(request, use)`, and any body in part
 
 ## WebSockets
 
-On a WebSocket, both sides can send messages at any time. `server.socket` has a function for each connection, which lasts as long as the function runs. This is a chat with a [topic](/jez/library/streams/#one-sender-many-readers) for each message that somebody sends:
+On a WebSocket, both sides can send messages at any time. `server.socket` has a function for each connection, which lasts as long as the function runs. This is a chat with a [topic](/docs/library/streams/#one-sender-many-readers) for each message that somebody sends:
 
 ```jez
 import jez.http.*
@@ -162,7 +162,7 @@ Both sides have the same `WebSocket`, and several `Future`s can use it at once:
 
 - **The streams end when the connection closes.** They end with an error if it broke off, or if the other side broke the rules.
 - **Nothing piles up.** If this side doesn't read, the other one has to wait, and `send` waits if the other side is slower.
-- **[Steps](/jez/library/http/#steps-around-requests) run before a connection opens,** so a sign-in works as for all other routes.
+- **[Steps](/docs/library/http/#steps-around-requests) run before a connection opens,** so a sign-in works as for all other routes.
 - **Only pages of the same host can connect.** Browsers send cookies with these requests too, so the page of a stranger could otherwise act for the user. `server.socket(path, chat, origins = Vector("https://example.com"))` allows others, and `"*"` all of them. Programs that aren't browsers can always connect.
 - **`protocols = Vector("chat.v2", "chat.v1")`** names what the messages can mean. The connection gets the first one that the client knows, as `socket.protocol`.
 - **A message can have up to `bodySize`,** which is 10 MB if the server's `limits` don't say otherwise.

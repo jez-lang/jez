@@ -3,7 +3,7 @@ title: YAML
 description: Reading and writing YAML, and changing a file without losing its comments.
 ---
 
-`jez.yaml` reads YAML 1.2 into records and other values, and writes them. All types that work with [JSON](/jez/library/json/) work here too, with the same annotations.
+`jez.yaml` reads YAML 1.2 into records and other values, and writes them. All types that work with [JSON](/docs/library/json/) work here too, with the same annotations.
 
 ```jez
 import jez.yaml.*
@@ -44,8 +44,8 @@ tags:
 | --- | --- |
 | `Yaml.read[T](text)` | A `Result` with a value of the type |
 | `Yaml.load[T](path)` | The same from a file |
-| `Yaml.validate[T](text)` | The same, but with [all mistakes](/jez/library/json/#all-mistakes-at-once) and not only the first one |
-| `Yaml.parse(text)` | A `Result` with a `Json`, for [reaching in](/jez/library/json-values/#reaching-in) and all its other functions |
+| `Yaml.validate[T](text)` | The same, but with [all mistakes](/docs/library/json/#all-mistakes-at-once) and not only the first one |
+| `Yaml.parse(text)` | A `Result` with a `Json`, for [reaching in](/docs/library/json-values/#reaching-in) and all its other functions |
 | `Yaml.readAll[T](text)`, `Yaml.parseAll(text)` | The same for a text with several documents, as a `Vector` |
 
 A mistake is a `JsonError` with the reason, the path, the line and the column. All these functions take the same arguments after the text or the path:
@@ -90,7 +90,7 @@ What a value without quotes means:
 | `true`, `false`, also `True` and `TRUE` | `Bool` |
 | `12`, `-3`, `0x1F`, `0o17` | A whole number |
 | `1.5`, `.5`, `1e3`, `.inf`, `-.inf`, `.nan` | A decimal number |
-| Anything else, also `no`, `on`, `yes`, `12:30` and `2026-03-05` | A text. Fields of the types in [`jez.time`](/jez/library/time/) read dates from it. |
+| Anything else, also `no`, `on`, `yes`, `12:30` and `2026-03-05` | A text. Fields of the types in [`jez.time`](/docs/library/time/) read dates from it. |
 
 A number doesn't become a text by itself. For a `String` field, `version: 1.10` is a mistake and needs quotes, because the `0` would be lost otherwise.
 
@@ -126,7 +126,7 @@ For several documents, join them with `---` between them: `values.map(_.toYaml()
 
 ## Changing a file
 
-`YamlDocument` keeps the comments, the order and the layout of a text. `set`, `update`, `remove`, `insert` and `append` take the same paths as those of [`Json`](/jez/library/json-values/#making-and-changing), and give a new document. Only the lines that have to change do.
+`YamlDocument` keeps the comments, the order and the layout of a text. `set`, `update`, `remove`, `insert` and `append` take the same paths as those of [`Json`](/docs/library/json-values/#making-and-changing), and give a new document. Only the lines that have to change do.
 
 ```jez
 import jez.json.JsonError
@@ -188,4 +188,4 @@ servers:
 
 ## All functions
 
-The API has everything about [`jez.yaml`](/jez/api/jez.yaml/).
+The API has everything about [`jez.yaml`](/docs/api/jez.yaml/).

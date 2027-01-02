@@ -56,4 +56,4 @@ An answer is a `Reply`: `Simple(text)`, `Number(value)`, `Bulk(bytes)`, `Items(v
 - **After an error of the network,** a time limit or a `cancel()`, the connection is closed. If that happens while writing, look whether the command has worked before you send it again.
 - **Not in it yet:** subscribing to channels, clusters, and the protocol RESP3.
 
-The API has everything about [`redis`](/jez/api/redis/).
+The API has everything about [`redis`](/docs/api/redis/).

@@ -106,6 +106,6 @@ http://localhost:8080/tea
 true
 ```
 
-An object can't change, so it has no `mt`. What changes goes into a [`Shared`](/jez/library/concurrency/), which also several threads can use. Its values follow the [rules for values outside functions](/jez/language/files-and-packages/#values-outside-functions).
+An object can't change, so it has no `mt`. What changes goes into a [`Shared`](/docs/library/concurrency/), which also several threads can use. Its values follow the [rules for values outside functions](/docs/language/files-and-packages/#values-outside-functions).
 
 The `object` without a name inside a type can have values and types too, as in `Point.origin`.

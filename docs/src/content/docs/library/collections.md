@@ -14,9 +14,9 @@ description: Lists, vectors, maps and sets.
 | [`SortedMap`](#sorted-maps-and-sets) | | The same as `Map`, with the keys in order |
 | [`SortedSet`](#sorted-maps-and-sets) | | The same as `Set`, with the elements in order |
 | | [`MtPriorityQueue`](#priority-queues) | Taking out the smallest element again and again |
-| | [`Array`](/jez/library/arrays/) | Fast `xs[i]`, with a fixed size |
+| | [`Array`](/docs/library/arrays/) | Fast `xs[i]`, with a fixed size |
 
-For tables of records, see [Datasets](/jez/library/datasets/). [More collections](/jez/library/more-collections/), such as `Counter`, need an import.
+For tables of records, see [Datasets](/docs/library/datasets/). [More collections](/docs/library/more-collections/), such as `Counter`, need an import.
 
 `Map` and `Set` promise no order. That lets them be as fast as possible. If you need an order, use `SortedMap` and `SortedSet`.
 
@@ -219,4 +219,4 @@ Elements with the same priority come out in no particular order, and `for` and `
 
 ## All functions
 
-The API has everything about [`Collection`](/jez/api/jez/collection/), [`List`](/jez/api/jez/list/), [`Vector`](/jez/api/jez/vector/), [`Map`](/jez/api/jez/map/) and [`Set`](/jez/api/jez/set/).
+The API has everything about [`Collection`](/docs/api/jez/collection/), [`List`](/docs/api/jez/list/), [`Vector`](/docs/api/jez/vector/), [`Map`](/docs/api/jez/map/) and [`Set`](/docs/api/jez/set/).

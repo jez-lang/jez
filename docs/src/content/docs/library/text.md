@@ -25,7 +25,7 @@ fn main(): Unit = {
 4
 ```
 
-A `Rope` can't be changed. Each change gives a new one, and both share all pieces that are the same. So a [`History`](/jez/library/more-collections/#undo-and-redo) of a thousand versions needs little memory, and another `Future` can read one version while somebody types.
+A `Rope` can't be changed. Each change gives a new one, and both share all pieces that are the same. So a [`History`](/docs/library/more-collections/#undo-and-redo) of a thousand versions needs little memory, and another `Future` can read one version while somebody types.
 
 | Method | Result |
 | --- | --- |

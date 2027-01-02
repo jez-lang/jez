@@ -4,13 +4,13 @@
   <version>0.9.0</version>
   <vendor url="https://github.com/jez-lang/jez">jez-lang</vendor>
   <description><![CDATA[
-    <p>Support for the <a href="https://jez-lang.github.io/jez/">jez</a> programming language:</p>
+    <p>Support for the <a href="https://jezlang.org/docs/">jez</a> programming language:</p>
     <ul>
       <li>errors, types, completion, rename and fixes while you type</li>
       <li>colors, folding and formatting</li>
       <li>new projects, and buttons to build, run, test and debug them</li>
     </ul>
-    <p>The <code>jez</code> command does the work, so you need to <a href="https://jez-lang.github.io/jez/start/first-program/">install it</a> too.
+    <p>The <code>jez</code> command does the work, so you need to <a href="https://jezlang.org/docs/start/first-program/">install it</a> too.
     The <a href="https://github.com/jez-lang/jez/tree/main/editors/intellij">source code</a> is open, under the Mozilla Public License 2.0.</p>
   ]]></description>
   <change-notes>@changes@</change-notes> <!-- package.py takes them from CHANGELOG.md -->

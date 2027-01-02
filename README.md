@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/jez-lang/jez/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jez-lang/jez/actions/workflows/ci.yml)
 [![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
-[![Documentation](https://img.shields.io/badge/docs-jez--lang.github.io-blue.svg)](https://jez-lang.github.io/jez/)
+[![Documentation](https://img.shields.io/badge/docs-jezlang.org-blue.svg)](https://jezlang.org/docs/)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%20(preview)-lightgrey.svg)](#build)
-[![Status: work in progress](https://img.shields.io/badge/status-work%20in%20progress-orange.svg)](https://jez-lang.github.io/jez/start/status/)
+[![Status: work in progress](https://img.shields.io/badge/status-work%20in%20progress-orange.svg)](https://jezlang.org/docs/start/status/)
 
 A programming language with syntax close to Scala's, compiled to native code. It supports object-oriented and functional styles, frees memory without a garbage collector, and aims for a speed close to C++ and Rust.
 
@@ -36,9 +36,9 @@ fn main(): Result[Unit, Error] = {
 }
 ```
 
-Try it in the [playground](https://jez-lang.github.io/jez/playground/), which runs programs in the browser without installing anything. There is a [REPL in the browser](https://jez-lang.github.io/jez/browser-repl/), too. With jez installed, `jez repl` runs code [line by line](https://jez-lang.github.io/jez/start/repl/).
+Try it in the [playground](https://jezlang.org/docs/playground/), which runs programs in the browser without installing anything. There is a [REPL in the browser](https://jezlang.org/docs/browser-repl/), too. With jez installed, `jez repl` runs code [line by line](https://jezlang.org/docs/start/repl/).
 
-jez is still being built. [What works today](https://jez-lang.github.io/jez/start/status/) has the whole list, and the compiler reports everything that can't run yet.
+jez is still being built. [What works today](https://jezlang.org/docs/start/status/) has the whole list, and the compiler reports everything that can't run yet.
 
 ## What it has
 
@@ -46,7 +46,7 @@ jez is still being built. [What works today](https://jez-lang.github.io/jez/star
 - **Short steps:** `people.filter(age > 18).map(name)` for collections, `line.trim.pipe(parse)?` for single values, and `for (x : xs while x < 3) { … } else { … }`
 - **Numbers:** signed and unsigned from 8 bits, `Decimal` with 38 digits, and checks for overflow in development builds
 - **Collections:** `List`, `Vector`, `Map`, `Set`, sorted and changeable versions, counters, caches, spans and graphs
-- **Tables:** `Dataset` with groups, joins and windows, also for files that are larger than memory, and for [time series](https://jez-lang.github.io/jez/library/time-series/)
+- **Tables:** `Dataset` with groups, joins and windows, also for files that are larger than memory, and for [time series](https://jezlang.org/docs/library/time-series/)
 - **Memory:** data is freed after its last use, without a garbage collector. `@noAllocation` and `@noWaiting` let the compiler check that a function never asks for memory or never waits.
 - **Several threads:** `Future`, `Shared`, `Channel`, `xs.parallel` and streams. `Scope`, `within` and `using` end work together, in time and with cleanup. The compiler rejects programs in which two threads could change the same data.
 - **Web:** servers and clients for HTTP/1.1 and HTTP/2, with controllers, https, WebSockets and OpenAPI
@@ -70,7 +70,7 @@ With [Homebrew](https://brew.sh), on macOS and Linux:
 brew install jez-lang/tap/jez
 ```
 
-With `apt` on Debian and Ubuntu, and `dnf` on Fedora, after [two lines](https://jez-lang.github.io/jez/start/first-program/#debian-and-ubuntu) that tell them where jez is:
+With `apt` on Debian and Ubuntu, and `dnf` on Fedora, after [two lines](https://jezlang.org/docs/start/first-program/#debian-and-ubuntu) that tell them where jez is:
 
 ```sh
 sudo apt install jez
@@ -85,12 +85,12 @@ curl -fsSL https://github.com/jez-lang/jez/releases/latest/download/install.sh |
 
 | For | |
 | --- | --- |
-| Windows 10 and 11, as a [preview](https://jez-lang.github.io/jez/start/first-program/#windows) | The installer `jez-…-windows-x64-setup.exe` from the [releases](https://github.com/jez-lang/jez/releases), or Scoop |
-| [Nix](https://jez-lang.github.io/jez/start/first-program/#nix) | `nix profile install github:jez-lang/jez` |
-| [Docker](https://jez-lang.github.io/jez/start/first-program/#docker) | The image `ghcr.io/jez-lang/jez` |
-| [GitHub Actions](https://jez-lang.github.io/jez/reference/commands/#on-a-server) | `uses: jez-lang/setup-jez@v1` |
+| Windows 10 and 11, as a [preview](https://jezlang.org/docs/start/first-program/#windows) | The installer `jez-…-windows-x64-setup.exe` from the [releases](https://github.com/jez-lang/jez/releases), or Scoop |
+| [Nix](https://jezlang.org/docs/start/first-program/#nix) | `nix profile install github:jez-lang/jez` |
+| [Docker](https://jezlang.org/docs/start/first-program/#docker) | The image `ghcr.io/jez-lang/jez` |
+| [GitHub Actions](https://jezlang.org/docs/reference/commands/#on-a-server) | `uses: jez-lang/setup-jez@v1` |
 
-On macOS and Linux, jez needs `clang` 15 or newer, which the packages for `apt`, `dnf` and Nix bring. [Your first program](https://jez-lang.github.io/jez/start/first-program/) has the details of each way.
+On macOS and Linux, jez needs `clang` 15 or newer, which the packages for `apt`, `dnf` and Nix bring. [Your first program](https://jezlang.org/docs/start/first-program/) has the details of each way.
 
 ## Build
 
@@ -123,7 +123,7 @@ jez debug fib.jez             # run it in lldb or gdb
 jez tree fib.jez              # print the syntax tree
 ```
 
-Larger programs are projects, with [packages](https://jez-lang.github.io/jez/start/packages/) and [tests](https://jez-lang.github.io/jez/start/tests/):
+Larger programs are projects, with [packages](https://jezlang.org/docs/start/packages/) and [tests](https://jezlang.org/docs/start/tests/):
 
 ```
 jez new shop && cd shop
@@ -140,11 +140,11 @@ Without installing it, `sbt "run run fib.jez"` does the same as `jez run fib.jez
 
 Without `--release`, a whole number that gets too big stops the program. With it, the number wraps around.
 
-The folders [`editors/vscode`](editors/vscode), [`editors/zed`](editors/zed) and [`editors/intellij`](editors/intellij) have extensions for VS Code, Zed and IntelliJ IDEA, with errors, completion, rename and fixes while you type. After changing the compiler, `sbt install` also updates the language server that they start. [Editors](https://jez-lang.github.io/jez/start/editors/) tells how to install them. `jez format` writes the files of a project in one style.
+The folders [`editors/vscode`](editors/vscode), [`editors/zed`](editors/zed) and [`editors/intellij`](editors/intellij) have extensions for VS Code, Zed and IntelliJ IDEA, with errors, completion, rename and fixes while you type. After changing the compiler, `sbt install` also updates the language server that they start. [Editors](https://jezlang.org/docs/start/editors/) tells how to install them. `jez format` writes the files of a project in one style.
 
 ## Documentation
 
-The documentation is at https://jez-lang.github.io/jez/, with a [playground](https://jez-lang.github.io/jez/playground/) to run programs in the browser. The pages in `docs` describe the whole decided language and mark what doesn't run yet. The [API](https://jez-lang.github.io/jez/api/jez/) has every type and function of the library, made from its source. [docs/README.md](docs/README.md) explains how to build the site and how its samples are tested.
+The documentation is at https://jezlang.org/docs/, with a [playground](https://jezlang.org/docs/playground/) to run programs in the browser. The pages in `docs` describe the whole decided language and mark what doesn't run yet. The [API](https://jezlang.org/docs/api/jez/) has every type and function of the library, made from its source. [docs/README.md](docs/README.md) explains how to build the site and how its samples are tested.
 
 ## Speed
 

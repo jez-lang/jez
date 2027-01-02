@@ -36,7 +36,7 @@ The names are Scala's, with a few exceptions: `reversed` stands for `reverse`, `
 
 `head`, `min` and `max` stop the program if the collection is empty. `headOption`, `minOption`, `maxOption`, `find` and `indexOf` give an optional instead, such as `Int+`.
 
-`xs.enumerate()` gives pairs with the index first, such as `(0, "a")`, and can start at another number. `zipWithIndex` gives the index last. With a [`for`](/jez/language/loops/#two-values-at-once), neither makes a collection.
+`xs.enumerate()` gives pairs with the index first, such as `(0, "a")`, and can start at another number. `zipWithIndex` gives the index last. With a [`for`](/docs/language/loops/#two-values-at-once), neither makes a collection.
 
 `flatten()` puts the elements of inner collections in one collection. It goes one level deep:
 
@@ -107,7 +107,7 @@ The compiler turns `map`, `filter`, `flatMap`, `flatten`, `take`, `drop`, `takeW
 
 If an element can stop the program, for example with a division by zero, another element may now be the first to do that. The program still stops before anything else happens.
 
-A single value can go through steps too, with [`pipe` and `tap`](/jez/language/more-functions/#one-step-after-another).
+A single value can go through steps too, with [`pipe` and `tap`](/docs/language/more-functions/#one-step-after-another).
 
 ## Lazy chains
 

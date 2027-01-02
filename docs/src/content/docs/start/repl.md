@@ -3,7 +3,7 @@ title: The REPL
 description: Run jez code line by line with jez repl, and keep what each line defines.
 ---
 
-`jez repl` runs what you type at once, and keeps it for the next lines. To try it without installing jez, there is a [REPL in the browser](/jez/browser-repl/).
+`jez repl` runs what you type at once, and keeps it for the next lines. To try it without installing jez, there is a [REPL in the browser](/docs/browser-repl/).
 
 ```text title="jez repl"
 1> vl prices = Map("tea" -> 3, "cake" -> 5)
@@ -83,7 +83,7 @@ An entry that stops the program changes nothing, also not the data that it had c
 
 ## Use a project
 
-In the folder of a [project](/jez/start/projects/), entries can use its code and its packages. The code of the folder `src` needs no import, and the rest does:
+In the folder of a [project](/docs/start/projects/), entries can use its code and its packages. The code of the folder `src` needs no import, and the rest does:
 
 ```text
 1> import tools.cleaned

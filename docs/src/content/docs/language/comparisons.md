@@ -3,7 +3,7 @@ title: Comparisons
 description: Chains such as 0 < x < 10, any and all, between and in.
 ---
 
-`==`, `!=`, `<`, `<=`, `>` and `>=` work as in other languages. `==` compares the content of records, enums and collections, and whether two objects of a [class](/jez/language/classes/) are the same one. Some questions that need `&&`, `||` or a loop elsewhere are a single comparison in jez:
+`==`, `!=`, `<`, `<=`, `>` and `>=` work as in other languages. `==` compares the content of records, enums and collections, and whether two objects of a [class](/docs/language/classes/) are the same one. Some questions that need `&&`, `||` or a loop elsewhere are a single comparison in jez:
 
 ```jez
 vl age = 30
@@ -123,4 +123,4 @@ For a map, it looks at the keys. In a string, it looks for a string or a charact
 
 A test against a range compares with its bounds, and one against a few written values, as in `x in List(1, 2, 3)`, compares with each of them. Neither makes a collection.
 
-A type can have its own `in`, as [`DateTime`](/jez/library/time/) does. Then `x.in(y)` calls that one.
+A type can have its own `in`, as [`DateTime`](/docs/library/time/) does. Then `x.in(y)` calls that one.

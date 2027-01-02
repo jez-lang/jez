@@ -3,7 +3,7 @@ title: Files
 description: Paths, files, folders and temporary files.
 ---
 
-`File` is in `jez.io`. Reading and writing can fail, so both give a [`Result`](/jez/language/errors/) with an `Error`.
+`File` is in `jez.io`. Reading and writing can fail, so both give a [`Result`](/docs/language/errors/) with an `Error`.
 
 ```jez
 import jez.io.File
@@ -64,11 +64,11 @@ A path that doesn't start with `/` counts from the folder in which the program w
 
 ## Reading
 
-`read()` gives the whole text. The file has to be in UTF-8. To read or write a table, use [`Dataset.readCsv` and `writeCsv`](/jez/library/dataset-files/#csv-files).
+`read()` gives the whole text. The file has to be in UTF-8. To read or write a table, use [`Dataset.readCsv` and `writeCsv`](/docs/library/dataset-files/#csv-files).
 
-`readBytes()` accepts any file, such as an image, and gives its [`Bytes`](/jez/library/strings/#bytes).
+`readBytes()` accepts any file, such as an image, and gives its [`Bytes`](/docs/library/strings/#bytes).
 
-For a large file, `lines()` gives its lines as a [stream](/jez/library/streams/), and `stream()` its bytes in parts. Only a part of the file is in memory at a time:
+For a large file, `lines()` gives its lines as a [stream](/docs/library/streams/), and `stream()` its bytes in parts. Only a part of the file is in memory at a time:
 
 ```jez
 import jez.io.*
@@ -168,8 +168,8 @@ fn main(): Result[Unit, Error] = {
 5
 ```
 
-To run other programs, see [processes](/jez/library/processes/).
+To run other programs, see [processes](/docs/library/processes/).
 
 ## All functions
 
-The API has everything about [`jez.io`](/jez/api/jez.io/).
+The API has everything about [`jez.io`](/docs/api/jez.io/).

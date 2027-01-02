@@ -1,8 +1,8 @@
 # jez for VS Code
 
-Shows errors, types and definitions of jez code, leads from a trait or a parameter of a service to what stands behind it, completes and renames names, offers fixes, colors the code, and formats it when you save. All of that comes from the `jez` command, so [install it](https://jez-lang.github.io/jez/start/first-program/) too. It has to be on your `PATH`, or in the setting `jez.path`.
+Shows errors, types and definitions of jez code, leads from a trait or a parameter of a service to what stands behind it, completes and renames names, offers fixes, colors the code, and formats it when you save. All of that comes from the `jez` command, so [install it](https://jezlang.org/docs/start/first-program/) too. It has to be on your `PATH`, or in the setting `jez.path`.
 
-**Run** and **Debug** stand above `main` and each test. The debugger stops at the lines that you have marked, and shows the variables as jez writes them. It needs `lldb-dap`, which comes with lldb: on macOS with `xcode-select --install`, and on Linux with the package `lldb`. [Debugging](https://jez-lang.github.io/jez/reference/commands/#debugging) tells more.
+**Run** and **Debug** stand above `main` and each test. The debugger stops at the lines that you have marked, and shows the variables as jez writes them. It needs `lldb-dap`, which comes with lldb: on macOS with `xcode-select --install`, and on Linux with the package `lldb`. [Debugging](https://jezlang.org/docs/reference/commands/#debugging) tells more.
 
 **jez: Restart the language server** in the command palette starts it again, for example after a new version of the compiler.
 

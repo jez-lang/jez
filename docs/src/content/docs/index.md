@@ -47,25 +47,25 @@ rooibos: 6.50
 
 | You want to … | Go to |
 | --- | --- |
-| try jez without installing it | [Playground](/jez/playground/) |
-| install jez and run something | [Your first program](/jez/start/first-program/) |
-| try something line by line | [REPL in the browser](/jez/browser-repl/), or [`jez repl`](/jez/start/repl/) |
-| see the language in ten minutes | [A tour of jez](/jez/start/tour/) |
-| know what differs from Scala | [Coming from Scala](/jez/start/from-scala/) |
-| learn the language step by step | [Basics](/jez/language/basics/), and the pages after it |
-| build something with several files, packages and tests | [Projects](/jez/start/projects/) |
-| write a web server | [HTTP servers](/jez/library/http/), and the [web shop](/jez/language/services/#a-web-shop) |
-| work with tables and files | [Datasets](/jez/library/datasets/), [time series](/jez/library/time-series/) and [JSON](/jez/library/json/) |
-| run work at the same time | [Concurrency](/jez/library/concurrency/) and [sharing data](/jez/library/sharing/) |
-| watch a running program | [Logs](/jez/library/logging/), and [traces and metrics](/jez/library/telemetry/) |
-| find a mistake or a slow loop | [Tests](/jez/start/tests/), the [debugger](/jez/reference/commands/#debugging) and [reports on loops](/jez/reference/commands/#why-is-this-loop-slow) |
-| connect to Kafka, Redis, S3 and others | [Packages](/jez/packages/overview/) |
-| look up a sign, a word, an annotation or a command | [Signs and words](/jez/reference/syntax/), [annotations](/jez/reference/annotations/) and [commands](/jez/reference/commands/) |
-| look up a function | [The API](/jez/api/jez/) |
+| try jez without installing it | [Playground](/docs/playground/) |
+| install jez and run something | [Your first program](/docs/start/first-program/) |
+| try something line by line | [REPL in the browser](/docs/browser-repl/), or [`jez repl`](/docs/start/repl/) |
+| see the language in ten minutes | [A tour of jez](/docs/start/tour/) |
+| know what differs from Scala | [Coming from Scala](/docs/start/from-scala/) |
+| learn the language step by step | [Basics](/docs/language/basics/), and the pages after it |
+| build something with several files, packages and tests | [Projects](/docs/start/projects/) |
+| write a web server | [HTTP servers](/docs/library/http/), and the [web shop](/docs/language/services/#a-web-shop) |
+| work with tables and files | [Datasets](/docs/library/datasets/), [time series](/docs/library/time-series/) and [JSON](/docs/library/json/) |
+| run work at the same time | [Concurrency](/docs/library/concurrency/) and [sharing data](/docs/library/sharing/) |
+| watch a running program | [Logs](/docs/library/logging/), and [traces and metrics](/docs/library/telemetry/) |
+| find a mistake or a slow loop | [Tests](/docs/start/tests/), the [debugger](/docs/reference/commands/#debugging) and [reports on loops](/docs/reference/commands/#why-is-this-loop-slow) |
+| connect to Kafka, Redis, S3 and others | [Packages](/docs/packages/overview/) |
+| look up a sign, a word, an annotation or a command | [Signs and words](/docs/reference/syntax/), [annotations](/docs/reference/annotations/) and [commands](/docs/reference/commands/) |
+| look up a function | [The API](/docs/api/jez/) |
 
 ## How to read these pages
 
-jez is still being built. Everything on these pages works today: every change to jez compiles and runs the samples, and compares what they print with the output shown. Only samples that need another system, such as Kafka, are compiled and not run. [What works today](/jez/start/status/) lists all parts, and the few that are decided but still missing. The pages can be ahead of the version that you have installed: [Changes](https://github.com/jez-lang/jez/blob/main/CHANGELOG.md) lists under "Next" what only the next one has.
+jez is still being built. Everything on these pages works today: every change to jez compiles and runs the samples, and compares what they print with the output shown. Only samples that need another system, such as Kafka, are compiled and not run. [What works today](/docs/start/status/) lists all parts, and the few that are decided but still missing. The pages can be ahead of the version that you have installed: [Changes](https://github.com/jez-lang/jez/blob/main/CHANGELOG.md) lists under "Next" what only the next one has.
 
 **Run** below a sample runs it in your browser, and **Edit in the playground** opens it in an editor. Tests, and samples that need files, a network, a database or a package, have no button.
 

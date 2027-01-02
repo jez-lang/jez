@@ -1,7 +1,7 @@
 # The release workflow of https://github.com/jez-lang/jez writes this file.
 class Jez < Formula
   desc "Compiler and tools of the jez programming language"
-  homepage "https://jez-lang.github.io/jez/"
+  homepage "https://jezlang.org/"
   url "https://github.com/jez-lang/jez/releases/download/v@version@/jez-@version@.tar.gz"
   sha256 "@sha256@"
   license "MPL-2.0"

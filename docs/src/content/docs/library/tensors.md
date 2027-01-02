@@ -38,12 +38,12 @@ The numbers are `Double`, `Float`, `Int`, `Long` or `ULong`. A `Tensor` can't be
 | `Tensor.zeros[Double](2, 3)`, `ones`, `filled(number, 2, 3)` | The same number everywhere |
 | `Tensor.identity[Double](3)` | 1 on the diagonal, and 0 elsewhere |
 | `Tensor.spaced(0, 1, 11)` | Numbers with the same distance between them |
-| `Tensor.normal(random, 2, 3)`, `uniform` | Numbers from a [`Random`](/jez/library/random/) |
+| `Tensor.normal(random, 2, 3)`, `uniform` | Numbers from a [`Random`](/docs/library/random/) |
 | `Tensor.joined(tensors, axis = 0)`, `stacked` | Several along an axis that they have, or along a new one |
 
 ## Numbers and parts
 
-An index for each axis gives a number. With a [slice](/jez/library/collection-methods/#indexes-and-slices) in at least one place, it is a part. Axes with an index are gone in it, and `:` stands for a whole axis:
+An index for each axis gives a number. With a [slice](/docs/library/collection-methods/#indexes-and-slices) in at least one place, it is a part. Axes with an index are gone in it, and `:` stands for a whole axis:
 
 ```jez
 import jez.math.tensor.*
@@ -188,7 +188,7 @@ Tensor(9, 10, 11, 20)
 
 ## Places and lines
 
-`sorted.placesFor(numbers)` says where numbers belong in a vector that is in order. `interpolated(at, xs, ys)` gives the heights of a line through points. For curves, see [Polynomials](/jez/library/math/#polynomials).
+`sorted.placesFor(numbers)` says where numbers belong in a vector that is in order. `interpolated(at, xs, ys)` gives the heights of a line through points. For curves, see [Polynomials](/docs/library/math/#polynomials).
 
 ```jez
 import jez.math.tensor.*
@@ -277,11 +277,11 @@ Tensor(8.0, 2.0, 0.0)
 Tensor(1.0, 2.0, 3.0, 2.0)
 ```
 
-[Complex numbers](/jez/library/math/#complex-numbers-and-waves) has the same for collections.
+[Complex numbers](/docs/library/math/#complex-numbers-and-waves) has the same for collections.
 
 ## Files of NumPy
 
-`t.toNpy` gives the bytes of a `.npy` file, and `Tensor.fromNpy[Double](bytes)` reads them. Write and read them with [files](/jez/library/files/). Whole numbers, decimal numbers and booleans of every size work, and a number that doesn't fit into the type is an error. So is a header with a mistake or an unknown version.
+`t.toNpy` gives the bytes of a `.npy` file, and `Tensor.fromNpy[Double](bytes)` reads them. Write and read them with [files](/docs/library/files/). Whole numbers, decimal numbers and booleans of every size work, and a number that doesn't fit into the type is an error. So is a header with a mistake or an unknown version.
 
 ```jez
 import jez.math.tensor.*

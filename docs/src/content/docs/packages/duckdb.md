@@ -31,8 +31,8 @@ fn main(): Result[Unit, Error] = {
 | `db.close()` | Closes it |
 
 - **Values** belong in the `?`, never into the text. They arrive as texts, so convert them with `cast` where a number is needed.
-- **The query is a plain text** here, unlike in [`jez.sql`](/jez/library/sql/), so the compiler can't check that nothing from outside is in it.
+- **The query is a plain text** here, unlike in [`jez.sql`](/docs/library/sql/), so the compiler can't check that nothing from outside is in it.
 - **One task at a time** can use a connection.
-- For steps in jez itself, a [`Dataset`](/jez/library/datasets/) needs no database.
+- For steps in jez itself, a [`Dataset`](/docs/library/datasets/) needs no database.
 
-The API has everything about [`duckdb`](/jez/api/duckdb/).
+The API has everything about [`duckdb`](/docs/api/duckdb/).

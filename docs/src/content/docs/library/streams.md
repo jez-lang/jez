@@ -36,13 +36,13 @@ A stream does nothing until one of the functions under [Reading](#reading) start
 | | |
 | --- | --- |
 | `Stream(1, 2, 3)`, `vector.toStream` | These values |
-| `channel.toStream` | What arrives in a [channel](/jez/library/sharing/#channels), until it is closed |
+| `channel.toStream` | What arrives in a [channel](/docs/library/sharing/#channels), until it is closed |
 | `Stream.iterate(1, n => n * 2)` | 1, 2, 4 and so on, without an end |
 | `Stream.ticks(1.seconds)` | 0, 1, 2 and so on, one each second |
 | `Stream.from[Int] { out => … }` | What the function sends with `out.send(x)` |
 | `Stream.failed[Int](error)` | Nothing but this error |
 | `topic.stream` | What somebody sends to a [topic](#one-sender-many-readers) from now on |
-| `request.stream`, `response.stream` | The body of a message in [HTTP](/jez/library/http-streams/#bodies-as-streams) |
+| `request.stream`, `response.stream` | The body of a message in [HTTP](/docs/library/http-streams/#bodies-as-streams) |
 
 The function of `Stream.from` runs in a `Future` of its own. `out.send` waits until the reader has taken the element before, and `room = 100` behind the function lets that many wait. `out.fail(error)` ends the stream with an error.
 
@@ -50,7 +50,7 @@ The function of `Stream.from` runs in a `Future` of its own. `out.send` waits un
 
 | | |
 | --- | --- |
-| `map`, `filter`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate`, `zipWithIndex` | As for [collections](/jez/library/collections/) |
+| `map`, `filter`, `take`, `drop`, `takeWhile`, `dropWhile`, `zip`, `enumerate`, `zipWithIndex` | As for [collections](/docs/library/collections/) |
 | `a + b` | All of `a`, and then `b` |
 | `flatMap(f)` | `f` gives a stream for each element. They follow each other |
 | `scan(0, f)` | The results so far, such as running sums |
@@ -162,4 +162,4 @@ One result that takes a while is a `Future`, and a function that answers a reque
 
 ## All functions
 
-The API has everything about [`jez.stream`](/jez/api/jez.stream/).
+The API has everything about [`jez.stream`](/docs/api/jez.stream/).

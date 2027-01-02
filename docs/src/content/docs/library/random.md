@@ -54,4 +54,4 @@ A number from `Random(42)` is only as secret as its seed. For keys and passwords
 
 ## All functions
 
-The API has everything about [`jez.random`](/jez/api/jez.random/).
+The API has everything about [`jez.random`](/docs/api/jez.random/).

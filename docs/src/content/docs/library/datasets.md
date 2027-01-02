@@ -25,11 +25,11 @@ Dataset(Maciej, Andrzej)
 
 ## Columns
 
-Inside the operations of a `Dataset`, the name of a field means the column. If a variable outside has the same name, the column wins. In [other collections](/jez/language/functions/#fields-without-a-parameter), that is an error.
+Inside the operations of a `Dataset`, the name of a field means the column. If a variable outside has the same name, the column wins. In [other collections](/docs/language/functions/#fields-without-a-parameter), that is an error.
 
 A lambda works too, and is the way to use the whole row: `people.filter(p => p.age > 21)` or `people.filter(_.age > 21)`.
 
-`where` does the same as `filter`. [`between`](/jez/language/comparisons/#between) tests a number against two bounds.
+`where` does the same as `filter`. [`between`](/docs/language/comparisons/#between) tests a number against two bounds.
 
 ## Steps run when they are needed
 
@@ -78,7 +78,7 @@ Dataset((Andrzej, 23, 2))
 (Maciej, 21, 1)
 ```
 
-The functions in `agg` are `count()`, `sum`, `min`, `max`, `avg`, `countDistinct`, `first` and `last`. For large groups, `approxCountDistinct(user)`, `approxQuantile(ms, 0.99)` and `approxTop(page, 10)` give [estimates](/jez/library/sketches/) in little memory. Several results make a tuple, and `as` gives a result a name for the next steps. It works in `map` too. Groups come in no promised order.
+The functions in `agg` are `count()`, `sum`, `min`, `max`, `avg`, `countDistinct`, `first` and `last`. For large groups, `approxCountDistinct(user)`, `approxQuantile(ms, 0.99)` and `approxTop(page, 10)` give [estimates](/docs/library/sketches/) in little memory. Several results make a tuple, and `as` gives a result a name for the next steps. It works in `map` too. Groups come in no promised order.
 
 Without `groupBy`, `agg` makes one row from all rows, as in `people.agg(count(), max(age))`. If there are no rows, it makes none.
 
@@ -159,7 +159,7 @@ Dataset((Bob, 1), (Eve, 1))
 Dataset((Ann, 12), (Bob, 1), (Eve, 7))
 ```
 
-`rowNumber()`, `rank()`, `lag(points)`, `lead(points)`, `lastKnown(points)` and the functions of `agg` work with a window. For rows with a time, see [time series](/jez/library/time-series/). `lag` and `lead` give the value from the row before or after, as an optional. As in Spark, `sum` and the others count only up to the current row and its equals if the window has an `orderBy`, and the whole group otherwise.
+`rowNumber()`, `rank()`, `lag(points)`, `lead(points)`, `lastKnown(points)` and the functions of `agg` work with a window. For rows with a time, see [time series](/docs/library/time-series/). `lag` and `lead` give the value from the row before or after, as an optional. As in Spark, `sum` and the others count only up to the current row and its equals if the window has an `orderBy`, and the whole group otherwise.
 
 ## All cores
 
@@ -187,8 +187,8 @@ Some work always uses one core: `take` and `headOption`, which often need only t
 
 ## Other methods
 
-`size`, `isEmpty`, `nonEmpty`, `head`, `headOption`, `take`, `foreach`, `toList`, `toVector`, `toArray` and `toSet` work as for other [collections](/jez/library/collections/). For the rest, use `toVector` first.
+`size`, `isEmpty`, `nonEmpty`, `head`, `headOption`, `take`, `foreach`, `toList`, `toVector`, `toArray` and `toSet` work as for other [collections](/docs/library/collections/). For the rest, use `toVector` first.
 
 ## All functions
 
-The API has everything about [`Dataset`](/jez/api/jez/dataset/), [`ChunkedDataset`](/jez/api/jez/chunkeddataset/) and [`Window`](/jez/api/jez/window/).
+The API has everything about [`Dataset`](/docs/api/jez/dataset/), [`ChunkedDataset`](/docs/api/jez/chunkeddataset/) and [`Window`](/docs/api/jez/window/).

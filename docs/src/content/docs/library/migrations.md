@@ -3,7 +3,7 @@ title: Migrations and checked queries
 description: Changing the tables of a database step by step, and comparing all queries with it.
 ---
 
-Two commands help a [project](/jez/start/projects/) with its [database](/jez/library/sql/): `jez sql migrate` brings the tables up to date, and `jez sql check` finds queries that don't fit them.
+Two commands help a [project](/docs/start/projects/) with its [database](/docs/library/sql/): `jez sql migrate` brings the tables up to date, and `jez sql check` finds queries that don't fit them.
 
 ## Migrations
 
@@ -18,7 +18,7 @@ A program can do the same when it starts, with `db.migrate("migrations")?`. That
 
 - PostgreSQL and SQLite normally run each file in one transaction. PostgreSQL takes an advisory lock. SQLite allows one writer at a time.
 - A file starting with `-- no transaction` runs outside a transaction. Use it for a single command that needs this, such as PostgreSQL's `create index concurrently`. PostgreSQL holds a session lock while it runs. On SQLite, run only one such migration runner at a time.
-- [MySQL and MariaDB](/jez/library/sqlite-mysql/#mysql-and-mariadb) always run migration files outside a transaction and take a named lock for each file.
+- [MySQL and MariaDB](/docs/library/sqlite-mysql/#mysql-and-mariadb) always run migration files outside a transaction and take a named lock for each file.
 
 Run nontransactional migrations outside `db.transaction`. The runner records a checksum starting with `pending:` before it runs a file this way. If the command fails or the runner stops before recording success, further migrations stop before applying new changes.
 
@@ -36,4 +36,4 @@ src/main.jez:19:9: column "nam" of relation "users" does not exist, at: nam = $1
         ^
 ```
 
-It looks at names, at the types of columns and values, and at the records behind `db.from`. Queries that are put together while the program runs can only be checked then, so it says how many there are. Without `DATABASE_URL`, both commands use `sql.database` of [`project.jp`](/jez/start/projects/).
+It looks at names, at the types of columns and values, and at the records behind `db.from`. Queries that are put together while the program runs can only be checked then, so it says how many there are. Without `DATABASE_URL`, both commands use `sql.database` of [`project.jp`](/docs/start/projects/).

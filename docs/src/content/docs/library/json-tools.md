@@ -3,7 +3,7 @@ title: JSON schemas and patches
 description: Schemas, the fields of a type for formats of your own, JSON Pointer and JSONPath, patches, and large texts piece by piece.
 ---
 
-These tools work on the [`Json`](/jez/library/json-values/) of any form, and follow the standards that other programs use too.
+These tools work on the [`Json`](/docs/library/json-values/) of any form, and follow the standards that other programs use too.
 
 ## Schemas
 
@@ -98,7 +98,7 @@ The values come from `item.toJsonValue`, which has the same names, and `json.as[
 
 ## Places as text
 
-`at` takes a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901), and `query` a [JSONPath](https://www.rfc-editor.org/rfc/rfc9535). They are for places that only come while the program runs, for example from a setting. In a program, [dots and brackets](/jez/library/json-values/#reaching-in) are simpler.
+`at` takes a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901), and `query` a [JSONPath](https://www.rfc-editor.org/rfc/rfc9535). They are for places that only come while the program runs, for example from a setting. In a program, [dots and brackets](/docs/library/json-values/#reaching-in) are simpler.
 
 ```jez
 import jez.json.*

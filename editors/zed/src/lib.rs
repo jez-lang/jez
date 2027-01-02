@@ -10,7 +10,7 @@ use zed_extension_api::{
 
 struct Jez;
 
-const MISSING: &str = "there is no 'jez' command. https://jez-lang.github.io/jez/start/first-program/ tells how to install it. If it isn't on the PATH, name it in the settings of Zed";
+const MISSING: &str = "there is no 'jez' command. https://jezlang.org/docs/start/first-program/ tells how to install it. If it isn't on the PATH, name it in the settings of Zed";
 
 impl zed::Extension for Jez {
     fn new() -> Self {

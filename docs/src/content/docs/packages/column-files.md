@@ -36,8 +36,8 @@ fn main(): Result[Unit, Error] = {
 `Arrow.write` and `Arrow.read` work in the same way.
 
 - **`columns`** reads only these, and **`limit`** only so many rows. Parquet then doesn't load the rest.
-- **The columns** follow from the records, as in [JSON](/jez/library/json/). There has to be at least one row. A small type such as `Short` can have a larger one in the file.
-- **All rows are in memory.** For files that are larger, use [CSV, JSON](/jez/library/dataset-files/#files-that-dont-fit-in-memory) or [Avro](/jez/library/avro/).
+- **The columns** follow from the records, as in [JSON](/docs/library/json/). There has to be at least one row. A small type such as `Short` can have a larger one in the file.
+- **All rows are in memory.** For files that are larger, use [CSV, JSON](/docs/library/dataset-files/#files-that-dont-fit-in-memory) or [Avro](/docs/library/avro/).
 - **Not in it yet:** streams of Arrow.
 
-The API has everything about [`arrow`](/jez/api/arrow/) and [`parquet`](/jez/api/parquet/).
+The API has everything about [`arrow`](/docs/api/arrow/) and [`parquet`](/docs/api/parquet/).

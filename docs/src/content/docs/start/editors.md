@@ -3,7 +3,7 @@ title: Editors
 description: Errors, completion, fixes and a debugger while you type, in VS Code, Zed, IntelliJ IDEA and other editors, and jez format.
 ---
 
-The `jez` command has a language server, which tells an editor what the compiler knows. There are extensions for VS Code, Zed and IntelliJ IDEA. All need the [`jez` command](/jez/start/first-program/).
+The `jez` command has a language server, which tells an editor what the compiler knows. There are extensions for VS Code, Zed and IntelliJ IDEA. All need the [`jez` command](/docs/start/first-program/).
 
 ## VS Code
 
@@ -35,19 +35,19 @@ The language server is a part of the `jez` command. After you have installed a n
 
 | | |
 | --- | --- |
-| Errors | In all files of the [project](/jez/start/projects/) while you type, also in those that no program uses yet. A file outside of a project is checked together with the files next to it. |
+| Errors | In all files of the [project](/docs/start/projects/) while you type, also in those that no program uses yet. A file outside of a project is checked together with the files next to it. |
 | Types | Of the name under the pointer, with the comment above its definition. On an annotation, what it does, and on `inject`, what it creates |
 | Go to definition | Also into the library |
-| Go to implementations | From a trait to what extends it, from a method to those that replace it, and from a parameter of a [service](/jez/language/services/) to what `inject` gives it |
+| Go to implementations | From a trait to what extends it, from a method to those that replace it, and from a parameter of a [service](/docs/language/services/) to what `inject` gives it |
 | References | In all files of the project |
 | Symbols | The definitions in a file, or all in the project by a part of their name |
 | Completion | Names, members, cases, packages, and annotations behind `@` |
 | Arguments | The parameters of a call while you write it |
 | Rename | Everywhere, with the methods that replace each other. It refuses names that would then mean something else. |
-| Hints | The types of values and parameters that don't have one written, and `copy` where a value [is copied](/jez/language/generics/) to use it as a more general type |
+| Hints | The types of values and parameters that don't have one written, and `copy` where a value [is copied](/docs/language/generics/) to use it as a more general type |
 | Fixes | A missing import, missing cases of a `match`, missing methods of a trait, `override`, and the name of an enum in front of a case |
 | Format | The file, also when you save it |
-| Run and debug | The program or a single test, with a click. [Debugging](/jez/reference/commands/#in-an-editor) tells more |
+| Run and debug | The program or a single test, with a click. [Debugging](/docs/reference/commands/#in-an-editor) tells more |
 
 After a mistake in the syntax, the rest of the file still has its types and completion.
 

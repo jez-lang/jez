@@ -3,7 +3,7 @@ title: HOCON
 description: Reading configuration files with includes, references and variables of the system, and changing them.
 ---
 
-`jez.hocon` reads HOCON, the format of `application.conf` files, into records and other values, and writes it. Every JSON text is also HOCON. All types that work with [JSON](/jez/library/json/) work here too, with the same annotations.
+`jez.hocon` reads HOCON, the format of `application.conf` files, into records and other values, and writes it. Every JSON text is also HOCON. All types that work with [JSON](/docs/library/json/) work here too, with the same annotations.
 
 ```jez
 import jez.hocon.*
@@ -41,8 +41,8 @@ Err(upload: expected a whole number, found "many" (line 2, column 10))
 | --- | --- |
 | `Hocon.load[T](path)` | A `Result` with a value of the type, from a file and those that it includes |
 | `Hocon.read[T](text)` | The same from a text |
-| `Hocon.validate[T](text)` | The same, but with [all mistakes](/jez/library/json/#all-mistakes-at-once) and not only the first one |
-| `Hocon.parse(text)` | A `Result` with a `Json`, for [reaching in](/jez/library/json-values/#reaching-in) and all its other functions |
+| `Hocon.validate[T](text)` | The same, but with [all mistakes](/docs/library/json/#all-mistakes-at-once) and not only the first one |
+| `Hocon.parse(text)` | A `Result` with a `Json`, for [reaching in](/docs/library/json-values/#reaching-in) and all its other functions |
 
 `Hocon.load[Json](path)` gives a file as a `Json`. A mistake is a `JsonError` with the reason, the path, the line and the column. If it is in a file, the reason names it.
 
@@ -138,7 +138,7 @@ main {
 
 ## Changing a file
 
-`HoconDocument` keeps the comments, the order, the layout, references and includes of a text. `set` and `remove` take a path as in [`Json`](/jez/library/json-values/#making-and-changing), and give a new document. `has` tells whether the text itself sets a place.
+`HoconDocument` keeps the comments, the order, the layout, references and includes of a text. `set` and `remove` take a path as in [`Json`](/docs/library/json-values/#making-and-changing), and give a new document. `has` tells whether the text itself sets a place.
 
 ```jez
 import jez.hocon.*
@@ -195,4 +195,4 @@ Compared with Lightbend's library for Java:
 
 ## All functions
 
-The API has everything about [`jez.hocon`](/jez/api/jez.hocon/).
+The API has everything about [`jez.hocon`](/docs/api/jez.hocon/).

@@ -7,7 +7,7 @@ ARG VERSION
 LABEL org.opencontainers.image.title="jez" \
       org.opencontainers.image.description="Compiler and tools of the jez programming language" \
       org.opencontainers.image.source="https://github.com/jez-lang/jez" \
-      org.opencontainers.image.url="https://jez-lang.github.io/jez/" \
+      org.opencontainers.image.url="https://jezlang.org/" \
       org.opencontainers.image.licenses="MPL-2.0"
 
 # git fetches packages, and openssl is for programs with https.

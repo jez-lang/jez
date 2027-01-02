@@ -5,7 +5,7 @@ description: for, repeat, while, yield, comprehensions and ranges.
 
 ## `for`
 
-`for` goes through a range, a [collection](/jez/library/collections/) or the characters of a string. `:` means "in".
+`for` goes through a range, a [collection](/docs/library/collections/) or the characters of a string. `:` means "in".
 
 ```jez
 for (i : 1 to 3) printil("$i ")
@@ -159,7 +159,7 @@ Vector(1, 4, 9)
 
 To choose the kind of collection, write a [comprehension](#comprehensions), such as `Set(i * i for i : 1 to 3)`.
 
-A loop can also go through [optionals and results](/jez/language/errors/#loops-over-optionals-and-results).
+A loop can also go through [optionals and results](/docs/language/errors/#loops-over-optionals-and-results).
 
 ## Comprehensions
 
@@ -184,9 +184,9 @@ Map(Ann -> 31)
 Vector(1, 2, 2, 4, 3, 6)
 ```
 
-After `for` stands the same as in the parentheses of a [`for` loop](/jez/language/loops/): patterns, conditions and several sources, with a comma or another `for` between them. Unlike `yield`, which keeps the kind of collection, this makes the one that you name.
+After `for` stands the same as in the parentheses of a [`for` loop](/docs/language/loops/): patterns, conditions and several sources, with a comma or another `for` between them. Unlike `yield`, which keeps the kind of collection, this makes the one that you name.
 
-It works for `List`, `Vector`, `Map`, `Set`, `Array`, `SortedMap`, `SortedSet`, `Dataset`, `Bytes` and the changeable collections, and for every function with a [`*` parameter](/jez/language/functions/). It is as fast as a loop with `yield`.
+It works for `List`, `Vector`, `Map`, `Set`, `Array`, `SortedMap`, `SortedSet`, `Dataset`, `Bytes` and the changeable collections, and for every function with a [`*` parameter](/docs/language/functions/). It is as fast as a loop with `yield`.
 
 ## `repeat`
 

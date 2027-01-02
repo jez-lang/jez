@@ -3,7 +3,7 @@ title: Packages of others
 description: Dependencies from the index, Git and folders, and the lock file.
 ---
 
-A [project](/jez/start/projects/) can use the code of other projects:
+A [project](/docs/start/projects/) can use the code of other projects:
 
 ```sh
 jez add money
@@ -57,7 +57,7 @@ If the files of a version aren't those that the lock file names, the build stops
 | Option | Meaning |
 | --- | --- |
 | `--locked` | Stops if `project.lock` would have to change. This is for tests on a server. |
-| `--offline` | Only uses the copies on this computer. They are in the folder with the [compiled C code](/jez/start/first-program/). |
+| `--offline` | Only uses the copies on this computer. They are in the folder with the [compiled C code](/docs/start/first-program/). |
 
 ## What a package can use
 
@@ -85,7 +85,7 @@ git push --tags
 
 The three numbers follow [Semantic Versioning](https://semver.org), so they have no zeros in front: `v1.2.0`, but not `v1.02.0`. The `v` can be left out. If both `v1.2.0` and `1.2.0` exist, the one with the `v` counts.
 
-It needs no `main`. [`jez doc`](/jez/start/projects/#pages-about-the-code) writes pages for those who use it. To give it a short name, add a file to the [index](https://github.com/jez-lang/index), for example `packages/money.conf`:
+It needs no `main`. [`jez doc`](/docs/start/projects/#pages-about-the-code) writes pages for those who use it. To give it a short name, add a file to the [index](https://github.com/jez-lang/index), for example `packages/money.conf`:
 
 ```text
 git = "https://github.com/ann/money"

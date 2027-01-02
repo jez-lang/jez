@@ -101,7 +101,7 @@ Use it to skip slow work, such as looking for a value in a file that doesn't hav
 
 ## In a Dataset
 
-[Datasets](/jez/library/datasets/) have these estimates in `agg` and with a window, without an import:
+[Datasets](/docs/library/datasets/) have these estimates in `agg` and with a window, without an import:
 
 ```jez
 record Visit(page: String, user: Int, ms: Double)
@@ -118,4 +118,4 @@ Dataset((home, 2, 20.0, Vector((1, 1))), (shop, 1, 90.0, Vector((1, 1))))
 
 ## All functions
 
-The API has everything about [`jez.sketches`](/jez/api/jez.sketches/).
+The API has everything about [`jez.sketches`](/docs/api/jez.sketches/).

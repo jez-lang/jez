@@ -3,7 +3,7 @@ title: HTTP in detail
 description: https, HTTP/2, requests and responses, limits and errors.
 ---
 
-This holds for [servers](/jez/library/http/) and [clients](/jez/library/http-client/).
+This holds for [servers](/docs/library/http/) and [clients](/docs/library/http-client/).
 
 ## Messages
 
@@ -50,7 +50,7 @@ Line ends in a value become spaces, so nobody can add a header with them. A wron
 
 ## https
 
-A `Client` only needs an address with `https://`. For a server, `Certificate.read` of [`jez.net`](/jez/library/network/#tls) reads its certificate and key:
+A `Client` only needs an address with `https://`. For a server, `Certificate.read` of [`jez.net`](/docs/library/network/#tls) reads its certificate and key:
 
 ```jez
 import jez.http.*
@@ -78,7 +78,7 @@ can't read cert.pem: No such file or directory
 - **A new certificate** doesn't need a new start of the server: read it and call `server.renew(certificate)`. Requests on open connections go on.
 - **A server speaks either https or http.** For both, run two of them.
 
-https needs OpenSSL 3, as [Network](/jez/library/network/#tls) explains.
+https needs OpenSSL 3, as [Network](/docs/library/network/#tls) explains.
 
 ## HTTP/2
 
@@ -123,7 +123,7 @@ If two servers in a row understand a request differently, someone can hide a sec
 
 ## One connection
 
-Below servers and clients is `HttpConnection`, for one [`Connection`](/jez/library/network/). It is useful for something that `Server` can't do, such as an answer in parts:
+Below servers and clients is `HttpConnection`, for one [`Connection`](/docs/library/network/). It is useful for something that `Server` can't do, such as an answer in parts:
 
 ```jez
 import jez.http.*

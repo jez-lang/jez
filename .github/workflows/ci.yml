@@ -183,23 +183,31 @@ jobs:
         working-directory: .
       - run: npm ci
       - run: npm run build
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main'
         with:
+          name: docs
           path: docs/dist
 
-  # Publishes the site only if its samples passed the tests.
+  # Gives the pages to the website only if their samples passed the tests. The branch 'docs' there is always
+  # one commit with them, and a workflow uploads it to https://jezlang.org/docs/.
   publish:
     needs: [test, docs]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    concurrency: pages
+    concurrency: website-docs
     steps:
-      - id: deploy
-        uses: actions/deploy-pages@v5
+      - uses: actions/checkout@v6
+        with:
+          repository: jez-lang/landing-page
+          ssh-key: ${{ secrets.WEBSITE_KEY }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: docs
+          path: docs
+      - run: |
+          [ -f docs/index.html ]
+          git checkout --quiet --orphan docs
+          git add --all --force docs
+          git -c user.name=jez -c user.email=jez@users.noreply.github.com commit --quiet -m "The documentation of jez-lang/jez@${GITHUB_SHA::7}"
+          git push --force origin docs

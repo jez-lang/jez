@@ -11,7 +11,7 @@ A program runs as it is written. The compiler can do things in another order onl
 - Defaults that a call leaves out come after its arguments.
 - An argument has the value from its turn. What a later one changes doesn't matter for it.
 - `&&` and `||` leave out the right side if the left one decides. `if` and `match` evaluate only the branch that they take.
-- An argument for a parameter with [`=>`](/jez/language/more-functions/#arguments-that-may-not-be-needed) runs each time the function uses it, or never.
+- An argument for a parameter with [`=>`](/docs/language/more-functions/#arguments-that-may-not-be-needed) runs each time the function uses it, or never.
 
 ```jez
 fn say(n: Int): Int = {
@@ -69,12 +69,12 @@ Vector(10)
 
 ## When a program stops
 
-A mistake such as an index out of range ends the program at once, with status 1. What was printed before is there. Nothing after it runs, in no `Future` either. Errors that a program should handle are values, a [`Result`](/jez/language/errors/).
+A mistake such as an index out of range ends the program at once, with status 1. What was printed before is there. Nothing after it runs, in no `Future` either. Errors that a program should handle are values, a [`Result`](/docs/language/errors/).
 
-A `Future` can start before or after the next line of the one that made it. When it is [cancelled](/jez/library/concurrency/), it ends where it waits, and nowhere else.
+A `Future` can start before or after the next line of the one that made it. When it is [cancelled](/docs/library/concurrency/), it ends where it waits, and nowhere else.
 
 ## When data is freed
 
-- A value lives at least until the end of the block of each variable that holds it. Only [`weak`](/jez/language/memory/#objects-that-refer-to-each-other) fields and the end of a `Future`, a file or a connection can show that.
+- A value lives at least until the end of the block of each variable that holds it. Only [`weak`](/docs/language/memory/#objects-that-refer-to-each-other) fields and the end of a `Future`, a file or a connection can show that.
 - Data that nothing else can observe may be freed or used again earlier.
 - Objects that refer to each other in a circle are never freed, unless one direction is `weak`.

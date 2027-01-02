@@ -15,7 +15,7 @@ fn doublesNumbers(): Unit = {
 }
 ```
 
-`jez test` runs all tests of a [project](/jez/start/projects/), and `jez test numbers.jez` those in one file:
+`jez test` runs all tests of a [project](/docs/start/projects/), and `jez test numbers.jez` those in one file:
 
 ```text title="jez test"
 ok      doublesNumbers
@@ -23,7 +23,7 @@ ok      doublesNumbers
 1 passed, 0 failed
 ```
 
-Its result is `Unit`, or a `Result[Unit, ...]` so that it can use [`?`](/jez/language/errors/).
+Its result is `Unit`, or a `Result[Unit, ...]` so that it can use [`?`](/docs/language/errors/).
 
 ## Given, when, then
 
@@ -94,7 +94,7 @@ FAILED  averages
 0 passed, 1 failed
 ```
 
-For a comparison with [several values](/jez/language/comparisons/#comparing-with-several-values), it also shows the first one of a collection that is wrong for `all` or `none`.
+For a comparison with [several values](/docs/language/comparisons/#comparing-with-several-values), it also shows the first one of a collection that is wrong for `all` or `none`.
 
 The test goes on after that, so one run shows all checks that fail. A test has also failed if it ends with an `Err`, stops the program or takes longer than a minute. What a test prints is only shown if it failed.
 
@@ -122,7 +122,7 @@ FAILED  keepsTheSize
 
 The first values that fail are often long and confusing. So jez looks for simpler ones that fail at the same place, and shows these. `jez test --seed 8` tries the same values again, and `jez test --runs 5000` tries more of them.
 
-There are random values of numbers, strings, optionals, tuples, collections, dates and times, and of your own records and enums. The numbers include the largest and smallest ones, but no `NaN` and no infinite ones. If values have to follow rules, or for classes and traits, take a [`Random`](/jez/library/random/) and make them from that. They get simpler too:
+There are random values of numbers, strings, optionals, tuples, collections, dates and times, and of your own records and enums. The numbers include the largest and smallest ones, but no `NaN` and no infinite ones. If values have to follow rules, or for classes and traits, take a [`Random`](/docs/library/random/) and make them from that. They get simpler too:
 
 ```jez
 import jez.random.Random
@@ -145,7 +145,7 @@ All runs of a test are in one process. If one only fails because of what another
 
 ## Tests with time and tasks
 
-`@simulated` is for tests of work with a [`Future`](/jez/library/concurrency/), which otherwise can pass today and fail tomorrow:
+`@simulated` is for tests of work with a [`Future`](/docs/library/concurrency/), which otherwise can pass today and fail tomorrow:
 
 ```jez
 class Account(mt balance: Int)
@@ -198,11 +198,11 @@ A simulated test can have parameters too. Files work as always. The network and 
 
 ## Where tests are
 
-They can stand next to the code, or in the folder `test` of a project. A file in `test/orders` belongs to the [package](/jez/language/files-and-packages/) `orders`, so it can test what is `private` there.
+They can stand next to the code, or in the folder `test` of a project. A file in `test/orders` belongs to the [package](/docs/language/files-and-packages/) `orders`, so it can test what is `private` there.
 
 ## Parts that a test replaces
 
-With [services](/jez/language/services/#tests), a test passes its own part to `inject`, such as a mailer that sends nothing. All others are those of the program.
+With [services](/docs/language/services/#tests), a test passes its own part to `inject`, such as a mailer that sends nothing. All others are those of the program.
 
 ## Which tests run
 

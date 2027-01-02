@@ -38,7 +38,7 @@ The compiler decides what goes where, and writes the same code that you would wr
 | `Mailer`, `ShopMailer` | The one that fits. Several are an error |
 | `Mailer+` | The one that fits, or `None` |
 | `List[Mailer]`, `Vector[Mailer]` | All that fit, in the order of their files and lines |
-| `Shared[Store]` | The service `Store` in a [`Shared`](/jez/library/concurrency/), the same for all that ask for it |
+| `Shared[Store]` | The service `Store` in a [`Shared`](/docs/library/concurrency/), the same for all that ask for it |
 
 It comes from the first of these that has something:
 
@@ -110,7 +110,7 @@ class Stock {
 }
 ```
 
-Two [controllers](/jez/library/http/#controllers) use the same stock:
+Two [controllers](/docs/library/http/#controllers) use the same stock:
 
 ```jez title="shop/teas.jez"
 import jez.http.*
@@ -270,12 +270,12 @@ ok      greets
 
 ## Where services come from
 
-- **In a [project](/jez/start/projects/),** from all files of its source folder, also those that nothing imports. A file in the test folder can't have services.
+- **In a [project](/docs/start/projects/),** from all files of its source folder, also those that nothing imports. A file in the test folder can't have services.
 - **In a file without a project,** from its folder and those below it. If two programs there have a service for the same trait, both fit, so give each a folder of its own.
 - **Not from packages of others.** A function with `@service` can take from them what the program needs.
 
 A mistake in a service that nothing needs doesn't stop `jez run`, only `jez check`.
 
-A service can be a class, an [`object`](/jez/language/classes/) or a function, without type parameters.
+A service can be a class, an [`object`](/docs/language/classes/) or a function, without type parameters.
 
-In an [editor](/jez/start/editors/), **Go to Implementations** on a parameter leads to the service that it gets.
+In an [editor](/docs/start/editors/), **Go to Implementations** on a parameter leads to the service that it gets.

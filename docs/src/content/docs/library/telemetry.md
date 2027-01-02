@@ -290,4 +290,4 @@ The sender never stops the program because the collector has a problem:
 
 A collector can get the same spans twice if its answer is lost. The limit of each request is the `timeout` of the `Otlp`, so `stop()` can take a few times as long if the collector doesn't answer.
 
-The API has everything about [`jez.telemetry`](/jez/api/jez.telemetry/).
+The API has everything about [`jez.telemetry`](/docs/api/jez.telemetry/).
